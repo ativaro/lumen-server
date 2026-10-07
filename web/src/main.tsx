@@ -571,6 +571,8 @@ function App() {
           )}
           {page === "home" && (
             <Dashboard
+              workspace={space}
+              openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               tasks={tasks.filter((t) => !t.dismissed)}
               connected={connected}
               workerReady={workerReady}
@@ -728,7 +730,9 @@ function App() {
           )}
           {page === "notifications" && <Notifications openTask={async(id,workspace)=>{
             const task=await api<Task>("/tasks/"+id);
-            setSpace(workspace);setPage("tasks");setSelected(task);
+            setSpace(workspace);
+            if (task.watch_snapshot) go("home");
+            else {setPage("tasks");setSelected(task);}
           }}/>}
           {page === "note" && (
             <Documents
@@ -812,6 +816,7 @@ function App() {
           )}
           {page === "projects" && (
             <Projects
+              openNote={id => { setJump({id, kind: "note"}); setPage("note"); }}
               key={current.id}
               profile={profile}
               space={current}
