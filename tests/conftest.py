@@ -1,0 +1,74 @@
+import pytest
+import os
+from pathlib import Path
+from dotenv import dotenv_values
+
+settings = dotenv_values(Path(__file__).parents[1] / ".runtime/dev.env")
+os.environ.setdefault(
+    "LUMEN_DATABASE_URL", f"postgresql://lumen:{settings['LUMEN_DB_PASSWORD']}@127.0.0.1:18672/lumen_test"
+)
+os.environ.setdefault("LUMEN_SETUP_TOKEN", settings["LUMEN_SETUP_TOKEN"])
+os.environ.setdefault("LUMEN_SECRET_KEY", settings["LUMEN_SECRET_KEY"])
+os.environ["LUMEN_ORIGIN"] = "http://testserver"
+os.environ["LUMEN_COOKIE_SECURE"] = "false"
+
+
+@pytest.fixture
+def isolated_database(monkeypatch):
+    """Disposable database for clock/global scheduler tests; no existing test state touched."""
+    from uuid import uuid4
+    import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
+    from server.db import migrate
+
+    original = os.environ["LUMEN_DATABASE_URL"]
+    name = "lumen_case_" + uuid4().hex
+    with psycopg.connect(original, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    monkeypatch.setenv("LUMEN_DATABASE_URL", make_conninfo(original, dbname=name))
+    try:
+        migrate()
+        yield
+    finally:
+        monkeypatch.setenv("LUMEN_DATABASE_URL", original)
+        with psycopg.connect(original, autocommit=True) as db:
+            db.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def vault_storage(monkeypatch, tmp_path):
+    """Explicit disposable destination for legacy transport contracts; policy tested separately."""
+    import json
+    from uuid import uuid4
+    from server.db import migrate, connection
+    from server.engine import cipher
+    from server import storage
+
+    migrate()
+    root = tmp_path / "vault-storage"
+    root.mkdir()
+    (root / ".lumen-storage").write_text("fixture")
+    monkeypatch.setenv(
+        "LUMEN_STORAGE_ROOTS", json.dumps({"vault-fixture": {"path": str(root), "marker": "fixture"}})
+    )
+    identity = str(uuid4())
+    with connection() as db:
+        db.execute(
+            "INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,reserve_bytes,reserve_percent) VALUES(%s,'Fixture','filesystem',%s,now(),0,0)",
+            (identity, cipher().encrypt(json.dumps({"root": "vault-fixture"}).encode()).decode()),
+        )
+        old = db.execute("SELECT target_id FROM storage_classes WHERE name='vault'").fetchone()
+        db.execute(
+            "INSERT INTO storage_classes VALUES('vault',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id",
+            (identity,),
+        )
+    # Contract tests use a tiny temporary folder, not a physical extra disk.
+    monkeypatch.setattr(storage, "dedicated", lambda row: row)
+    monkeypatch.setattr("server.vault_storage.dedicated", lambda row: row)
+    yield identity
+    with connection() as db:
+        if old:
+            db.execute("UPDATE storage_classes SET target_id=%s WHERE name='vault'", (old["target_id"],))
+        else:
+            db.execute("DELETE FROM storage_classes WHERE name='vault'")

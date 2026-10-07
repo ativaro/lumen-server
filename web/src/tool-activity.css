@@ -1,0 +1,10 @@
+.tool-activity { margin: .75rem 0; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); }
+.tool-activity summary { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .75rem 1rem; cursor: pointer; font-size: .875rem; }
+.tool-activity summary span { margin-left: auto; }
+.tool-activity summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.tool-activity ol { list-style: none; padding: 0 1rem .75rem; margin: 0; }
+.tool-activity li { display: flex; align-items: flex-start; gap: .75rem; padding: .5rem 0; }
+.tool-activity li svg { flex-shrink: 0; margin-top: .25rem; }
+.tool-activity strong { display: block; font-weight: 500; color: inherit; }
+.tool-activity small { display: block; margin-top: .125rem; }
+.tool-activity p { overflow-wrap: anywhere; }

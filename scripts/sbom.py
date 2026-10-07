@@ -1,0 +1,177 @@
+"""Generate the source/build inventory from locks. Container OS packages are a separate artifact."""
+
+import hashlib
+from importlib.metadata import distribution
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    raw = subprocess.check_output(
+        ["npm", "sbom", "--package-lock-only", "--omit=dev", "--sbom-format=cyclonedx"], cwd=ROOT / "web"
+    )
+    bom = json.loads(raw)
+    packages = bom["components"]
+    dependencies = bom.setdefault("dependencies", [])
+    requirements = (ROOT / "requirements.lock").read_text().splitlines()
+    hashed = (ROOT / "requirements-hashed.txt").read_text()
+    assert {line.split()[0] for line in hashed.splitlines() if "==" in line} == set(requirements), (
+        "Hash lock is out of date"
+    )
+    backend = []
+    for row in requirements:
+        name, version = row.split("==")
+        dist = distribution(name)
+        assert dist.version == version, "Installed runtime differs from lock: " + name
+        ref = "pkg:pypi/" + quote(name) + "@" + quote(version)
+        backend.append(ref)
+        package = {"type": "library", "bom-ref": ref, "name": name, "version": version, "purl": ref}
+        license = dist.metadata.get("License-Expression") or next(
+            (
+                x.split(" :: ")[-1]
+                for x in dist.metadata.get_all("Classifier", [])
+                if x.startswith("License ::")
+            ),
+            "See supplied notices",
+        )
+        package["licenses"] = [{"license": {"name": license}}]
+        packages.append(package)
+    for filename in ("compose.yaml", "deploy/Dockerfile", "deploy/Dockerfile.web"):
+        for image in re.findall(r"[\w./:-]+@sha256:[a-f0-9]{64}", (ROOT / filename).read_text()):
+            ref = "container:" + image
+            if any(p["bom-ref"] == ref for p in packages):
+                continue
+            name, digest = image.split("@sha256:")
+            packages.append(
+                {
+                    "type": "container",
+                    "bom-ref": ref,
+                    "name": name,
+                    "hashes": [{"alg": "SHA-256", "content": digest}],
+                    "properties": [
+                        {
+                            "name": "lumen:scope",
+                            "value": "base image; OS package inventory generated at release",
+                        }
+                    ],
+                }
+            )
+            backend.append(ref)
+    engine = (ROOT / "deploy/fetch_engine.py").read_text()
+    version = re.search(r"/releases/download/v([^/]+)/", engine)[1]
+    ref = "pkg:generic/opencode@" + version
+    packages.append(
+        {
+            "type": "application",
+            "bom-ref": ref,
+            "name": "opencode",
+            "version": version,
+            "purl": ref,
+            "licenses": [{"license": {"id": "MIT"}}],
+            "externalReferences": [
+                {
+                    "type": "distribution",
+                    "url": "https://github.com/anomalyco/opencode/releases/tag/v" + version,
+                }
+            ],
+        }
+    )
+    backend.append(ref)
+    sys.path.insert(0, str(ROOT))
+    from server.speech_model import VERSION, SOURCE_URL, SOURCE_HASH, MODEL_URL, MODEL_HASH
+
+    for name, version, url, digest, scope in (
+        ("whisper.cpp", VERSION, SOURCE_URL, SOURCE_HASH, "CPU recognizer built from pinned source"),
+        (
+            "whisper-small-q5_1",
+            "5359861c739e955e79d9a303bcbc70fb988958b1",
+            MODEL_URL,
+            MODEL_HASH,
+            "Optional administrator-installed public model; not included in the image",
+        ),
+    ):
+        ref = "pkg:generic/" + name + "@" + version
+        packages.append(
+            {
+                "type": "application",
+                "bom-ref": ref,
+                "name": name,
+                "version": version,
+                "purl": ref,
+                "hashes": [{"alg": "SHA-256", "content": digest}],
+                "licenses": [{"license": {"id": "MIT"}}],
+                "externalReferences": [{"type": "distribution", "url": url}],
+                "properties": [{"name": "lumen:scope", "value": scope}],
+            }
+        )
+        backend.append(ref)
+    from server.voice_model import (
+        VERSION as VOICE_VERSION,
+        SOURCE_URL as VOICE_SOURCE,
+        SOURCE_HASH as VOICE_HASH,
+        MODELS,
+        BASE_URL,
+        REVISION,
+    )
+
+    for name, version, url, checksum, license_id in [
+        ("llama.cpp", VOICE_VERSION, VOICE_SOURCE, VOICE_HASH, "MIT"),
+        *[(name, REVISION, BASE_URL + name, checksum, "Apache-2.0") for name, _, checksum in MODELS],
+    ]:
+        ref = "pkg:generic/" + name + "@" + version
+        packages.append(
+            {
+                "type": "application",
+                "bom-ref": ref,
+                "name": name,
+                "version": version,
+                "purl": ref,
+                "hashes": [{"alg": "SHA-256", "content": checksum}],
+                "licenses": [{"license": {"id": license_id}}],
+                "externalReferences": [{"type": "distribution", "url": url}],
+            }
+        )
+        backend.append(ref)
+    web_ref = bom["metadata"]["component"]["bom-ref"]
+    bom["metadata"]["component"].update(
+        name="lumen-server-web", licenses=[{"expression": "LicenseRef-Lumen-EULA"}]
+    )
+    packages.append(bom["metadata"]["component"])
+    root_ref = "lumen-server-source"
+    bom["metadata"]["component"] = {
+        "type": "application",
+        "bom-ref": root_ref,
+        "name": "Lumen Server",
+        "version": "0.1.0",
+        "licenses": [{"expression": "LicenseRef-Lumen-EULA"}],
+    }
+    bom["metadata"]["properties"] = [
+        {
+            "name": "lumen:scope",
+            "value": "Source dependencies, browser bundle inputs, OpenCode and pinned base images. Not a complete container OS SBOM.",
+        },
+        {"name": "lumen:requirements-sha256", "value": hashlib.sha256(hashed.encode()).hexdigest()},
+    ]
+    dependencies.append({"ref": root_ref, "dependsOn": [web_ref, *backend]})
+    refs = [p["bom-ref"] for p in packages]
+    assert len(refs) == len(set(refs)), "Duplicate component identity"
+    from cyclonedx.validation.json import JsonStrictValidator
+    from cyclonedx.schema import SchemaVersion
+
+    error = JsonStrictValidator(SchemaVersion.V1_5).validate_str(json.dumps(bom))
+    if error:
+        raise ValueError(str(error))
+    target = ROOT / "sbom/source.cdx.json"
+    target.parent.mkdir(exist_ok=True)
+    target.write_text(json.dumps(bom, ensure_ascii=False, indent=2) + "\n")
+    print(f"Generated CycloneDX source inventory: {len(packages)} components.")
+
+
+if __name__ == "__main__":
+    main()

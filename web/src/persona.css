@@ -1,0 +1,67 @@
+.persona-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+.persona-settings label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.persona-settings input,
+.persona-settings select {
+  width: 100%;
+  min-width: 0;
+}
+.persona-preview {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.persona-preview h3 {
+  font-size: 14px;
+}
+.persona-preview small {
+  color: var(--muted);
+}
+.persona-settings summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+.persona-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
+}
+.persona-picker {
+  margin: 12px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.persona-picker label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.persona-picker select {
+  width: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+.persona-picker [role="alert"] {
+  display: block;
+  margin-top: 8px;
+}
+@media (max-width: 520px) {
+  .persona-grid {
+    grid-template-columns: 1fr;
+  }
+}

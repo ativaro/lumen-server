@@ -1,0 +1,565 @@
+import errno
+import hashlib
+import json
+import os
+import io
+import tempfile
+import stat
+from pathlib import Path
+from urllib.parse import quote
+from uuid import UUID, uuid4, uuid5
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from psycopg.errors import UniqueViolation
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+from .auth import current_user
+from .content import access, event
+from .db import connection
+from .storage import Objects, target as storage_target
+
+router = APIRouter(prefix="/api")
+
+
+def storage():
+    root = Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "files"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return root
+
+
+@router.get("/files")
+def files(
+    workspace: UUID,
+    name: str | None = Query(None, max_length=200),
+    user=Depends(current_user),
+    trash: bool = False,
+    folder: UUID | None = None,
+):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        return db.execute(
+            """SELECT f.*, EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family
+            AND v.user_id=%s) AS favorite FROM files f
+            WHERE workspace_id=%s AND purpose='user' AND current AND trashed=%s
+            AND (%s::text IS NULL OR name=%s)
+            AND (%s::uuid IS NULL OR folder_id=%s)
+            ORDER BY updated DESC LIMIT 1000""",
+            (user["id"], workspace, trash, name, name, folder, folder),
+        ).fetchall()
+
+
+class FolderName(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+    @field_validator("name")
+    @classmethod
+    def valid_name(cls, value):
+        value = value.strip()
+        if not value or value in (".", "..") or any(ord(c) < 32 or c in "/\\" for c in value):
+            raise ValueError("Ungültiger Name")
+        return value
+
+
+class CreateFolder(FolderName):
+    id: UUID | None = None
+    parent_id: UUID | None = None
+
+
+class FileEdit(FolderName):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+    folder_id: UUID | None = None
+    trashed: bool = False
+
+
+def check_folder(db, workspace, folder):
+    if (
+        folder
+        and not db.execute(
+            "SELECT 1 FROM file_folders WHERE id=%s AND workspace_id=%s AND NOT trashed", (folder, workspace)
+        ).fetchone()
+    ):
+        raise HTTPException(404, "Ordner nicht gefunden.")
+
+
+@router.get("/file-folders")
+def folders(workspace: UUID, user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        return db.execute(
+            """SELECT d.*, (SELECT count(*) FROM files f WHERE f.folder_id=d.id
+            AND f.purpose='user' AND f.current AND NOT f.trashed) AS count FROM file_folders d
+            WHERE workspace_id=%s AND NOT trashed ORDER BY name""",
+            (workspace,),
+        ).fetchall()
+
+
+@router.post("/file-folders")
+def new_folder(body: "CreateFolder", workspace: UUID, user=Depends(current_user)):
+    from .drive_folders import create
+
+    return create(body, workspace, user)
+
+
+@router.get("/files-storage")
+def usage(workspace: UUID, user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        row = db.execute(
+            """SELECT coalesce(sum(size),0) AS used,
+            coalesce(sum(size) FILTER(WHERE purpose='user'),0) AS files,
+            coalesce(sum(size) FILTER(WHERE purpose!='user'),0) AS application
+            FROM files WHERE workspace_id=%s""",
+            (workspace,),
+        ).fetchone()
+        knowledge = db.execute(
+            "SELECT coalesce(sum(octet_length(body)),0) AS n FROM documents WHERE workspace_id=%s AND NOT deleted",
+            (workspace,),
+        ).fetchone()["n"]
+    with connection() as db:
+        backups = db.execute(
+            "SELECT coalesce(sum(b.size),0) AS n FROM storage_backup_objects b JOIN devices d ON d.id=b.device_id WHERE d.user_id=%s",
+            (user["id"],),
+        ).fetchone()["n"]
+        legacy = db.execute(
+            "SELECT 1 FROM devices WHERE user_id=%s AND backup_target='local-backup' LIMIT 1", (user["id"],)
+        ).fetchone()
+    return {
+        **row,
+        "knowledge": knowledge,
+        "cache": cache_usage(user["id"], workspace),
+        "backups": backups,
+        "backups_complete": not bool(legacy),
+        "limit": int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))),
+    }
+
+
+def cache_usage(user_id, workspace):
+    # bounded metadata scan; return unknown rather than block on a huge engine cache.
+    root = (
+        Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "engines" / str(user_id) / str(workspace)
+    )
+    if any(path.is_symlink() for path in (root, root.parent, root.parent.parent)):
+        return None
+    total, count = 0, 0
+    try:
+        for path in (root / "cache", root / "tmp", root / "setup" / "cache", root / "setup" / "tmp"):
+            if path.is_symlink() or path.parent.is_symlink():
+                return None
+            if not path.exists():
+                continue
+
+            def failed(error):
+                raise error
+
+            for directory, dirs, names, fd in os.fwalk(path, follow_symlinks=False, onerror=failed):
+                count += len(dirs) + len(names)
+                if count > 10000:
+                    return None
+                for name in names:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode):
+                        total += info.st_size
+    except OSError:
+        return None
+    return total
+
+
+@router.patch("/files/{identity}")
+def edit_file(identity: UUID, body: FileEdit, user=Depends(current_user)):
+    row = file_record(identity, user)
+    user_file(row)
+    access(user, row["workspace_id"], True)
+    try:
+        with connection(user["id"]) as db:
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["workspace_id"]),))
+            row = db.execute("SELECT * FROM files WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+            if not row or not row["current"] or row["revision"] != body.revision:
+                raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
+            check_folder(db, row["workspace_id"], body.folder_id)
+            db.execute(
+                """UPDATE files SET name=%s,folder_id=%s,trashed=%s,revision=revision+1,updated=now()
+                WHERE workspace_id=%s AND family=%s""",
+                (body.name, body.folder_id, body.trashed, row["workspace_id"], row["family"]),
+            )
+            kind = (
+                "file.restored"
+                if row["trashed"] and not body.trashed
+                else "file.trashed"
+                if body.trashed
+                else "file.updated"
+            )
+            event(db, row["workspace_id"], kind, {"id": str(identity), "family": str(row["family"])})
+            return db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+    except UniqueViolation:
+        raise HTTPException(409, "Im Zielordner existiert bereits eine Datei mit diesem Namen.") from None
+
+
+class Favorite(BaseModel):
+    favorite: bool
+
+
+@router.put("/files/{identity}/favorite")
+def favorite(identity: UUID, body: Favorite, user=Depends(current_user)):
+    row = file_record(identity, user)
+    user_file(row)
+    with connection(user["id"]) as db:
+        if body.favorite:
+            db.execute(
+                "INSERT INTO file_favorites(user_id,family,workspace_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
+                (user["id"], row["family"], row["workspace_id"]),
+            )
+        else:
+            db.execute(
+                "DELETE FROM file_favorites WHERE user_id=%s AND family=%s", (user["id"], row["family"])
+            )
+    return {"favorite": body.favorite}
+
+
+@router.post("/files")
+async def upload(
+    file: UploadFile,
+    workspace: UUID = Form(),
+    replaces: UUID | None = Form(None),
+    user=Depends(current_user),
+    folder: UUID | None = Form(None),
+    request_id: UUID | None = Form(None),
+    expected_revision: int | None = Form(None),
+    sha256: str | None = Form(None),
+):
+    folder = folder if isinstance(folder, UUID) else None
+    access(user, workspace, True)
+    identity = (
+        uuid5(user.get("device_id", user["id"]), str(workspace) + ":" + str(request_id))
+        if isinstance(request_id, UUID)
+        else uuid4()
+    )
+    expected_revision = expected_revision if isinstance(expected_revision, int) else None
+    sha256 = sha256 if isinstance(sha256, str) else None
+    destination = storage_target()
+    store = Objects(destination)
+    uploaded = False
+    count = 0
+    hasher = hashlib.sha256()
+    try:
+        with tempfile.TemporaryFile() as out:
+            while chunk := await file.read(1024 * 1024):
+                count += len(chunk)
+                if count > 64 * 1024 * 1024:
+                    raise HTTPException(413, "Maximal 64 MB pro Datei.")
+                hasher.update(chunk)
+                out.write(chunk)
+            out.flush()
+            os.fsync(out.fileno())
+            if sha256 is not None and hasher.hexdigest() != sha256:
+                raise HTTPException(409, "Übertragungsprüfung fehlgeschlagen.")
+            try:
+                name = FolderName(name=Path((file.filename or "Datei").replace("\\", "/")).name[:200]).name
+            except ValueError:
+                raise HTTPException(422, "Ungültiger Dateiname.") from None
+            fingerprint = hashlib.sha256(
+                json.dumps(
+                    [str(workspace), name, str(folder), str(replaces), expected_revision, hasher.hexdigest()]
+                ).encode()
+            ).hexdigest()
+            with connection(user["id"]) as db:
+                old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+                if old:
+                    if old["upload_fingerprint"] != fingerprint:
+                        raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
+                    return old
+                check_quota(db, workspace, count)
+            await run_in_threadpool(store.put, str(identity), out)
+            uploaded = True
+        with connection(user["id"]) as db:
+            check_quota(db, workspace, count)
+            check_folder(db, workspace, folder)
+            previous = db.execute(
+                "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                (workspace, name, folder),
+            ).fetchone()
+            if previous and replaces != previous["id"]:
+                raise HTTPException(
+                    409, "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen."
+                )
+            if replaces and (not previous or previous["id"] != replaces):
+                raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
+            if previous and expected_revision is not None and previous["revision"] != expected_revision:
+                raise HTTPException(409, "Dateimetadaten inzwischen geändert.")
+            if previous:
+                db.execute("UPDATE files SET current=false WHERE id=%s", (previous["id"],))
+            row = db.execute(
+                "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                (
+                    identity,
+                    workspace,
+                    user["id"],
+                    name,
+                    file.content_type or "application/octet-stream",
+                    count,
+                    hasher.hexdigest(),
+                    previous["family"] if previous else identity,
+                    previous["version"] + 1 if previous else 1,
+                    folder,
+                    destination["id"],
+                    fingerprint,
+                ),
+            ).fetchone()
+            event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
+        return row
+    except BaseException as error:
+        if uploaded:
+            try:
+                with connection() as db:
+                    committed = db.execute("SELECT 1 FROM files WHERE id=%s", (identity,)).fetchone()
+                if not committed:
+                    await run_in_threadpool(store.delete, str(identity))
+            except Exception:
+                pass  # Original failure remains visible; an unreferenced immutable blob is harmless.
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise HTTPException(507, "Der Zielspeicher ist voll. Es wurde keine Datei ersetzt.") from None
+        raise
+    finally:
+        await file.close()
+
+
+def check_quota(db, workspace, size):
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+    stored = db.execute(
+        "SELECT COALESCE(sum(size),0) AS n FROM files WHERE workspace_id=%s", (workspace,)
+    ).fetchone()["n"]
+    if stored + size > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
+        raise HTTPException(413, "Speicherlimit dieses Arbeitsraums erreicht.")
+
+
+def user_file(row):
+    if row["purpose"] != "user":
+        raise HTTPException(
+            409, "Diese Datei gehört zu einer Lumen-App. Für Änderungen zuerst in Drive speichern."
+        )
+
+
+def file_record(identity, user):
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Datei nicht gefunden.")
+    return row
+
+
+@router.get("/files/{identity}")
+def metadata(identity: UUID, user=Depends(current_user)):
+    return file_record(identity, user)
+
+
+@router.get("/files/{identity}/content")
+def download(identity: UUID, preview: bool = False, user=Depends(current_user)):
+    row = file_record(identity, user)
+    safe = {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "image/gif",
+        "text/plain",
+        "audio/mpeg",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/ogg",
+        "audio/webm",
+        "audio/mp4",
+        "audio/flac",
+        "video/mp4",
+        "video/webm",
+        "video/ogg",
+    }
+    inline = preview and row["mime"] in safe
+    source = open_content(identity)
+    return StreamingResponse(
+        iter(lambda: source.read(128 * 1024), b""),
+        media_type=row["mime"] if inline else "application/octet-stream",
+        headers={
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": ("inline" if inline else "attachment")
+            + "; filename*=UTF-8''"
+            + quote(row["name"]),
+        },
+        background=BackgroundTask(source.close),
+    )
+
+
+def open_content(identity):
+    with connection() as db:
+        row = db.execute(
+            "SELECT storage_target,coalesce(storage_key,id::text) AS storage_key FROM files WHERE id=%s",
+            (identity,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Datei nicht gefunden.")
+    return Objects(storage_target(row["storage_target"])).open(row["storage_key"])
+
+
+def result_artifact(db, task, result, audio=None):
+    """Deterministic task-owned ID: redelivery cannot create a second result file."""
+    from uuid import uuid5, NAMESPACE_URL
+
+    generation = task.get("generation", 1)
+    suffix = ":" + str(generation) if generation > 1 else ""
+    identity = uuid5(NAMESPACE_URL, "lumen-result:" + str(task["id"]) + suffix)
+    content = result.encode() if audio is None else audio
+    if len(content) > (2 if audio is None else 64) * 1024**2:
+        raise RuntimeError("Ergebnis ist zu groß.")
+    previous = db.execute(
+        "SELECT sha256,storage_target,coalesce(storage_key,id::text) storage_key FROM files WHERE id=%s",
+        (identity,),
+    ).fetchone()
+    if previous:
+        if previous["sha256"] != hashlib.sha256(content).hexdigest():
+            raise RuntimeError("Die Ergebnisdatei wurde verändert.")
+        with Objects(storage_target(previous["storage_target"])).open(previous["storage_key"]) as existing:
+            if existing.read(len(content) + 1) != content:
+                raise RuntimeError("Die Ergebnisdatei wurde verändert.")
+        return identity
+    check_quota(db, task["workspace_id"], len(content))
+    destination = storage_target(category="app_data")
+    Objects(destination).put(str(identity), io.BytesIO(content))
+    db.execute(
+        """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose)
+      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'task_result') ON CONFLICT(id) DO NOTHING""",
+        (
+            identity,
+            task["workspace_id"],
+            task["actor_id"],
+            ("Lumen-Bericht-" if audio is None else "Lumen-Audio-")
+            + str(task["id"])
+            + ("-g" + str(generation) if generation > 1 else "")
+            + (".md" if audio is None else ".wav"),
+            "text/markdown" if audio is None else "audio/wav",
+            len(content),
+            hashlib.sha256(content).hexdigest(),
+            identity,
+            destination["id"],
+        ),
+    )
+    return identity
+
+
+@router.get("/files/{identity}/activity")
+def activity(identity: UUID, user=Depends(current_user)):
+    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        return db.execute(
+            """SELECT kind,created FROM events WHERE workspace_id=%s
+            AND kind LIKE 'file.%%' AND (payload->>'family'=%s OR payload->>'id' IN
+            (SELECT id::text FROM files WHERE family=%s AND workspace_id=%s))
+            ORDER BY id DESC LIMIT 50""",
+            (row["workspace_id"], str(row["family"]), row["family"], row["workspace_id"]),
+        ).fetchall()
+
+
+@router.get("/files/{identity}/versions")
+def versions(identity: UUID, user=Depends(current_user)):
+    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        return db.execute(
+            "SELECT * FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
+            (row["family"], row["workspace_id"]),
+        ).fetchall()
+
+
+@router.post("/files/{identity}/restore")
+async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):
+    from starlette.datastructures import Headers
+
+    row = file_record(identity, user)
+    current = file_record(replaces, user)
+    user_file(row)
+    user_file(current)
+    if row["family"] != current["family"]:
+        raise HTTPException(409, "Das ist eine andere Datei.")
+    if current["trashed"]:
+        raise HTTPException(409, "Bitte zuerst die Datei aus dem Papierkorb wiederherstellen.")
+    source = UploadFile(
+        file=open_content(identity), filename=current["name"], headers=Headers({"content-type": row["mime"]})
+    )
+    return await upload(source, row["workspace_id"], replaces, user, current["folder_id"])
+
+
+def immutable_file(
+    identity,
+    workspace,
+    user,
+    name,
+    content,
+    mime="application/octet-stream",
+    *,
+    purpose="user",
+    saved_from=None,
+):
+    """Bounded callers supply immutable bytes; same identity/content is a receipt replay."""
+    if purpose not in ("user", "context", "note_asset"):
+        raise ValueError("Invalid file purpose")
+    access(user, workspace, True)
+    digest = hashlib.sha256(content).hexdigest()
+    with connection(user["id"]) as db:
+        check_quota(db, workspace, 0)
+        previous = db.execute(
+            "SELECT * FROM files WHERE id=%s AND workspace_id=%s", (identity, workspace)
+        ).fetchone()
+        if previous:
+            if previous["sha256"] != digest or previous["name"] != name:
+                raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
+            return previous
+        check_quota(db, workspace, len(content))
+        destination = storage_target(category="data" if purpose == "user" else "app_data")
+        Objects(destination).put(str(identity), io.BytesIO(content))
+        row = db.execute(
+            "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            (
+                identity,
+                workspace,
+                user["id"],
+                name,
+                mime,
+                len(content),
+                digest,
+                identity,
+                destination["id"],
+                purpose,
+                saved_from,
+            ),
+        ).fetchone()
+        event(db, workspace, "file.created", {"id": str(identity)})
+        return row
+
+
+@router.post("/files/{identity}/save")
+def save_in_files(identity: UUID, user=Depends(current_user)):
+    from uuid import uuid5, NAMESPACE_URL
+
+    row = file_record(identity, user)
+    access(user, row["workspace_id"], True)
+    if row["purpose"] == "user":
+        return row
+    copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
+    with connection(user["id"]) as db:
+        previous = db.execute("SELECT * FROM files WHERE id=%s", (copy_id,)).fetchone()
+        if previous:
+            return previous
+    with open_content(identity) as source:
+        content = source.read(64 * 1024**2 + 1)
+    if len(content) > 64 * 1024**2:
+        raise HTTPException(413, "Maximal 64 MB pro Datei.")
+    if len(content) != row["size"] or hashlib.sha256(content).hexdigest() != row["sha256"]:
+        raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
+    try:
+        return immutable_file(
+            copy_id, row["workspace_id"], user, row["name"], content, row["mime"], saved_from=identity
+        )
+    except UniqueViolation:
+        # The source stays intact; give the deliberate copy a stable, distinguishable name.
+        original = Path(row["name"])
+        name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
+        return immutable_file(
+            copy_id, row["workspace_id"], user, name, content, row["mime"], saved_from=identity
+        )

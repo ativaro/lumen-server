@@ -1,0 +1,69 @@
+# Lumen Server Personas
+
+Unter **Einstellungen → Personas** stehen dieselben fünf Vorlagen wie auf dem
+Desktop bereit: Lotse, Profi, Begleiter, Sparringspartner und Werkstattpartner.
+Name, bevorzugter Nutzername, Auftreten, Anrede, Nähe, Antwortlänge, Direktheit,
+Humor und Eigeninitiative lassen sich persönlich anpassen. Die Vorschau ist
+illustrativ und benötigt keine Modellanfrage. Änderungen werden ausdrücklich
+gespeichert; veraltete Bearbeitungen überschreiben keine neueren Einstellungen.
+
+Unter dem Eingabefeld kann für ein Gespräch eine andere Vorlage gewählt werden.
+Sie übernimmt die Stilmerkmale der Vorlage, behält aber Namen, Auftreten und
+Anrede des Kontos. Folgefragen behalten die Auswahl; ein neues Gespräch verwendet
+wieder **Meine Persona**. Ein Wechsel gilt für den nächsten Beitrag, nicht rückwirkend.
+
+Die Einstellung gehört zum angemeldeten Konto, nicht zum gemeinsamen Arbeitsraum.
+Sie gilt ab der nächsten KI-Antwort auf diesem Server, einschließlich Projektaufgaben,
+Automationen und Desktop-Gesprächen im Servermodus. Eine bereits an das Modell
+gesendete Anfrage behält ihre bisherigen Anweisungen. Lokale Desktop-Personas
+werden nicht automatisch übertragen. Stimme, Gedächtnis, Modelle, Werkzeugrechte
+und Freigaben bleiben getrennt. Auftragsvorgaben und strukturierte Ausgabeformate
+haben Vorrang vor dem Stil; „Eigeninitiative“ erteilt keine neuen Befugnisse.
+
+## Umsetzung und Prüfung
+
+- `058_personas.sql`: persönliche Profile mit RLS und Revisionsprüfung;
+  `tasks.persona_choice` speichert nur die Vorlagen-ID, keine persönlichen Namen.
+- `GET/PUT /api/persona`: validiertes Profil und zentraler Vorlagen-/Feldkatalog.
+  Kein freier Systemprompt und keine Bearbeitung fremder Konten.
+- Vorlagen-IDs, Merkmale und Promptvertrag entsprechen
+  `lumen-distribution/files/lumen_persona.py` (Desktop-Referenz vom 6. Oktober 2026).
+  Der Server lädt das Profil des Auftragsautors unmittelbar vor der Modellanfrage.
+- `.venv/bin/pytest -q tests/test_personas.py tests/test_engine_contract.py` prüft
+  Kontentrennung, CSRF, Validierung, Konflikte, Gesprächsauswahl, alte Anfrage-Hashes
+  und alle fünf Vorlagen durch den echten Worker mit kontrollierten Modellantworten.
+- `scripts/check_personas_browser.cjs` prüft synthetische Browserabläufe mit dem
+  Backend-Katalog in `.runtime/persona-catalogue.json`: Speichern/Neuladen,
+  Fehler-/Konflikterhalt, Navigation mit Entwurf, Vorschau, Zurücksetzen, Folgefragen,
+  Deutsch/Englisch sowie 320/768/1024/1440 Pixel.
+  CLI-Sitzung: `lumen-personas`; Variablen: `LUMEN_PLAYWRIGHT_CLI` und
+  `LUMEN_BROWSER_TEST_URL` (gebauter Webstand auf Loopback).
+
+## Lokal installiert am 6. Oktober 2026
+
+Laufzeitstand `a14b493`, aus unveränderlichem Git-Export gebaut:
+`lumen-server-personas:a14b493` für API/Worker und
+`lumen-server-web-personas:a14b493` für Web. Enthält auch die inzwischen
+abgeschlossene Trennung von Nutzerdateien und Anwendungsdaten (`6b9f60a`).
+
+- Gesamtsuite vor dieser Integration: 167 bestanden, 8 optionale übersprungen.
+  Nach Integration: 20 Prüfungen für Personas, Engine, Dateizwecke und Projekte
+  bestanden; zusätzliche 8 Prüfungen mit dem parallel bearbeiteten Werkzeugpfad
+  bestanden. Persona-Stile wurden sowohl mit normalen als auch strukturierten
+  Antworten geprüft. TypeScript/Vite und Ruff bestanden; der bestehende
+  Vite-Hinweis zu großen Bundles bleibt.
+- Browserprüfung bestanden: Vorlagen, Vorschau, Anpassungen, Konflikte und
+  Fehlererhalt, Neuladen, Zurücksetzen, Gesprächsauswahl und Folgefragen,
+  DE/EN, vier Bildschirmbreiten, keine JavaScript-Ausnahmen.
+- Installierter HTTPS-Pfad: Katalog, Speichern/Lesen, Revisionskonflikt,
+  Gesprächsauswahl, Wiederholung derselben Anfrage und Abbruch bestanden.
+  Die installierte Engine verwendete das gespeicherte Profil einschließlich
+  Gesprächsvorlage bei einer kontrollierten Modellantwort. Modellqualität
+  wurde nicht bewertet; es war keine externe Modellanfrage erforderlich.
+  Das synthetische Konto und seine Testdaten wurden danach gelöscht.
+- Laufende Images und Backend-Dateien sowie HTML/JS/CSS über HTTPS stimmen
+  mit dem geprüften Build überein; API gesund, Web und Worker laufen.
+
+Nachweise in `.runtime/persona-{full,integrated,shared-integration,browser,live-check}.log`
+und `.runtime/persona-image-hashes.json`. Vorherige Images und Datenbanksicherung:
+`.runtime/persona-previous-images.json` und `.runtime/persona-before-rollout.dump`.

@@ -1,0 +1,17 @@
+name: lumen-server-dev
+services:
+  db:
+    image: postgres:18.3-bookworm
+    environment:
+      POSTGRES_USER: lumen
+      POSTGRES_DB: lumen
+      POSTGRES_PASSWORD: ${LUMEN_DB_PASSWORD:?Generate .runtime/dev.env first}
+    ports: ["127.0.0.1:18672:5432"]
+    volumes: ["dev-db:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lumen"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  dev-db:

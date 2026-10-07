@@ -1,0 +1,12 @@
+FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS build
+WORKDIR /build
+COPY web/package*.json ./
+RUN npm ci
+COPY web ./
+RUN npm run build
+FROM caddy:2.11.2-alpine@sha256:834468128c7696cec0ceea6172f7d692daf645ae51983ca76e39da54a97c570d
+COPY --from=build /build/dist /srv
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+
+COPY licenses /srv/notices
+COPY THIRD_PARTY_NOTICES.md /srv/THIRD_PARTY_NOTICES.md

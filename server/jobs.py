@@ -1,0 +1,352 @@
+import hashlib
+import json
+import os
+from contextlib import nullcontext
+from typing import Literal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Annotated
+from pydantic import BaseModel, Field
+from psycopg.types.json import Jsonb
+from .auth import current_user
+from .content import access, event
+from .db import connection
+from .context import ContextRef, prepare, sources
+from .persona import Choice
+
+router = APIRouter(prefix="/api")
+
+
+class NewTask(BaseModel):
+    workspace_id: UUID
+    prompt: str = Field(min_length=1, max_length=20000)
+    kind: Literal[
+        "assistant",
+        "summary",
+        "backup_check",
+        "household_check",
+        "text_transform",
+        "transcription",
+        "speech",
+        "radio_script",
+        "meeting_summary",
+    ] = "assistant"
+    model: str | None = Field(default=None, max_length=200, pattern=r"^[a-zA-Z0-9_-]{1,80}/[^\s]{1,160}$")
+    media_file: UUID | None = None
+    speech_language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
+    service_ids: list[UUID] = Field(default_factory=list, max_length=5)
+    parent_id: UUID | None = None
+    persona_choice: Choice | None = None
+    attachments: list[ContextRef] = Field(default_factory=list, max_length=20)
+    target: str = Field(default="server", max_length=80)
+    context_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+def check_private_sources(kind, workspace_id, user_id):
+    if kind == "backup_check":
+        with connection(user_id) as db:
+            private = db.execute(
+                "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
+                (workspace_id, user_id),
+            ).fetchone()
+        if not private:
+            raise HTTPException(403, "Sicherungsberichte sind nur im privaten Arbeitsraum verfügbar.")
+
+
+def check_limits(db, user_id, workspace_id):
+    active = db.execute(
+        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
+        (user_id,),
+    ).fetchone()["n"]
+    workspace_active = db.execute(
+        "SELECT count(*) AS n FROM tasks WHERE workspace_id=%s AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
+        (workspace_id,),
+    ).fetchone()["n"]
+    recent = db.execute(
+        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND created>now()-interval '1 hour'",
+        (user_id,),
+    ).fetchone()["n"]
+    if (
+        active >= int(os.getenv("LUMEN_USER_PENDING_TASKS", "20"))
+        or workspace_active >= int(os.getenv("LUMEN_WORKSPACE_PENDING_TASKS", "100"))
+        or recent >= int(os.getenv("LUMEN_USER_TASKS_PER_HOUR", "100"))
+    ):
+        raise HTTPException(
+            429, "Auftragslimit erreicht. Warte auf laufende Aufgaben oder brich nicht mehr benötigte ab."
+        )
+
+
+def submit(body, user, *, transaction=None, snapshots=None):
+    access(user, body.workspace_id, True)
+    check_private_sources(body.kind, body.workspace_id, user["id"])
+    if body.service_ids and (body.target != "server" or body.kind != "assistant"):
+        raise HTTPException(400, "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.")
+    if body.target != "server":
+        with connection() as db:
+            device = db.execute(
+                "SELECT 1 FROM devices d JOIN workspaces w ON w.owner_id=d.user_id AND w.private WHERE d.id::text=%s AND d.user_id=%s AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND w.id=%s",
+                (body.target, user["id"], body.workspace_id),
+            ).fetchone()
+        if not device:
+            raise HTTPException(403, "Zielgerät gehört nicht zu diesem privaten Bereich.")
+    if body.kind == "household_check":
+        from .household import check_device
+
+        check_device(user)
+        if body.context_ids or body.attachments or body.service_ids or body.target != "server":
+            raise HTTPException(400, "Fristenchecks verwenden nur Haushaltseinträge dieses Arbeitsraums.")
+    if (
+        body.kind in ("transcription", "speech", "radio_script", "meeting_summary")
+        and body.target != "server"
+    ):
+        raise HTTPException(400, "Medienaufträge werden auf dem Server verarbeitet.")
+    if body.kind == "transcription":
+        from .speech import recording, ready
+
+        if (
+            not body.media_file
+            or body.target != "server"
+            or body.context_ids
+            or body.attachments
+            or body.service_ids
+        ):
+            raise HTTPException(400, "Spracherkennung benötigt genau eine ausgewählte Server-Aufnahme.")
+        recording(body.media_file, user, body.workspace_id)
+        if not ready():
+            raise HTTPException(503, "Die lokale Spracherkennung ist noch nicht eingerichtet.")
+    elif body.media_file:
+        raise HTTPException(400, "Audioquelle nur bei Spracherkennung verwenden.")
+    if body.kind == "speech":
+        from .voice import ready, resources
+        from .voice_model import LANGUAGES
+
+        if (
+            body.context_ids
+            or body.attachments
+            or body.media_file
+            or body.service_ids
+            or body.parent_id
+            or body.speech_language not in LANGUAGES
+            or not body.prompt.strip()
+            or len(body.prompt) > 18000
+        ):
+            raise HTTPException(
+                400, "Vertonung benötigt einen ausgewählten Text und eine unterstützte Sprache."
+            )
+        if not ready() or not resources():
+            raise HTTPException(503, "Die lokale Sprachausgabe ist noch nicht bereit.")
+    if body.model:
+        from .engine import models
+
+        if (
+            body.kind != "assistant"
+            or body.target != "server"
+            or body.model not in {m["id"] for m in models(body.workspace_id, user)}
+        ):
+            raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
+    request = body.model_dump(mode="json", exclude_none=True)
+    if body.kind not in ("transcription", "speech"):
+        request.pop("speech_language")
+    if not request["service_ids"]:
+        request.pop("service_ids")
+    if not request["attachments"]:
+        request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
+    request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.workspace_id),)
+        )
+        replay = db.execute(
+            "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
+        ).fetchone()
+        if replay:
+            if replay["request_hash"] != request_hash:
+                raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+            return replay
+        check_limits(db, user["id"], body.workspace_id)
+        identity = uuid4()
+        conversation = identity
+        persona_choice = body.persona_choice or ""
+        if body.parent_id:
+            parent = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (body.parent_id,)).fetchone()
+            replay = db.execute(
+                "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
+                (user["id"], body.idempotency_key),
+            ).fetchone()
+            if replay:
+                if replay["request_hash"] != request_hash:
+                    raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+                return replay
+            if not parent or parent["workspace_id"] != body.workspace_id:
+                raise HTTPException(404, "Gespräch nicht gefunden.")
+            if (
+                body.kind != "assistant"
+                or parent["kind"] != "assistant"
+                or parent["state"] != "completed"
+                or body.target != "server"
+            ):
+                raise HTTPException(409, "Dieses Gespräch kann noch nicht fortgesetzt werden.")
+            if db.execute("SELECT 1 FROM tasks WHERE parent_id=%s", (body.parent_id,)).fetchone():
+                raise HTTPException(
+                    409, "Das Gespräch wurde bereits fortgesetzt. Bitte den letzten Beitrag öffnen."
+                )
+            conversation = parent["conversation_id"]
+            if body.persona_choice is None and parent["actor_id"] == user["id"]:
+                persona_choice = parent["persona_choice"]
+        if body.kind in ("radio_script", "meeting_summary"):
+            from .routines import validate_sources
+
+            validate_sources(db, body.context_ids, body.workspace_id)
+        sources(db, body.context_ids, body.workspace_id)
+        attachments = prepare(db, body.attachments, body.workspace_id) if snapshots is None else snapshots
+        from .service_tasks import references
+
+        services = references(db, body.service_ids, user, body.workspace_id)
+        row = db.execute(
+            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
+            (
+                identity,
+                body.workspace_id,
+                user["id"],
+                body.prompt[:100],
+                body.prompt,
+                body.kind,
+                body.target,
+                Jsonb([str(x) for x in body.context_ids]),
+                body.idempotency_key,
+                request_hash,
+                body.parent_id,
+                conversation,
+                Jsonb(attachments),
+                Jsonb(services),
+                body.media_file,
+                body.speech_language,
+                body.model,
+                persona_choice,
+                body.kind == "assistant" and body.target == "server",
+                user.get("device_id"),
+            ),
+        ).fetchone()
+        if not row:
+            row = db.execute(
+                "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
+                (user["id"], body.idempotency_key),
+            ).fetchone()
+            if not row or row["request_hash"] != request_hash:
+                raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+            return row
+        if body.target == "server":
+            db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (row["id"],))
+        else:
+            db.execute("UPDATE tasks SET state='waiting_device' WHERE id=%s", (row["id"],))
+            row["state"] = "waiting_device"
+        event(db, body.workspace_id, "task.created", {"id": str(row["id"])})
+    return row
+
+
+@router.post("/tasks")
+def create_task(body: NewTask, user=Depends(current_user)):
+    return submit(body, user)
+
+
+TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
+    r.revision AS current_routine_revision,p.item_id AS project_item_id,
+    i.title AS project_item_title,i.kind AS project_kind,w.title AS workspace_title
+    FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id
+    LEFT JOIN project_runs p ON p.task_id=t.id
+    LEFT JOIN project_items i ON i.id=p.item_id
+    JOIN workspaces w ON w.id=t.workspace_id """
+
+
+@router.get("/tasks")
+def tasks(
+    workspace: UUID,
+    user=Depends(current_user),
+    include_dismissed: bool = False,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        return db.execute(
+            TASK_SELECT
+            + """WHERE t.workspace_id=%s AND (%s OR NOT t.dismissed)
+            ORDER BY (t.state NOT IN ('completed','failed','cancelled','interrupted')) DESC,
+            t.created DESC,t.id DESC LIMIT %s""",
+            (workspace, include_dismissed, limit),
+        ).fetchall()
+
+
+@router.get("/tasks/{identity}")
+def get_task(identity: UUID, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        row = db.execute(TASK_SELECT + "WHERE t.id=%s", (identity,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Auftrag nicht gefunden.")
+    return row
+
+
+@router.post("/tasks/{identity}/cancel")
+def cancel_task(identity: UUID, user=Depends(current_user)):
+    row = get_task(identity, user)
+    access(user, row["workspace_id"], True)
+    with connection(user["id"]) as db:
+        changed = db.execute(
+            "UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=%s AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id",
+            (identity,),
+        ).fetchone()
+        if changed:
+            event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
+    return get_task(identity, user)
+
+
+@router.post("/tasks/{identity}/dismiss")
+def dismiss_task(identity: UUID, user=Depends(current_user)):
+    row = get_task(identity, user)
+    access(user, row["workspace_id"], True)
+    if row["state"] not in ("completed", "cancelled", "failed", "interrupted"):
+        raise HTTPException(409, "Auftrag ist noch aktiv.")
+    with connection(user["id"]) as db:
+        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (identity,))
+    return {"ok": True}
+
+
+@router.get("/conversations")
+def conversations(workspace: UUID, before: UUID | None = None, user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        rows = db.execute(
+            """WITH latest AS (
+          SELECT DISTINCT ON (conversation_id) * FROM tasks
+          WHERE workspace_id=%s AND kind='assistant' AND NOT dismissed
+          ORDER BY conversation_id,created DESC,id DESC
+        ) SELECT id,title,state,created,conversation_id FROM latest
+        WHERE (%s::uuid IS NULL OR (created,id)<(SELECT created,id FROM tasks WHERE id=%s AND workspace_id=%s))
+        ORDER BY created DESC,id DESC LIMIT 6""",
+            (workspace, before, before, workspace),
+        ).fetchall()
+    return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
+
+
+def history(db, identity):
+    rows = db.execute(
+        """WITH RECURSIVE chain AS (
+      SELECT id,parent_id,prompt,result,state,history_snapshot,1 AS depth FROM tasks WHERE id=%s
+      UNION ALL SELECT t.id,t.parent_id,t.prompt,t.result,t.state,t.history_snapshot,c.depth+1
+      FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10
+    ) SELECT id,parent_id,prompt,result,state,history_snapshot FROM chain ORDER BY depth DESC""",
+        (identity,),
+    ).fetchall()
+    snapshot = rows[0]["history_snapshot"] if rows else []
+    for row in rows:
+        row.pop("history_snapshot")
+    return (snapshot + rows)[-10:]
+
+
+@router.get("/tasks/{identity}/history")
+def task_history(identity: UUID, user=Depends(current_user)):
+    get_task(identity, user)
+    with connection(user["id"]) as db:
+        return history(db, identity)

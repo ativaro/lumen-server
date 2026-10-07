@@ -1,0 +1,98 @@
+import { tr } from "./i18n";
+export let csrf = "";
+export function setCsrf(value: string) {
+  csrf = value;
+}
+export async function api<T = any>(
+  path: string,
+  body?: unknown,
+  method?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const form = body instanceof FormData;
+  const response = await fetch("/api" + path, {
+    signal,
+    method: method ?? (body === undefined ? "GET" : "POST"),
+    headers: {
+      ...(body !== undefined && !form
+        ? { "Content-Type": "application/json" }
+        : {}),
+      ...(csrf ? { "X-Lumen-CSRF": csrf } : {}),
+    },
+    body: body === undefined ? undefined : form ? body : JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => ({
+    detail: tr("Der Server hat keine gültige Antwort gesendet."),
+  }));
+  if (!response.ok)
+    throw Object.assign(
+      new Error(
+        typeof data.detail === "string"
+          ? tr(data.detail)
+          : tr("Bitte prüfe deine Eingaben."),
+      ),
+      { status: response.status },
+    );
+  return data;
+}
+export type Space = {
+  id: string;
+  title: string;
+  role: string;
+  private: boolean;
+};
+export type Profile = {
+  user: {
+    id: string;
+    name: string;
+    email: string;
+    admin: boolean;
+    csrf: string;
+  };
+  workspaces: Space[];
+};
+export type Task = {
+  actor_id?: string;
+  workspace_id?: string;
+  updated?: string;
+  dismissed?: boolean;
+  rerun_of?: string | null;
+  routine_id?: string | null;
+  routine_name?: string | null;
+  routine_enabled?: boolean | null;
+  current_routine_revision?: number | null;
+  manual_run?: boolean;
+  project_item_id?: string | null;
+  project_item_title?: string | null;
+  project_kind?: string | null;
+  workspace_title?: string;
+
+  persona_choice?: string;
+  target?: string;
+  revision: number;
+  generation?: number;
+  attachments?: { title: string; mode: string; revision: number }[];
+  kind?: string;
+  parent_id?: string | null;
+  id: string;
+  title: string;
+  prompt: string;
+  state: string;
+  result: string | null;
+  artifact_id?: string | null;
+  error: string | null;
+  created: string;
+};
+export const states: Record<string, string> = {
+  paused: "Angehalten",
+  pause_requested: "Wird angehalten",
+  device_running: "Desktop arbeitet",
+  queued: "Wartet",
+  running: "Lumen arbeitet",
+  completed: "Erledigt",
+  failed: "Fehlgeschlagen",
+  cancelled: "Abgebrochen",
+  interrupted: "Unterbrochen",
+  waiting_device: "Wartet auf Desktop",
+  waiting_approval: "Wartet auf Freigabe",
+};

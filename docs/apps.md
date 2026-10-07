@@ -1,0 +1,116 @@
+# Weitere Web-Apps
+
+## Projekte
+
+Ein Projekt ist ein bestehender privater oder geteilter Arbeitsraum. Der neue
+Einstieg verbindet dessen Notizen, Dateien und Aufträge; Anlage und Mitgliedschaft
+verwenden unverändert die geprüften Workspace-Verträge. Inhalte werden weder
+kopiert noch implizit geteilt. `GET /api/projects/{workspace}` liefert diese
+Übersicht. Das MCP-Werkzeug `lumen_server_project` bleibt auf den gekoppelten
+privaten Bereich begrenzt und zeigt Dateireferenzen nur mit Artefaktrecht.
+
+Die Oberfläche folgt Lumen Desktop mit Projekten → Vorhaben → Aufgaben und
+den Detailansichten Notizen, Material, Aufgabe und Ergebnisse. Revisionen,
+Abhängigkeiten, Archiv und dauerhafte Aufträge sind unter [Projekte](projects.md)
+beschrieben. Neue Projektentwürfe werden nicht implizit über MCP geteilt.
+
+## Translate
+
+Text übersetzen, umformulieren oder ausschließlich korrigieren. Zielsprache und
+Stil sind frei formulierbar; keine sprachabhängigen Wortfilter. `POST /api/translate`
+und `lumen_server_translate` legen denselben dauerhaften Auftrag an. Text bis
+18.000 Zeichen, idempotente Übermittlung, Status, Vorschau, Kopieren und
+Ergebnisdatei im Web. Korrektur behält Originalsprache und Stil. Diese Aufträge
+lesen kein zusätzliches persönliches Gedächtnis ein. Qualität und Sprachen hängen
+vom gewählten Modell ab; echte Modellinferenz wurde separat qualifiziert.
+
+Layoutgetreue Dokumentübersetzung bleibt offen. Der Reader verwendet nun die
+separate Browser-Engine PDF.js; Desktop-PyMuPDF-Code wurde nicht übernommen.
+
+## Reader
+
+PDF-Auswahl aus Files, Seitenwechsel, Zoom, auslesbarer Seitentext und gespeicherte
+Seiten-/Textmarkierungen. Markierungen liegen getrennt und bleiben an der
+unveränderlichen Datei-ID/Version; das Original wird nicht verändert. Leser dürfen
+sie ansehen, Bearbeiter/Verwalter anlegen oder entfernen. MCP kann freigegebene
+Markierungen im privaten Gerätebereich lesen (`lumen_reader_marks`).
+
+PDF.js 6.4.299 läuft bei Bedarf im Browser-Worker. Keine PDF-Skripting-/XFA-Schicht,
+keine automatisch geöffneten Links/Anhänge, keine externen Ressourcenquellen.
+CMaps, Standardfonts, Farbprofile, WASM-Decoder und deren Lizenztexte werden lokal
+mitgeliefert. Browser-Canvas ist auf 8 Millionen Pixel/4096 Pixel Kantenlänge
+begrenzt; PDFs bis 64 MB/2.000 Seiten. Passwortdateien müssen vorerst lokal entsperrt
+werden; Bildscans enthalten ohne OCR keinen auslesbaren Text. Die Markierung ist
+ein gespeicherter Textauszug bzw. Seitenverweis, keine Veränderung im PDF.
+
+Quellen: [PDF.js-Beispiel/API](https://mozilla.github.io/pdf.js/examples/),
+[gepinntes Release](https://github.com/mozilla/pdf.js/releases/tag/v6.4.299),
+[Lizenz](https://github.com/mozilla/pdf.js/blob/master/LICENSE).
+Eigener Code bleibt unter Lumen-EULA, PDF.js und mitgelieferte Komponenten behalten
+ihre ursprünglichen Bedingungen in `licenses/web/pdfjs-dist/`.
+
+## Lumen System
+
+App-Katalog → Gerät auswählen → Startanfrage → lokale Bestätigung. Als App kann
+nur `system` gestartet werden; keine Dateipfade, Argumente oder Shellbefehle im
+Protokoll. Kein Screenshot wird dadurch an den Server gesendet.
+Das MCP-Werkzeug `lumen_desktop_open_app` verwendet dieselbe begrenzte Anfrage.
+Lumen Companion bleibt eine Desktop-App und wird auf dem Server nicht angeboten.
+Bestehende Aktionsbelege bleiben lesbar.
+
+Lumen System kann zusätzlich eine einzelne Statusmessung des ausgewählten
+Desktops anfragen. Native Vorschau mit CPU, RAM, Root-Laufwerk und Netzwerkraten;
+erst „Status teilen“ sendet die angezeigten Werte. Kein Prozessname, Fensterbild,
+Dateiname oder automatisches Monitoring. Die Webansicht zeigt den Messzeitpunkt.
+Gerätebindung, fünf Minuten Ablaufzeit, Ablehnen, atomare Übernahme und Widerruf
+verwenden denselben Vertrag. MCP: `lumen_desktop_system_status` und
+`lumen_desktop_request_status`; Ergebnisse bleiben auf das anfragende Gerät
+begrenzt. Dies ist eine erste Diagnosefähigkeit, keine vollständige Geräteverwaltung.
+
+## Inbox
+
+Private IMAP-/SMTP-Konten, Posteingang mit 30 Nachrichten je Seite und Entwürfe
+mit unveränderlicher Versandvorschau. Nur bewusste Browserfreigabe sendet; MCP
+kann mit eigener Inbox-Gerätefähigkeit lesen und Entwürfe vorschlagen. Keine
+automatischen Mails, keine IMAP-Löschung/Seen-Änderung, keine externen Bilder.
+Nachrichten bis 2 MiB, explizite Anhang-Downloads und auswählbare IMAP-Ordner
+mit Unicode-Namen. CalDAV findet Kalender und zeigt bis zu 90 Tage/500 Vorkommen.
+Neue Termine und Änderungen einzelner Termine werden vor dem bedingten Speichern
+geprüft; Serien/Einladungen bleiben im ursprünglichen Kalender bearbeitbar.
+Siehe [Kalendervertrag](calendar-contract.md).
+Details und Proton-Bridge-Grenze: [Inbox-Vertrag](inbox.md).
+
+## Meeting & Radio
+
+Gemeinsamer Einstieg mit zwei Tabs: Aufnahmen hochladen und bewusst abspielen,
+auf dem Server transkribieren, ausgewählte Texte/Notizen zusammenfassen oder in
+ein Hörskript umsetzen. Die lokale CPU-Erkennung verwendet whisper.cpp 1.9.4 und
+das separat installierbare, hashgeprüfte Whisper-small-Modell (190 MB).
+Maximal 15 Minuten/32 MB je Erkennung, WAV-Aufbereitung im Browser, begrenzter
+Offline-Prozess ohne Netzwerkzugriff. Die normalen Aufträge bieten Abbruch,
+Ergebnisdateien, Quoten und Workspace-Rechte. MCP nutzt Aufgaben-/Artefaktrechte.
+
+Echte Erkennung und tatsächliche Modellantworten für Zusammenfassung/Hörskript
+wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich bestätigtem Upload
+ist vorhanden. Optionale lokale WAV-Vertonung und der Sprachdialog im gemeinsamen Suchfeld sind vorhanden; dafür müssen Erkennungs- und Stimmenmodelle eingerichtet sein.
+Siehe [Medienvertrag](media-contract.md).
+
+## Haushalt
+
+Verträge, Geräte und eigene Ereignisse mit Anbieter, Referenz, Beginn, Frist,
+Notizen und bis zu 20 bewusst ausgewählten Belegen. Belege verweisen auf feste
+Files-Versionen. Private/geteilte Arbeitsräume bleiben getrennt; Leser können
+ansehen, Bearbeiter ändern. Revisionskonflikte überschreiben keine Entwürfe.
+Archivieren behält Daten/Belege; das Archiv kann nachgeladen werden.
+
+„Erinnerung einrichten“ öffnet die vorhandenen Routinen mit dem Fristencheck als
+Vorauswahl. Erst ausdrücklich aktivieren: Zeitzone, Vorlauf und Ruhezeit gelten,
+unveränderte Fristen bleiben still, neue Funde und der tatsächliche Fristbeginn
+melden sich einmal. Kein LLM für Datumsvergleich, keine automatische Kündigung,
+Zahlung oder Nachricht. MCP benötigt die neue, standardmäßig ausgeschaltete
+Haushalt-Fähigkeit; Dateiverknüpfungen zusätzlich Artefaktrecht.
+Siehe [Haushaltsvertrag](household-contract.md).
+
+Meeting & Radio bietet außerdem optionale lokale WAV-Vertonung ausgewählter
+Texte, mit separatem Modelldownload und 8-GB-RAM-Voraussetzung.
+Siehe [Stimmenvertrag](voice-contract.md).

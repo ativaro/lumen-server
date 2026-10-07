@@ -1,0 +1,417 @@
+import { useEffect, useState } from "react";
+import {
+  Archive,
+  CalendarClock,
+  FileText,
+  House,
+  Plus,
+  Save,
+} from "lucide-react";
+import { api, type Space } from "./api";
+import { tr } from "./i18n";
+import { Empty, PageTitle } from "./ui";
+
+type FileRef = { id: string; name: string; version: number };
+type Entry = {
+  id: string;
+  workspace_id: string;
+  kind: string;
+  title: string;
+  provider: string;
+  reference: string;
+  starts: string | null;
+  due: string | null;
+  remind_days: number;
+  notes: string;
+  file_ids: string[];
+  archived: boolean;
+  revision: number;
+  linked_files?: FileRef[];
+};
+const kinds: Record<string, string> = {
+  contract: "Vertrag",
+  device: "Gerät",
+  event: "Ereignis",
+};
+
+export function Household({
+  space,
+  onDirty,
+  routines,
+}: {
+  space: Space;
+  onDirty: (dirty: boolean) => void;
+  routines: () => void;
+}) {
+  const [rows, setRows] = useState<Entry[]>([]),
+    [files, setFiles] = useState<FileRef[]>([]);
+  const [entry, setEntry] = useState<Entry | null>(null),
+    [dirty, setDirty] = useState(false);
+  const [archived, setArchived] = useState(false),
+    [filter, setFilter] = useState("");
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [more, setMore] = useState(false);
+  useEffect(() => {
+    onDirty(dirty);
+    const warn = (e: BeforeUnloadEvent) => {
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      onDirty(false);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [dirty, onDirty]);
+  async function load(offset = 0) {
+    const records = await api<Entry[]>(
+      `/household?workspace=${space.id}&archived=${archived}&offset=${offset}`,
+    );
+    setRows((old) =>
+      offset
+        ? [...old, ...records.filter((r) => !old.some((p) => p.id === r.id))]
+        : records,
+    );
+    setMore(records.length === 500);
+  }
+  async function run(fn: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    void run(async () => {
+      await load();
+      setFiles(await api("/files?workspace=" + space.id));
+    });
+  }, [space.id, archived]);
+  function choose(value: Entry | null) {
+    if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    setEntry(value);
+    setDirty(false);
+    setError("");
+  }
+  function edit(patch: Partial<Entry>) {
+    setEntry((old) => old && { ...old, ...patch });
+    setDirty(true);
+  }
+  async function save(value: Entry) {
+    const result = await api<Entry>("/household/" + value.id, value, "PUT");
+    setEntry({ ...result, linked_files: value.linked_files });
+    setDirty(false);
+    await load();
+  }
+  const linked = [
+    ...files,
+    ...(entry?.linked_files || []).filter(
+      (f) => !files.some((v) => v.id === f.id),
+    ),
+  ];
+  return (
+    <>
+      <PageTitle
+        eyebrow="LUMEN HAUSHALT"
+        title={tr("Alles Wichtige für dein Zuhause.")}
+      />
+      <div className="inbox-toolbar">
+        <div className="inline-actions">
+          <button
+            className="primary"
+            disabled={busy || space.role === "reader"}
+            onClick={() =>
+              choose({
+                id: crypto.randomUUID(),
+                workspace_id: space.id,
+                kind: "contract",
+                title: "",
+                provider: "",
+                reference: "",
+                starts: null,
+                due: null,
+                remind_days: 30,
+                notes: "",
+                file_ids: [],
+                archived: false,
+                revision: 0,
+              })
+            }
+          >
+            <Plus size={17} />
+            {tr("Neuer Eintrag")}
+          </button>
+          <button
+            disabled={busy || dirty || space.role === "reader"}
+            onClick={routines}
+          >
+            <CalendarClock size={17} />
+            {tr("Erinnerung einrichten")}
+          </button>
+        </div>
+        <label className="household-archive">
+          <input
+            type="checkbox"
+            checked={archived}
+            disabled={busy || dirty}
+            onChange={(e) => {
+              setArchived(e.target.checked);
+              setEntry(null);
+            }}
+          />
+          {tr("Archiv anzeigen")}
+        </label>
+      </div>
+      <p className="muted">
+        {tr(
+          "Belege und Fristen bleiben in diesem Arbeitsraum. Erinnerungen aktivierst du ausdrücklich unter Routinen.",
+        )}
+      </p>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {busy && <p role="status">{tr("Wird geladen …")}</p>}
+      <div className="household-columns">
+        <section className="panel household-list">
+          <label className="sr-only" htmlFor="household-filter">
+            {tr("Haushalt durchsuchen")}
+          </label>
+          <input
+            id="household-filter"
+            type="search"
+            placeholder={tr("Titel, Anbieter oder Referenz …")}
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          {!rows.length && (
+            <Empty
+              icon={House}
+              title={tr("Noch keine Einträge.")}
+              text={tr(
+                "Verträge, Geräte und wichtige Ereignisse an einem Ort.",
+              )}
+            />
+          )}
+          {rows
+            .filter((r) =>
+              [r.title, r.provider, r.reference]
+                .join(" ")
+                .toLocaleLowerCase()
+                .includes(filter.toLocaleLowerCase()),
+            )
+            .map((r) => (
+              <button
+                className={
+                  "inbox-message " + (entry?.id === r.id ? "active" : "")
+                }
+                key={r.id}
+                disabled={busy}
+                onClick={() => choose(r)}
+              >
+                <strong>{r.title}</strong>
+                <small>
+                  {tr(kinds[r.kind])}
+                  {r.provider ? " · " + r.provider : ""}
+                </small>
+                {r.due && (
+                  <span className="household-due">
+                    <CalendarClock size={15} />
+                    {r.due}
+                  </span>
+                )}
+              </button>
+            ))}
+          {more && (
+            <button
+              disabled={busy}
+              onClick={() => run(() => load(rows.length))}
+            >
+              {tr("Mehr laden")}
+            </button>
+          )}
+        </section>
+        <section className="panel household-detail">
+          {entry ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void run(() => save(entry));
+              }}
+            >
+              <fieldset
+                className="calendar-fields"
+                disabled={busy || space.role === "reader"}
+              >
+                <div className="household-field-pair">
+                  <label>
+                    {tr("Art")}
+                    <select
+                      value={entry.kind}
+                      onChange={(e) => edit({ kind: e.target.value })}
+                    >
+                      {Object.entries(kinds).map(([key, value]) => (
+                        <option key={key} value={key}>
+                          {tr(value)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    {tr("Titel")}
+                    <input
+                      required
+                      maxLength={160}
+                      value={entry.title}
+                      onChange={(e) => edit({ title: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="household-field-pair">
+                  <label>
+                    {tr("Anbieter / Hersteller")}
+                    <input
+                      maxLength={160}
+                      value={entry.provider}
+                      onChange={(e) => edit({ provider: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    {tr("Vertrags- / Seriennummer")}
+                    <input
+                      maxLength={160}
+                      value={entry.reference}
+                      onChange={(e) => edit({ reference: e.target.value })}
+                    />
+                  </label>
+                </div>
+                <div className="household-field-pair">
+                  <label>
+                    {tr("Beginn / Kaufdatum")}
+                    <input
+                      type="date"
+                      value={entry.starts || ""}
+                      onChange={(e) => edit({ starts: e.target.value || null })}
+                    />
+                  </label>
+                  <label>
+                    {tr("Frist / Termin")}
+                    <input
+                      type="date"
+                      value={entry.due || ""}
+                      onChange={(e) => edit({ due: e.target.value || null })}
+                    />
+                  </label>
+                </div>
+                <label>
+                  {tr("Vorlauf in Tagen")}
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    max={365}
+                    value={entry.remind_days}
+                    onChange={(e) =>
+                      edit({ remind_days: Number(e.target.value) })
+                    }
+                  />
+                </label>
+                <label>
+                  {tr("Notizen")}
+                  <textarea
+                    aria-label={tr("Notizen")}
+                    rows={5}
+                    maxLength={8000}
+                    value={entry.notes}
+                    onChange={(e) => edit({ notes: e.target.value })}
+                  />
+                </label>
+                <label>
+                  {tr("Belege aus Drive auswählen")}
+                  <select
+                    multiple
+                    size={4}
+                    value={entry.file_ids}
+                    onChange={(e) =>
+                      edit({
+                        file_ids: Array.from(
+                          e.target.selectedOptions,
+                          (o) => o.value,
+                        ),
+                      })
+                    }
+                  >
+                    {linked.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name} · v{f.version}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <small className="muted">
+                  {tr(
+                    "Maximal 20 Belege. Die ausgewählten Dateiversionen bleiben unverändert verknüpft.",
+                  )}
+                </small>
+                <div className="inline-actions">
+                  <button
+                    className="primary"
+                    disabled={
+                      !dirty ||
+                      !entry.title.trim() ||
+                      entry.file_ids.length > 20
+                    }
+                  >
+                    <Save size={17} />
+                    {tr("Speichern")}
+                  </button>
+                  {entry.revision > 0 && (
+                    <button
+                      type="button"
+                      disabled={dirty}
+                      onClick={() =>
+                        run(() => save({ ...entry, archived: !entry.archived }))
+                      }
+                    >
+                      <Archive size={17} />
+                      {tr(entry.archived ? "Aus Archiv holen" : "Archivieren")}
+                    </button>
+                  )}
+                </div>
+              </fieldset>
+              <div className="household-links">
+                {entry.file_ids.map((id) => (
+                  <a
+                    key={id}
+                    href={"/api/files/" + id + "/content"}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <FileText size={16} />
+                    {linked.find((f) => f.id === id)?.name ||
+                      tr("Dateiversion")}
+                  </a>
+                ))}
+              </div>
+            </form>
+          ) : (
+            <Empty
+              icon={House}
+              title={tr("Dein Haushalt, übersichtlich.")}
+              text={tr("Wähle einen Eintrag oder lege den ersten an.")}
+            />
+          )}
+        </section>
+      </div>
+    </>
+  );
+}

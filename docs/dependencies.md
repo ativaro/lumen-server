@@ -1,0 +1,86 @@
+# Abhängigkeiten, Prüfsummen und Inventar
+
+`requirements.lock` enthält die Python-Laufzeitversionen. `requirements-hashed.txt`
+ergänzt die SHA-256 aller nicht zurückgezogenen Wheels genau dieser Versionen.
+Docker installiert ausschließlich Wheels mit `--require-hashes`; ein unbemerkter
+Austausch eines Pakets lässt den Build scheitern. Neue Versionen werden nie beim
+Hashlauf aufgelöst. Nach einer bewussten Versionsänderung:
+
+```sh
+.venv/bin/python scripts/hash_dependencies.py
+.venv/bin/python scripts/notices.py
+.venv/bin/python scripts/sbom.py
+```
+
+Der erste Hashbezug vertraut der TLS-gesicherten PyPI-Veröffentlichung; Änderungen
+müssen vor Commit geprüft werden. Node verwendet das versions-/integritätsgebundene
+`package-lock.json` mit `npm ci`; Basisimages und OpenCode sind per Digest fixiert.
+
+`sbom/source.cdx.json` ist ein gegen das CycloneDX-1.5-Schema validiertes
+**Quell-/Build-Inventar** mit Web-/Python-Paketen, Engine und Basisimages. Es enthält
+keine Konten, Providerkonfiguration oder persönlichen Daten. Optionale native
+Canvas-Pakete sind PDF.js-Buildabhängigkeiten und kein Bestandteil des Browser-
+JavaScript. Vollständige Betriebssystem-/Binärinventare gehören bei der späteren
+Veröffentlichung fertiger Container zusätzlich zu jedem konkreten Image-Digest.
+Dieses Quellinventar ersetzt sie nicht.
+
+Prüfungen dieses Stands: alle 54 Python-Pakete mit festgelegten Hashes tatsächlich
+heruntergeladen; Docker-API-Image mit erzwungenen Hashes gebaut. `pip-audit` und
+`npm audit --omit=dev` melden zum Prüfzeitpunkt keine bekannten Schwachstellen.
+Audits müssen für jeden Release wiederholt werden. Lizenztexte bleiben separat
+unter `licenses/`; eigene EULA ersetzt keine Bedingungen von Abhängigkeiten.
+
+Quellen: [PyPI-Release-Metadaten](https://docs.pypi.org/api/json/),
+[pip: sichere Installation](https://pip.pypa.io/en/stable/topics/secure-installs/),
+[npm SBOM](https://docs.npmjs.com/cli/v11/commands/npm-sbom/).
+
+## Konkrete Container-Images
+
+`scripts/sbom_images.py --syft /pfad/zu/syft` scannt die tatsächlich laufenden
+Compose-Images anhand ihrer unveränderlichen Image-ID. Es liest weder Volumes
+noch Laufzeitkonfigurationen. API/Worker teilen ein Inventar; Web, PostgreSQL und
+Rest-Server erhalten eigene CycloneDX-/Syft-Dateien. `manifest.json` bindet alle
+Dateien per SHA-256 an die Image-IDs. Ergebnisse unter `.runtime/image-sbom/` sind
+Release-Artefakte und müssen mit dem jeweiligen privaten Release ausgeliefert
+werden, sobald dessen Ziel festgelegt ist.
+
+Geprüft mit [Syft 1.54.0](https://github.com/anchore/syft/releases/tag/v1.54.0),
+Linux-amd64-Archiv SHA-256
+`54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860`.
+Das Prüfwerkzeug gehört nicht zur Lumen-Laufzeitinstallation. Die echte Analyse
+findet 159 API-, 179 Web-, 151 DB- und 41 Rest-Pakete; CycloneDX führt zusätzlich
+Dateikomponenten. Zählungen gelten nur für die geprüften Images.
+
+**Offene Grenze:** im OpenCode/Bun-Binary eingebettete JavaScript-Abhängigkeiten
+sind nicht vollständig durch Syft identifiziert. Das Quellinventar nennt die
+gepinnte Engine, ersetzt aber keine vollständige upstream Bundle-Stückliste.
+Einige Go-Pakete liefern keine Lizenzmetadaten. Diese Lücken bleiben vor einem
+Container-Release zu klären; ein erzeugtes Inventar ist keine Lizenzfreigabe.
+
+## Erweiterte Nachweise · 06.10.2026
+
+Die vier aktuellen Compose-Images wurden erneut nach Image-ID inventarisiert.
+`scripts/sbom_upstream.py` reproduziert die Ergänzung. Zusätzlich wurden `bun.lock`, Paketmanifeste und Buildskript von OpenCode v1.18.34,
+Commit `aec0b9a6d8898f68f923aaf08b7306d931fd9d76`, ausschließlich gelesen und per
+SHA-256 dokumentiert. Syft erfasst daraus 2.214 npm-Pakete. Das ist ein konservatives
+**Upstream-Quellinventar** einschließlich Build-/Workspace-Abhängigkeiten, weiterhin
+keine bytegenaue Stückliste des fertigen Bun-Bundles. Es liegt unter
+`.runtime/image-sbom/opencode-upstream.*`; Herkunft unter
+`.runtime/opencode-source-inventory/provenance.json`.
+
+`scripts/collect_go_notices.py` sammelt versionsgebundene Lizenz-/Notice-Texte aus
+dem Go-Modulproxy ohne Quellcode auszuführen. Aktueller Lauf: 166 Komponenten,
+164 mit Textnachweisen; Rest-Server `v0.14.0+dirty` hat nur einen gekennzeichneten
+Upstream-Referenztext. Der generierte Caddy-Hauptmoduldatensatz ist weiterhin nicht
+aufgelöst. Belege und Hashes liegen unter `.runtime/go-notices/manifest.json`.
+Die Texte müssen zusammen mit konkreten privaten Image-Releases verpackt werden;
+eine bloße Lizenzkennung aus dem Scanner reicht dafür nicht.
+
+Offen vor einer Container-Veröffentlichung bleiben die genaue Bündelzuordnung
+und Notices für OpenCode/Bun sowie die beiden genannten Herkunftsgrenzen. Diese
+Punkte werden nicht als erledigt oder pauschal lizenzkonform markiert.
+
+Quellen: [OpenCode-Buildskript](https://github.com/anomalyco/opencode/blob/aec0b9a6d8898f68f923aaf08b7306d931fd9d76/packages/opencode/script/build.ts),
+[Go-Lizenz](https://github.com/golang/go/blob/go1.26.0/LICENSE),
+[Gosu 1.19](https://github.com/tianon/gosu/blob/1.19/LICENSE),
+[Rest-Server 0.14.0](https://github.com/restic/rest-server/blob/v0.14.0/LICENSE).

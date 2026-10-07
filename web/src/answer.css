@@ -1,0 +1,25 @@
+.answer-cards { container-type: inline-size; line-height: 1.65; overflow-wrap: anywhere; }
+.answer-cards :is(h1,h2,h3) { font-weight: 550; letter-spacing: -.025em; line-height: 1.3; }
+.answer-cards .answer-card { margin: 20px 0; border: 1px solid var(--line); border-radius: 14px; background: var(--soft); overflow: hidden; }
+.answer-card > header { display: flex; gap: 16px; justify-content: space-between; padding: 14px 17px; border-bottom: 1px solid var(--line); font-size: 14px; }
+.answer-card > header strong { font-weight: 550; }
+.answer-card > header span,.answer-card > small { color: var(--muted); font-size: 12px; }
+.answer-cards .answer-table table { display: table; margin: 0; font-size: 15px; }
+.answer-cards .answer-table :is(th,td) { border: 0; border-bottom: 1px solid var(--line); padding: 12px 17px; }
+.answer-cards .answer-table th { font-size: 12px; color: var(--muted); }
+.answer-cards .answer-table tr:last-child td { border-bottom: 0; }
+.answer-checklist > ul { list-style: none; padding: 5px 17px; margin: 0; }
+.answer-checklist li.task-list-item { padding: 8px 0; }
+.answer-checklist input { appearance: auto; width: 18px; height: 18px; margin: 0 10px 0 0; vertical-align: middle; accent-color: var(--accent); cursor: pointer; }
+.answer-checklist input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.answer-checklist > small { display: block; padding: 4px 17px 14px; }
+.answer-cards .answer-quote { padding: 4px 17px; border-left: 3px solid var(--accent); }
+.answer-cards pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+@container (max-width: 560px) {
+  .answer-cards .answer-table table,.answer-cards .answer-table tbody { display: block; }
+  .answer-cards .answer-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .answer-cards .answer-table tr { display: block; padding: 12px 17px; border-bottom: 1px solid var(--line); }
+  .answer-cards .answer-table tr:last-child { border-bottom: 0; }
+  .answer-cards .answer-table td { display: block; padding: 3px 0; border: 0; text-align: start !important; }
+  .answer-cards .answer-table td::before { content: attr(data-label) " · "; color: var(--muted); font-size: 13px; }
+}

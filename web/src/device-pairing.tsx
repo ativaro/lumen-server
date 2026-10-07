@@ -1,0 +1,232 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, Link, Monitor, Plus, ShieldCheck, X } from "lucide-react";
+import { api } from "./api";
+import { tr } from "./i18n";
+import { DeviceRights, deviceRights } from "./device-rights";
+type Pairing = { id: string; url: string; state: string; device_id?: string };
+const initialRights = Object.keys(deviceRights).filter(
+  (k) =>
+    ![
+      "services",
+      "inbox",
+      "household",
+      "notes",
+      "vault_sync",
+      "wake",
+      "manage",
+      "approvals",
+    ].includes(k),
+);
+
+export function DevicePairing({
+  onClose,
+  onConnected,
+}: {
+  onClose: () => void;
+  onConnected: (id?: string) => Promise<void>;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [rights, setRights] = useState(initialRights),
+    [pairing, setPairing] = useState<Pairing | null>(null),
+    [pairBusy, setPairBusy] = useState(false),
+    [error, setError] = useState("");
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  useEffect(() => {
+    if (pairing?.state !== "pending") return;
+    let live = true;
+    const timer = setInterval(
+      () =>
+        api<{ state: string; device_id?: string }>(
+          "/device-pairings/" + pairing.id,
+        )
+          .then(async (r) => {
+            if (!live || r.state === "pending") return;
+            setPairing((p) => (p ? { ...p, ...r } : p));
+            if (r.state === "connected") await onConnected(r.device_id);
+          })
+          .catch((e) => {
+            if (live) setError(e.message);
+          }),
+      1500,
+    );
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [pairing?.id, pairing?.state, onConnected]);
+  async function closePair() {
+    if (pairBusy) return;
+    if (pairing?.state === "pending") {
+      setPairBusy(true);
+      try {
+        await api("/device-pairings/" + pairing.id, undefined, "DELETE");
+        setPairing(null);
+      } catch (e: any) {
+        setError(e.message);
+        return;
+      } finally {
+        setPairBusy(false);
+      }
+    }
+    onClose();
+  }
+  return (
+    <dialog
+      ref={dialog}
+      className="dw-dialog"
+      onCancel={(e) => {
+        e.preventDefault();
+        void closePair();
+      }}
+    >
+      <div className="dw-dialog-heading">
+        <h2>{tr("Gerät hinzufügen")}</h2>
+        <button
+          aria-label={tr("Schließen")}
+          disabled={pairBusy}
+          onClick={() => closePair()}
+        >
+          <X size={22} />
+        </button>
+      </div>
+      <p className="muted">
+        {tr(
+          "Verbinde deinen Desktop und bestätige Server, Konto und Fähigkeiten einmal in Lumen.",
+        )}
+      </p>
+      {!pairing ||
+      (pairing.state !== "pending" && pairing.state !== "connected") ? (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPairBusy(true);
+            setError("");
+            const name = String(new FormData(e.currentTarget).get("name"));
+            try {
+              const r = await api("/device-pairings", {
+                name,
+                capabilities: rights,
+                protocol: 1,
+              });
+              setPairing({
+                id: r.id,
+                url:
+                  "lumen-server://pair?" +
+                  new URLSearchParams({
+                    server: location.origin,
+                    id: r.id,
+                    code: r.code,
+                  }),
+                state: "pending",
+              });
+            } catch (e: any) {
+              setError(e.message);
+            } finally {
+              setPairBusy(false);
+            }
+          }}
+        >
+          {pairing && (
+            <p role="status">
+              {tr(
+                pairing.state === "expired"
+                  ? "Die Anfrage ist abgelaufen."
+                  : "Anfrage abgelehnt.",
+              )}
+            </p>
+          )}
+          <label>
+            {tr("Gerätename")}
+            <input
+              name="name"
+              required
+              maxLength={90}
+              defaultValue={tr("Mein Desktop")}
+            />
+          </label>
+          <div className="dw-pair-trust">
+            <ShieldCheck />
+            <div>
+              <strong>{tr("Einmal bestätigen, verbunden bleiben")}</strong>
+              <p>
+                {tr(
+                  "Systemstatus und Geräteinformationen sind danach ohne weitere Rückfragen abrufbar. Du kannst den Zugriff jederzeit widerrufen.",
+                )}
+              </p>
+            </div>
+          </div>
+          <details>
+            <summary>{tr("Fähigkeiten anpassen")}</summary>
+            <DeviceRights
+              selected={rights}
+              onChange={setRights}
+              disabled={pairBusy}
+            />
+          </details>
+          <button className="primary" disabled={pairBusy}>
+            <Plus size={17} />
+            {tr("Verbindungsanfrage erstellen")}
+          </button>
+        </form>
+      ) : pairing.state === "connected" ? (
+        <div className="dw-paired" role="status">
+          <Check size={36} />
+          <h3>{tr("Dein Desktop ist verbunden.")}</h3>
+          <p>{tr("Lumen bleibt im Hintergrund verbunden.")}</p>
+          <button className="primary" onClick={() => onClose()}>
+            {tr("Gerät ansehen")}
+          </button>
+        </div>
+      ) : (
+        <div className="dw-pair-ready">
+          <span className="eyebrow">{tr("BESTÄTIGUNG AM DESKTOP")}</span>
+          <h3>{tr("Jetzt Lumen auf deinem Desktop öffnen.")}</h3>
+          <p>
+            {tr(
+              "Auf diesem Gerät öffnet der Button die Verbindungsanfrage. Für einen anderen Desktop kannst du den Verbindungslink kopieren und dort im Browser öffnen.",
+            )}
+          </p>
+          <a className="primary" href={pairing.url}>
+            <Monitor size={17} />
+            {tr("In Lumen Desktop öffnen")}
+          </a>
+          <button
+            className="secondary"
+            onClick={() =>
+              navigator.clipboard
+                .writeText(pairing.url)
+                .then(() =>
+                  setError(tr("Verbindungslink kopiert. Fünf Minuten gültig.")),
+                )
+                .catch(() =>
+                  setError(
+                    tr(
+                      "Kopieren nicht möglich. Den Link über das Kontextmenü kopieren.",
+                    ),
+                  ),
+                )
+            }
+          >
+            <Link size={16} />
+            {tr("Verbindungslink kopieren")}
+          </button>
+          <p className="dw-access-hint">
+            {tr(
+              "Der Link gilt fünf Minuten. Die dauerhafte Verbindung entsteht erst nach deiner Bestätigung am Desktop.",
+            )}
+          </p>
+          <button
+            className="dw-text"
+            disabled={pairBusy}
+            onClick={() => closePair()}
+          >
+            {tr("Anfrage abbrechen")}
+          </button>
+        </div>
+      )}
+      {error && <p role="status">{error}</p>}
+    </dialog>
+  );
+}

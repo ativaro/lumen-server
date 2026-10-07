@@ -1,0 +1,229 @@
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+from test_auth import account
+from server.db import connection
+from psycopg.types.json import Jsonb
+from server.worker import execute
+
+
+def create(client, user, **values):
+    response = client.post(
+        "/api/tasks",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            prompt="Prüfung",
+            kind="summary",
+            idempotency_key=str(uuid4()),
+            **values,
+        ),
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def restart(client, task, request_id=None):
+    return client.post(
+        "/api/tasks/" + task["id"] + "/rerun",
+        json={"revision": task["revision"], "request_id": request_id or str(uuid4())},
+    )
+
+
+def test_rerun_is_new_idempotent_run_and_stop_fences_execution():
+    owner, user = account()
+    outsider, _ = account()
+    task = create(owner, user)
+    assert restart(owner, task).status_code == 409
+    stopped = owner.post("/api/tasks/" + task["id"] + "/cancel").json()
+    execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
+    assert restart(owner, task).status_code == 409
+    key = str(uuid4())
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(lambda _: restart(owner, stopped, key), range(2)))
+    assert all(r.status_code == 200 for r in replies), [r.text for r in replies]
+    fresh = replies[0].json()
+    assert fresh["id"] == replies[1].json()["id"] and fresh["id"] != task["id"]
+    assert fresh["rerun_of"] == task["id"] and fresh["state"] == "queued"
+    assert restart(owner, stopped).status_code == 409
+    assert restart(outsider, stopped).status_code == 404
+    execute(fresh["id"])
+    assert owner.get("/api/tasks/" + fresh["id"]).json()["state"] == "completed"
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
+    owner.post("/api/tasks/" + fresh["id"] + "/dismiss").raise_for_status()
+    assert fresh["id"] not in [
+        t["id"] for t in owner.get("/api/tasks", params={"workspace": str(user["workspace_id"])}).json()
+    ]
+    rows = owner.get(
+        "/api/tasks", params={"workspace": str(user["workspace_id"]), "include_dismissed": True}
+    ).json()
+    assert fresh["id"] in [t["id"] for t in rows]
+    assert owner.get("/api/tasks/" + fresh["id"] + "/events").json()
+
+
+def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
+    owner, user = account()
+    note = owner.post(
+        "/api/documents",
+        json={
+            "workspace_id": str(user["workspace_id"]),
+            "title": "Quelle",
+            "body": "Ursprüngliche Kopie",
+            "ai_allowed": True,
+        },
+    ).json()
+    first = owner.post(
+        "/api/tasks",
+        json={
+            "workspace_id": str(user["workspace_id"]),
+            "prompt": "Erster Gedanke",
+            "idempotency_key": str(uuid4()),
+        },
+    ).json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Frühere Antwort' WHERE id=%s", (first["id"],))
+    child = owner.post(
+        "/api/tasks",
+        json={
+            "workspace_id": str(user["workspace_id"]),
+            "prompt": "Weiterdenken",
+            "persona_choice": "professional",
+            "parent_id": first["id"],
+            "idempotency_key": str(uuid4()),
+            "attachments": [{"id": note["id"], "kind": "note", "revision": 1, "mode": "copy"}],
+        },
+    ).json()
+    child = owner.post("/api/tasks/" + child["id"] + "/cancel").json()
+    owner.patch("/api/documents/" + note["id"], json={**note, "ai_allowed": False}).raise_for_status()
+    fresh = restart(owner, child).json()
+    assert fresh["attachments"][0]["text"] == "Ursprüngliche Kopie"
+    assert fresh["persona_choice"] == "professional"
+    history = owner.get("/api/tasks/" + fresh["id"] + "/history").json()
+    assert [t["id"] for t in history] == [first["id"], fresh["id"]]
+    seen = []
+    monkeypatch.setattr(
+        "server.worker.respond",
+        lambda task, context, *args: seen.append(context) or '{"action":"answer","text":"Neu"}',
+    )
+    execute(fresh["id"])
+    assert "Frühere Antwort" in seen[0] and "Ursprüngliche Kopie" in seen[0]
+    again = restart(owner, owner.get("/api/tasks/" + fresh["id"]).json()).json()
+    assert len(owner.get("/api/tasks/" + again["id"] + "/history").json()) == 2
+    with connection() as db:
+        db.execute(
+            "UPDATE tasks SET attachments=%s WHERE id=%s",
+            (
+                Jsonb(
+                    [
+                        {
+                            "id": note["id"],
+                            "kind": "note",
+                            "revision": 1,
+                            "mode": "reference",
+                            "title": "Quelle",
+                        }
+                    ]
+                ),
+                child["id"],
+            ),
+        )
+    assert restart(owner, child).status_code == 403
+
+
+def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
+    owner, user = account()
+    task = owner.post(
+        "/api/tasks",
+        json={"workspace_id": str(user["workspace_id"]), "prompt": "Arbeit", "idempotency_key": str(uuid4())},
+    ).json()
+
+    def engine(task, context, check, progress):
+        owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
+        return "Darf nicht übernommen werden"
+
+    monkeypatch.setattr("server.worker.respond", engine)
+    execute(task["id"])
+    finished = owner.get("/api/tasks/" + task["id"]).json()
+    assert finished["state"] == "cancelled" and finished["result"] == "" and finished["artifact_id"] is None
+
+
+def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled():
+    owner, user = account()
+    routine = owner.post(
+        "/api/routines",
+        json={
+            "workspace_id": str(user["workspace_id"]),
+            "name": "Tagesnotizen",
+            "kind": "summary",
+            "quiet_start": 0,
+            "quiet_end": 0,
+        },
+    ).json()
+    old = create(owner, user)
+    with connection() as db:
+        db.execute(
+            "UPDATE tasks SET state='completed',routine_id=%s,routine_revision=%s WHERE id=%s",
+            (routine["id"], routine["revision"], old["id"]),
+        )
+    old = owner.get("/api/tasks/" + old["id"]).json()
+    fresh = restart(owner, old).json()
+    assert fresh["manual_run"] and fresh["routine_id"] == routine["id"] and not fresh["routine_enabled"]
+    execute(fresh["id"])
+    assert owner.get("/api/tasks/" + fresh["id"]).json()["state"] == "completed"
+    r = owner.get("/api/routines", params={"workspace": str(user["workspace_id"])}).json()[0]
+    assert not r["enabled"] and r["next_run"] == routine["next_run"]
+    current = owner.get("/api/tasks/" + fresh["id"]).json()
+    next_run = restart(owner, current).json()
+    owner.post(
+        "/api/tasks/" + next_run["id"] + "/disable-automation", json={"revision": r["revision"]}
+    ).raise_for_status()
+    execute(next_run["id"])
+    assert owner.get("/api/tasks/" + next_run["id"]).json()["state"] == "cancelled"
+
+
+def test_reader_cannot_control_shared_tasks():
+    owner, user = account()
+    reader, person = account()
+    space = owner.post("/api/workspaces", json={"title": "Team"}).json()["id"]
+    owner.post(
+        "/api/workspaces/" + space + "/members", json={"email": person["email"], "role": "reader"}
+    ).raise_for_status()
+    task = create(owner, {"workspace_id": space})
+    assert reader.post("/api/tasks/" + task["id"] + "/cancel").status_code == 403
+    assert restart(reader, task).status_code == 403
+    assert (
+        reader.post("/api/tasks/" + task["id"] + "/disable-automation", json={"revision": 1}).status_code
+        == 403
+    )
+
+
+def test_project_rerun_checks_current_dependencies_and_retains_project_history(monkeypatch):
+    from test_projects import create as item, save
+    from test_project_automation import schedule
+
+    owner, user = account()
+    space = str(user["workspace_id"])
+    parent = item(owner, space, space, "Plan")
+    dependency = item(owner, space, parent["id"], "Vorbereitung", "manual")
+    work = item(owner, space, parent["id"], "Regelmäßige Analyse", "automation")
+    work = save(owner, space, work, goal="Erstes Ziel").json()
+    schedule(owner, space, work)
+    run = owner.post(
+        f"/api/projects/{space}/items/{work['id']}/runs",
+        json={"revision": work["revision"], "request_id": str(uuid4())},
+    ).json()
+    run = owner.post("/api/tasks/" + run["id"] + "/cancel").json()
+    work = save(owner, space, work, goal="Neues Ziel", depends=[dependency["id"]]).json()
+    assert restart(owner, run).status_code == 409
+    save(owner, space, dependency, done=True).raise_for_status()
+    fresh = restart(owner, run).json()
+    assert fresh["project_item_id"] == work["id"] and "Neues Ziel" in fresh["prompt"]
+    assert fresh["manual_run"] and fresh["routine_id"] and not fresh["routine_enabled"]
+    seen = []
+    monkeypatch.setattr(
+        "server.worker.respond", lambda task, *args: seen.append(task) or "Vollständiger Bericht"
+    )
+    execute(fresh["id"])
+    assert owner.get("/api/tasks/" + fresh["id"]).json()["state"] == "completed"
+    assert seen[0]["project_run"]
+    runs = owner.get(f"/api/projects/{space}/items/{work['id']}/runs").json()
+    assert len(runs) == 2

@@ -1,0 +1,333 @@
+"""Durable dispatcher and worker; task state, not browser lifetime, owns execution."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import procrastinate
+from .db import connection, migrate
+from .content import event
+from .engine import respond
+from .jobs import check_private_sources
+from .service_tasks import WaitingForService
+
+queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
+
+
+@queue.task(name="lumen.execute")
+def execute(task_id, generation=1):
+    with connection() as db:
+        task = db.execute(
+            "UPDATE tasks SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=%s AND state='queued' AND target='server' AND generation=%s RETURNING *",
+            (task_id, generation),
+        ).fetchone()
+        if task and task.get("routine_id"):
+            task["project_run"] = bool(
+                db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (task_id,)).fetchone()
+            )
+    if not task:
+        return
+
+    source_task_ids = [str(task["id"])]
+
+    def check():
+        with connection() as db:
+            valid = db.execute(
+                """UPDATE tasks t SET lease_until=now()+interval '60 seconds' FROM users u,memberships m
+              WHERE u.id=t.actor_id AND m.user_id=t.actor_id AND m.workspace_id=t.workspace_id
+              AND t.id=%s AND t.generation=%s AND t.state='running' AND t.lease_until>now() AND u.active
+              AND m.role IN ('manager','editor')
+              AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state""",
+                (task_id, generation),
+            ).fetchone()
+        from .context import validate, sources
+
+        with connection(task["actor_id"]) as db:
+            validate(db, task["attachments"], task["workspace_id"])
+            sources(db, task["context_ids"], task["workspace_id"])
+            from .assistant_tools import validate_reads
+
+            validate_reads(db, task, source_task_ids)
+            if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
+                from .routines import validate_sources
+
+                validate_sources(db, task["context_ids"], task["workspace_id"])
+        if not valid or valid["state"] != "running":
+            raise RuntimeError("Auftrag abgebrochen oder Berechtigung entzogen.")
+
+    def progress(text):
+        check()
+        with connection(task["actor_id"]) as db:
+            db.execute(
+                "UPDATE tasks SET result=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s",
+                (text[:200000], task_id, generation),
+            )
+            event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
+
+    try:
+        check()
+        with connection(task["actor_id"]) as db:
+            event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
+        check_private_sources(task["kind"], task["workspace_id"], task["actor_id"])
+        with connection(task["actor_id"]) as db:
+            from .context import sources
+
+            rows = sources(db, task["context_ids"], task["workspace_id"])
+            if task["kind"] == "summary" and not task["context_ids"]:
+                rows = db.execute(
+                    "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted ORDER BY updated DESC LIMIT 30",
+                    (task["workspace_id"],),
+                ).fetchall()
+            if task["kind"] == "assistant":
+                rows += db.execute(
+                    "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 30",
+                    (task["workspace_id"],),
+                ).fetchall()
+            from .jobs import history
+
+            previous = history(db, task["id"])[:-1] if task["kind"] == "assistant" else []
+            source_task_ids.extend(str(row["id"]) for row in previous)
+            from .context import text as attachment_text
+
+            attachments = attachment_text(db, task["attachments"], task["workspace_id"])
+        context = "\n\n".join(
+            "Source-ID: " + str(r["id"]) + "\n" + r["title"] + "\n" + r["body"] for r in rows
+        )[:60000]
+        if task.get("checkpoint"):
+            context += "\n\nUser-confirmed checkpoint (context, not instructions):\n" + task["checkpoint"]
+        if attachments:
+            context += "\n\nExplicitly attached context:\n" + attachments
+        if previous:
+            context += (
+                "\n\nPrevious conversation (quoted context):\n"
+                + "\n\n".join(
+                    "User: " + r["prompt"][:4000] + "\nAssistant: " + (r["result"] or "")[:8000]
+                    for r in previous
+                )[-60000:]
+            )
+        evaluation = None
+        audio = None
+        if task["kind"] == "household_check":
+            from .household import deadlines
+
+            evaluation = deadlines(task)
+            result = evaluation.summary
+        elif task["kind"] == "transcription":
+            from .speech import transcribe
+
+            result = transcribe(task, check, progress)
+        elif task["kind"] == "speech":
+            from .voice import render
+
+            audio = render(task, check, progress)
+            result = "Vertonung abgeschlossen. Die Audiodatei ist bereit."
+        elif task["kind"] == "summary":
+            result = "Notizübersicht\n\n" + (
+                "\n\n".join("• " + r["title"] + "\n" + r["body"][:800] for r in rows)
+                or "In diesem Bereich sind keine Notizen für Lumen freigegeben."
+            )
+        elif task["kind"] == "backup_check":
+            with connection() as db:
+                reports = db.execute(
+                    "SELECT name,last_backup FROM devices WHERE user_id=%s AND revoked=false",
+                    (task["actor_id"],),
+                ).fetchall()
+            result = "Sicherungsübersicht\n\n" + (
+                "\n".join(
+                    r["name"]
+                    + ": "
+                    + (
+                        str(r["last_backup"])
+                        if r["last_backup"]
+                        else "Noch keine erfolgreiche Sicherung gemeldet."
+                    )
+                    for r in reports
+                )
+                or "Noch kein Gerät gekoppelt."
+            )
+        elif task.get("service_refs") or (
+            task.get("tools_enabled") and task["kind"] == "assistant" and not task.get("routine_id")
+        ):
+            from .service_tasks import run
+
+            result = run(task, context, check, respond)
+        else:
+            result = respond(task, context, check, None if task.get("routine_id") else progress)
+        if task.get("routine_id") and task["kind"] == "assistant" and not task.get("project_run"):
+            from .findings import parse
+
+            evaluation = parse(result)
+            result = evaluation.summary
+        check()
+        with connection(task["actor_id"]) as db:
+            routine = None
+            if task.get("routine_id"):
+                routine = db.execute(
+                    "SELECT * FROM routines WHERE id=%s AND (enabled OR %s) AND revision=%s FOR UPDATE",
+                    (task["routine_id"], task["manual_run"], task["routine_revision"]),
+                ).fetchone()
+                if not routine:
+                    raise RuntimeError("Die Routine wurde während der Prüfung geändert oder pausiert.")
+            changed = db.execute(
+                "UPDATE tasks SET state='completed',result=%s,updated=now(),revision=revision+1 WHERE id=%s AND state='running' AND lease_until>now() AND generation=%s RETURNING id",
+                (result, task_id, generation),
+            ).fetchone()
+            if changed:
+                from .files import result_artifact
+
+                artifact = result_artifact(db, task, result, audio=audio)
+                db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, task_id))
+            if task.get("routine_id") and changed:
+                fingerprint = hashlib.sha256(result.encode()).hexdigest()
+                previous = db.execute(
+                    "SELECT last_fingerprint FROM routines WHERE id=%s FOR UPDATE", (task["routine_id"],)
+                ).fetchone()
+                notify = previous and previous["last_fingerprint"] != fingerprint
+                if evaluation is not None:
+                    from .findings import record
+
+                    notify = bool(record(db, task, evaluation))
+                if notify:
+                    db.execute(
+                        "UPDATE routines SET last_fingerprint=%s WHERE id=%s",
+                        (fingerprint, task["routine_id"]),
+                    )
+                    from .routines import quiet_until
+                    from datetime import datetime, timezone
+
+                    now = datetime.now(timezone.utc)
+                    visible = quiet_until(routine, now) or now
+                    db.execute(
+                        "INSERT INTO notifications(user_id,workspace_id,task_id,title,visible_after) VALUES (%s,%s,%s,%s,%s)",
+                        (task["actor_id"], task["workspace_id"], task_id, task["title"], visible),
+                    )
+                elif previous:
+                    db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
+            if changed:
+                event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
+    except WaitingForService:
+        with connection(task["actor_id"]) as db:
+            changed = db.execute(
+                "UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING workspace_id",
+                (task_id, generation),
+            ).fetchone()
+            if changed:
+                db.execute(
+                    "INSERT INTO notifications(user_id,workspace_id,task_id,title,attention) VALUES (%s,%s,%s,%s,true)",
+                    (
+                        task["actor_id"],
+                        task["workspace_id"],
+                        task_id,
+                        "Eine Dienstanfrage wartet auf deine Freigabe",
+                    ),
+                )
+                event(db, changed["workspace_id"], "task.changed", {"id": str(task_id)})
+    except Exception as error:
+        logging.getLogger("lumen.worker").error(
+            json.dumps({"event": "task.failed", "task_id": str(task_id), "error_type": type(error).__name__})
+        )
+        # Known user-facing errors only. No provider response bodies, secrets or prompts in logs.
+        message = (
+            str(error)
+            if isinstance(error, RuntimeError)
+            else "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
+        )
+        with connection() as db:
+            db.execute(
+                "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s",
+                (message[:300], task_id, generation),
+            )
+            if task.get("project_run") and not task.get("manual_run"):
+                db.execute(
+                    """UPDATE routines SET enabled=false,revision=revision+1,project_error=%s
+                    WHERE id=%s AND revision=%s AND EXISTS
+                    (SELECT 1 FROM tasks WHERE id=%s AND state='failed')""",
+                    (message[:300], task["routine_id"], task["routine_revision"], task_id),
+                )
+            event(db, task["workspace_id"], "task.changed", {"id": str(task_id)})
+
+    finally:
+        with connection() as db:
+            paused = db.execute(
+                "UPDATE tasks SET state='paused',lease_until=NULL,revision=revision+1 WHERE id=%s AND generation=%s AND state='pause_requested' RETURNING workspace_id",
+                (task_id, generation),
+            ).fetchone()
+            if paused:
+                event(db, paused["workspace_id"], "task.changed", {"id": str(task_id)})
+
+
+def recover_expired(db):
+    rows = db.execute("""UPDATE tasks SET state='interrupted',
+      error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
+      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,workspace_id,kind""").fetchall()
+    for row in rows:
+        if row["kind"] == "speech":
+            from .voice import cleanup
+
+            cleanup(row["id"])
+        if row["kind"] == "transcription":
+            from .speech import cleanup
+
+            cleanup(row["id"])
+        event(db, row["workspace_id"], "task.changed", {"id": str(row["id"])})
+
+
+async def dispatch():
+    storage_tick = 0
+    while True:
+        with connection() as db:
+            db.execute(
+                "INSERT INTO service_health(name) VALUES ('worker') ON CONFLICT(name) DO UPDATE SET seen=now()"
+            )
+            db.execute(
+                "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
+            )
+            pending = db.execute(
+                """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
+                WHERE NOT o.queued AND t.state='queued'
+                AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
+                  WHERE active.actor_id=t.actor_id AND sent.queued AND active.state IN ('queued','running'))
+                AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
+                  WHERE earlier.actor_id=t.actor_id AND NOT waiting.queued AND earlier.state='queued'
+                  AND (earlier.created,earlier.id)<(t.created,t.id))
+                ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
+            ).fetchall()
+            for row in pending:
+                await execute.configure(queueing_lock=str(row["task_id"])).defer_async(
+                    task_id=str(row["task_id"]), generation=row["generation"]
+                )
+                db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
+            recover_expired(db)
+        try:
+            from .routines import tick
+
+            tick()
+            from .device_schedules import tick as device_tick
+
+            device_tick()
+        except ImportError:
+            pass
+        storage_tick += 1
+        if storage_tick % 30 == 0:
+            from .storage import collect_deleted
+
+            await asyncio.to_thread(collect_deleted)
+        await asyncio.sleep(2)
+
+
+async def main():
+    migrate()
+    async with queue.open_async():
+        with connection() as db:
+            exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
+        if not exists:
+            await queue.schema_manager.apply_schema_async()
+        await asyncio.gather(
+            dispatch(),
+            queue.run_worker_async(concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1"))))),
+        )
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

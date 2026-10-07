@@ -1,0 +1,245 @@
+# Third-party notices — Lumen Server
+
+Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own licenses; the EULA does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
+
+Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in the Lumen EULA applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
+
+Docker services: PostgreSQL 18.3 (PostgreSQL License), Caddy 2.11.2 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); OpenCode 1.18.34 (MIT). Unmodified upstream components are downloaded during the local build, not relicensed as Lumen. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+
+whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
+
+## Python runtime
+
+| Package | Version | License |
+|---|---|---|
+| annotated-doc | 0.0.5 | MIT |
+| annotated-types | 0.8.0 | MIT |
+| anyio | 4.15.1 | MIT |
+| argon2-cffi | 25.1.0 | MIT |
+| argon2-cffi-bindings | 26.1.0 | MIT |
+| asgiref | 3.12.1 | BSD License |
+| attrs | 26.1.0 | MIT |
+| boto3 | 1.43.108 | See supplied notices |
+| botocore | 1.43.108 | See supplied notices |
+| certifi | 2026.7.22 | Mozilla Public License 2.0 (MPL 2.0) |
+| cffi | 2.1.1 | MIT-0 |
+| click | 8.5.0 | BSD-3-Clause |
+| croniter | 6.2.4 | MIT |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
+| defusedxml | 0.7.1 | Python Software Foundation License |
+| fastapi | 0.142.2 | MIT |
+| h11 | 0.16.0 | MIT License |
+| httpcore | 1.0.9 | BSD-3-Clause |
+| httpcore2 | 2.13.1 | BSD-3-Clause |
+| httptools | 0.8.0 | MIT |
+| httpx | 0.28.1 | BSD License |
+| httpx2 | 2.13.1 | BSD-3-Clause |
+| icalendar | 7.3.0 | BSD-2-Clause |
+| idna | 3.20 | BSD-3-Clause |
+| jmespath | 1.1.0 | MIT License |
+| jsonschema | 4.26.0 | MIT |
+| jsonschema-specifications | 2025.9.1 | MIT |
+| mcp | 2.3.0 | MIT License |
+| mcp-types | 2.3.0 | MIT License |
+| opentelemetry-api | 1.45.0 | Apache-2.0 |
+| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
+| procrastinate | 3.10.0 | MIT License |
+| psycopg | 3.3.6 | LGPL-3.0-only |
+| psycopg-binary | 3.3.6 | LGPL-3.0-only |
+| psycopg-pool | 3.3.3 | LGPL-3.0-only |
+| pycparser | 3.0 | BSD-3-Clause |
+| pydantic | 2.13.5 | MIT |
+| pydantic-core | 2.46.5 | MIT |
+| pyjwt | 2.15.1 | MIT |
+| pyotp | 2.10.0 | MIT |
+| python-dateutil | 2.9.0.post0 | BSD License |
+| python-dotenv | 1.2.4 | See supplied notices |
+| python-multipart | 0.0.32 | Apache-2.0 |
+| pyyaml | 6.0.3 | MIT License |
+| referencing | 0.37.0 | MIT |
+| rpds-py | 2026.9.1 | MIT |
+| s3transfer | 0.19.2 | Apache Software License |
+| six | 1.17.0 | MIT License |
+| sse-starlette | 3.5.0 | BSD-3-Clause |
+| starlette | 1.7.0 | BSD-3-Clause |
+| truststore | 0.10.4 | MIT |
+| typing-extensions | 4.16.0 | PSF-2.0 |
+| typing-inspection | 0.4.4 | MIT |
+| tzdata | 2026.5 | See supplied notices |
+| urllib3 | 2.8.0 | MIT |
+| uvicorn | 0.54.0 | BSD-3-Clause |
+| uvloop | 0.23.0 | Apache Software License |
+| watchfiles | 1.3.0 | MIT License |
+| websockets | 17.2 | BSD-3-Clause |
+
+## Web runtime and fonts
+
+| Package | Version | License |
+|---|---|---|
+| @fontsource/dm-sans | 5.3.0 | OFL-1.1 |
+| @napi-rs/canvas | 1.0.10 | MIT |
+| @napi-rs/canvas-android-arm64 | 1.0.10 | MIT |
+| @napi-rs/canvas-darwin-arm64 | 1.0.10 | MIT |
+| @napi-rs/canvas-darwin-x64 | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-arm-gnueabihf | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-arm64-gnu | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-arm64-musl | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-riscv64-gnu | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-x64-gnu | 1.0.10 | MIT |
+| @napi-rs/canvas-linux-x64-musl | 1.0.10 | MIT |
+| @napi-rs/canvas-win32-arm64-msvc | 1.0.10 | MIT |
+| @napi-rs/canvas-win32-x64-msvc | 1.0.10 | MIT |
+| @types/debug | 4.1.13 | MIT |
+| @types/estree | 1.0.9 | MIT |
+| @types/estree-jsx | 1.0.5 | MIT |
+| @types/hast | 3.0.5 | MIT |
+| @types/mdast | 4.0.4 | MIT |
+| @types/ms | 2.1.0 | MIT |
+| @types/react | 19.3.0 | MIT |
+| @types/unist | 3.0.3 | MIT |
+| @ungap/structured-clone | 1.4.0 | ISC |
+| bail | 2.0.2 | MIT |
+| ccount | 2.0.1 | MIT |
+| character-entities | 2.0.2 | MIT |
+| character-entities-html4 | 2.1.0 | MIT |
+| character-entities-legacy | 3.0.0 | MIT |
+| character-reference-invalid | 2.0.1 | MIT |
+| comma-separated-tokens | 2.0.3 | MIT |
+| csstype | 3.2.3 | MIT |
+| debug | 4.4.3 | MIT |
+| decode-named-character-reference | 1.3.0 | MIT |
+| dequal | 2.0.3 | MIT |
+| devlop | 1.1.0 | MIT |
+| escape-string-regexp | 5.0.0 | MIT |
+| estree-util-is-identifier-name | 3.0.0 | MIT |
+| extend | 3.0.2 | MIT |
+| hast-util-to-jsx-runtime | 2.3.6 | MIT |
+| hast-util-whitespace | 3.0.0 | MIT |
+| html-url-attributes | 3.0.1 | MIT |
+| inline-style-parser | 0.2.7 | MIT |
+| is-alphabetical | 2.0.1 | MIT |
+| is-alphanumerical | 2.0.1 | MIT |
+| is-decimal | 2.0.1 | MIT |
+| is-hexadecimal | 2.0.1 | MIT |
+| is-plain-obj | 4.1.0 | MIT |
+| longest-streak | 3.1.0 | MIT |
+| lucide-react | 1.52.0 | ISC |
+| markdown-table | 3.0.4 | MIT |
+| mdast-util-find-and-replace | 3.0.3 | MIT |
+| mdast-util-from-markdown | 2.1.0 | MIT |
+| mdast-util-gfm | 3.1.0 | MIT |
+| mdast-util-gfm-autolink-literal | 2.0.1 | MIT |
+| mdast-util-gfm-footnote | 2.1.0 | MIT |
+| mdast-util-gfm-strikethrough | 2.0.1 | MIT |
+| mdast-util-gfm-table | 2.0.0 | MIT |
+| mdast-util-gfm-task-list-item | 2.0.0 | MIT |
+| mdast-util-mdx-expression | 2.0.1 | MIT |
+| mdast-util-mdx-jsx | 3.2.0 | MIT |
+| mdast-util-mdxjs-esm | 2.0.1 | MIT |
+| mdast-util-phrasing | 4.1.0 | MIT |
+| mdast-util-to-hast | 13.2.1 | MIT |
+| mdast-util-to-markdown | 2.2.0 | MIT |
+| mdast-util-to-string | 4.0.0 | MIT |
+| micromark | 4.0.3 | MIT |
+| micromark-core-commonmark | 2.0.4 | MIT |
+| micromark-extension-gfm | 3.0.0 | MIT |
+| micromark-extension-gfm-autolink-literal | 2.1.0 | MIT |
+| micromark-extension-gfm-footnote | 2.1.0 | MIT |
+| micromark-extension-gfm-strikethrough | 2.1.0 | MIT |
+| micromark-extension-gfm-table | 2.1.2 | MIT |
+| micromark-extension-gfm-tagfilter | 2.0.0 | MIT |
+| micromark-extension-gfm-task-list-item | 2.1.0 | MIT |
+| micromark-factory-destination | 2.0.1 | MIT |
+| micromark-factory-label | 2.0.1 | MIT |
+| micromark-factory-space | 2.1.0 | MIT |
+| micromark-factory-title | 2.0.1 | MIT |
+| micromark-factory-whitespace | 2.0.1 | MIT |
+| micromark-util-character | 2.1.1 | MIT |
+| micromark-util-chunked | 2.0.1 | MIT |
+| micromark-util-classify-character | 2.0.1 | MIT |
+| micromark-util-combine-extensions | 2.0.1 | MIT |
+| micromark-util-decode-numeric-character-reference | 2.0.2 | MIT |
+| micromark-util-decode-string | 2.0.1 | MIT |
+| micromark-util-edit-map | 1.0.0 | MIT |
+| micromark-util-encode | 2.0.1 | MIT |
+| micromark-util-html-tag-name | 2.0.1 | MIT |
+| micromark-util-normalize-identifier | 2.0.1 | MIT |
+| micromark-util-resolve-all | 2.0.1 | MIT |
+| micromark-util-sanitize-uri | 2.0.1 | MIT |
+| micromark-util-subtokenize | 2.1.0 | MIT |
+| micromark-util-symbol | 2.0.1 | MIT |
+| micromark-util-types | 2.0.3 | MIT |
+| ms | 2.1.3 | MIT |
+| parse-entities | 4.0.2 | MIT |
+| parse-entities/node_modules/@types/unist | 2.0.11 | MIT |
+| pdfjs-dist | 6.4.299 | Apache-2.0 |
+| property-information | 7.2.0 | MIT |
+| react | 19.3.0 | MIT |
+| react-dom | 19.3.0 | MIT |
+| react-markdown | 10.1.0 | MIT |
+| remark-gfm | 4.0.1 | MIT |
+| remark-parse | 11.0.0 | MIT |
+| remark-rehype | 11.1.2 | MIT |
+| remark-stringify | 11.0.0 | MIT |
+| scheduler | 0.28.0 | MIT |
+| space-separated-tokens | 2.0.2 | MIT |
+| stringify-entities | 4.0.4 | MIT |
+| style-to-js | 1.1.21 | MIT |
+| style-to-object | 1.0.14 | MIT |
+| trim-lines | 3.0.1 | MIT |
+| trough | 2.2.0 | MIT |
+| unified | 11.0.5 | MIT |
+| unist-util-is | 6.0.1 | MIT |
+| unist-util-position | 5.0.0 | MIT |
+| unist-util-stringify-position | 4.0.0 | MIT |
+| unist-util-visit | 5.1.0 | MIT |
+| unist-util-visit-parents | 6.0.2 | MIT |
+| vfile | 6.0.3 | MIT |
+| vfile-message | 4.0.3 | MIT |
+| zwitch | 2.0.4 | MIT |
+
+## Lumen artwork and native connector
+
+`web/public/alpenlicht.png` is the existing Lumen Alpenlicht illustration
+for Lumen Desktop. It is copied unchanged
+from `desktop/wallpapers/LumenAlpenlicht/contents/images/1672x941.png` in the
+Lumen repository; the Lumen EULA and any earlier applicable MIT grants remain
+in force. See that repository's `desktop/CREDITS.md`.
+
+The optional desktop pairing dialog uses the existing Lumen Desktop PySide6/Qt
+runtime. Its upstream LGPL/GPL/commercial terms and replacement/debugging rights
+remain unchanged. No Qt library is vendored into this server repository.
+
+## Optional native speech synthesis
+
+`llama.cpp b11433` is built from hash-pinned upstream source (MIT); its compiler
+flags and archive digest are in `deploy/Dockerfile`, `deploy/fetch_voice.py` and
+`server/voice_model.py`. Original notices for llama.cpp, nlohmann/json, cpp-httplib,
+hash utilities, stb, miniaudio, subprocess and llamafile are retained under
+`licenses/llama.cpp/`. No OpenMP, GPU toolkit or Qwen Python dependency is added.
+
+The optional Qwen3-TTS-12Hz-1.7B-Base model is Apache-2.0, published by Qwen:
+https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base
+Original license: `licenses/qwen3-tts/LICENSE`. Lumen downloads the ggml-org GGUF
+Q4_K_M backbone / Q8_0 projector conversion at immutable revision
+`ca27d74bc954b73dadab5b71ca265d87fc861a7c`; exact lengths and SHA-256 digests are in
+`server/voice_model.py`. These are quantized conversions of the upstream weights;
+Lumen does not modify weights or bundle personal voice recordings. The model is
+installed separately by the administrator, not part of the runtime image.
+
+## Browser Vault
+
+KdbxWeb 2.1.1 (MIT), hash-wasm 4.12.0 (MIT; Argon2 derived from Go crypto,
+BSD-3-Clause; BLAKE2b chosen under CC0), fflate 0.8.3 (MIT), and
+@xmldom/xmldom 0.8.15 (MIT) are pinned in the browser lockfile. Their notices
+are supplied under `licenses/web/`. Sources: https://github.com/keeweb/kdbxweb,
+https://github.com/Daninet/hash-wasm, https://github.com/101arrowz/fflate,
+https://github.com/xmldom/xmldom, https://github.com/golang/crypto.
+
+The reviewed build patch `web/scripts/vault-library.mjs` corrects KdbxWeb's
+header terminator and excludes its legacy Salsa20 implementation, whose
+upstream source explicitly has no declared license. That implementation is
+not distributed in the browser bundle. Lumen's browser supports KDBX4 with
+Argon2 and ChaCha20 protected fields; old Salsa20-protected files are rejected.
+Dependency bytes and patch output are SHA-256 checked before each build.
+No GPL/AGPL dependency was added for this feature.

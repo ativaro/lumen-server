@@ -1,0 +1,301 @@
+from uuid import UUID, uuid4
+import pytest
+from fastapi import HTTPException
+from test_auth import account
+from server import assistant_tools as tools
+
+
+def task_for(user):
+    return dict(
+        id=uuid4(), actor_id=user["id"], workspace_id=user["workspace_id"], attachments=[], generation=1
+    )
+
+
+def test_notes_exclude_blocked_and_other_workspaces():
+    client, user = account()
+    other, stranger = account()
+
+    def note(c, u, allowed):
+        r = c.post(
+            "/api/documents",
+            json=dict(
+                workspace_id=str(u["workspace_id"]),
+                kind="note",
+                title="Test",
+                body="Bounded note",
+                ai_allowed=allowed,
+            ),
+        )
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    visible = note(client, user, True)
+    blocked = note(client, user, False)
+    foreign = note(other, stranger, True)
+    task = task_for(user)
+    rows = tools.invoke(task, "lumen_notes_search", {}, uuid4())
+    assert [r["id"] for r in rows] == [visible["id"]]
+    assert tools.invoke(task, "lumen_notes_read", {"id": visible["id"]}, uuid4())["body"] == "Bounded note"
+    for identity in (blocked["id"], foreign["id"]):
+        with pytest.raises(HTTPException):
+            tools.invoke(task, "lumen_notes_read", {"id": identity}, uuid4())
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        tools.invoke(task, "lumen_notes_search", {"workspace": str(stranger["workspace_id"])}, uuid4())
+
+
+def test_files_require_attachment_and_tool_schemas_are_bounded():
+    _, user = account()
+    task = task_for(user)
+    with pytest.raises(HTTPException):
+        tools.invoke(task, "lumen_files_read", {"id": str(uuid4())}, uuid4())
+    catalogue = tools.catalogue(task)
+    assert len(catalogue) >= 13
+    assert all(x["inputSchema"]["additionalProperties"] is False for x in catalogue)
+    assert all("workspace_id" not in x["inputSchema"]["properties"] for x in catalogue)
+
+
+def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_path):
+    import json
+    from server import worker
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    note = client.post(
+        "/api/documents",
+        json=dict(
+            workspace_id=str(user["workspace_id"]), title="Travel", body="Take the train", ai_allowed=True
+        ),
+    ).json()
+    task = client.post(
+        "/api/tasks",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            prompt="Read my travel note and propose remembering my preference",
+            idempotency_key=str(uuid4()),
+        ),
+    ).json()
+    decisions = iter(
+        [
+            dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}),
+            dict(
+                action="tool",
+                tool="lumen_memory_propose",
+                arguments=dict(title="Travel preference", body="Take the train"),
+            ),
+            dict(action="answer", text="A memory preview is ready for your approval."),
+        ]
+    )
+    contexts = []
+
+    def respond(t, context, check, *args):
+        contexts.append(context)
+        assert t["_service_schema"]["anyOf"]
+        return json.dumps(next(decisions))
+
+    monkeypatch.setattr(worker, "respond", respond)
+    worker.execute(task["id"])
+    result = client.get("/api/tasks/" + task["id"]).json()
+    assert result["state"] == "completed", result
+    assert "Take the train" in contexts[-1]
+    proposals = client.get("/api/tasks/" + task["id"] + "/proposals").json()
+    assert len(proposals) == 1 and proposals[0]["state"] == "pending"
+    assert (
+        client.get("/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")).json()
+        == []
+    )
+    calls = client.get("/api/tasks/" + task["id"] + "/tools").json()
+    assert len(calls) == 2 and all(c["state"] == "completed" for c in calls)
+    other, _ = account()
+    assert other.get("/api/tasks/" + task["id"] + "/tools").status_code == 404
+    # Duplicate worker delivery must not produce another proposal.
+    worker.execute(task["id"])
+    assert len(client.get("/api/tasks/" + task["id"] + "/proposals").json()) == 1
+
+
+def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path):
+    import json
+    from server import worker
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    device = client.post("/api/devices", json=dict(name="Restricted", capabilities=["tasks"])).json()
+    task = task_for(user)
+    task["tool_device_id"] = device["id"]
+    names = {item["name"] for item in tools.catalogue(task)}
+    assert "lumen_notes_read" not in names and "lumen_files_search" not in names
+    with pytest.raises(HTTPException):
+        tools.invoke(task, "lumen_notes_search", {}, uuid4())
+    note = client.post(
+        "/api/documents",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            title="Shared",
+            body="Do not disclose after revocation",
+            ai_allowed=True,
+        ),
+    ).json()
+    job = client.post(
+        "/api/tasks",
+        json=dict(workspace_id=str(user["workspace_id"]), prompt="Read", idempotency_key=str(uuid4())),
+    ).json()
+    count = 0
+
+    def respond(t, context, check, *args):
+        nonlocal count
+        count += 1
+        if count == 1:
+            return json.dumps(dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}))
+        raise AssertionError("Revoked content reached model")
+
+    original = tools.execute
+
+    def revoke_after(*args):
+        result = original(*args)
+        with connection() as db:
+            db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
+        return result
+
+    monkeypatch.setattr(tools, "execute", revoke_after)
+    monkeypatch.setattr(worker, "respond", respond)
+    worker.execute(job["id"])
+    assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
+    assert count == 1
+
+
+def test_drafts_are_paused_and_private_tools_do_not_enter_shared_workspace():
+    client, user = account()
+    task = task_for(user)
+    routine = tools.invoke(
+        task,
+        "lumen_routine_prepare",
+        dict(name="Morning", prompt="Summarize notes", cron="0 9 * * *", timezone="Europe/Zurich"),
+        uuid4(),
+    )
+    assert routine["enabled"] is False
+    project = tools.invoke(task, "lumen_project_read", {}, uuid4())
+    entry = tools.invoke(
+        task,
+        "lumen_project_create_item",
+        dict(parent_id=project["project_id"], kind="initiative", title="A requested initiative"),
+        uuid4(),
+    )
+    assert entry["kind"] == "initiative" and entry["done"] is False
+    space = client.post("/api/workspaces", json={"title": "Shared"}).json()
+    task["workspace_id"] = UUID(space["id"])
+    names = {item["name"] for item in tools.catalogue(task)}
+    assert "lumen_backups_status" not in names and "lumen_inbox_draft" not in names
+    with pytest.raises(HTTPException):
+        tools.invoke(task, "lumen_vault_status", {}, uuid4())
+
+
+def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, tmp_path):
+    import json
+    from server import worker
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    job = client.post(
+        "/api/tasks",
+        json=dict(
+            workspace_id=str(user["workspace_id"]), prompt="Remember this", idempotency_key=str(uuid4())
+        ),
+    ).json()
+    decision = dict(
+        action="tool",
+        tool="lumen_memory_propose",
+        arguments={"title": "Preference", "body": "One proposal only"},
+    )
+    monkeypatch.setattr(worker, "respond", lambda *args: json.dumps(decision))
+    worker.execute(job["id"])
+    assert client.get("/api/tasks/" + job["id"]).json()["state"] == "failed"
+    assert len(client.get("/api/tasks/" + job["id"] + "/proposals").json()) == 1
+    with connection() as db:
+        db.execute("UPDATE assistant_tool_calls SET state='started' WHERE task_id=%s", (job["id"],))
+        task = db.execute("SELECT * FROM tasks WHERE id=%s", (job["id"],)).fetchone()
+    with pytest.raises(RuntimeError, match="nicht automatisch wiederholt"):
+        tools.history(task)
+
+
+def test_mcp_uses_same_scopes_and_cannot_mutate():
+    from server import mcp
+
+    client, user = account()
+    device = client.post("/api/devices", json={"name": "Read only bridge", "capabilities": ["tasks"]}).json()
+    from server.devices import token_user
+
+    token = mcp.caller.set(token_user(device["token"]))
+    try:
+        names = {item["name"] for item in mcp.lumen_server_tools()}
+        assert "lumen_notes_read" not in names
+        assert mcp.lumen_server_read("lumen_tasks_list")["result"] == []
+        with pytest.raises(HTTPException):
+            mcp.lumen_server_read("lumen_memory_propose", {"title": "No", "body": "No"})
+        with pytest.raises(HTTPException):
+            mcp.lumen_server_read("lumen_notes_search")
+    finally:
+        mcp.caller.reset(token)
+
+
+def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
+    import json
+    from server import worker
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    note = client.post(
+        "/api/documents",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            title="Revocable",
+            body="Private value",
+            ai_allowed=True,
+        ),
+    ).json()
+    first = client.post(
+        "/api/tasks",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            prompt="Read the note",
+            idempotency_key=str(uuid4()),
+        ),
+    ).json()
+    decisions = iter(
+        [
+            dict(action="tool", tool="lumen_notes_read", arguments={"id": note["id"]}),
+            dict(action="answer", text="Private value"),
+        ]
+    )
+    monkeypatch.setattr(worker, "respond", lambda *args: json.dumps(next(decisions)))
+    worker.execute(first["id"])
+    assert client.get("/api/tasks/" + first["id"]).json()["state"] == "completed"
+    followup = client.post(
+        "/api/tasks",
+        json=dict(
+            workspace_id=str(user["workspace_id"]),
+            parent_id=first["id"],
+            prompt="Repeat that",
+            idempotency_key=str(uuid4()),
+        ),
+    ).json()
+    with connection() as db:
+        db.execute("UPDATE documents SET ai_allowed=false WHERE id=%s", (note["id"],))
+    reached = []
+    monkeypatch.setattr(worker, "respond", lambda *args: reached.append(True))
+    worker.execute(followup["id"])
+    assert client.get("/api/tasks/" + followup["id"]).json()["state"] == "failed"
+    assert not reached
+
+
+def test_empty_server_read_catalogue_uses_real_adapters():
+    _, user = account()
+    task = task_for(user)
+    for name, spec in tools.TOOLS.items():
+        schema = spec["model"].model_json_schema()
+        if not spec["writes"] and not schema.get("required"):
+            result = tools.invoke(task, name, {}, uuid4())
+            assert isinstance(result, (dict, list)), name

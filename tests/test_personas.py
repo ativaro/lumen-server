@@ -1,0 +1,181 @@
+import json
+import hashlib
+from uuid import uuid4
+import httpx
+from test_auth import account
+from server.db import connection
+from server.persona import PRESETS, Profile, instruction
+
+
+def test_personal_profile_permissions_validation_and_conflicts():
+    client, user = account()
+    other, stranger = account()
+    initial = client.get("/api/persona").json()
+    assert [p["id"] for p in initial["presets"]] == list(PRESETS)
+    assert initial["profile"] == Profile().model_dump() and initial["revision"] == 0
+    profile = {
+        **initial["profile"],
+        "preset": "companion",
+        "name": " Lumi\n ",
+        "user_name": "Alex",
+        "address": "sie",
+    }
+    saved = client.put("/api/persona", json={"revision": 0, "profile": profile})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["profile"]["name"] == "Lumi"
+    assert client.get("/api/persona").json()["profile"]["address"] == "sie"
+    assert other.get("/api/persona").json()["profile"]["name"] == "Lumen"
+    assert client.put("/api/persona", json={"revision": 0, "profile": profile}).status_code == 409
+    for patch in ({"humor": "unknown"}, {"preset": "unknown"}, {"name": "x" * 61}, {"permissions": "all"}):
+        assert (
+            client.put("/api/persona", json={"revision": 1, "profile": {**profile, **patch}}).status_code
+            == 422
+        )
+    csrf = client.headers.pop("X-Lumen-CSRF")
+    assert client.put("/api/persona", json={"revision": 1, "profile": profile}).status_code == 403
+    client.headers["X-Lumen-CSRF"] = csrf
+    with connection(stranger["id"]) as db:
+        assert (
+            db.execute("SELECT * FROM persona_preferences WHERE user_id=%s", (user["id"],)).fetchone() is None
+        )
+        assert (
+            db.execute(
+                "UPDATE persona_preferences SET profile='{}' WHERE user_id=%s RETURNING user_id",
+                (user["id"],),
+            ).fetchone()
+            is None
+        )
+    reset = client.put("/api/persona", json={"revision": 1, "profile": {"preset": "professional"}}).json()
+    assert reset["profile"]["length"] == "short" and reset["profile"]["name"] == "Lumen"
+
+
+def test_conversation_choice_inherits_resets_and_keeps_replay_stable():
+    client, user = account()
+    body = {
+        "workspace_id": str(user["workspace_id"]),
+        "prompt": "Synthetic",
+        "idempotency_key": str(uuid4()),
+        "persona_choice": "challenger",
+    }
+    first = client.post("/api/tasks", json=body).json()
+    assert first["persona_choice"] == "challenger"
+    assert client.post("/api/tasks", json=body).json()["id"] == first["id"]
+    assert client.post("/api/tasks", json={**body, "persona_choice": "maker"}).status_code == 409
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Synthetic' WHERE id=%s", (first["id"],))
+    follow = {**body, "parent_id": first["id"], "idempotency_key": str(uuid4())}
+    follow.pop("persona_choice")
+    second = client.post("/api/tasks", json=follow).json()
+    assert second["persona_choice"] == "challenger"
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (second["id"],))
+    reset = client.post(
+        "/api/tasks",
+        json={**follow, "parent_id": second["id"], "idempotency_key": str(uuid4()), "persona_choice": ""},
+    ).json()
+    assert reset["persona_choice"] == ""
+    assert (
+        client.post(
+            "/api/tasks", json={**body, "idempotency_key": str(uuid4()), "persona_choice": "invented"}
+        ).status_code
+        == 422
+    )
+    # Omitted choice preserves the request hash used before personas existed.
+    old = {k: v for k, v in body.items() if k != "persona_choice"}
+    old["idempotency_key"] = str(uuid4())
+    task = client.post("/api/tasks", json=old).json()
+    legacy_request = {**old, "kind": "assistant", "target": "server", "context_ids": []}
+    assert (
+        task["request_hash"]
+        == hashlib.sha256(json.dumps(legacy_request, sort_keys=True).encode()).hexdigest()
+    )
+    client.put("/api/persona", json={"revision": 0, "profile": {"preset": "professional"}})
+    assert client.post("/api/tasks", json=old).json()["id"] == task["id"]
+
+
+def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(monkeypatch, tmp_path):
+    from server import engine, worker
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    client.put(
+        "/api/persona",
+        json={
+            "revision": 0,
+            "profile": {
+                "preset": "companion",
+                "name": 'Lumi "quoted"',
+                "user_name": "Alex",
+                "address": "sie",
+            },
+        },
+    )
+    monkeypatch.setattr(engine, "engine", lambda *args: ("http://engine", "test"))
+    monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
+    client_type = httpx.Client
+    for preset in PRESETS:
+
+        def handle(request):
+            if request.url.path == "/session":
+                permissions = json.loads(request.content)["permission"]
+                deny = {"permission": "*", "pattern": "*", "action": "deny"}
+                structured = {"permission": "StructuredOutput", "pattern": "*", "action": "allow"}
+                assert permissions in ([deny], [deny, structured])
+                return httpx.Response(200, json={"id": "session"})
+            if request.method == "POST" and request.url.path.endswith(("/prompt_async", "/message")):
+                payload = json.loads(request.content)
+                system = payload["system"]
+                assert '"persona": "' + preset + '"' in system
+                assert '"display_name": "Lumi \\"quoted\\""' in system
+                assert '"user_name": "Alex"' in system and '"address": "Sie"' in system
+                assert "no new tools, permissions" in system
+                assert "subordinate to the task, output format and tool permissions" in system
+                if "format" in payload:
+                    assert payload["format"]["type"] == "json_schema"
+                    assert '"answer"' in json.dumps(payload["format"]["schema"])
+                    return httpx.Response(
+                        200,
+                        json={
+                            "info": {
+                                "role": "assistant",
+                                "time": {"completed": 1},
+                                "structured": {
+                                    "action": "answer",
+                                    "text": "## Synthetic result\n\nFull report.",
+                                },
+                            },
+                            "parts": [],
+                        },
+                    )
+                return httpx.Response(204)
+            if request.url.path.endswith("/abort"):
+                return httpx.Response(200, json=True)
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "info": {"role": "assistant", "time": {"completed": 1}},
+                        "parts": [{"type": "text", "text": "## Synthetic result\n\nFull report."}],
+                    }
+                ],
+            )
+
+        monkeypatch.setattr(
+            engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
+        )
+        task = client.post(
+            "/api/tasks",
+            json={
+                "workspace_id": str(user["workspace_id"]),
+                "prompt": "Synthetic style check",
+                "idempotency_key": str(uuid4()),
+                "persona_choice": preset,
+            },
+        ).json()
+        worker.execute(task["id"])
+        result = client.get("/api/tasks/" + task["id"]).json()
+        assert result["state"] == "completed", result.get("error")
+        assert result["result"] == "## Synthetic result\n\nFull report." and result["artifact_id"]
+    assert "Gender presentation never implies skills or stereotypes" in instruction(
+        Profile(presentation="female").model_dump()
+    )

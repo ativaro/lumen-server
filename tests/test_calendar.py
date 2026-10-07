@@ -1,0 +1,307 @@
+from uuid import uuid4
+from datetime import date, datetime, timezone
+import pytest
+from icalendar import Calendar
+from server import calendar, calendar_dav as dav, inbox
+from server.db import connection
+from test_auth import account
+
+
+def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
+    owner, user = account()
+    other, _ = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
+    t = owner.post(
+        "/api/inbox/targets", json=dict(host=uuid4().hex + ".test", port=443, protocol="caldav")
+    ).json()
+    cfg = dict(
+        id=str(uuid4()),
+        workspace_id=str(user["workspace_id"]),
+        title="Calendar",
+        target_id=t["id"],
+        path="/dav",
+        username="fixture",
+        password="synthetic-calendar-secret",
+        store_credentials=True,
+    )
+    result = owner.post("/api/calendar/accounts", json=cfg)
+    assert result.status_code == 200, result.text
+    assert cfg["password"] not in result.text
+    assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
+    assert owner.post("/api/calendar/accounts", json={**cfg, "password": "changed"}).status_code == 409
+    assert other.get("/api/calendar/accounts", params={"workspace": cfg["workspace_id"]}).status_code == 403
+    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
+    assert other.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
+    p = dict(
+        id=str(uuid4()),
+        account_id=cfg["id"],
+        calendar="/cal/",
+        title="Synthetic appointment",
+        start="2026-10-06T10:00:00+02:00",
+        end="2026-10-06T11:00:00+02:00",
+    )
+    response = owner.post("/api/calendar/proposals", json=p)
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "pending" and "ics" not in response.text
+    assert owner.post("/api/calendar/proposals", json=p).status_code == 200
+    assert owner.post("/api/calendar/proposals", json={**p, "title": "changed"}).status_code == 409
+    assert (
+        owner.post(
+            "/api/calendar/proposals", json={**p, "id": str(uuid4()), "end": "2026-10-06T11:00:00"}
+        ).status_code
+        == 422
+    )
+    writes = []
+
+    def send(*args):
+        writes.append(args)
+        return 201, {}, b""
+
+    monkeypatch.setattr(dav, "request", send)
+    url = "/api/calendar/proposals/" + p["id"] + "/approve"
+    assert other.post(url).status_code == 409
+    assert owner.post(url).json()["state"] == "accepted"
+    assert writes[0][2] == "PUT" and writes[0][-1]["If-None-Match"] == "*"
+    event = Calendar.from_ical(writes[0][-2]).walk("VEVENT")[0]
+    assert str(event["summary"]) == p["title"]
+    assert owner.post(url).status_code == 409 and len(writes) == 1
+    p["id"] = str(uuid4())
+    assert owner.post("/api/calendar/proposals", json=p).status_code == 200
+    monkeypatch.setattr(dav, "request", lambda *args: (412, {}, b""))
+    assert owner.post("/api/calendar/proposals/" + p["id"] + "/approve").json()["state"] == "conflict"
+    owner.delete("/api/inbox/targets/" + t["id"])
+    assert owner.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 403
+    owner.delete("/api/calendar/accounts/" + cfg["id"])
+    assert owner.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
+    with connection() as db:
+        assert (
+            db.execute("SELECT config_cipher FROM calendar_accounts WHERE id=%s", (cfg["id"],)).fetchone()[
+                "config_cipher"
+            ]
+            == ""
+        )
+
+
+def test_calendar_path_xml_and_original_preservation(monkeypatch):
+    target = {"host": "calendar.test", "port": 443}
+    for path in (
+        "",
+        "https://evil.test/cal",
+        "/cal/%2e%2e/secret",
+        "/cal/%0d%0aHeader",
+        "/cal/\\file",
+        "/cal/?query=x",
+    ):
+        with pytest.raises(ValueError):
+            dav.safe_path(path, target)
+    assert dav.safe_path("/cal/Größe.ics", target) == "/cal/Gr%C3%B6%C3%9Fe.ics"
+    monkeypatch.setattr(dav, "request", lambda *args: (207, {}, b'<!DOCTYPE x [<!ENTITY foo "bar">]><x/>'))
+    with pytest.raises(Exception):
+        dav.properties(target, {}, "/dav", "")
+    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
+    raw = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture\r\nDTSTART:20261006T100000Z\r\nDTEND:20261006T110000Z\r\nSUMMARY:Before\r\nX-EXAMPLE:keep\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    monkeypatch.setattr(dav, "request", lambda *args: (200, {"etag": '"one"'}, raw))
+    values = dict(
+        calendar="/cal/",
+        path="/cal/a.ics",
+        etag='"one"',
+        start=datetime(2026, 10, 6, 12, tzinfo=timezone.utc),
+        end=datetime(2026, 10, 6, 13, tzinfo=timezone.utc),
+        title="After",
+        description="",
+        location="",
+    )
+    result = dav.prepare(target, {}, values)
+    event = Calendar.from_ical(result["ics"]).walk("VEVENT")[0]
+    assert str(event["uid"]) == "fixture" and str(event["x-example"]) == "keep"
+    assert len(event.walk("VALARM")) == 1 and result["before"]["title"] == "Before"
+    with pytest.raises(Exception) as failure:
+        dav.prepare(target, {}, {**values, "etag": '"old"'})
+    assert failure.value.status_code == 409
+    raw = raw.replace(b"UID:fixture", b"UID:fixture\r\nRRULE:FREQ=DAILY")
+    with pytest.raises(Exception) as failure:
+        dav.prepare(target, {}, values)
+    assert failure.value.status_code == 409
+    all_day = calendar.Proposal(
+        id=uuid4(),
+        account_id=uuid4(),
+        calendar="/cal/",
+        title="All day",
+        start="2026-10-06",
+        end="2026-10-07",
+    )
+    assert type(all_day.start) is date
+
+
+def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
+    import ssl
+    import threading
+    import base64
+    from datetime import timedelta
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from server import service_access
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "calendar.test")])
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(timezone.utc) - timedelta(minutes=1))
+        .not_valid_after(datetime.now(timezone.utc) + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("calendar.test")]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
+    certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    keyfile.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+        )
+    )
+    cfg = {"username": "fixture", "password": "synthetic-dav-key", "path": "/dav"}
+    writes = []
+    ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:fixture\r\nDTSTART:20261006T100000Z\r\nDTEND:20261006T110000Z\r\nRECURRENCE-ID:20261006T100000Z\r\nSUMMARY:Expanded occurrence\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, body, status=207):
+            assert (
+                self.headers["Authorization"]
+                == "Basic " + base64.b64encode(b"fixture:synthetic-dav-key").decode()
+            )
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PROPFIND(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            props = {
+                "/dav": (
+                    "<d:current-user-principal><d:href>/principal</d:href></d:current-user-principal>",
+                    "/dav",
+                ),
+                "/principal": (
+                    "<c:calendar-home-set><d:href>/home/</d:href></c:calendar-home-set>",
+                    "/principal",
+                ),
+                "/home/": (
+                    "<d:resourcetype><c:calendar/></d:resourcetype><d:displayname>Personal</d:displayname>",
+                    "/cal/",
+                ),
+            }[self.path]
+            self.respond(
+                (
+                    '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>'
+                    + props[1]
+                    + "</d:href><d:propstat><d:prop>"
+                    + props[0]
+                    + "</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+                ).encode()
+            )
+
+        def do_REPORT(self):
+            from xml.sax.saxutils import escape
+
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            assert b'<c:expand start="20261001T000000Z" end="20261101T000000Z"' in body
+            self.respond(
+                (
+                    '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/item.ics</d:href><d:propstat><d:prop><d:getetag>"one"</d:getetag><c:calendar-data>'
+                    + escape(ics)
+                    + "</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"
+                ).encode()
+            )
+
+        def do_PUT(self):
+            writes.append(
+                (self.headers.get("If-Match"), self.rfile.read(int(self.headers["Content-Length"])))
+            )
+            self.respond(b"", 204 if self.headers.get("If-Match") == '"one"' else 412)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(certfile, keyfile)
+    httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    verified = ssl.create_default_context(cafile=str(certfile))
+    monkeypatch.setattr(service_access, "resolve", lambda _: "127.0.0.1")
+    monkeypatch.setattr(service_access.ssl, "create_default_context", lambda: verified)
+    target = {"host": "calendar.test", "port": httpd.server_port}
+    try:
+        assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal"}]
+        result = dav.events(target, cfg, "/cal/", date(2026, 10, 1), date(2026, 11, 1))
+        assert result[0]["recurring"] and result[0]["title"] == "Expanded occurrence"
+        assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"one"'})[0] == 204
+        assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"old"'})[0] == 412
+        with pytest.raises(Exception):
+            dav.request({**target, "host": "wrong.test"}, cfg, "PROPFIND", "/dav", b"")
+        assert len(writes) == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=2)
+
+
+def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
+    from server.devices import token_user
+    from server.mcp import caller, lumen_calendar_accounts, lumen_calendars, lumen_calendar_propose
+
+    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
+    owner, user = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
+    target = owner.post(
+        "/api/inbox/targets", json=dict(host=uuid4().hex + ".test", port=443, protocol="caldav")
+    ).json()
+    identity = str(uuid4())
+    cfg = dict(
+        id=identity,
+        workspace_id=str(user["workspace_id"]),
+        title="Private",
+        target_id=target["id"],
+        path="/",
+        username="fixture",
+        password="synthetic",
+        store_credentials=True,
+    )
+    assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
+    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
+    device = owner.post("/api/devices", json={"name": "Calendar", "capabilities": ["inbox"]}).json()
+    marker = caller.set(token_user(device["token"]))
+    try:
+        assert lumen_calendar_accounts()[0]["id"] == identity
+        assert lumen_calendars(identity)[0]["path"] == "/cal/"
+        p = lumen_calendar_propose(str(uuid4()), identity, "/cal/", "Test", "2026-10-06", "2026-10-07")
+        assert p["state"] == "pending"
+        owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
+        with pytest.raises(Exception) as denied:
+            lumen_calendars(identity)
+        assert denied.value.status_code == 403
+    finally:
+        caller.reset(marker)
+    writes = []
+
+    def timeout(*args):
+        writes.append(args)
+        raise TimeoutError("synthetic secret must not leak")
+
+    monkeypatch.setattr(dav, "request", timeout)
+    url = "/api/calendar/proposals/" + p["id"] + "/approve"
+    response = owner.post(url)
+    assert response.json()["state"] == "uncertain" and "secret" not in response.text
+    assert owner.post(url).status_code == 409 and len(writes) == 1

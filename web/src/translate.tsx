@@ -1,0 +1,218 @@
+import { tr } from "./i18n";
+import { useEffect, useRef, useState } from "react";
+import { Languages, Copy } from "lucide-react";
+import { api, states, type Space, type Task } from "./api";
+import { Answer } from "./conversations";
+import { PageTitle, Empty } from "./ui";
+
+export function Translate({
+  space,
+  openTask,
+}: {
+  space: Space;
+  openTask: (task: Task) => void;
+}) {
+  const [mode, setMode] = useState("translate"),
+    [text, setText] = useState(""),
+    [language, setLanguage] = useState("English"),
+    [style, setStyle] = useState(""),
+    [task, setTask] = useState<Task | null>(null),
+    [error, setError] = useState(""),
+    [busy, setBusy] = useState(false),
+    [copied, setCopied] = useState(false);
+  const attempt = useRef({ payload: "", key: "" });
+  useEffect(() => {
+    if (
+      !task ||
+      ["completed", "failed", "cancelled", "interrupted"].includes(task.state)
+    )
+      return;
+    let alive = true;
+    const timer = setInterval(
+      () =>
+        api<Task>("/tasks/" + task.id)
+          .then((t) => {
+            if (alive) setTask(t);
+          })
+          .catch((e) => {
+            if (alive) setError(e.message);
+          }),
+      1500,
+    );
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [task?.id, task?.state]);
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    setBusy(true);
+    setCopied(false);
+    const payload = { workspace_id: space.id, text, mode, language, style };
+    const serialized = JSON.stringify(payload);
+    if (attempt.current.payload !== serialized)
+      attempt.current = { payload: serialized, key: crypto.randomUUID() };
+    try {
+      setTask(
+        await api("/translate", {
+          ...payload,
+          idempotency_key: attempt.current.key,
+        }),
+      );
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <PageTitle eyebrow={tr("DEINE WORTE. DEIN STIL.")} title="Translate" />
+      <div
+        className="translate-modes"
+        role="group"
+        aria-label={tr("Text bearbeiten")}
+      >
+        {[
+          ["translate", tr("Übersetzen")],
+          ["rewrite", tr("Umformulieren")],
+          ["correct", tr("Korrigieren")],
+        ].map(([id, title]) => (
+          <button
+            key={id}
+            className={id === mode ? "active" : ""}
+            aria-pressed={id === mode}
+            onClick={() => setMode(id)}
+          >
+            {title}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      <div className="translate-columns">
+        <form className="panel" onSubmit={submit}>
+          <h2>{tr("Dein Text")}</h2>
+          <label className="sr-only" htmlFor="translation-text">
+            {tr("Text")}
+          </label>
+          <textarea
+            id="translation-text"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            required
+            maxLength={18000}
+            placeholder={tr("Text einfügen …")}
+          />
+          {mode === "translate" && (
+            <label>
+              {tr("Zielsprache")}
+              <input
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                maxLength={100}
+                required
+                list="translation-languages"
+              />
+              <datalist id="translation-languages">
+                {[
+                  tr("Deutsch"),
+                  "English",
+                  "Français",
+                  "Italiano",
+                  "Español",
+                  "日本語",
+                  "العربية",
+                ].map((l) => (
+                  <option key={l}>{l}</option>
+                ))}
+              </datalist>
+            </label>
+          )}
+          {mode !== "correct" && (
+            <label>
+              {tr("Stil")}
+              <small>{tr("Optional")}</small>
+              <input
+                value={style}
+                onChange={(e) => setStyle(e.target.value)}
+                maxLength={100}
+                placeholder={tr("Zum Beispiel sachlich, herzlich oder knapp")}
+              />
+            </label>
+          )}
+          <button
+            className="primary"
+            disabled={busy || space.role === "reader" || !text.trim()}
+          >
+            {tr("Mit Lumen bearbeiten")}
+          </button>
+          <small>
+            {tr(
+              "Der gewählte KI-Anbieter verarbeitet diesen Text. Der Auftrag läuft auch bei geschlossenem Browser weiter.",
+            )}
+          </small>
+        </form>
+        <section className="panel translation-result" aria-live="polite">
+          <div className="section-title">
+            <h2>{tr("Ergebnis")}</h2>
+            {task?.result && (
+              <button
+                className="text-button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(task.result!);
+                    setCopied(true);
+                  } catch {
+                    setError(
+                      tr("Kopieren nicht möglich. Bitte den Text auswählen."),
+                    );
+                  }
+                }}
+              >
+                <Copy size={17} />
+                {copied ? tr("Kopiert") : tr("Kopieren")}
+              </button>
+            )}
+          </div>
+          {task ? (
+            <>
+              <small>{tr(states[task.state])}</small>
+              {task.error && (
+                <p role="alert" className="error">
+                  {tr(task.error)}
+                </p>
+              )}
+              {task.result && <Answer key={task.id} text={task.result} />}
+              <div className="inline-actions">
+                <button className="secondary" onClick={() => openTask(task)}>
+                  {tr("Auftrag öffnen")}
+                </button>
+                {task.artifact_id && (
+                  <a
+                    className="secondary"
+                    href={"/api/files/" + task.artifact_id + "/content"}
+                  >
+                    {tr("Herunterladen")}
+                  </a>
+                )}
+              </div>
+            </>
+          ) : (
+            <Empty
+              icon={Languages}
+              title={tr("Platz für deine nächste Fassung")}
+              text={tr(
+                "Übersetzen, stilistisch überarbeiten oder nur Fehler korrigieren.",
+              )}
+            />
+          )}
+        </section>
+      </div>
+    </>
+  );
+}

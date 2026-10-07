@@ -1,0 +1,11 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumen Antwortprüfung</title></head><body><div id="root"></div><script type="module">
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {Answer} from '/src/answer.tsx';
+import '/src/style.css';
+let text='## Übersicht\n\nEin **klarer** nächster Schritt.\n\n| Bereich | Größe | Aktion |\n|---|---:|---|\n| Downloads | 12 GB | Durchsehen |\n| Bilder | 8 GB | Vergleichen |\n\n- [ ] Prüfen\n- [x] Sichern\n\n> Nichts wurde verändert.\n\n```sh\necho "Beispiel"\n```';
+const root=createRoot(document.getElementById('root'));
+window.renderAnswer=(id='a')=>root.render(React.createElement('main',{style:{maxWidth:850,margin:'30px auto',padding:20}},React.createElement(Answer,{key:id,text})));
+window.appendAnswer=()=>{text+='\n\nMehr Text';window.renderAnswer()};window.renderAnswer();
+</script>
+</body></html>

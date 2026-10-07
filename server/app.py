@@ -1,0 +1,191 @@
+import os
+import asyncio
+import logging
+import json
+from uuid import uuid4
+from contextlib import asynccontextmanager, nullcontext
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from .db import migrate
+from .note_collections_sync import router as note_collections_router
+from .storage import router as storage_router
+from .vault_storage import router as vault_storage_router
+from .auth import router as auth_router
+from .content import router as content_router
+from .files import router as files_router
+from .drive_folders import router as drive_folders_router
+from .drive_sync import router as drive_sync_router, web_router as drive_web_router
+from .jobs import router as jobs_router
+from .task_control import router as task_control_router
+from .engine import router as engine_router
+from .devices import router as devices_router, bridge
+from .note_sync import router as note_sync_router
+from .native_conversations import router as native_conversations_router
+from .vault_shared import router as vault_shared_router
+from .vault_sync import router as vault_sync_router, browser as vault_browser_router
+from .routines import router as routines_router
+from .backups import router as backup_router
+from .mcp import transport, PairedMCP
+from .security import router as security_router
+from .pairing import router as pairing_router
+from .system import router as system_router
+from .backup_recovery import router as recovery_router
+from .backup_status import router as backup_status_router
+from .events import router as events_router
+from .proposals import router as proposals_router
+from .desktop_actions import router as desktop_actions_router
+from .device_management import router as management_router, bridge as management_bridge
+from .device_schedules import router as device_schedules_router
+from .sources import router as sources_router
+from .context import router as context_router
+from .handoffs import router as handoffs_router
+from .projects import router as projects_router
+from .project_sync import router as project_sync_router
+from .translate import router as translate_router
+from .reader import router as reader_router
+from .service_access import router as services_router
+from .inbox import router as inbox_router
+from .calendar import router as calendar_router
+from .speech import router as speech_router
+from .media import router as media_router
+from .voice import router as voice_router
+from .household import router as household_router
+from .persona import router as persona_router
+from .assistant_tools import router as assistant_tools_router
+from .notifications import router as notification_router
+
+
+@asynccontextmanager
+async def lifespan(app):
+    migrate()
+    async with transport.router.lifespan_context(transport):
+        yield
+
+
+app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    # Validation responses must never echo submitted credentials or request bodies.
+    return JSONResponse({"detail": "Bitte prüfe deine Eingaben."}, status_code=422)
+
+
+@app.middleware("http")
+async def boundaries(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        if request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
+            return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
+    request_id = uuid4().hex
+    try:
+        # one buffered upload across API processes; increase only with measured RAM headroom.
+        media = request.headers.get("content-type", "").split(";", 1)[0]
+        buffered = request.method in ("POST", "PUT") and (
+            media in ("multipart/form-data", "application/octet-stream")
+            or request.url.path.startswith("/backup/")
+        )
+        from .storage import upload_slot
+
+        with upload_slot() if buffered else nullcontext():
+            async with asyncio.timeout(180 if buffered else None):
+                response = await call_next(request)
+    except TimeoutError:
+        response = JSONResponse(
+            {"detail": "Übertragung hat zu lange gedauert. Bitte erneut versuchen."}, status_code=408
+        )
+    except HTTPException as error:
+        response = JSONResponse({"detail": error.detail}, status_code=error.status_code)
+    except Exception as error:
+        logging.getLogger("lumen.api").error(
+            json.dumps(
+                {"event": "request.failed", "request_id": request_id, "error_type": type(error).__name__}
+            )
+        )
+        response = JSONResponse({"detail": "Serverfehler. Referenz: " + request_id}, status_code=500)
+    response.headers["X-Request-ID"] = request_id
+    response.headers.update(
+        {
+            "X-Content-Type-Options": "nosniff",
+            "X-Frame-Options": "DENY",
+            "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store",
+        }
+    )
+    return response
+
+
+app.include_router(auth_router)
+
+
+app.include_router(content_router)
+
+app.include_router(files_router)
+app.include_router(jobs_router)
+app.include_router(task_control_router)
+
+app.include_router(engine_router)
+
+app.include_router(devices_router)
+app.include_router(bridge)
+app.include_router(note_sync_router)
+app.include_router(native_conversations_router)
+app.include_router(vault_sync_router)
+app.include_router(vault_browser_router)
+app.include_router(vault_shared_router)
+app.include_router(routines_router)
+app.include_router(backup_router)
+app.mount("/mcp", PairedMCP())
+
+app.include_router(security_router)
+app.include_router(pairing_router)
+
+
+app.include_router(system_router)
+app.include_router(recovery_router)
+app.include_router(backup_status_router)
+app.include_router(events_router)
+
+
+app.include_router(proposals_router)
+
+app.include_router(desktop_actions_router)
+app.include_router(management_router)
+app.include_router(management_bridge)
+app.include_router(device_schedules_router)
+
+app.include_router(sources_router)
+
+
+app.include_router(context_router)
+
+app.include_router(handoffs_router)
+app.include_router(projects_router)
+app.include_router(translate_router)
+
+
+app.include_router(reader_router)
+
+app.include_router(services_router)
+
+app.include_router(inbox_router)
+app.include_router(calendar_router)
+app.include_router(speech_router)
+app.include_router(media_router)
+app.include_router(household_router)
+app.include_router(assistant_tools_router)
+
+app.include_router(voice_router)
+app.include_router(storage_router)
+app.include_router(persona_router)
+
+app.include_router(vault_storage_router)
+
+app.include_router(note_collections_router)
+
+app.include_router(project_sync_router)
+
+app.include_router(drive_folders_router)
+app.include_router(drive_sync_router)
+app.include_router(drive_web_router)
+app.include_router(notification_router)

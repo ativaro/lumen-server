@@ -1,0 +1,137 @@
+# Server-native assistant tools
+
+New interactive server conversations automatically receive a bounded tool catalogue.
+The model chooses operations from typed schemas in any language; there is no keyword
+router. The existing OpenCode structured-decision loop executes the operation in the
+server worker and returns the real result to the model. Tool descriptions are the
+server-specific operating instructions. Desktop Python/Qt modules are not copied.
+
+## Available operations
+
+| Area | Tools and behavior |
+| --- | --- |
+| Wissen | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
+| Memory | Browse confirmed memories; propose a new memory for explicit approval |
+| Files | Search names/metadata, inspect versions, read an explicitly attached text snapshot/reference |
+| Projects | Read the workspace hierarchy; create requested initiatives and task drafts without starting them |
+| Tasks | Inspect recent titles, status and timestamps |
+| Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
+| System/storage | Server CPU counters/RAM, private storage usage |
+| Devices | Discover allowed desktops, request services/update-availability checks, retrieve progress/results, Wake-on-LAN through an already configured relay |
+| Backups/Vault | Backup/check/restore timestamps and encrypted-vault version metadata; no decryption, credentials or restore |
+| Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
+| Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
+| Media | List uploaded recordings; no microphone or automatic playback |
+| External APIs | Existing selected, revision-bound service operations remain available in the same loop; writes retain approval/resume |
+| Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
+| Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
+
+The exact current catalogue is `GET /api/assistant/tools?workspace=<id>` (32 app tools).
+Connected desktops can discover it with `lumen_server_tools` and call its read-only
+subset with `lumen_server_read`. Mutating requests use the durable assistant task
+path and its activity history; MCP cannot impersonate a user or change workspace.
+
+## Scope and execution
+
+- Actor and workspace come from the queued task, never from model parameters.
+- New device-origin tasks persist their originating device ID. Tools recheck its
+  current capabilities; a tasks-only device does not gain memory/artifact/Inbox access.
+- Account-wide sources (devices, backups, vault, accounts, storage) require the
+  user's private workspace. Shared-workspace conversations cannot publish private
+  account data through a tool result.
+- Notes require `ai_allowed`; memories require `confirmed`. Consents and membership
+  are rechecked before prior tool output is reused. Attached file references keep
+  their revision checks; explicit snapshots retain their original semantics.
+- Each tool call receives a durable receipt before execution. Interrupted receipts
+  are not automatically replayed. Duplicate mutating requests are rejected. Existing
+  app revisions, approvals, quotas and device grants remain in force.
+- At most 12 app operations and 6 selected-service operations per task. Output is
+  bounded. Failures return a safe error instead of exception reprs or credentials.
+- `GET /api/tasks/<id>/tools` exposes the step name/state/error to authorized workspace
+  members. The conversation shows a compact expandable history, without raw inputs.
+- Existing queued tasks and scheduled routines retain their previous tool scope;
+  enabling this feature does not silently expand an existing automatic schedule.
+
+## Deliberate boundaries
+
+No arbitrary shell, Docker administration, desktop filesystem paths, unrestricted
+network requests, vault-password access, automatic software install/update, sending
+mail or calendar writes without approval. Other file contents must be explicitly
+attached. Mail bodies, calendar event reading, PDF extraction, media processing and
+arbitrary desktop-app control are not silently enabled by these tools. Their existing
+app/MCP flows and consent requirements remain separate.
+
+Weather uses two fixed HTTPS origins (`geocoding-api.open-meteo.com` and
+`api.open-meteo.com`), no redirects, ambient proxy credentials or model-selected
+URLs, a 10-second request timeout and a 128 KB response limit. Only the requested
+place and resolved coordinates leave the server, not the conversation or documents.
+Missing or ambiguous places require clarification; the server's IP is not a location
+source. Current values are weather-model estimates, not station observations; answers
+must cite Open-Meteo and the returned data time. Provider failures produce a failed
+tool receipt instead of fabricated weather. Existing schedules are unchanged.
+This enables weather questions; general web search remains outside this catalogue.
+
+Provider contracts: [forecast](https://open-meteo.com/en/docs),
+[geocoding](https://open-meteo.com/en/docs/geocoding-api). The configured free public
+API is for [non-commercial use](https://open-meteo.com/en/terms); commercial hosting
+requires a suitable provider agreement before rollout.
+
+Check `tests/test_assistant_tools.py` for scope, consent revocation, real worker
+read/proposal flow, uncertain receipts, duplicate actions and the MCP read boundary.
+`tests/test_assistant_tools_live.py` is the opt-in real-model qualification with an
+isolated account and synthetic note, never a personal provider key or personal data.
+
+## Installed verification · 2026-10-06
+
+Release source: `69f9bc7` (includes the current task controls and personas).
+API/worker image: `lumen-server-tools:69f9bc7`; web:
+`lumen-server-web-tools:69f9bc7`. Source hashes match both running Python
+containers; the HTTPS JavaScript bundle matches the web image.
+
+- Full suite in a fresh, disposable PostgreSQL database: **185 passed, 10 optional
+  skipped**. Lint and production web build pass (existing bundle-size advisory).
+- A disposable account on the installed HTTPS server exposed all 30 tools. The
+  real queued worker, using the configured `ollama/deepseek-v4.1-flash` provider,
+  searched a synthetic note, read its real ID and returned an unseen random value.
+  The provider configuration was reused only inside the server; no key was printed.
+  The account, note, task, output file and isolated engine profile were removed.
+- Local live-model qualification with pinned OpenCode 1.18.34 and a Qwen 4B
+  fixture with reasoning enabled: **2 passed** (German note search/read with an
+  unseen value; English live RAM query). No personal context or provider key.
+- Chromium fixture check: visible search/read receipts, expandable by keyboard,
+  DE/EN labels, 390px mobile and 1440px desktop. Rechecked after integration into
+  the new task center. Browser fixtures cover rendering, not model behavior.
+- Existing running tasks were absent before deployment. Prior task-control images
+  and a database export are retained privately under
+  `.runtime/assistant-tools-release/`; no user volumes or secrets entered Git.
+
+The engine uses a dedicated Lumen decision agent rather than OpenCode's default
+coding prompt ([official agent configuration](https://opencode.ai/docs/agents/)).
+A model receives an explicit **next decision** request, tool schemas and real
+history; the worker still validates every operation. Small local models without
+reasoning did not reliably use the catalogue in qualification and are not a
+verified default for this workflow. The live tests deliberately check real calls
+and an unpredictable value; a fluent answer alone is not a passing result.
+
+## Installed weather verification · 2026-10-06
+
+API and worker run `lumen-server-weather:476017e`; the three changed Python
+modules match source hashes in both containers. HTTPS health passes. Existing
+settings, storage mounts and the web image are retained; no schema migration.
+
+- Full isolated-database suite: **205 passed, 10 optional skipped**. The ten
+  weather cases also pass separately; Ruff and image build pass.
+- A disposable account submitted an ordinary German weather question through
+  installed HTTPS. The real queued worker and configured model selected
+  `lumen_weather_places`, then `lumen_weather_forecast`. The answer named Zürich,
+  the actual fetched temperature, local data time, tomorrow's forecast and
+  Open-Meteo attribution. No fabricated model or weather response was used.
+- A separate question without location produced a clarification and zero tools;
+  no IP-based location inference. Synthetic account, tasks, output and engine
+  profile were removed after the checks.
+- Tests exercise ambiguous results, parameter limits, redirects, timeouts,
+  oversized/malformed responses, unverified places, incomplete data and durable
+  failed receipts. General web search and weather in schedules are not enabled.
+- Local evidence, prior image references, source hashes and database backup:
+  `.runtime/weather-release/`; suite output: `.runtime/weather-tests.log`.
+  The previous API/worker image is `lumen-server-optin:6519a0e`.

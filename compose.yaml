@@ -1,0 +1,97 @@
+name: lumen-server
+x-app: &app
+  build:
+    context: .
+    dockerfile: deploy/Dockerfile
+  image: lumen-server:0.1.0
+  restart: unless-stopped
+  logging: &logs
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  init: true
+  environment: &env
+    LUMEN_DATABASE_URL: postgresql://lumen:${LUMEN_DB_PASSWORD:?Run install.sh first}@db:5432/lumen
+    LUMEN_SECRET_KEY: ${LUMEN_SECRET_KEY:?}
+    LUMEN_SETUP_TOKEN: ${LUMEN_SETUP_TOKEN:?}
+    LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+    LUMEN_SERVICE_KEY_FILE: /service-keys/key
+    LUMEN_SERVICE_ORIGINS: ${LUMEN_SERVICE_ORIGINS:-}
+    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-1}
+    LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
+    LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
+    LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
+    LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
+    LUMEN_REST_URL: http://rest:8000
+    LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
+  volumes: [app-data:/data, service-keys:/service-keys]
+  networks: [private, outside]
+  depends_on:
+    db: {condition: service_healthy}
+  read_only: true
+  tmpfs: ["/tmp:mode=1777,size=256m"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  mem_limit: ${LUMEN_API_MEMORY:-1g}
+  cpus: 2
+services:
+  db:
+    image: postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      POSTGRES_USER: lumen
+      POSTGRES_DB: lumen
+      POSTGRES_PASSWORD: ${LUMEN_DB_PASSWORD:?}
+    volumes: [db-data:/var/lib/postgresql]
+    networks: [private]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U lumen]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *app
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status',timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+  worker:
+    <<: *app
+    mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
+    command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
+  rest:
+    image: restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      OPTIONS: --no-auth --append-only --max-size ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
+    volumes: [backups:/data]
+    networks: [private]
+    security_opt: [no-new-privileges:true]
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+      LUMEN_TLS: ${LUMEN_TLS:-internal}
+    ports: ['${LUMEN_BIND:-127.0.0.1}:${LUMEN_PORT:-18443}:${LUMEN_PORT:-18443}']
+    volumes: [caddy-data:/data, caddy-config:/config]
+    networks: [private,outside]
+    depends_on:
+      api: {condition: service_healthy}
+    security_opt: [no-new-privileges:true]
+networks:
+  private: {internal: true}
+  outside: {}
+volumes:
+  db-data: {}
+  app-data: {}
+  service-keys: {}
+  backups: {}
+  caddy-data: {}
+  caddy-config: {}

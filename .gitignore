@@ -1,0 +1,23 @@
+.venv/
+.env
+.env.*
+!.env.example
+.runtime/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+node_modules/
+web/dist/
+output/
+*.pem
+*.key
+
+.playwright-cli/
+*.tsbuildinfo
+
+web/public/pdfjs/
+
+# Host-specific mounts and local image overrides
+compose.override.yaml
+compose.override.yml

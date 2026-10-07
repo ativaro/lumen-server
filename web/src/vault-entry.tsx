@@ -1,0 +1,394 @@
+import { useEffect, useState } from "react";
+import {
+  Copy,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Star,
+  Trash2,
+  Undo2,
+  Plus,
+  RefreshCw,
+  Check,
+} from "lucide-react";
+import { tr, locale } from "./i18n";
+import { VaultWorker } from "./vault-client";
+const labels: Record<string, string> = {
+  Title: "Titel",
+  UserName: "Benutzername",
+  Password: "Passwort / Token",
+  URL: "Webseite",
+  Notes: "Notizen",
+  LumenCollection: "Sammlung",
+};
+export function VaultEntry({
+  id,
+  worker,
+  writable,
+  busy,
+  dirty,
+  save,
+  flag,
+}: {
+  id: string;
+  worker: VaultWorker;
+  writable: boolean;
+  busy: boolean;
+  dirty: (dirty: boolean) => void;
+  save: (id: string | null, fields: Record<string, string>) => Promise<void>;
+  flag: (id: string, key: string, value: boolean) => Promise<void>;
+}) {
+  const [fields, setFields] = useState<Record<string, string>>({
+      Title: "",
+      UserName: "",
+      Password: "",
+      URL: "",
+      Notes: "",
+      LumenCollection: "",
+      LumenType: "login",
+    }),
+    [loaded, setLoaded] = useState(id === "new"),
+    [editing, setEditing] = useState(id === "new"),
+    [error, setError] = useState(""),
+    [shown, setShown] = useState<string[]>([]),
+    [copied, setCopied] = useState(""),
+    [meta, setMeta] = useState({ modified: "", history: 0 });
+  useEffect(() => {
+    let live = true;
+    if (id !== "new")
+      worker
+        .call("get", id)
+        .then((v) => {
+          if (live) {
+            setFields(v.fields);
+            setMeta(v);
+            setLoaded(true);
+          }
+        })
+        .catch(() => {
+          if (live) setError(tr("Eintrag konnte nicht geladen werden."));
+        });
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(""), 4000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const change = (key: string, value: string) => {
+    setFields({ ...fields, [key]: value });
+    dirty(true);
+  };
+  const copy = async (key: string) => {
+    try {
+      await navigator.clipboard.writeText(
+        editing
+          ? fields[key] || ""
+          : await worker.call<string>("field", id, key),
+      );
+      setCopied(key);
+    } catch {
+      setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
+    }
+  };
+  async function reveal(key: string) {
+    try {
+      const visible = shown.includes(key);
+      if (!editing)
+        setFields({
+          ...fields,
+          [key]: visible
+            ? "••••••••••••"
+            : await worker.call<string>("field", id, key),
+        });
+      setShown(visible ? shown.filter((k) => k !== key) : [...shown, key]);
+    } catch {
+      setError(tr("Eintrag konnte nicht geladen werden."));
+    }
+  }
+  if (!loaded)
+    return <p role="status">{error || tr("Eintrag wird geladen …")}</p>;
+  const keys = [
+    ...new Set([
+      "URL",
+      "UserName",
+      "Password",
+      "Notes",
+      ...Object.keys(fields).filter(
+        (k) =>
+          !["Title", "LumenCollection"].includes(k) && !k.startsWith("Lumen"),
+      ),
+    ]),
+  ];
+  return (
+    <>
+      <div className="vault-detail-heading">
+        <div className="vault-emblem">
+          <KeyRound size={30} />
+        </div>
+        <span>
+          <h2>{fields.Title || tr("Neuer Eintrag")}</h2>
+          <p>{fields.LumenCollection || tr("Dein geschützter Eintrag")}</p>
+        </span>
+        {id !== "new" && (
+          <button
+            className="icon-button"
+            disabled={!writable}
+            aria-label={tr("Favorit umschalten")}
+            aria-pressed={fields.LumenFavorite === "1"}
+            onClick={() =>
+              void flag(id, "LumenFavorite", fields.LumenFavorite !== "1")
+            }
+          >
+            <Star />
+          </button>
+        )}
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {fields.LumenConflict === "1" && (
+        <div className="vault-notice">
+          <p>
+            {tr(
+              "Konfliktkopie: Vergleiche diesen Eintrag mit dem ursprünglichen Eintrag. Beide Werte bleiben erhalten.",
+            )}
+          </p>
+          <button
+            disabled={!writable}
+            onClick={() => void flag(id, "LumenConflict", false)}
+          >
+            <Check size={16} />
+            {tr("Als geprüft markieren")}
+          </button>
+        </div>
+      )}
+      <form
+        className="vault-fields"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (editing && writable) void save(id === "new" ? null : id, fields);
+        }}
+      >
+        {editing && (
+          <>
+            <label>
+              {tr("Titel")}
+              <input
+                required
+                maxLength={1024}
+                value={fields.Title || ""}
+                onChange={(e) => change("Title", e.target.value)}
+                disabled={!writable}
+              />
+            </label>
+            <label>
+              {tr("Art")}
+              <select
+                value={fields.LumenType || "login"}
+                onChange={(e) => change("LumenType", e.target.value)}
+                disabled={!writable}
+              >
+                <option value="login">{tr("Anmeldung")}</option>
+                <option value="token">{tr("API-Token")}</option>
+                <option value="note">{tr("Sichere Notiz")}</option>
+              </select>
+            </label>
+            <label>
+              {tr("Sammlung")}
+              <input
+                maxLength={1024}
+                value={fields.LumenCollection || ""}
+                onChange={(e) => change("LumenCollection", e.target.value)}
+                disabled={!writable}
+              />
+            </label>
+          </>
+        )}
+        {keys
+          .filter((key) => editing || fields[key])
+          .map((key) => {
+            const secret = !["URL", "UserName", "Notes"].includes(key);
+            return (
+              <label key={key}>
+                {tr(labels[key] || key)}
+                <span className="vault-value">
+                  {key === "Notes" ? (
+                    <textarea
+                      aria-label={tr(labels[key] || key)}
+                      rows={4}
+                      readOnly={!editing}
+                      maxLength={16384}
+                      value={fields[key] || ""}
+                      onChange={(e) => change(key, e.target.value)}
+                      disabled={editing && !writable}
+                    />
+                  ) : (
+                    <input
+                      aria-label={tr(labels[key] || key)}
+                      type={
+                        secret && !shown.includes(key) ? "password" : "text"
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                      readOnly={!editing}
+                      maxLength={16384}
+                      value={fields[key] || ""}
+                      onChange={(e) => change(key, e.target.value)}
+                      disabled={editing && !writable}
+                    />
+                  )}
+                  {secret && (
+                    <button
+                      type="button"
+                      aria-label={tr(
+                        shown.includes(key)
+                          ? "Wert verbergen"
+                          : "Wert anzeigen",
+                      )}
+                      disabled={busy}
+                      onClick={() => void reveal(key)}
+                    >
+                      {shown.includes(key) ? (
+                        <EyeOff size={19} />
+                      ) : (
+                        <Eye size={19} />
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={tr("Kopieren") + ": " + tr(labels[key] || key)}
+                    disabled={busy}
+                    onClick={() => void copy(key)}
+                  >
+                    {copied === key ? <Check size={19} /> : <Copy size={19} />}
+                  </button>
+                </span>
+              </label>
+            );
+          })}
+        {copied && (
+          <small role="status">
+            {tr("Kopiert. Der Browser verwaltet die Zwischenablage.")}
+          </small>
+        )}
+        {editing && (
+          <div className="vault-inline">
+            <button
+              type="button"
+              disabled={!writable}
+              onClick={() => {
+                const data = crypto.getRandomValues(new Uint8Array(24));
+                change(
+                  "Password",
+                  btoa(String.fromCharCode(...data))
+                    .replaceAll("+", "-")
+                    .replaceAll("/", "_"),
+                );
+              }}
+            >
+              <RefreshCw size={16} />
+              {tr("Passwort erzeugen")}
+            </button>
+            <button
+              type="button"
+              disabled={!writable}
+              onClick={() => {
+                const key = prompt(tr("Name des zusätzlichen Feldes"));
+                if (
+                  key &&
+                  key.length <= 128 &&
+                  !key.startsWith("Lumen") &&
+                  !Object.hasOwn(fields, key)
+                )
+                  change(key, "");
+              }}
+            >
+              <Plus size={16} />
+              {tr("Zusätzliches Feld")}
+            </button>
+          </div>
+        )}
+        <div className="vault-detail-actions">
+          {editing ? (
+            <>
+              <button className="primary" disabled={!writable}>
+                {tr("Verschlüsselt speichern")}
+              </button>
+              {id !== "new" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void worker
+                      .call("get", id)
+                      .then((v) => {
+                        setFields(v.fields);
+                        dirty(false);
+                        setEditing(false);
+                        setShown([]);
+                      })
+                      .catch(() =>
+                        setError(tr("Eintrag konnte nicht geladen werden.")),
+                      );
+                  }}
+                >
+                  {tr("Abbrechen")}
+                </button>
+              )}
+            </>
+          ) : (
+            <button
+              className="primary"
+              type="button"
+              disabled={!writable}
+              onClick={() =>
+                void worker
+                  .call("get", id, true)
+                  .then((v) => {
+                    setFields(v.fields);
+                    setShown([]);
+                    setEditing(true);
+                  })
+                  .catch(() =>
+                    setError(tr("Eintrag konnte nicht geladen werden.")),
+                  )
+              }
+            >
+              {tr("Bearbeiten")}
+            </button>
+          )}
+          {id !== "new" && (
+            <button
+              type="button"
+              disabled={!writable}
+              onClick={() =>
+                void flag(id, "LumenTrash", fields.LumenTrash !== "1")
+              }
+            >
+              {fields.LumenTrash === "1" ? (
+                <Undo2 size={18} />
+              ) : (
+                <Trash2 size={18} />
+              )}{" "}
+              {tr(
+                fields.LumenTrash === "1"
+                  ? "Wiederherstellen"
+                  : "In den Papierkorb",
+              )}
+            </button>
+          )}
+        </div>
+      </form>
+      {id !== "new" && (
+        <small className="vault-entry-meta">
+          {tr("Zuletzt geändert")} ·{" "}
+          {meta.modified
+            ? new Date(meta.modified).toLocaleString(locale())
+            : "—"}{" "}
+          · {meta.history} {tr("Fassungen im Tresor")}
+        </small>
+      )}
+    </>
+  );
+}
