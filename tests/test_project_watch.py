@@ -1,0 +1,285 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+from test_auth import account
+from test_projects import save
+from server.db import connection
+from server.routines import tick
+from server.worker import execute
+from server.worker import recover_expired
+
+
+def setup_watch():
+    client, user = account()
+    space = str(user["workspace_id"])
+    project = client.get(f"/api/projects/{space}").json()["project"]
+    project = save(client, space, project, goal="Einbau vor dem Liefertermin vermeiden.").json()
+    note = client.post(
+        "/api/documents",
+        json=dict(
+            workspace_id=space,
+            title="Lieferung",
+            body="Lieferung am 20. Oktober.",
+            ai_allowed=True,
+        ),
+    ).json()
+    response = client.put(
+        f"/api/projects/{space}/watch",
+        json=dict(
+            revision=0,
+            project_revision=project["revision"],
+            enabled=True,
+            source_ids=[note["id"]],
+            quiet_start=0,
+            quiet_end=0,
+        ),
+    )
+    assert response.status_code == 200, response.text
+    return client, user, space, project, note, response.json()
+
+
+def due(routine):
+    now = datetime.now(timezone.utc)
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (now - timedelta(seconds=1), routine["id"]))
+    tick(now)
+    with connection() as db:
+        return db.execute(
+            "SELECT * FROM tasks WHERE routine_id=%s ORDER BY created DESC", (routine["id"],)
+        ).fetchall()
+
+
+def output(note):
+    return json.dumps(
+        dict(
+            summary="Termin prüfen.",
+            findings=[
+                dict(
+                    key=note["id"] + ":delivery",
+                    title="Einbau nach Lieferung planen",
+                    detail="Der Liefertermin betrifft das Projektziel.",
+                    next_step="Einbautermin mit der Lieferung abstimmen.",
+                    evidence=[dict(id=note["id"], revision=note["revision"], quote=note["body"])],
+                )
+            ],
+        )
+    )
+
+
+def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, space, project, note, routine = setup_watch()
+    tasks = due(routine)
+    assert len(tasks) == 1
+    assert len(due(routine)) == 1
+
+    def respond(task, context, check, progress):
+        check()
+        assert project["goal"] in context and note["body"] in context
+        assert task["watch_snapshot"]["notes"][0]["revision"] == note["revision"]
+        return output(note)
+
+    monkeypatch.setattr("server.worker.respond", respond)
+    execute(tasks[0]["id"])
+    assert client.get("/api/tasks/" + str(tasks[0]["id"])).json()["state"] == "completed"
+    feed = client.get(f"/api/projects/{space}/suggestions").json()
+    assert len(feed) == 1 and feed[0]["evidence"][0]["quote"] == note["body"]
+    suggestion = feed[0]
+    # Saving the same selection invalidates display until reevaluated, but must not alert twice.
+    routine = client.put(
+        f"/api/projects/{space}/watch",
+        json=dict(
+            revision=routine["revision"],
+            project_revision=project["revision"],
+            enabled=True,
+            source_ids=[note["id"]],
+            quiet_start=0,
+            quiet_end=0,
+        ),
+    ).json()
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+    execute(due(routine)[0]["id"])
+    suggestion = client.get(f"/api/projects/{space}/suggestions").json()[0]
+    assert suggestion["feedback"] == "open"
+    url = f"/api/projects/{space}/suggestions/{routine['id']}"
+    response = client.post(
+        url, json=dict(key=suggestion["key"], revision=suggestion["revision"], feedback="dismissed")
+    )
+    assert response.status_code == 200, response.text
+    assert client.get(f"/api/projects/{space}/suggestions").json()[0]["feedback"] == "dismissed"
+    assert (
+        client.post(
+            url, json=dict(key=suggestion["key"], revision=suggestion["revision"], feedback="done")
+        ).status_code
+        == 409
+    )
+    assert len(due(routine)) == 2
+    # An unrelated note is not a project event.
+    client.post(
+        "/api/documents", json=dict(workspace_id=space, title="Other", body="unrelated", ai_allowed=True)
+    )
+    assert len(due(routine)) == 2
+    note = client.patch(
+        "/api/documents/" + note["id"], json={**note, "body": "Lieferung am 21. Oktober."}
+    ).json()
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+    tasks = due(routine)
+    assert len(tasks) == 3
+    execute(tasks[0]["id"])
+    assert client.get(f"/api/projects/{space}/suggestions").json()[0]["feedback"] == "dismissed"
+    with connection(user["id"]) as db:
+        assert (
+            db.execute(
+                "SELECT count(*) n FROM notifications WHERE task_id=ANY(%s)", ([t["id"] for t in tasks],)
+            ).fetchone()["n"]
+            == 1
+        )
+
+
+def test_watch_rejects_foreign_sources_roles_and_stale_configuration(isolated_database):
+    client, user, space, project, note, routine = setup_watch()
+    stranger, other = account()
+    foreign = stranger.post(
+        "/api/documents",
+        json=dict(workspace_id=str(other["workspace_id"]), title="Private", body="secret", ai_allowed=True),
+    ).json()
+    config = dict(
+        revision=routine["revision"],
+        project_revision=project["revision"],
+        enabled=True,
+        source_ids=[foreign["id"]],
+    )
+    assert client.put(f"/api/projects/{space}/watch", json=config).status_code == 403
+    assert stranger.get(f"/api/projects/{space}/watch").status_code == 403
+    assert stranger.get(f"/api/projects/{space}/suggestions").status_code == 403
+    assert (
+        client.put(
+            f"/api/projects/{space}/watch", json={**config, "source_ids": [note["id"]], "revision": 0}
+        ).status_code
+        == 409
+    )
+    assert (
+        client.patch(
+            "/api/routines/" + routine["id"], json=dict(revision=routine["revision"], enabled=False)
+        ).status_code
+        == 400
+    )
+    assert client.delete("/api/routines/" + routine["id"]).status_code == 400
+    assert client.get(f"/api/routines?workspace={space}").json() == []
+    shared = client.post("/api/workspaces", json={"title": "Shared"}).json()["id"]
+    client.post(f"/api/workspaces/{shared}/members", json=dict(email=other["email"], role="reader"))
+    assert stranger.put(f"/api/projects/{shared}/watch", json={**config, "revision": 0}).status_code == 403
+
+
+def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, space, project, note, routine = setup_watch()
+    tasks = due(routine)
+    called = []
+    monkeypatch.setattr("server.worker.respond", lambda *args: called.append(True) or output(note))
+    note = client.patch(
+        "/api/documents/" + note["id"], json={**note, "body": "Aktuelle Lieferung am 23. Oktober."}
+    ).json()
+    execute(tasks[0]["id"])
+    assert not called and client.get("/api/tasks/" + str(tasks[0]["id"])).json()["state"] == "failed"
+    tasks = due(routine)
+    invalid = json.loads(output(note))
+    invalid["findings"][0]["evidence"][0]["quote"] = "Eine erfundene Quelle."
+    monkeypatch.setattr("server.worker.respond", lambda *args: json.dumps(invalid))
+    execute(tasks[0]["id"])
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+    assert client.get("/api/tasks/" + str(tasks[0]["id"])).json()["state"] == "failed"
+    # A changed source during inference invalidates publication as well.
+    note = client.patch(
+        "/api/documents/" + note["id"], json={**note, "body": "Aktuelle Lieferung am 24. Oktober."}
+    ).json()
+    task = due(routine)[0]
+
+    def revoke(*args):
+        response = client.patch("/api/documents/" + note["id"], json={**note, "ai_allowed": False})
+        assert response.status_code == 200
+        return output(note)
+
+    monkeypatch.setattr("server.worker.respond", revoke)
+    execute(task["id"])
+    assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "failed"
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+    due(routine)
+    state = client.get(f"/api/projects/{space}/watch").json()["routine"]
+    assert not state["enabled"] and state["project_error"]
+    with connection(user["id"]) as db:
+        assert not db.execute("SELECT 1 FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()
+
+
+def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, space, project, note, routine = setup_watch()
+    monkeypatch.setattr("server.worker.respond", lambda *args: output(note))
+    task = due(routine)[0]
+    execute(task["id"])
+    suggestion = client.get(f"/api/projects/{space}/suggestions").json()[0]
+    url = f"/api/projects/{space}/suggestions/{routine['id']}"
+    response = client.post(
+        url, json=dict(key=suggestion["key"], revision=suggestion["revision"], feedback="later")
+    )
+    assert response.status_code == 200 and response.json()["snoozed_until"]
+    # Completed work is re-evaluated against the fresh project plan.
+    project = save(client, space, project, notes="Einbau verschoben.").json()
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+    task = due(routine)[0]
+    with connection() as db:
+        db.execute(
+            "UPDATE tasks SET state='running',lease_until=now()-interval '1 second' WHERE id=%s",
+            (task["id"],),
+        )
+        recover_expired(db)
+    assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "interrupted"
+    # Explicit reactivation checks current versions; no accidental replay after restart.
+    assert len(due(routine)) == 2
+    response = client.put(
+        f"/api/projects/{space}/watch",
+        json=dict(
+            revision=routine["revision"],
+            project_revision=project["revision"],
+            enabled=True,
+            source_ids=[note["id"]],
+            quiet_start=0,
+            quiet_end=0,
+        ),
+    )
+    assert response.status_code == 200
+    routine = response.json()
+    monkeypatch.setattr("server.worker.respond", lambda *args: '{"summary":"Erledigt","findings":[]}')
+    execute(due(routine)[0]["id"])
+    assert client.get(f"/api/projects/{space}/suggestions").json() == []
+
+
+def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user, space, project, note, routine = setup_watch()
+    hour = datetime.now(timezone.utc).hour
+    with connection() as db:
+        db.execute(
+            "UPDATE routines SET timezone='UTC',quiet_start=%s,quiet_end=%s WHERE id=%s",
+            (hour, (hour + 1) % 24, routine["id"]),
+        )
+    assert due(routine) == []
+    with connection() as db:
+        db.execute("UPDATE routines SET quiet_start=0,quiet_end=0 WHERE id=%s", (routine["id"],))
+    task = due(routine)[0]
+    with connection() as db:
+        db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user["id"],))
+    called = []
+    monkeypatch.setattr("server.worker.respond", lambda *args: called.append(True) or output(note))
+    execute(task["id"])
+    assert not called
+    assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "failed"
+    with connection() as db:
+        db.execute("UPDATE memberships SET role='manager' WHERE user_id=%s", (user["id"],))
+    response = client.patch(
+        f"/api/projects/{space}/items/{space}/archive",
+        json=dict(revision=project["revision"], archived=True),
+    )
+    assert response.status_code == 200, response.text
+    assert len(due(routine)) == 1
+    assert not client.get(f"/api/projects/{space}/watch").json()["routine"]["enabled"]

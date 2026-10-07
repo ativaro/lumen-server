@@ -49,6 +49,10 @@ def execute(task_id, generation=1):
             from .assistant_tools import validate_reads
 
             validate_reads(db, task, source_task_ids)
+            if task.get("watch_snapshot"):
+                from .project_watch import validate as validate_watch
+
+                validate_watch(db, task)
             if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
                 from .routines import validate_sources
 
@@ -79,7 +83,7 @@ def execute(task_id, generation=1):
                     "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted ORDER BY updated DESC LIMIT 30",
                     (task["workspace_id"],),
                 ).fetchall()
-            if task["kind"] == "assistant":
+            if task["kind"] == "assistant" and not task.get("watch_snapshot"):
                 rows += db.execute(
                     "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 30",
                     (task["workspace_id"],),
@@ -106,6 +110,11 @@ def execute(task_id, generation=1):
                     for r in previous
                 )[-60000:]
             )
+        if task.get("watch_snapshot"):
+            from .project_watch import validate as validate_watch
+
+            with connection(task["actor_id"]) as db:
+                context, watch_notes = validate_watch(db, task)
         evaluation = None
         audio = None
         if task["kind"] == "household_check":
@@ -155,10 +164,17 @@ def execute(task_id, generation=1):
         else:
             result = respond(task, context, check, None if task.get("routine_id") else progress)
         if task.get("routine_id") and task["kind"] == "assistant" and not task.get("project_run"):
-            from .findings import parse
+            if task.get("watch_snapshot"):
+                from .project_watch import parse
 
-            evaluation = parse(result)
-            result = evaluation.summary
+                evaluation = parse(result, watch_notes)
+                # Source-derived suggestions are served through the live consent/version check.
+                result = "Projektprüfung abgeschlossen. Aktuelle Vorschläge stehen in Lumen Heute und im Projekt unter Mitdenken."
+            else:
+                from .findings import parse
+
+                evaluation = parse(result)
+                result = evaluation.summary
         check()
         with connection(task["actor_id"]) as db:
             routine = None
@@ -185,7 +201,10 @@ def execute(task_id, generation=1):
                 ).fetchone()
                 notify = previous and previous["last_fingerprint"] != fingerprint
                 if evaluation is not None:
-                    from .findings import record
+                    if task.get("watch_snapshot"):
+                        from .project_watch import record
+                    else:
+                        from .findings import record
 
                     notify = bool(record(db, task, evaluation))
                 if notify:

@@ -380,13 +380,18 @@ def respond(task, context, check, progress=None):
                 "schema": task.get("_service_schema") or Decision.model_json_schema(),
             }
         elif task.get("routine_id") and not task.get("project_run"):
-            from .findings import Evaluation, instruction
+            if task.get("watch_snapshot"):
+                from .project_watch import Evaluation, instruction
+            else:
+                from .findings import Evaluation, instruction
 
             payload["system"] += instruction()
             payload["format"] = {"type": "json_schema", "schema": Evaluation.model_json_schema()}
         payload["system"] += persona_instruction(persona)
         if task.get("_service_protocol"):
             payload["system"] += "\n" + task["_service_protocol"]
+        # Session/provider setup can take time; recheck consent before submitting source text.
+        check()
         structured = "format" in payload
         if not structured:
             response = client.post("/session/" + session + "/prompt_async", json=payload)

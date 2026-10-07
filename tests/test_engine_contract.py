@@ -136,7 +136,13 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
         engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
     )
 
+    checks = 0
+
     def cancelled():
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            return  # Consent is still valid before submission.
         assert started.wait(5)
         raise RuntimeError("Permission revoked")
 
@@ -154,6 +160,41 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
             cancelled,
         )
     assert aborted.is_set()
+
+
+def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
+    from server import engine
+
+    client_type = httpx.Client
+    calls = []
+
+    def handle(request):
+        calls.append(request.url.path)
+        assert request.url.path == "/session"
+        return httpx.Response(200, json={"id": "session"})
+
+    monkeypatch.setattr(engine, "engine", lambda *args: ("http://engine", "test"))
+    monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
+    monkeypatch.setattr(engine, "connection", MagicMock())
+    monkeypatch.setattr(
+        engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
+    )
+
+    def revoked():
+        assert calls == ["/session"]
+        raise RuntimeError("Source revoked during setup")
+
+    for extra in ({}, {"routine_id": "routine", "watch_snapshot": {"notes": []}}):
+        calls.clear()
+        with pytest.raises(RuntimeError, match="Source revoked"):
+            engine.respond(
+                dict(
+                    id="task", actor_id="user", workspace_id="space", title="Check", prompt="Check", **extra
+                ),
+                "Revoked private source text",
+                revoked,
+            )
+        assert calls == ["/session"]
 
 
 def test_project_automation_keeps_full_text_and_denies_tools(monkeypatch):

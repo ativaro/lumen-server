@@ -24,6 +24,64 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_project_watch_with_real_model(live_engine):
+    from test_projects import save
+    from test_project_watch import due
+
+    owner, user, cfg = live_engine
+    workspace = str(user["workspace_id"])
+    project = owner.get(f"/api/projects/{workspace}").json()["project"]
+    project = save(
+        owner,
+        workspace,
+        project,
+        goal="The kitchen installation must take place after delivery. Identify conflicting dates and suggest the next step.",
+    ).json()
+    note = owner.post(
+        "/api/documents",
+        json=dict(
+            workspace_id=workspace,
+            title="Kitchen schedule",
+            ai_allowed=True,
+            body="The kitchen will be delivered on 20 October. Installation is booked for 19 October.",
+        ),
+    ).json()
+    response = owner.put(
+        f"/api/projects/{workspace}/watch",
+        json=dict(
+            revision=0,
+            project_revision=project["revision"],
+            enabled=True,
+            source_ids=[note["id"]],
+            quiet_start=0,
+            quiet_end=0,
+        ),
+    )
+    assert response.status_code == 200, response.text
+    routine = response.json()
+    note = owner.patch(
+        "/api/documents/" + note["id"],
+        json={
+            **note,
+            "body": "The kitchen will be delivered on 24 October. Installation is booked for 19 October.",
+        },
+    ).json()
+    task = due(routine)[0]
+    worker.execute(task["id"])
+    result = owner.get("/api/tasks/" + str(task["id"])).json()
+    assert result["state"] == "completed", result.get("error")
+    rows = owner.get(f"/api/projects/{workspace}/suggestions").json()
+    assert rows, "The real model must identify the concrete schedule conflict."
+    text = " ".join(row["detail"] + " " + row["next_step"] for row in rows)
+    assert "19" in text and "24" in text, text
+    assert any(
+        e["id"] == note["id"] and e["revision"] == note["revision"] for row in rows for e in row["evidence"]
+    )
+    print(
+        "PASS: source change -> scheduler -> real model -> cited project suggestion with conflicting dates and next step."
+    )
+
+
 def test_two_installed_native_conversation_clients_with_real_model(live_engine, tmp_path):
     if not os.getenv("LUMEN_LIVE_DESKTOP_PYTHON"):
         pytest.skip("Explicit installed native Python/files fixture required")
