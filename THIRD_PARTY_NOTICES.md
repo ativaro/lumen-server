@@ -243,3 +243,23 @@ not distributed in the browser bundle. Lumen's browser supports KDBX4 with
 Argon2 and ChaCha20 protected fields; old Salsa20-protected files are rejected.
 Dependency bytes and patch output are SHA-256 checked before each build.
 No GPL/AGPL dependency was added for this feature.
+
+## Photo processing
+
+The offline `lumen-media` command adapts JPEG/PNG thumbnail and EXIF functions
+from the user's Pictus project (revision `9c53210`). No Pictus web server,
+database, AI models or face-recognition weights are included.
+
+Linked dependencies: Go 1.26.5 standard library (BSD-3-Clause),
+`github.com/disintegration/imaging` v1.6.2 (MIT),
+`github.com/rwcarlsen/goexif` v0.0.0-20190401172101-9e8deecbddbd (BSD-2-Clause),
+and `golang.org/x/image` v0.43.0 (BSD-3-Clause). Exact modules and checksums
+are in `media-tools/go.mod` and `go.sum`; original notices are supplied in
+`licenses/media-tools/`. The builder image is pinned in `deploy/Dockerfile`.
+
+## Optional local memory search
+
+The opt-in multilingual MiniLM model and isolated CPU runtime are pinned, verified
+and installed separately. Original model card, Apache-2.0 license and dependency
+notices are included in server/memory-runtime/. Binary wheel licenses stay in the installed environment.
+No model weights or personal memory contents are included in this repository.

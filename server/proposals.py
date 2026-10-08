@@ -1,6 +1,7 @@
 """Immutable, bounded note changes. Only a browser session can approve the exact preview."""
 
 from uuid import UUID, uuid4
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
@@ -8,11 +9,14 @@ from .auth import current_user
 from .content import access, event
 from .db import connection
 from .jobs import get_task
+from .memory_sync import Metadata
 
 router = APIRouter(prefix="/api")
 
 
 class Proposal(BaseModel):
+    operation: Literal["remember", "forget"] = "remember"
+    memory_meta: Metadata | None = None
     document_id: UUID | None = None
     document_revision: int = Field(default=0, ge=0)
     title: str = Field(min_length=1, max_length=200)
@@ -33,32 +37,58 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["workspace_id"], True)
     with connection(user["id"]) as db:
+        from .memory_lifecycle import lock
+
+        lock(db, task["workspace_id"])
         db.execute("SELECT id FROM tasks WHERE id=%s FOR UPDATE", (identity,))
         if (
             db.execute("SELECT count(*) AS n FROM proposals WHERE task_id=%s", (identity,)).fetchone()["n"]
             >= 10
         ):
             raise HTTPException(409, "Maximal zehn Änderungsvorschläge pro Auftrag.")
+        if body.memory_meta and body.memory_meta.automatic:
+            from .memory_lifecycle import fingerprint
+
+            if db.execute(
+                "SELECT 1 FROM memory_forgotten WHERE workspace_id=%s AND digest=ANY(%s)",
+                (
+                    task["workspace_id"],
+                    [fingerprint(t) for t in (body.title, body.body, body.memory_meta.evidence)],
+                ),
+            ).fetchone():
+                raise HTTPException(409, "Diese Erinnerung wurde vergessen.")
+            if (
+                not body.document_id
+                and db.execute(
+                    "SELECT 1 FROM documents WHERE workspace_id=%s AND kind='memory' AND NOT deleted AND (lower(btrim(title))=lower(btrim(%s)) OR body=%s)",
+                    (task["workspace_id"], body.title, body.body),
+                ).fetchone()
+            ):
+                raise HTTPException(409, "Erinnerung bereits vorhanden.")
+        if body.operation == "forget" and not body.document_id:
+            raise HTTPException(400, "Erinnerung zuerst lesen.")
         before = {}
         if body.document_id:
             row = db.execute(
-                "SELECT title,body,revision,ai_allowed FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND NOT deleted",
+                "SELECT title,body,revision,kind,source_task,ai_allowed,confirmed FROM documents WHERE id=%s AND workspace_id=%s AND NOT deleted AND kind IN ('note','memory')",
                 (body.document_id, task["workspace_id"]),
             ).fetchone()
             if not row:
-                raise HTTPException(404, "Notiz nicht gefunden.")
-            if not row.pop("ai_allowed"):
-                raise HTTPException(
-                    403, "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Wissen freigeben."
-                )
+                raise HTTPException(404, "Freigegebener Eintrag nicht gefunden.")
+            if not (row["ai_allowed"] if row["kind"] == "note" else row["confirmed"]):
+                raise HTTPException(403, "Dieser Eintrag ist nicht für Lumen freigegeben.")
             if row["revision"] != body.document_revision:
                 raise HTTPException(409, "Notiz inzwischen geändert. Aktuelle Fassung laden.")
+            if body.operation == "forget" and row["kind"] != "memory":
+                raise HTTPException(400, "Nur Erinnerungen können hier vergessen werden.")
             before = row
+            if before["source_task"]:
+                before["source_task"] = str(before["source_task"])
         elif body.document_revision:
             raise HTTPException(400, "Eine neue Erinnerung hat noch keine Revision.")
         row = db.execute(
-            """INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before)
-          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+            """INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,memory_meta,operation)
+          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
             (
                 uuid4(),
                 identity,
@@ -69,6 +99,8 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
                 body.title,
                 body.body,
                 Jsonb(before),
+                Jsonb(body.memory_meta.model_dump() if body.memory_meta else {}),
+                body.operation,
             ),
         ).fetchone()
         event(db, task["workspace_id"], "proposal.created", {"id": str(row["id"]), "task_id": str(identity)})
@@ -78,6 +110,12 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
 @router.post("/proposals/{identity}/approve")
 def approve(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .memory_lifecycle import lock
+
+        visible = db.execute("SELECT workspace_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        if not visible:
+            raise HTTPException(404, "Vorschlag nicht gefunden.")
+        lock(db, visible["workspace_id"])
         proposal = db.execute(
             "SELECT *,expires>now() AS valid FROM proposals WHERE id=%s FOR UPDATE", (identity,)
         ).fetchone()
@@ -86,16 +124,57 @@ def approve(identity: UUID, user=Depends(current_user)):
         access(user, proposal["workspace_id"], True)
         if proposal["state"] != "pending" or not proposal["valid"]:
             raise HTTPException(409, "Vorschlag ist abgelaufen oder bereits abgeschlossen.")
-        if proposal["document_id"]:
+        if proposal["memory_meta"].get("automatic"):
+            from .memory_lifecycle import fingerprint
+
+            if db.execute(
+                "SELECT 1 FROM memory_forgotten WHERE workspace_id=%s AND digest=ANY(%s)",
+                (
+                    proposal["workspace_id"],
+                    [
+                        fingerprint(t)
+                        for t in (
+                            proposal["title"],
+                            proposal["body"],
+                            proposal["memory_meta"].get("evidence", ""),
+                        )
+                    ],
+                ),
+            ).fetchone():
+                raise HTTPException(409, "Diese Erinnerung wurde vergessen.")
+        if proposal["operation"] == "forget":
+            old = db.execute(
+                "SELECT * FROM documents WHERE id=%s AND workspace_id=%s AND revision=%s AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE",
+                (proposal["document_id"], proposal["workspace_id"], proposal["document_revision"]),
+            ).fetchone()
+            if not old:
+                raise HTTPException(409, "Erinnerung inzwischen geändert oder nicht freigegeben.")
             row = db.execute(
-                """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now()
-                WHERE id=%s AND workspace_id=%s AND revision=%s AND NOT deleted AND kind='note' RETURNING *""",
+                "UPDATE documents SET deleted=true,body='',title='',memory_meta='{}',revision=revision+1,updated=now() WHERE id=%s RETURNING *",
+                (old["id"],),
+            ).fetchone()
+            from .memory_lifecycle import forget
+
+            forget(db, proposal["workspace_id"], old)
+        elif proposal["document_id"]:
+            row = db.execute(
+                """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now(),
+                source_task=CASE WHEN kind='memory' THEN %s ELSE source_task END,
+                memory_meta=CASE WHEN kind='memory' AND %s::jsonb!='{}'::jsonb THEN %s ELSE memory_meta END
+                WHERE id=%s AND workspace_id=%s AND revision=%s AND NOT deleted AND kind=%s
+                AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed))
+                AND (NOT %s OR memory_meta->>'automatic'='true') RETURNING *""",
                 (
                     proposal["title"],
                     proposal["body"],
+                    proposal["task_id"],
+                    Jsonb(proposal["memory_meta"]),
+                    Jsonb(proposal["memory_meta"]),
                     proposal["document_id"],
                     proposal["workspace_id"],
                     proposal["document_revision"],
+                    proposal["before"].get("kind", "note"),
+                    bool(proposal["memory_meta"].get("automatic")),
                 ),
             ).fetchone()
             if not row:
@@ -104,8 +183,8 @@ def approve(identity: UUID, user=Depends(current_user)):
                 )
         else:
             row = db.execute(
-                """INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed,source_task)
-                VALUES(%s,%s,%s,'memory',%s,%s,true,%s) RETURNING *""",
+                """INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed,source_task,memory_meta)
+                VALUES(%s,%s,%s,'memory',%s,%s,true,%s,%s) RETURNING *""",
                 (
                     uuid4(),
                     proposal["workspace_id"],
@@ -113,13 +192,17 @@ def approve(identity: UUID, user=Depends(current_user)):
                     proposal["title"],
                     proposal["body"],
                     proposal["task_id"],
+                    Jsonb(proposal["memory_meta"]),
                 ),
             ).fetchone()
-        db.execute("UPDATE proposals SET state='applied',applied_by=%s WHERE id=%s", (user["id"], identity))
+        db.execute(
+            "UPDATE proposals SET state='applied',applied_by=%s,document_id=%s WHERE id=%s",
+            (user["id"], row["id"], identity),
+        )
         event(
             db,
             proposal["workspace_id"],
-            "document.changed",
+            "document.deleted" if row["deleted"] else "document.changed",
             {"id": str(row["id"]), "kind": row["kind"], "revision": row["revision"]},
         )
     return row

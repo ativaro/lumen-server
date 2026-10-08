@@ -79,3 +79,88 @@ print('offline boundary passed')
     )
     assert result.returncode == 0, result.stderr
     assert model.read_text() == "public test model"
+
+
+def test_native_scope_can_only_connect_to_its_assigned_tool_port(tmp_path):
+    import socket
+
+    with socket.socket() as own, socket.socket() as foreign:
+        own.bind(("127.0.0.1", 0))
+        foreign.bind(("127.0.0.1", 0))
+        own.listen()
+        foreign.listen()
+        script = """
+import socket, sys
+from server.sandbox import restrict
+root, own, foreign = sys.argv[1:]
+restrict(root, sys.executable, 19283, tool_port=int(own))
+socket.create_connection(('127.0.0.1', int(own)), timeout=1).close()
+try: socket.create_connection(('127.0.0.1', int(foreign)), timeout=1)
+except PermissionError: pass
+else: raise AssertionError('Another task tool port was reachable')
+"""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                script,
+                str(tmp_path),
+                str(own.getsockname()[1]),
+                str(foreign.getsockname()[1]),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+
+
+def test_native_subprocess_pairs_cannot_reach_foreign_unix_sockets(tmp_path):
+    import socket
+    from uuid import uuid4
+
+    own = tmp_path / "own"
+    own.mkdir()
+    path = str(tmp_path / "foreign.sock")
+    abstract = "lumen-native-" + uuid4().hex
+    with (
+        socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as foreign,
+        socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as hidden,
+    ):
+        foreign.bind(path)
+        hidden.bind("\0" + abstract)
+        script = r"""
+import os,socket,sys
+from server.sandbox import restrict
+root,path,abstract=sys.argv[1:]
+restrict(root,sys.executable,19283,tool_port=19284)
+def denied(fn):
+ try: fn()
+ except PermissionError: return
+ raise AssertionError('Foreign socket was reachable')
+a,b=socket.socketpair()
+a.send(b'child pipe'); assert b.recv(10)==b'child pipe'
+a.close();b.close()
+denied(lambda: socket.socket(socket.AF_UNIX))
+denied(lambda: socket.socketpair(socket.AF_INET))
+def probe():
+ for target in (path,'\0'+abstract):
+  a,b=socket.socketpair(type=socket.SOCK_DGRAM)
+  denied(lambda: a.sendto(b'no',target))
+  denied(lambda: a.sendmsg([b'no'],[],0,target))
+  denied(lambda: a.connect(target))
+  denied(lambda: a.sendto(b'no',target))
+  a.close();b.close()
+probe()
+pid=os.fork()
+if pid==0:
+ probe();os._exit(0)
+assert os.waitpid(pid,0)[1]==0
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(own), path, abstract],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr

@@ -6,9 +6,10 @@ import { api } from "./api";
 type Change = {
   id: string;
   document_id: string | null;
+  operation: "remember" | "forget";
   title: string;
   body: string;
-  before: { title?: string; body?: string };
+  before: { title?: string; body?: string; kind?: string };
   state: string;
   expired: boolean;
 };
@@ -74,8 +75,12 @@ export function TaskChanges({
               ) : (
                 <Brain size={18} />
               )}{" "}
-              {row.document_id
-                ? tr("Notiz überarbeiten")
+              {row.operation === "forget" ? tr("Erinnerung vergessen") : row.document_id
+                ? tr(
+                    row.before.kind === "memory"
+                      ? "Erinnerung aktualisieren"
+                      : "Notiz überarbeiten",
+                  )
                 : tr("Für Lumen merken")}
             </h3>
             <small>
@@ -107,7 +112,7 @@ export function TaskChanges({
                 onClick={() => decide(row, true)}
               >
                 <Check size={16} />
-                {tr("Genau so übernehmen")}
+                {tr(row.operation === "forget" ? "Erinnerung vergessen" : "Genau so übernehmen")}
               </button>
               <button disabled={!!busy} onClick={() => decide(row, false)}>
                 <X size={16} />

@@ -1,3 +1,10 @@
+FROM golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651 AS photos-build
+WORKDIR /build
+COPY media-tools/go.mod media-tools/go.sum ./
+RUN go mod download && go mod verify
+COPY media-tools/main.go media-tools/main_test.go ./
+RUN go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /lumen-media .
+
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS speech-build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
 COPY deploy/fetch_speech.py server/speech_model.py /tmp/
@@ -15,6 +22,7 @@ RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requireme
 COPY deploy/fetch_engine.py /tmp/fetch_engine.py
 RUN python /tmp/fetch_engine.py && rm /tmp/fetch_engine.py
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
+COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE
 COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts

@@ -41,6 +41,7 @@ import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "./style.css";
+const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
   ["home", "Übersicht", House],
@@ -247,7 +248,7 @@ function App() {
     [loading, setLoading] = useState(true),
     [space, setSpace] = useState(new URLSearchParams(location.search).get("workspace") ?? ""),
     [page, setPage] = useState(
-      new URLSearchParams(location.search).has("device") ? "devices" : (["projects", "files", "note", "notifications"].includes(new URLSearchParams(location.search).get("app") ?? "") ? new URLSearchParams(location.search).get("app")! : "home"),
+      new URLSearchParams(location.search).has("device") ? "devices" : (["projects", "files", "note", "notifications", "photos"].includes(new URLSearchParams(location.search).get("app") ?? "") ? new URLSearchParams(location.search).get("app")! : "home"),
     ),
     [tasks, setTasks] = useState<Task[]>([]),
     [selected, setSelected] = useState<Task | null>(null),
@@ -300,6 +301,15 @@ function App() {
         p.workspaces.some((w) => w.id === s) ? s : p.workspaces[0].id,
       );
       const requestedTask=new URLSearchParams(location.search).get("task");
+      const requestedDocument=new URLSearchParams(location.search).get("document");
+      if (requestedDocument && /^[0-9a-f-]{36}$/i.test(requestedDocument)) {
+        try {
+          const doc=await api<{id:string;kind:string;workspace_id:string}>("/documents/"+requestedDocument);
+          if (doc.kind === "note" || doc.kind === "memory") {
+            setSpace(doc.workspace_id);setJump({id:doc.id,kind:doc.kind});setPage("note");
+          }
+        } catch(e) {setError((e as Error).message);}
+      }
       if(requestedTask && /^[0-9a-f-]{36}$/i.test(requestedTask)) {
         try {
           const task=await api<Task>("/tasks/"+requestedTask);
@@ -571,6 +581,8 @@ function App() {
           )}
           {page === "home" && (
             <Dashboard
+              workspace={space}
+              openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               tasks={tasks.filter((t) => !t.dismissed)}
               connected={connected}
               workerReady={workerReady}
@@ -728,7 +740,9 @@ function App() {
           )}
           {page === "notifications" && <Notifications openTask={async(id,workspace)=>{
             const task=await api<Task>("/tasks/"+id);
-            setSpace(workspace);setPage("tasks");setSelected(task);
+            setSpace(workspace);
+            if (task.watch_snapshot) go("home");
+            else {setPage("tasks");setSelected(task);}
           }}/>}
           {page === "note" && (
             <Documents
@@ -742,7 +756,8 @@ function App() {
             <Files
               space={current}
               action={action}
-              initialId={jump?.id}
+              initialId={jump?.kind === "file" ? jump.id : undefined}
+              openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
               summarize={(attachment) => {
                 go("home");
                 setAttachments([attachment]);
@@ -754,6 +769,12 @@ function App() {
               }}
             />
           )}
+          {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
+            <Photos key={space} space={current} user={profile.user.id}
+              initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
+              openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
+              openTask={(task) => { setSelected(task); setPage("tasks"); }} />
+          </React.Suspense>}
           {page === "reader" && (
             <React.Suspense
               fallback={<p role="status">{tr("Reader wird geladen …")}</p>}
@@ -812,6 +833,7 @@ function App() {
           )}
           {page === "projects" && (
             <Projects
+              openNote={id => { setJump({id, kind: "note"}); setPage("note"); }}
               key={current.id}
               profile={profile}
               space={current}

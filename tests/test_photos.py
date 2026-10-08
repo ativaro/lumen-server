@@ -1,0 +1,387 @@
+import struct
+import zlib
+from uuid import uuid4
+import pytest
+
+from test_auth import account
+
+
+def png(width=16, height=12):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    pixels = b"".join(b"\0" + bytes([45, 115, 170]) * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(pixels))
+        + chunk(b"IEND", b"")
+    )
+
+
+def upload(client, workspace, name="Lake.png", data=None, **fields):
+    response = client.post(
+        "/api/files",
+        data={"workspace": str(workspace), **fields},
+        files={"file": (name, png() if data is None else data, "image/png")},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def start(client, file):
+    return client.post("/api/photos/" + file["id"] + "/process", json={"request_id": str(uuid4())})
+
+
+def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    stranger, other = account()
+    photos = [upload(owner, user["workspace_id"], f"Lake {n}.png") for n in range(3)]
+    hidden = upload(stranger, other["workspace_id"], "Private.png")
+    page = owner.get("/api/photos", params={"workspace": str(user["workspace_id"]), "limit": 2})
+    assert page.status_code == 200, page.text
+    body = page.json()
+    assert len(body["items"]) == 2 and body["next_cursor"]
+    second = owner.get(
+        "/api/photos",
+        params={"workspace": str(user["workspace_id"]), "limit": 2, "after": body["next_cursor"]},
+    ).json()
+    assert {f["id"] for f in body["items"] + second["items"]} == {f["id"] for f in photos}
+    assert second["next_cursor"] is None
+    assert owner.get("/api/photos/" + hidden["id"]).status_code == 404
+    assert stranger.get("/api/photos", params={"workspace": str(user["workspace_id"])}).status_code == 403
+    assert (
+        owner.get(
+            "/api/photos", params={"workspace": str(user["workspace_id"]), "after": hidden["id"]}
+        ).status_code
+        == 404
+    )
+    assert (
+        owner.get(
+            "/api/photos", params={"workspace": str(user["workspace_id"]), "after": "invalid"}
+        ).status_code
+        == 422
+    )
+    assert owner.get("/api/photos/" + photos[0]["id"] + "/thumbnail").status_code == 404
+
+
+def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls(monkeypatch, tmp_path):
+    from server.worker import execute
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    stranger, _ = account()
+    photo = upload(owner, user["workspace_id"])
+    assert start(stranger, photo).status_code == 404
+    task_response = start(owner, photo)
+    assert task_response.status_code == 200, task_response.text
+    task = task_response.json()
+    assert task["kind"] == "photo_process" and task["media_file"] == photo["id"]
+    execute(task["id"])
+    done = owner.get("/api/tasks/" + task["id"]).json()
+    assert done["state"] == "completed", done
+    detail = owner.get("/api/photos/" + photo["id"]).json()
+    assert detail["width"] == 16 and detail["height"] == 12 and detail["processed_at"]
+    assert detail["metadata"]["format"] == "png"
+    for kind in ("thumbnail", "preview"):
+        response = owner.get("/api/photos/" + photo["id"] + "/" + kind)
+        assert response.status_code == 200 and response.headers["content-type"] == "image/jpeg"
+        assert response.content.startswith(b"\xff\xd8") and "no-store" in response.headers["cache-control"]
+        assert stranger.get("/api/photos/" + photo["id"] + "/" + kind).status_code == 404
+    assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
+    assert len(owner.get("/api/files", params={"workspace": str(user["workspace_id"])}).json()) == 1
+    newer = owner.post(
+        "/api/tasks/" + task["id"] + "/rerun", json={"revision": done["revision"], "request_id": str(uuid4())}
+    )
+    assert newer.status_code == 200, newer.text
+    execute(newer.json()["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+    assert owner.get("/api/tasks/" + newer.json()["id"]).json()["state"] == "completed"
+    from server.db import connection
+
+    with connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) AS n FROM files WHERE saved_from=%s AND purpose='photo_preview'",
+                (photo["id"],),
+            ).fetchone()["n"]
+            == 2
+        )
+    assert not list((tmp_path / "photo-jobs").glob("*"))
+
+
+def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_path, isolated_database):
+    from server.worker import execute
+    from server import photo_jobs
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    photo = upload(owner, user["workspace_id"])
+    request = {"request_id": str(uuid4())}
+    task = owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()
+    assert owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()["id"] == task["id"]
+    real = photo_jobs.Objects.put
+    count = 0
+
+    def fail_second(self, key, source, **kwargs):
+        nonlocal count
+        count += 1
+        if count == 2:
+            raise RuntimeError("Synthetic destination failure")
+        return real(self, key, source, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(photo_jobs.Objects, "put", fail_second)
+        execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos").fetchone()
+        assert not db.execute("SELECT 1 FROM files WHERE purpose='photo_preview'").fetchone()
+        assert db.execute("SELECT count(*) AS n FROM storage_gc").fetchone()["n"] == 1
+    # Duplicate queue delivery and an obsolete generation cannot publish later.
+    execute(task["id"])
+    another = start(owner, photo).json()
+    execute(another["id"], generation=999)
+    assert not owner.get("/api/photos/" + photo["id"]).json()["ready"]
+    execute(another["id"])
+    execute(another["id"])
+    with connection() as db:
+        assert (
+            db.execute("SELECT count(*) AS n FROM files WHERE purpose='photo_preview'").fetchone()["n"] == 2
+        )
+
+
+def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
+    monkeypatch, tmp_path, isolated_database
+):
+    from test_storage import configure
+    from server.worker import execute
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
+    owner, user = account()
+    destination = configure(owner, user, monkeypatch, tmp_path, "filesystem")
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET encryption_enabled=true WHERE id=%s", (destination,))
+    for category in ("data", "app_data"):
+        owner.put("/api/storage/classes/" + category, json={"target_id": destination}).raise_for_status()
+    photo = upload(owner, user["workspace_id"])
+    task = start(owner, photo).json()
+    execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+    assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
+    assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"\xff\xd8")
+    with connection() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) AS n FROM storage_objects WHERE target_id=%s AND header IS NOT NULL",
+                (destination,),
+            ).fetchone()["n"]
+            >= 3
+        )
+    (tmp_path / "nas/.lumen-storage").unlink()
+    assert owner.get("/api/photos/" + photo["id"] + "/preview").status_code != 200
+    task = start(owner, photo).json()
+    execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
+    assert not list((tmp_path / "local/photo-jobs").glob("*"))
+
+
+def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
+    import concurrent.futures
+    import time
+    from server.worker import execute
+    from server import photo_jobs
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    executable = tmp_path / "slow-decoder"
+    executable.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
+    executable.chmod(0o700)
+    monkeypatch.setenv("LUMEN_PHOTO_BIN", str(executable))
+    owner, user = account()
+    photo = upload(owner, user["workspace_id"])
+    real = photo_jobs.subprocess.Popen
+    children = []
+
+    def launch(*args, **kwargs):
+        child = real(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(photo_jobs.subprocess, "Popen", launch)
+    task = start(owner, photo).json()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(execute, task["id"])
+        until = time.monotonic() + 10
+        while not children and time.monotonic() < until:
+            time.sleep(0.02)
+        assert children, "Decoder was not started"
+        owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
+        future.result(timeout=10)
+    assert children[0].poll() is not None
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
+    # Advance only the decoder's elapsed-time clock, leaving queue leases real.
+    from types import SimpleNamespace
+
+    elapsed = iter([0, 100])
+    monkeypatch.setattr(
+        photo_jobs, "time", SimpleNamespace(monotonic=lambda: next(elapsed), sleep=time.sleep)
+    )
+    task = start(owner, photo).json()
+    execute(task["id"])
+    failed = owner.get("/api/tasks/" + task["id"]).json()
+    assert failed["state"] == "failed" and "Zeitlimit" in failed["error"]
+    assert all(child.poll() is not None for child in children)
+    assert not list((tmp_path / "data/photo-jobs").glob("*"))
+
+
+def test_photos_reject_readers_and_revalidate_original_before_publication(monkeypatch, tmp_path):
+    from server.worker import execute
+    from server import photo_jobs
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, _ = account()
+    reader, person = account()
+    workspace = owner.post("/api/workspaces", json={"title": "Photo collaboration"}).json()["id"]
+    owner.post(
+        "/api/workspaces/" + workspace + "/members", json={"email": person["email"], "role": "reader"}
+    ).raise_for_status()
+    photo = upload(owner, workspace)
+    assert reader.get("/api/photos/" + photo["id"]).status_code == 200
+    assert start(reader, photo).status_code == 403
+    real = photo_jobs.process
+
+    def replace_after_processing(task, check, progress):
+        result = real(task, check, progress)
+        upload(owner, workspace, data=png(12, 16), replaces=photo["id"])
+        return result
+
+    monkeypatch.setattr(photo_jobs, "process", replace_after_processing)
+    task = start(owner, photo).json()
+    execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
+    assert owner.get("/api/photos/" + photo["id"] + "/thumbnail").status_code == 404
+    from server.db import connection
+
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
+
+
+def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkeypatch, tmp_path):
+    from server.worker import execute
+    from server import photo_jobs
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    photo = upload(owner, user["workspace_id"])
+    real = photo_jobs.process
+
+    def cancel_after_processing(task, check, progress):
+        result = real(task, check, progress)
+        owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
+        return result
+
+    monkeypatch.setattr(photo_jobs, "process", cancel_after_processing)
+    task = start(owner, photo).json()
+    execute(task["id"])
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "cancelled"
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
+    monkeypatch.setattr(photo_jobs, "process", real)
+    broken = upload(owner, user["workspace_id"], "Broken.png", b"not an image")
+    task = start(owner, broken).json()
+    execute(task["id"])
+    failed = owner.get("/api/tasks/" + task["id"]).json()
+    assert failed["state"] == "failed" and "Bild" in failed["error"]
+    assert not list((tmp_path / "photo-jobs").glob("*"))
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated_database, cancel_first):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    import time
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    owner, user = account()
+    photo = upload(owner, user["workspace_id"])
+    slow = tmp_path / "slow-decoder"
+    slow.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
+    slow.chmod(0o700)
+    environment = os.environ.copy()
+    real_binary = environment["LUMEN_PHOTO_BIN"]
+    environment["LUMEN_PHOTO_BIN"] = str(slow)
+
+    def wait_for(condition):
+        end = time.monotonic() + 25
+        while time.monotonic() < end:
+            value = condition()
+            if value:
+                return value
+            time.sleep(0.1)
+        raise AssertionError("Worker condition timed out; see worker.log in the test directory")
+
+    with (tmp_path / "worker.log").open("w") as log:
+        worker = subprocess.Popen(
+            [sys.executable, "-m", "server.worker"], env=environment, stdout=log, stderr=log
+        )
+        try:
+            task = start(owner, photo).json()
+
+            def decoder_pid():
+                # The Python worker may launch the decoder from an executor thread.
+                for path in Path(f"/proc/{worker.pid}/task").glob("*/children"):
+                    for child in path.read_text().split():
+                        command = Path(f"/proc/{child}/cmdline")
+                        if command.exists() and b"/usr/bin/sleep" in command.read_bytes():
+                            return int(child)
+                return None
+
+            child = wait_for(decoder_pid)
+            if cancel_first:
+                # Freeze the worker to hit the gap between API cancellation and its finally.
+                import signal
+
+                os.kill(worker.pid, signal.SIGSTOP)
+                owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
+            worker.kill()
+            worker.wait(timeout=5)
+            def child_gone():
+                try:
+                    return Path(f"/proc/{child}/stat").read_text().split()[2] == "Z"
+                except (FileNotFoundError, ProcessLookupError):
+                    return True
+
+            wait_for(child_gone)
+            # Simulate lease expiry in this disposable DB; do not wait a real minute.
+            with connection() as db:
+                db.execute(
+                    "UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],)
+                )
+            environment["LUMEN_PHOTO_BIN"] = real_binary
+            worker = subprocess.Popen(
+                [sys.executable, "-m", "server.worker"], env=environment, stdout=log, stderr=log
+            )
+            expected = "cancelled" if cancel_first else "interrupted"
+            wait_for(lambda: owner.get("/api/tasks/" + task["id"]).json()["state"] == expected)
+            wait_for(lambda: not list((tmp_path / "data/photo-jobs").glob("*")))
+            old = owner.get("/api/tasks/" + task["id"]).json()
+            again = owner.post(
+                "/api/tasks/" + task["id"] + "/rerun",
+                json={"revision": old["revision"], "request_id": str(uuid4())},
+            )
+            assert again.status_code == 200, again.text
+            wait_for(lambda: owner.get("/api/tasks/" + again.json()["id"]).json()["state"] == "completed")
+            assert owner.get("/api/photos/" + photo["id"] + "/preview").content.startswith(b"\xff\xd8")
+            assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
+            assert not list((tmp_path / "data/photo-jobs").glob("*"))
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+                worker.wait(timeout=5)

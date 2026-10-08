@@ -1,0 +1,48 @@
+import json
+from uuid import uuid4
+import pytest
+from test_auth import account
+from server.db import connection
+
+
+@pytest.mark.parametrize('mutation', ['edit', 'revoke', 'forget'])
+def test_worker_context_receipts_recheck_sources_and_followups(isolated_database, monkeypatch, tmp_path, mutation):
+    from server import worker, native_tools
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setattr(native_tools, 'enabled', lambda task: False)
+    client, user = account()
+    stranger, _ = account()
+    note = client.post('/api/documents', json=dict(workspace_id=str(user['workspace_id']),
+        title='Alpine train',body='Take the blue alpine train.',ai_allowed=True)).json()
+    first = client.post('/api/tasks', json=dict(workspace_id=str(user['workspace_id']),
+        prompt='Alpine train',tools_enabled=False,idempotency_key=str(uuid4()))).json()
+    seen=[]
+    def respond(task, context, check, progress):
+        check();seen.append(context)
+        return json.dumps(dict(action='answer',text='Synthetic answer')) if '_service_schema' in task else 'Synthetic answer'
+    monkeypatch.setattr(worker, 'respond', respond)
+    worker.execute(first['id'])
+    out=client.get('/api/tasks/'+first['id']).json()
+    assert out['state']=='completed', out.get('error')
+    assert len(seen)==1 and 'blue alpine train' in seen[0]
+    url='/api/tasks/'+first['id']+'/sources'
+    result=client.get(url).json()
+    assert result['items'][0]['id']==note['id'] and result['items'][0]['state']=='current'
+    assert stranger.get(url).status_code==404
+    with connection(user['id']) as db:
+        refs=db.execute('SELECT context_sources FROM tasks WHERE id=%s',(first['id'],)).fetchone()['context_sources']
+        assert refs==[dict(id=note['id'],revision=1)]
+    followup=client.post('/api/tasks',json=dict(workspace_id=str(user['workspace_id']),
+        parent_id=first['id'],prompt='Repeat that',tools_enabled=False,idempotency_key=str(uuid4()))).json()
+    if mutation=='forget':
+        client.delete('/api/documents/'+note['id'],params={'revision':1}).raise_for_status()
+    else:
+        client.patch('/api/documents/'+note['id'],json=dict(title=note['title'],
+            body='Take the red train.' if mutation=='edit' else note['body'],revision=1,
+            ai_allowed=mutation!='revoke')).raise_for_status()
+    result=client.get(url).json()
+    if mutation=='edit':assert result['items'][0]['state']=='changed'
+    else:assert result==dict(items=[],unavailable=1)
+    worker.execute(followup['id'])
+    assert client.get('/api/tasks/'+followup['id']).json()['state']=='failed'
+    assert len(seen)==1

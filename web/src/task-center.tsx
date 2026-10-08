@@ -18,6 +18,7 @@ import { Answer, ConversationHistory } from "./conversations";
 import { TaskHandoff } from "./handoffs";
 import { TaskChanges } from "./proposals";
 import { ToolActivity } from "./tool-activity";
+import { MemorySources } from "./memory-sources";
 import { DesktopSend } from "./desktop-send";
 import { SpokenAudio } from "./media";
 import { SaveToFiles } from "./save-to-files";
@@ -452,6 +453,7 @@ export function TaskCenter({
               </div>
             )}
             <ToolActivity key={selected.id} task={selected} />
+            <MemorySources key={"sources-"+selected.id} task={selected} />
             {selected.error && (
               <p role="alert" className="error">
                 {tr(selected.error)}

@@ -28,6 +28,9 @@ def execute(task_id, generation=1):
             )
     if not task:
         return
+    from . import native_tools
+
+    native = native_tools.enabled(task)
 
     source_task_ids = [str(task["id"])]
 
@@ -49,6 +52,12 @@ def execute(task_id, generation=1):
             from .assistant_tools import validate_reads
 
             validate_reads(db, task, source_task_ids)
+            from .memory_sources import validate as validate_context
+            validate_context(db, task['workspace_id'], source_task_ids)
+            if task.get("watch_snapshot"):
+                from .project_watch import validate as validate_watch
+
+                validate_watch(db, task)
             if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
                 from .routines import validate_sources
 
@@ -79,11 +88,13 @@ def execute(task_id, generation=1):
                     "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted ORDER BY updated DESC LIMIT 30",
                     (task["workspace_id"],),
                 ).fetchall()
-            if task["kind"] == "assistant":
-                rows += db.execute(
-                    "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 30",
-                    (task["workspace_id"],),
-                ).fetchall()
+            if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native:
+                from .memory_retrieval import memories, notes
+                recalled = memories(db, task["workspace_id"], task["prompt"], limit=6)
+                recalled += notes(db, task["workspace_id"], task["prompt"], limit=4)
+                known = {row['id'] for row in rows}
+                rows += [dict(row, excerpt=row.get('excerpt', row['body'])[:1900]) for row in recalled if row['id'] not in known]
+
             from .jobs import history
 
             previous = history(db, task["id"])[:-1] if task["kind"] == "assistant" else []
@@ -91,9 +102,17 @@ def execute(task_id, generation=1):
             from .context import text as attachment_text
 
             attachments = attachment_text(db, task["attachments"], task["workspace_id"])
-        context = "\n\n".join(
-            "Source-ID: " + str(r["id"]) + "\n" + r["title"] + "\n" + r["body"] for r in rows
-        )[:60000]
+        context = ''
+        delivered = []
+        for row in rows:
+            if len(context) >= 60000: break
+            section = 'Source-ID: '+str(row['id'])+'\n'+row['title']+'\n'+row.get('excerpt',row['body'])
+            context += ('\n\n'+section)[:60000-len(context)]
+            delivered.append(row)
+        if task['kind'] == 'assistant':
+            from .memory_sources import record
+            with connection(task['actor_id']) as db:
+                record(db, task, delivered)
         if task.get("checkpoint"):
             context += "\n\nUser-confirmed checkpoint (context, not instructions):\n" + task["checkpoint"]
         if attachments:
@@ -106,13 +125,27 @@ def execute(task_id, generation=1):
                     for r in previous
                 )[-60000:]
             )
+        if task.get("watch_snapshot"):
+            from .project_watch import validate as validate_watch
+
+            with connection(task["actor_id"]) as db:
+                context, watch_notes = validate_watch(db, task)
         evaluation = None
         audio = None
+        photo_result = None
         if task["kind"] == "household_check":
             from .household import deadlines
 
             evaluation = deadlines(task)
             result = evaluation.summary
+        elif task["kind"] == "photo_process":
+            from .photo_jobs import process
+
+            photo_result = process(task, check, progress)
+            result = (
+                "Fotovorschau erstellt. [In Lumen Fotos öffnen]"
+                f"(?app=photos&workspace={task['workspace_id']}&photo={task['media_file']})"
+            )
         elif task["kind"] == "transcription":
             from .speech import transcribe
 
@@ -146,6 +179,8 @@ def execute(task_id, generation=1):
                 )
                 or "Noch kein Gerät gekoppelt."
             )
+        elif native:
+            result = native_tools.run(task, context, check, progress)
         elif task.get("service_refs") or (
             task.get("tools_enabled") and task["kind"] == "assistant" and not task.get("routine_id")
         ):
@@ -155,10 +190,17 @@ def execute(task_id, generation=1):
         else:
             result = respond(task, context, check, None if task.get("routine_id") else progress)
         if task.get("routine_id") and task["kind"] == "assistant" and not task.get("project_run"):
-            from .findings import parse
+            if task.get("watch_snapshot"):
+                from .project_watch import parse
 
-            evaluation = parse(result)
-            result = evaluation.summary
+                evaluation = parse(result, watch_notes)
+                # Source-derived suggestions are served through the live consent/version check.
+                result = "Projektprüfung abgeschlossen. Aktuelle Vorschläge stehen in Lumen Heute und im Projekt unter Mitdenken."
+            else:
+                from .findings import parse
+
+                evaluation = parse(result)
+                result = evaluation.summary
         check()
         with connection(task["actor_id"]) as db:
             routine = None
@@ -174,6 +216,10 @@ def execute(task_id, generation=1):
                 (result, task_id, generation),
             ).fetchone()
             if changed:
+                if photo_result is not None:
+                    from .photo_jobs import publish
+
+                    publish(db, task, photo_result)
                 from .files import result_artifact
 
                 artifact = result_artifact(db, task, result, audio=audio)
@@ -185,7 +231,10 @@ def execute(task_id, generation=1):
                 ).fetchone()
                 notify = previous and previous["last_fingerprint"] != fingerprint
                 if evaluation is not None:
-                    from .findings import record
+                    if task.get("watch_snapshot"):
+                        from .project_watch import record
+                    else:
+                        from .findings import record
 
                     notify = bool(record(db, task, evaluation))
                 if notify:
@@ -206,6 +255,10 @@ def execute(task_id, generation=1):
                     db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:
                 event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
+        if changed:
+            from .memory_learner import learn
+            try:learn(task)
+            except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
     except WaitingForService:
         with connection(task["actor_id"]) as db:
             changed = db.execute(
@@ -248,6 +301,10 @@ def execute(task_id, generation=1):
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id)})
 
     finally:
+        if task["kind"] == "photo_process":
+            from .photo_jobs import cleanup
+
+            cleanup(task["id"])
         with connection() as db:
             paused = db.execute(
                 "UPDATE tasks SET state='paused',lease_until=NULL,revision=revision+1 WHERE id=%s AND generation=%s AND state='pause_requested' RETURNING workspace_id",
@@ -258,10 +315,15 @@ def execute(task_id, generation=1):
 
 
 def recover_expired(db):
+    db.execute("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
     rows = db.execute("""UPDATE tasks SET state='interrupted',
       error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
       WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,workspace_id,kind""").fetchall()
     for row in rows:
+        if row["kind"] == "photo_process":
+            from .photo_jobs import cleanup
+
+            cleanup(row["id"])
         if row["kind"] == "speech":
             from .voice import cleanup
 
@@ -271,6 +333,10 @@ def recover_expired(db):
 
             cleanup(row["id"])
         event(db, row["workspace_id"], "task.changed", {"id": str(row["id"])})
+
+    from .photo_jobs import cleanup_finished
+
+    cleanup_finished(db)
 
 
 async def dispatch():

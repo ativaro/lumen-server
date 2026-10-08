@@ -12,14 +12,15 @@ type Inventory = {items: FileRow[]; folders: FolderRow[]; next: string | null};
 type Member = { id: string; name: string; role: string };
 type Activity = { kind: string; created: string };
 const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
+const photoFile = (f: FileRow) => !f.trashed && ["image/jpeg", "image/png"].includes(f.mime);
 const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/json", "text/csv"].includes(f.mime) && f.size <= 60000;
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
 const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
 const url = (f: FileRow) => "/api/files/" + f.id + "/content";
 
-export function Files({ space, initialId, openReader, summarize }: {
+export function Files({ space, initialId, openReader, openPhotos, summarize }: {
   space: Space; action: (fn: () => Promise<unknown>) => Promise<void>; initialId?: string;
-  openReader: (id: string) => void; summarize: (attachment: Attachment) => void;
+  openPhotos: (id: string) => void; openReader: (id: string) => void; summarize: (attachment: Attachment) => void;
 }) {
   const [files, setFiles] = useState<FileRow[]>([]), [trash, setTrash] = useState<FileRow[]>([]);
   const [folders, setFolders] = useState<FolderRow[]>([]), [usage, setUsage] = useState({ used: 0, limit: 0, files: 0, application: 0 });
@@ -145,7 +146,7 @@ export function Files({ space, initialId, openReader, summarize }: {
           {view === "list" && <div className="lf-tablehead"><span/><span>{tr("Name")}</span><span>{tr("Geändert")}</span><span>{tr("Größe")}</span><span/></div>}
           <div className={view === "grid" ? "lf-files lf-grid" : "lf-files"}>{rows.map(f => <div key={f.id} className={selected?.id === f.id ? "lf-row selected" : "lf-row"}>
             <input type="checkbox" aria-label={f.name + " " + tr("auswählen")} checked={checked.includes(f.id)} onChange={e => setChecked(ids => e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id))}/>
-            <button className="lf-filebutton" onClick={() => setSelected(f)} onDoubleClick={() => openReader(f.id)} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? space.title} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
+            <button className="lf-filebutton" onClick={() => setSelected(f)} onDoubleClick={() => photoFile(f) ? openPhotos(f.id) : openReader(f.id)} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? space.title} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
             <button className="lf-star" aria-label={tr(f.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen") + ": " + f.name} aria-pressed={!!f.favorite} disabled={busy} onClick={() => run(async () => { await api("/files/" + f.id + "/favorite", { favorite: !f.favorite }, "PUT"); await load(); })}><Star size={15} fill={f.favorite ? "currentColor" : "none"}/></button>
           </div>)}</div>
           {!loaded ? <p role="status">{tr("Dateien werden geladen …")}</p> : !rows.length && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : "Platz für deine Dateien")}</h3><p>{tr("Dateien bis 64 MB hochladen oder hier ablegen.")}</p>{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
@@ -156,7 +157,8 @@ export function Files({ space, initialId, openReader, summarize }: {
         {selected && scope !== "sources" ? <>
           <div className="lf-preview">{imageFile(selected) ? <img src={url(selected) + "?preview=true"} alt={selected.name}/> : textFile(selected) ? <pre>{text || tr("Textvorschau wird geladen …")}</pre> : <div className="lf-document"><FileText size={48} strokeWidth={1}/><strong>{selected.name.split(".").pop()?.toUpperCase()}</strong>{selected.mime === "application/pdf" && <button onClick={() => openReader(selected.id)}>{tr("In Reader öffnen")}<ExternalLink size={13}/></button>}</div>}</div>
           <h2>{selected.name}</h2><p className="lf-small">{bytes(selected.size)} · {tr("Version")} {selected.version}</p>
-          <button className="primary lf-open-reader" onClick={() => openReader(selected.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>
+          {photoFile(selected) && <button className="primary lf-open-reader" onClick={() => openPhotos(selected.id)}><Image size={17}/>{tr("In Lumen Fotos öffnen")}</button>}
+          <button className={(photoFile(selected) ? "secondary" : "primary") + " lf-open-reader"} onClick={() => openReader(selected.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>
           <div className="lf-fileactions"><button className="primary" onClick={() => show("share")}><Share2 size={15}/>{tr("Teilen")}</button><button aria-label={tr("Umbenennen")} disabled={!writable || busy} onClick={() => show("rename")}><Pencil size={16}/></button><a href={url(selected)} aria-label={tr("Herunterladen")}><Download size={17}/></a><button aria-label={tr("Verschieben")} disabled={!writable || busy} onClick={() => show("move")}><Folder size={16}/></button></div>
           {selected.trashed && <button className="secondary" disabled={!writable || busy} onClick={() => run(async () => { await edit(selected, { trashed: false }); await load(); })}><RotateCcw size={15}/>{tr("Wiederherstellen")}</button>}
           <div className="lf-tabs">{[["details", "Details"], ["versions", "Versionen"], ["activity", "Aktivität"]].map(([id, name]) => <button key={id} aria-pressed={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>

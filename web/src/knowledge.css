@@ -9,6 +9,15 @@
   border-radius: 12px;
   background: var(--surface);
 }
+.knowledge-memory-resources {
+  margin-bottom: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.knowledge-memory-resources p { margin: 8px 0; color: var(--muted); }
+.knowledge-memory-resources small { color: var(--muted); }
 .knowledge-workspace > * {
   min-width: 0;
 }

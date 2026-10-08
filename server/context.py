@@ -63,9 +63,19 @@ def sources(db, identities, workspace):
     if not identities:
         return []
     rows = db.execute(
-        "SELECT id,title,body FROM documents WHERE workspace_id=%s AND id=ANY(%s::uuid[]) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR confirmed)",
+        "SELECT id,title,body,revision,kind,memory_meta FROM documents WHERE workspace_id=%s AND id=ANY(%s::uuid[]) AND NOT deleted AND (kind!='note' OR ai_allowed) AND (kind!='memory' OR confirmed)",
         (workspace, identities),
     ).fetchall()
+    if any(r["kind"] == "memory" for r in rows):
+        from .memory_preferences import load
+
+        settings = load(db)
+        rows = [
+            r
+            for r in rows
+            if r["kind"] != "memory"
+            or (settings["enabled"] and (settings["solutions"] or r["memory_meta"].get("kind") != "solution"))
+        ]
     if len(rows) != len(set(str(identity) for identity in identities)):
         raise HTTPException(403, "Ein gewählter Kontext ist nicht mehr für Lumen freigegeben.")
     return rows

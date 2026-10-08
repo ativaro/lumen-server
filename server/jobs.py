@@ -27,6 +27,7 @@ class NewTask(BaseModel):
         "household_check",
         "text_transform",
         "transcription",
+        "photo_process",
         "speech",
         "radio_script",
         "meeting_summary",
@@ -115,6 +116,17 @@ def submit(body, user, *, transaction=None, snapshots=None):
         recording(body.media_file, user, body.workspace_id)
         if not ready():
             raise HTTPException(503, "Die lokale Spracherkennung ist noch nicht eingerichtet.")
+    elif body.kind == "photo_process":
+        from .photos import original, ready
+
+        if (
+            not body.media_file or body.target != "server" or body.context_ids
+            or body.attachments or body.service_ids or body.parent_id or body.model
+        ):
+            raise HTTPException(400, "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.")
+        original(body.media_file, user, body.workspace_id)
+        if not ready():
+            raise HTTPException(503, "Die lokale Bildverarbeitung fehlt im Server-Image.")
     elif body.media_file:
         raise HTTPException(400, "Audioquelle nur bei Spracherkennung verwenden.")
     if body.kind == "speech":

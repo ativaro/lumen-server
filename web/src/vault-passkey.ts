@@ -6,7 +6,7 @@ const decode = (s: string) =>
 const bytes = (s: string) => new TextEncoder().encode(s);
 export const wrapperKey = (user: string, vault: string) =>
   `lumen.vault.passkey.v1:${location.origin}:${user}:${vault}`;
-type Wrapper = {
+export type Wrapper = {
   version: 1;
   credential: string;
   salt: string;
@@ -68,17 +68,18 @@ export async function enroll(
   user: string,
   bundle: CredentialBundle,
   signal?: AbortSignal,
+  displayName = "Lumen Vault",
 ) {
   const salt = crypto.getRandomValues(new Uint8Array(32)).buffer;
   const credential = (await navigator.credentials.create({
     signal,
     publicKey: {
       challenge: crypto.getRandomValues(new Uint8Array(32)),
-      rp: { id: location.hostname, name: "Lumen Vault" },
+      rp: { id: location.hostname, name: displayName },
       user: {
         id: bytes(user),
-        name: "Lumen Vault",
-        displayName: "Lumen Vault",
+        name: displayName,
+        displayName,
       },
       pubKeyCredParams: [
         { type: "public-key", alg: -7 },

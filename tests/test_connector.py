@@ -366,3 +366,18 @@ def test_oneshot_idle_is_expected_but_failed_runs_still_fail(monkeypatch):
     assert checks['lumen-watch.service'] == {'state':'inactive','load':'loaded','expected':'on-demand'}
     assert checks['lumen-jobs.service']['state'] == 'failed'
     assert checks['lumen-jobs.service']['expected'] == 'unknown'
+
+
+def test_personal_memory_and_notes_have_separate_bounded_background_workers(monkeypatch,tmp_path):
+    calls=[]
+    monkeypatch.setenv('XDG_DATA_HOME',str(tmp_path))
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'state'))
+    (tmp_path/'state').mkdir();(tmp_path/'state/lumen.sqlite3').touch()
+    (tmp_path/'lumen/files').mkdir(parents=True)
+    for name in ('wissen_sync.py','memory_sync.py'):(tmp_path/'lumen/files'/name).touch()
+    monkeypatch.setattr(client,'_NOTES_PROCESSES',{})
+    monkeypatch.setattr(client.subprocess,'Popen',lambda args,**kwargs:calls.append(args) or SimpleNamespace(poll=lambda:None))
+    for _ in range(2):
+        client.sync_notes();client.sync_notes('memory_sync.py')
+    assert [Path(args[1]).name for args in calls]==['wissen_sync.py','memory_sync.py']
+    with pytest.raises(ValueError):client.sync_notes('../other.py')

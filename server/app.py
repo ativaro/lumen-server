@@ -13,6 +13,8 @@ from .storage import router as storage_router
 from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .content import router as content_router
+from .photos import router as photos_router
+from .photo_locked import router as photo_locked_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
@@ -41,6 +43,7 @@ from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .projects import router as projects_router
+from .project_watch import router as project_watch_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
 from .reader import router as reader_router
@@ -54,6 +57,10 @@ from .household import router as household_router
 from .persona import router as persona_router
 from .assistant_tools import router as assistant_tools_router
 from .notifications import router as notification_router
+from .memory_retrieval import router as memory_search_router
+from .memory_sync import router as memory_sync_router
+from .memory_preferences import router as memory_preferences_router
+from .memory_sources import router as memory_sources_router
 
 
 @asynccontextmanager
@@ -129,6 +136,8 @@ app.include_router(engine_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
+app.include_router(memory_sync_router)
+app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
 app.include_router(vault_browser_router)
@@ -161,6 +170,7 @@ app.include_router(context_router)
 
 app.include_router(handoffs_router)
 app.include_router(projects_router)
+app.include_router(project_watch_router)
 app.include_router(translate_router)
 
 
@@ -189,3 +199,7 @@ app.include_router(drive_folders_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
 app.include_router(notification_router)
+app.include_router(photo_locked_router)
+app.include_router(photos_router)
+app.include_router(memory_search_router)
+app.include_router(memory_sources_router)

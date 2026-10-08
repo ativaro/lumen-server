@@ -28,3 +28,9 @@ web/*.tsbuildinfo
 !THIRD_PARTY_NOTICES.md
 !licenses/
 !licenses/**
+
+!media-tools/
+!media-tools/go.mod
+!media-tools/go.sum
+!media-tools/main.go
+!media-tools/main_test.go

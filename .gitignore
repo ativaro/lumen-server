@@ -17,7 +17,3 @@ output/
 *.tsbuildinfo
 
 web/public/pdfjs/
-
-# Host-specific mounts and local image overrides
-compose.override.yaml
-compose.override.yml

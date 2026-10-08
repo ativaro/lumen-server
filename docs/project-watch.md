@@ -1,0 +1,82 @@
+# Lumen Mitdenken
+
+Erste Erweiterung für appübergreifende Proaktivität: Lumen Projekte beobachtet
+ausgewählte Notizen aus Lumen Wissen. Änderungen werden gegen das gespeicherte
+Projektziel geprüft. Belegte Vorschläge erscheinen in Lumen Heute und im Projekt.
+
+## Verwendung
+
+1. In Lumen Wissen die gewünschten Notizen für die KI freigeben.
+2. Im Projekt unter Notizen ein Ziel speichern, dann Mitdenken öffnen.
+3. Notizen und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
+   ausdrücklich auch zukünftige Fassungen der Notizen und Änderungen am Projektplan.
+4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
+   Quellenbelege. Die Meldungszentrale öffnet Lumen Heute im richtigen Arbeitsraum.
+5. Erledigt, Nicht relevant und In einer Stunde speichern Feedback zum Vorschlag.
+   Zurückgestellte und bewertete Vorschläge lassen sich anzeigen und wieder öffnen.
+
+Die Freigabe erstellt keine Aufgaben, ändert keine Termine und versendet nichts.
+Mitdenken ist anfangs aus und jederzeit pausierbar. Bestehende feste Projektkopien
+und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
+
+## Technischer Ort
+
+- `server/project_watch.py`: Konfiguration, ereignisgesteuerte Prüfung, Fassungsbindung,
+  validierte Quellenbelege und revisionsgeschütztes Feedback.
+- `server/routines.py`, `worker.py`, `engine.py`: vorhandene Ausführung; keine neue
+  Warteschlange oder Modellinstanz. Rechte und Quellen werden direkt vor dem
+  Modellaufruf und vor Veröffentlichung erneut geprüft.
+- `server/migrations/067_project_watch.sql`: additive Felder auf Routinen, Aufträgen
+  und Befunden. Eigentümer- und Arbeitsraumgrenzen verwenden die vorhandene RLS.
+- `web/src/project-watch.tsx`: Lumen Heute und Projekte → Mitdenken, DE/EN.
+
+## Grenzen
+
+Eine Beobachtung pro Person und Arbeitsraum, 1–20 Notizen, höchstens 200
+Projekteinträge und insgesamt 60.000 Zeichen Kontext. Die bestehenden 24
+automatischen Läufe pro Person innerhalb von 24 Stunden, Ruhezeiten und die
+Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
+blenden veraltete Vorschläge bis zur nächsten erfolgreichen Prüfung aus.
+
+Ein abgestürzter Worker markiert einen abgelaufenen Lauf als unterbrochen.
+Erneute Aktivierung im Projekt startet eine Prüfung aktueller Fassungen.
+Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
+allgemeines persönliches Präferenzprofil. Exakte Zitate werden geprüft,
+die inhaltliche Interpretation bleibt eine Modellantwort.
+
+Weitere direkte Adapter für Inbox, Reader, Kalender und andere Apps sind in
+dieser Erweiterung nicht enthalten. Der vorhandene Notizabgleich kann bereits
+Desktopnotizen an Lumen Wissen liefern. Native Oberflächen und die installierte
+Produktivversion wurden hier nicht aktualisiert.
+
+## Verifikation am 08.10.2026
+
+- Gesamtsuite in einer frischen, anschließend entfernten Datenbank: 222 bestanden,
+  14 opt-in Tests übersprungen, 110,90 Sekunden. Ruff und Web-Produktionsbuild
+  bestanden. Bestehende Buildhinweise zu Browser-`crypto` und großen Chunks bleiben.
+- API/Scheduler/Worker: Quelländerung, Fremdzugriff, Rollenwiderruf, KI-Widerruf,
+  veraltete Fassungen, erfundene Zitate, Feedbackkonflikt, Wiederholung ohne neue
+  Meldung, Ruhezeit, Archivierung und Wiederanlauf. Tests in `test_project_watch.py`.
+- Engine-Vertrag: Widerruf während Sitzungsaufbau verhindert die Übermittlung
+  des Quelltextes für beide Promptpfade (`test_engine_contract.py`).
+- Separater echter Modelltest: lokales Qwen3-4B über verifiziertes TLS, gepinntes
+  OpenCode 1.18.34 und unveränderter Worker. Geänderte Lieferung am 24. Oktober
+  gegenüber Einbau am 19. Oktober wurde mit echtem Zitat und nächstem Schritt
+  erkannt. `test_project_watch_with_real_model`: 1 bestanden, 67,32 Sekunden.
+- Browser gegen isolierte API/PostgreSQL: Aktivierung, Quellenöffnung,
+  persistentes Feedback, Meldung → Lumen Heute, DE/EN, Tastatur und Entwurfsschutz.
+  Karten bei 320/390/768/1440 Pixeln ohne horizontalen Überlauf; Screenshots visuell geprüft.
+  Im Browser wurde ausschließlich die Modellantwort durch eine kontrollierte
+  Fixture ersetzt; der separate Modelltest verwendet echte Inferenz.
+- Derselbe Kernablauf wurde gegen die fertigen Webdateien erneut geprüft
+  (Aktivierung zuvor über API/Web, Vorschlag, Meldungsnavigation, Feedback, DE/EN).
+  Keine Anwendungsfehler; erwartete Startantwort 401 vor Login und fehlendes Favicon.
+- Unabhängige statische Prüfung: drei Befunde zu Freigabeprüfung, Meldungsduplikaten
+  und Meldungsnavigation behoben und im fokussierten Review bestätigt.
+
+Lokale Prüfbelege stehen unter `.runtime/project-watch-*.log` und
+`.runtime/project-watch-*.png`. Testkonten und Datenbanken sind isoliert;
+keine Veröffentlichung oder Produktivmigration gehört zu diesem Nachweis.
+Browserfixture, Datenbank, lokale Modellprozesse und TLS-Testcontainer wurden
+entfernt bzw. beendet. Der zuvor gestoppte Entwicklungs-PostgreSQL wird nach den
+Prüfungen wieder gestoppt.

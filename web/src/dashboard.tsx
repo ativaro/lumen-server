@@ -1,6 +1,7 @@
 import { tr, locale } from "./i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Camera,
   Headphones,
   House,
   ArrowRight,
@@ -27,8 +28,10 @@ import {
 } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { Empty } from "./ui";
+import { ProjectSuggestions } from "./project-watch";
 
 const apps = [
+  { id: "photos", name: "Lumen Fotos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
   {
     id: "files",
     name: "Drive",
@@ -178,6 +181,8 @@ function Heading({
 }
 
 export function Dashboard({
+  workspace,
+  openNote,
   tasks,
   connected,
   workerReady,
@@ -185,6 +190,8 @@ export function Dashboard({
   selectTask,
   children,
 }: {
+  workspace: string;
+  openNote: (id: string) => void;
   tasks: Task[];
   connected: boolean;
   workerReady: boolean;
@@ -306,6 +313,7 @@ export function Dashboard({
           {tr("Ein hellerer Morgen.")}
         </p>
       </section>
+      <ProjectSuggestions key={workspace} workspace={workspace} openNote={openNote} configure={() => go("projects")} />
       <div className="dashboard-grid">
         <div className="dashboard-left">
           <section className="panel apps-panel">

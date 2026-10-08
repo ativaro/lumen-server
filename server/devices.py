@@ -20,6 +20,7 @@ Capability = Literal[
     "tasks",
     "artifacts",
     "memory",
+    "memory_sync",
     "notifications",
     "desktop",
     "services",
@@ -39,7 +40,7 @@ CAPABILITIES = ["backup", "tasks", "artifacts", "memory", "notifications", "desk
 
 
 class Permissions(BaseModel):
-    capabilities: list[Capability] = Field(default_factory=lambda: CAPABILITIES.copy(), max_length=18)
+    capabilities: list[Capability] = Field(default_factory=lambda: CAPABILITIES.copy(), max_length=19)
     protocol: Literal[1] = 1
 
 
@@ -154,7 +155,7 @@ def device_user(request: Request):
 
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
-    return {**user, "sync_features": ["note_collections_v1", "notifications_v1"]}
+    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1"]}
 
 
 @bridge.get("/sync")

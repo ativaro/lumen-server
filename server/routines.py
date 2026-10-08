@@ -55,7 +55,7 @@ def routines(workspace: UUID, user=Depends(current_user)):
     access(user, workspace)
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT * FROM routines WHERE workspace_id=%s AND project_item_id IS NULL ORDER BY created",
+            "SELECT * FROM routines WHERE workspace_id=%s AND project_item_id IS NULL AND NOT watch_project ORDER BY created",
             (workspace,),
         ).fetchall()
 
@@ -96,7 +96,7 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
         r = db.execute("SELECT * FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if not r:
             raise HTTPException(404, "Routine nicht gefunden.")
-        if r["project_item_id"]:
+        if r["project_item_id"] or r["watch_project"]:
             raise HTTPException(400, "Diese Automation wird in Projekte verwaltet.")
         access(user, r["workspace_id"], True)
         if r["revision"] != body.revision:
@@ -125,7 +125,7 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
 def delete(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         if db.execute(
-            "SELECT 1 FROM routines WHERE id=%s AND project_item_id IS NOT NULL", (identity,)
+            "SELECT 1 FROM routines WHERE id=%s AND (project_item_id IS NOT NULL OR watch_project)", (identity,)
         ).fetchone():
             raise HTTPException(400, "Diese Automation wird in Projekte verwaltet.")
         db.execute("DELETE FROM routines WHERE id=%s", (identity,))
@@ -157,7 +157,7 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
             """UPDATE routines SET name=%(name)s,kind=%(kind)s,prompt=%(prompt)s,
           trigger=%(trigger)s,interval_minutes=%(interval_minutes)s,cron=%(cron)s,timezone=%(timezone)s,
           quiet_start=%(quiet_start)s,quiet_end=%(quiet_end)s,source_ids=%(source_ids)s,service_refs=%(service_refs)s,revision=revision+1,enabled=false
-          WHERE id=%(identity)s AND workspace_id=%(workspace_id)s AND revision=%(revision)s AND project_item_id IS NULL RETURNING *""",
+          WHERE id=%(identity)s AND workspace_id=%(workspace_id)s AND revision=%(revision)s AND project_item_id IS NULL AND NOT watch_project RETURNING *""",
             values,
         ).fetchone()
         if not row:
@@ -253,6 +253,11 @@ def tick(now=None):
 
                 dispatch(db, r, now)
                 continue
+            if r["watch_project"]:
+                from .project_watch import dispatch
+
+                dispatch(db, r, now)
+                continue
             latest = db.execute(
                 "SELECT COALESCE(max(id),0) AS n FROM events WHERE workspace_id=%s AND kind=%s",
                 (r["workspace_id"], r["trigger"]),
@@ -313,6 +318,8 @@ def history(identity: UUID, user=Depends(current_user)):
 def findings(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT key,title,detail,due,updated FROM routine_findings WHERE routine_id=%s AND active ORDER BY due NULLS LAST,key",
+            """SELECT key,title,detail,due,updated FROM routine_findings WHERE routine_id=%s AND active
+            AND NOT EXISTS(SELECT 1 FROM routines WHERE id=routine_id AND watch_project)
+            ORDER BY due NULLS LAST,key""",
             (identity,),
         ).fetchall()

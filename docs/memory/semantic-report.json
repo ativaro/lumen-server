@@ -1,0 +1,37 @@
+{
+  "model": "minilm-multilingual-e8f8c211-avx2-int8-mean-v1",
+  "quality": {
+    "cases": 125,
+    "by_category": {
+      "exact": {
+        "passed": 40,
+        "total": 40,
+        "rate": 1.0
+      },
+      "paraphrase": {
+        "passed": 18,
+        "total": 20,
+        "rate": 0.9
+      },
+      "cross-language": {
+        "passed": 54,
+        "total": 60,
+        "rate": 0.9
+      },
+      "no-match": {
+        "passed": 5,
+        "total": 5,
+        "rate": 1.0
+      }
+    },
+    "p95_ms": 2.29
+  },
+  "scale_records": 5000,
+  "load_seconds": 0.342,
+  "indexing_seconds": 11.573,
+  "vector_bytes": 7680000,
+  "scale_warm_p95_ms": 2.3,
+  "rss_mib": 500.3,
+  "peak_rss_mib": 500.3,
+  "limitations": "Synthetic quality corpus is 20 records; scale corpus measures resource use only. Single-core cap is not a slow-CPU emulation."
+}

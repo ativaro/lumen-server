@@ -58,6 +58,7 @@ export type Task = {
   dismissed?: boolean;
   rerun_of?: string | null;
   routine_id?: string | null;
+  watch_snapshot?: object | null;
   routine_name?: string | null;
   routine_enabled?: boolean | null;
   current_routine_revision?: number | null;

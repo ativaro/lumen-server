@@ -138,6 +138,39 @@ def main():
             }
         )
         backend.append(ref)
+    # Photo command: only required modules, not historical go.mod-only sums.
+    licenses = {
+        "github.com/disintegration/imaging": "MIT",
+        "github.com/rwcarlsen/goexif": "BSD-2-Clause",
+        "golang.org/x/image": "BSD-3-Clause",
+    }
+    sums = dict(
+        (name + "@" + version, checksum)
+        for name, version, checksum in (
+            line.split() for line in (ROOT / "media-tools/go.sum").read_text().splitlines()
+        )
+    )
+    modules = re.findall(
+        r"(github\.com/[^\s]+|golang\.org/[^\s]+)\s+(v[^\s]+)", (ROOT / "media-tools/go.mod").read_text()
+    )
+    go_version = re.search(r"FROM golang:([0-9.]+)-", (ROOT / "deploy/Dockerfile").read_text())[1]
+    for name, version in [("stdlib", go_version), *modules]:
+        ref = "pkg:golang/" + name + "@" + version
+        component = {
+            "type": "library",
+            "bom-ref": ref,
+            "name": name,
+            "version": version,
+            "purl": ref,
+            "licenses": [{"license": {"id": "BSD-3-Clause" if name == "stdlib" else licenses[name]}}],
+            "properties": [{"name": "lumen:scope", "value": "offline lumen-media photo processor"}],
+        }
+        if name != "stdlib":
+            component["properties"].append(
+                {"name": "lumen:go-module-integrity", "value": sums[name + "@" + version]}
+            )
+        packages.append(component)
+        backend.append(ref)
     web_ref = bom["metadata"]["component"]["bom-ref"]
     bom["metadata"]["component"].update(
         name="lumen-server-web", licenses=[{"expression": "LicenseRef-Lumen-EULA"}]

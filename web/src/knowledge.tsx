@@ -14,6 +14,8 @@ import {
 } from "lucide-react";
 import { api, type Space } from "./api";
 import { Empty, PageTitle } from "./ui";
+import { MemorySearchStatus } from "./memory-search";
+import { MemoryPreferences } from "./memory-preferences";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Doc = {
   id: string;
@@ -174,6 +176,7 @@ export function Documents({
         eyebrow={tr("GEDANKEN, DIE BLEIBEN")}
         title={tr("Lumen Wissen")}
       />
+      {kind === "memory" && <><MemorySearchStatus workspace={space.id} /><MemoryPreferences /></>}
       <div className="knowledge-workspace">
         <nav
           className="knowledge-navigation"

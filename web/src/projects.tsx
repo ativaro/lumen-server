@@ -20,6 +20,7 @@ import { api, states, type Profile, type Space, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Answer } from "./conversations";
 import { ProjectAutomation, type AutomationState } from "./project-automation";
+import { ProjectWatch, ProjectSuggestions } from "./project-watch";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import "./projects.css";
@@ -45,7 +46,7 @@ type Item = {
 type Overview = {
   project: Item;
   items: Item[];
-  notes: { id: string; title: string }[];
+  notes: { id: string; title: string; ai_allowed?: boolean }[];
   files: { id: string; name: string }[];
   tasks: Task[];
 };
@@ -59,7 +60,7 @@ const kinds: Record<Kind, string> = {
   automation: "Automation",
 };
 const terminal = ["open", "completed", "failed", "cancelled", "interrupted"];
-const tabs = { notes: "Notizen", material: "Material", task: "Aufgabe", results: "Ergebnisse" };
+const tabs = { notes: "Notizen", material: "Material", task: "Aufgabe", results: "Ergebnisse", watch: "Mitdenken" };
 type Tab = keyof typeof tabs;
 
 export function Projects({
@@ -70,6 +71,7 @@ export function Projects({
   openTask,
   reload,
   onDirty,
+  openNote,
 }: {
   profile: Profile;
   space: Space;
@@ -78,10 +80,12 @@ export function Projects({
   openTask: (task: Task) => void;
   reload: () => Promise<void>;
   onDirty: (dirty: boolean) => void;
+  openNote: (id: string) => void;
 }) {
   const [data, setData] = useState<Overview | null>(null);
   const [draft, setDraft] = useState<Item | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [watchDirty, setWatchDirty] = useState(false);
   const [tab, setTab] = useState<Tab>("notes");
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
@@ -148,7 +152,7 @@ export function Projects({
       clearInterval(timer);
     };
   }, [space.id, refreshKey]);
-  const hasDraft = dirty || busy || !!creation?.title.trim();
+  const hasDraft = dirty || watchDirty || busy || !!creation?.title.trim();
   useEffect(() => {
     onDirty(hasDraft);
     const warn = (event: BeforeUnloadEvent) => {
@@ -168,7 +172,7 @@ export function Projects({
   }, [!!creation]);
 
   function leave() {
-    return !busy && (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+    return !busy && (!(dirty || watchDirty) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
   }
   function choose(item: Item) {
     if (!leave()) return;
@@ -178,6 +182,7 @@ export function Projects({
     setNotice("");
     startKey.current = null;
     if (["project", "initiative"].includes(item.kind) && tab === "task") setTab("notes");
+    if (item.kind !== "project" && tab === "watch") setTab("notes");
   }
   function change(patch: Partial<Item>) {
     setDraft((current) => current && { ...current, ...patch });
@@ -538,19 +543,25 @@ export function Projects({
               </header>
               <nav className="lp-tabs" aria-label={tr("Detailansichten")}>
                 {(Object.entries(tabs) as [Tab, string][])
-                  .filter(([key]) => key !== "task" || isTask)
+                  .filter(([key]) => (key !== "task" || isTask) && (key !== "watch" || draft.kind === "project"))
                   .map(([key, label]) => (
                     <button
                       key={key}
                       className={tab === key ? "active" : ""}
                       aria-pressed={tab === key}
-                      onClick={() => setTab(key)}
+                      onClick={() => { if (!watchDirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setTab(key); }}
                     >
                       {tr(label)}
                     </button>
                   ))}
               </nav>
               <div className="lp-detail-body">
+                {tab === "watch" && data && <>
+                  <ProjectWatch workspace={space.id} projectRevision={data.project.revision}
+                    goal={data.project.goal} notes={data.notes} disabled={locked || busy || dirty}
+                    onDirty={setWatchDirty} />
+                  <ProjectSuggestions workspace={space.id} openNote={id => { if (leave()) openNote(id); }} />
+                </>}
                 {saved && saved.revision !== draft.revision && (
                   <div className="lp-conflict" role="status">
                     <p>{tr("Dieser Eintrag wurde geändert. Dein Entwurf bleibt erhalten.")}</p>

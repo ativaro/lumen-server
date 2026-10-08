@@ -1,0 +1,177 @@
+import { useEffect, useRef, useState } from "react";
+import { LockKeyhole, KeyRound, Plus, X, Trash2 } from "lucide-react";
+import { api, csrf } from "./api";
+import { tr } from "./i18n";
+import { enroll, unlockPasskey, type Wrapper } from "./vault-passkey";
+import { b64, unb64, master, newRecovery, wrapRecovery, recover, encryptPhoto, decryptHeader, decryptPhoto, photoPreview, type Recovery, type PhotoMeta } from "./photo-crypto";
+
+type Config = { id: string; user_id: string; revision: number; recovery: Recovery; passkey: Wrapper };
+type Asset = { id: string; revision: number; created: string; trashed: boolean };
+type Card = Asset & { meta: PhotoMeta; url: string };
+type Page = { items: Asset[]; next_cursor: string | null };
+type Setup = { id: string; code: string; raw: Uint8Array };
+const path = "/photos/locked";
+const passkeyContext = (id: string, user: string) => `lumen.photos.passkey.v1:${location.origin}:${user}:${id}`;
+
+export default function LockedPhotos({ user }: { user: string }) {
+  const [config,setConfig]=useState<Config | null | undefined>(undefined), [unlocked,setUnlocked]=useState(false);
+  const [setup,setSetup]=useState<Setup | null>(null), [confirmation,setConfirmation]=useState(""), [recovery,setRecovery]=useState("");
+  const [showRecovery,setShowRecovery]=useState(false), [busy,setBusy]=useState(false), [error,setError]=useState("");
+  const [cards,setCards]=useState<Card[]>([]), [next,setNext]=useState<string | null>(null), [cursor,setCursor]=useState<string | null>(null);
+  const [history,setHistory]=useState<(string | null)[]>([]), [trash,setTrash]=useState(false), [revision,setRevision]=useState(0);
+  const [opened,setOpened]=useState<{ meta:PhotoMeta; url:string } | null>(null), [progress,setProgress]=useState("");
+  const key=useRef<CryptoKey | null>(null), staged=useRef<Setup | null>(null), requests=useRef(new AbortController());
+  const generation=useRef(0), urls=useRef(new Set<string>()), dialog=useRef<HTMLDialogElement>(null);
+  const fileInput=useRef<HTMLInputElement>(null), live=useRef(true), lastInput=useRef(Date.now());
+  function revoke(url: string) { URL.revokeObjectURL(url); urls.current.delete(url); }
+  function makeURL(blob: Blob) { const url=URL.createObjectURL(blob);urls.current.add(url);return url; }
+  function lock() {
+    generation.current++;requests.current.abort();requests.current=new AbortController();key.current=null;
+    staged.current?.raw.fill(0);staged.current=null;
+    for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();
+    setSetup(null);setConfirmation("");setRecovery("");setUnlocked(false);setCards([]);setOpened(null);setBusy(false);setProgress("");
+  }
+  useEffect(()=>{
+    live.current=true;
+    const c=new AbortController();
+    api<Config | null>(path,undefined,undefined,c.signal).then(setConfig).catch(e=>{if(!c.signal.aborted)setError(e.message);});
+    const activity=()=>{lastInput.current=Date.now();};
+    const hide=()=>{if(document.hidden)lock();};
+    const timer=window.setInterval(()=>{if((key.current||staged.current)&&Date.now()-lastInput.current>5*60_000)lock();},10_000);
+    document.addEventListener("visibilitychange",hide);window.addEventListener("pagehide",lock);
+    document.addEventListener("pointerdown",activity);document.addEventListener("keydown",activity);
+    return ()=>{live.current=false;c.abort();lock();window.clearInterval(timer);document.removeEventListener("visibilitychange",hide);window.removeEventListener("pagehide",lock);document.removeEventListener("pointerdown",activity);document.removeEventListener("keydown",activity);};
+  },[user]);
+  useEffect(()=>{if(opened)dialog.current?.showModal();else dialog.current?.close();},[opened]);
+  useEffect(()=>{
+    if(!unlocked||!config||!key.current)return;
+    const c=new AbortController(), version=generation.current, currentKey=key.current;
+    const abort=()=>c.abort();requests.current.signal.addEventListener("abort",abort,{once:true});
+    const old=cards;setCards([]);old.forEach(card=>revoke(card.url));setError("");setNext(null);setBusy(true);
+    (async()=>{
+      const page=await api<Page>(`${path}/assets?trash=${trash}${cursor ? "&after="+cursor : ""}`,undefined,undefined,c.signal);
+      const loaded:Card[]=[];
+      // One preview at a time keeps decoded buffers bounded; each page has at most 30.
+      try {
+        for(const asset of page.items) {
+          const response=await fetch(`/api${path}/assets/${asset.id}/header`,{signal:c.signal});
+          if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
+          const opened=await decryptHeader(currentKey,config.id,asset.id,await response.arrayBuffer());
+          c.signal.throwIfAborted();if(version!==generation.current)return;
+          loaded.push({...asset,meta:opened.meta,url:makeURL(opened.preview)});
+        }
+        if(!c.signal.aborted&&version===generation.current){setCards(loaded);setNext(page.next_cursor);}
+      } catch(e) {loaded.forEach(card=>revoke(card.url));throw e;}
+    })().catch(e=>{if(!c.signal.aborted&&version===generation.current)setError(e.message);})
+      .finally(()=>{if(!c.signal.aborted&&version===generation.current)setBusy(false);});
+    return ()=>{c.abort();requests.current.signal.removeEventListener("abort",abort);};
+  },[unlocked,config?.id,cursor,trash,revision]);
+  async function run(action:(signal:AbortSignal, version:number)=>Promise<void>) {
+    if(busy)return;setBusy(true);setError("");const version=generation.current,signal=requests.current.signal;
+    try {await action(signal,version);} catch(e){if(!signal.aborted&&live.current&&version===generation.current)setError(tr((e as Error).message));}
+    finally{if(live.current&&version===generation.current){setBusy(false);setProgress("");}}
+  }
+  function beginSetup() {
+    const value={id:crypto.randomUUID(),code:newRecovery(),raw:crypto.getRandomValues(new Uint8Array(32))};
+    staged.current?.raw.fill(0);staged.current=value;setSetup(value);lastInput.current=Date.now();
+  }
+  async function passkey(raw:Uint8Array,id:string,signal:AbortSignal) {
+    const context=passkeyContext(id,user);
+    try {
+      await enroll(context,"photo:"+id,{password:b64(raw),keyFile:""},signal,"Lumen Fotos");
+      const wrapper=JSON.parse(localStorage.getItem(context)!);
+      if(!wrapper)throw Error(tr("Passkey konnte nicht gespeichert werden."));
+      return wrapper as Wrapper;
+    } finally {localStorage.removeItem(context);}
+  }
+  async function finishSetup() {
+    if(!setup||confirmation.replace(/\s/g,"").toUpperCase()!==setup.code.slice(-8))return;
+    const pending=setup;
+    await run(async(signal,version)=>{
+      const wrapped=await wrapRecovery(pending.raw,pending.code,pending.id);
+      const credential=await passkey(pending.raw,pending.id,signal);
+      const created=await api<Config>(path,{id:pending.id,recovery:wrapped,passkey:credential},undefined,signal);
+      signal.throwIfAborted();const newKey=await master(pending.raw);
+      signal.throwIfAborted();if(version!==generation.current)return;
+      key.current=newKey;pending.raw.fill(0);staged.current=null;
+      setSetup(null);setConfirmation("");setConfig(created);setUnlocked(true);
+    });
+  }
+  async function unlock(useRecovery=false) {
+    if(!config)return;
+    await run(async(signal,version)=>{
+      let raw:Uint8Array;
+      if(useRecovery)raw=await recover(config.recovery,recovery,config.id);
+      else {
+        const context=passkeyContext(config.id,user);
+        try {localStorage.setItem(context,JSON.stringify(config.passkey));const bundle=await unlockPasskey(context,signal);raw=unb64(bundle.password);}
+        finally{localStorage.removeItem(context);}
+      }
+      try {
+        // AES-GCM authentication verifies the selected key wrapper before importing the key.
+        signal.throwIfAborted();const openedKey=await master(raw);if(version!==generation.current)return;
+        key.current=openedKey;setUnlocked(true);setRecovery("");setShowRecovery(false);lastInput.current=Date.now();
+      } finally{raw.fill(0);}
+    });
+  }
+  async function upload(files:FileList | null) {
+    if(!files||!config||!key.current)return;
+    const chosen=Array.from(files), currentKey=key.current;
+    if(chosen.length>100){setError(tr("Bitte höchstens 100 Fotos auf einmal auswählen."));return;}
+    await run(async(signal,version)=>{
+      let done=0;
+      for(const file of chosen) {
+        signal.throwIfAborted();setProgress(`${done+1} / ${chosen.length} · ${file.name}`);
+        const preview=await photoPreview(file), id=crypto.randomUUID();
+        const encrypted=await encryptPhoto(currentKey,config.id,id,file,{name:file.name,type:file.type,size:file.size,modified:file.lastModified},preview,signal);
+        signal.throwIfAborted();
+        const response=await fetch(`/api${path}/assets/${id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:encrypted});
+        if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string" ? detail.detail : "Geschütztes Foto konnte nicht gespeichert werden."));}
+        done++;
+      }
+      if(version===generation.current){setTrash(false);setCursor(null);setHistory([]);setRevision(n=>n+1);}
+    });
+    if(fileInput.current)fileInput.current.value="";
+  }
+  async function open(card:Card) {
+    if(!config||!key.current)return;const currentKey=key.current;
+    await run(async(signal,version)=>{
+      const response=await fetch(`/api${path}/assets/${card.id}/content`,{signal});
+      if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
+      const result=await decryptPhoto(currentKey,config.id,card.id,await response.arrayBuffer(),signal);
+      if(version===generation.current)setOpened({meta:result.meta,url:makeURL(result.blob)});
+    });
+  }
+  function closePhoto(){if(opened)revoke(opened.url);setOpened(null);}
+  function saveRecovery(){if(!setup)return;const url=makeURL(new Blob([`Lumen Fotos · ${setup.id}\n${setup.code}\n`],{type:"text/plain"}));const a=document.createElement("a");a.href=url;a.download="Lumen-Fotos-Wiederherstellung.txt";a.click();setTimeout(()=>revoke(url),1000);}
+  const secure=window.isSecureContext&&!!crypto.subtle;
+  const passkeyHost=!/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)&&!location.hostname.includes(":");
+  return <section className="photo-locked">
+    <header className="photos-section-title"><div><h2>{tr("Gesperrter Ordner")}</h2><p>{tr("Nur für dich. Fotos, Dateinamen und Vorschauen werden im Browser verschlüsselt.")}</p></div>{unlocked&&<button onClick={lock}><LockKeyhole size={18}/>{tr("Jetzt sperren")}</button>}</header>
+    {!passkeyHost&&<p role="alert">{tr("Passkeys benötigen einen Hostnamen über HTTPS oder localhost. Mit einer IP-Adresse ist nur die Wiederherstellung möglich.")}</p>}
+    {!secure ? <p role="alert">{tr("Für den gesperrten Ordner ist HTTPS oder localhost erforderlich.")}</p> : config===undefined ? <p role="status">{tr("Wird geladen …")}</p> : !config ? <div className="photo-lock-panel">
+      <LockKeyhole size={32}/><h3>{tr("Dein privater Fotoordner")}</h3><p>{tr("Du brauchst einen Passkey mit sicherer Schlüsselableitung und deinen Wiederherstellungsschlüssel. Lumen kann verlorene Schlüssel nicht zurücksetzen.")}</p>
+      {!setup ? <button className="primary" disabled={!passkeyHost} onClick={beginSetup}>{tr("Gesperrten Ordner einrichten")}</button> : <>
+        <p>{tr("Bewahre diesen Schlüssel außerhalb von Lumen sicher auf. Er kann deinen Fotoordner ohne Passkey öffnen.")}</p><code className="photo-recovery-code">{setup.code}</code>
+        <button onClick={saveRecovery}>{tr("Wiederherstellungsschlüssel herunterladen")}</button>
+        <label>{tr("Zur Bestätigung die letzten 8 Zeichen eingeben")}<input autoComplete="off" value={confirmation} maxLength={8} onChange={e=>setConfirmation(e.target.value)}/></label>
+        <button className="primary" disabled={busy||confirmation.toUpperCase()!==setup.code.slice(-8)} onClick={finishSetup}><KeyRound size={18}/>{tr("Passkey einrichten")}</button><button disabled={busy} onClick={lock}>{tr("Abbrechen")}</button>
+      </>}
+    </div> : !unlocked ? <div className="photo-lock-panel"><LockKeyhole size={32}/><h3>{tr("Deine Fotos sind gesperrt")}</h3><button className="primary" disabled={busy||!passkeyHost} onClick={()=>unlock()}><KeyRound size={18}/>{tr("Mit Passkey entsperren")}</button><button disabled={busy} onClick={()=>setShowRecovery(v=>!v)}>{tr("Wiederherstellungsschlüssel verwenden")}</button>
+      {showRecovery&&<form onSubmit={e=>{e.preventDefault();void unlock(true);}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" value={recovery} onChange={e=>setRecovery(e.target.value)} required/></label><button disabled={busy||!recovery.trim()}>{tr("Entsperren")}</button></form>}
+    </div> : <>
+      <p className="photos-intro">{tr("Automatische Sperre beim Verlassen der Ansicht, beim Wechsel des Browser-Tabs und nach 5 Minuten ohne Eingabe.")}</p>
+      <div className="photos-actions"><input ref={fileInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>void upload(e.target.files)}/><button disabled={busy} onClick={()=>fileInput.current?.click()}><Plus size={18}/>{tr("Geschützte Fotos hinzufügen")}</button>
+        <button disabled={busy} onClick={()=>{setTrash(v=>!v);setCursor(null);setHistory([]);}}><Trash2 size={18}/>{tr(trash ? "Geschützte Fotos anzeigen" : "Geschützten Papierkorb öffnen")}</button>
+        <button disabled={busy} onClick={()=>{setShowRecovery(v=>!v);setRecovery("");}}>{tr("Passkey ersetzen")}</button></div>
+      <p className="photo-lock-hint">{tr("JPEG, PNG und WebP bis 64 MiB. Dateien von deinem Gerät werden verschlüsselt hochgeladen. Bereits in Drive gespeicherte Kopien bleiben dort unverändert.")}</p>
+      {showRecovery&&<form className="photo-lock-panel" onSubmit={e=>{e.preventDefault();void run(async(signal,version)=>{const raw=await recover(config.recovery,recovery,config.id);try{const wrapper=await passkey(raw,config.id,signal);const updated=await api<Config>(path,{revision:config.revision,passkey:wrapper},"PATCH",signal);if(version===generation.current){setConfig(updated);setRecovery("");setShowRecovery(false);}}finally{raw.fill(0);}});}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" required value={recovery} onChange={e=>setRecovery(e.target.value)}/></label><button disabled={busy||!recovery}>{tr("Neuen Passkey einrichten")}</button></form>}
+      {progress&&<p role="status">{progress}</p>}
+      {!busy&&!cards.length&&<p>{tr(trash ? "Der geschützte Papierkorb ist leer." : "Noch keine geschützten Fotos.")}</p>}
+      <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button><button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button></article>)}</div>
+      <div className="photos-actions">{history.length>0&&<button disabled={busy} onClick={()=>{setCursor(history[history.length-1]);setHistory(v=>v.slice(0,-1));}}>{tr("Zurück")}</button>}{next&&<button disabled={busy} onClick={()=>{setHistory(v=>[...v,cursor]);setCursor(next);}}>{tr("Weitere Fotos")}</button>}</div>
+    </>}
+    {busy&&!progress&&<p role="status">{tr("Wird geladen …")}</p>}{error&&<p className="error" role="alert">{error}</p>}
+    <dialog className="photo-locked-dialog" ref={dialog} onClose={closePhoto} aria-label={opened?.meta.name}><header><h2>{opened?.meta.name}</h2><button onClick={closePhoto} aria-label={tr("Foto schließen")}><X size={20}/></button></header>{opened&&<><img src={opened.url} alt={opened.meta.name}/><a href={opened.url} download={opened.meta.name}>{tr("Entschlüsselte Kopie herunterladen")}</a></>}</dialog>
+  </section>;
+}

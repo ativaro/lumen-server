@@ -86,6 +86,8 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                 ).fetchone()
                 if not routine:
                     raise HTTPException(404, "Die Automation ist nicht mehr verfügbar.")
+                if routine["watch_project"]:
+                    raise HTTPException(409, "Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.")
                 if db.execute(
                     "SELECT 1 FROM tasks WHERE routine_id=%s AND state NOT IN ('completed','failed','cancelled','interrupted')",
                     (routine["id"],),

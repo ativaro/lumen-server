@@ -1,0 +1,276 @@
+"""A workspace-scoped photo view of existing immutable Drive originals."""
+
+import os
+from pathlib import Path
+from typing import Literal
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field, field_validator
+from .auth import current_user
+from .content import access
+from .db import connection
+from .files import download, file_record
+
+router = APIRouter(prefix="/api/photos")
+CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png')"
+ELIGIBLE = CATALOG + " AND NOT f.trashed"
+PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text"
+PROJECTION = """SELECT f.id,f.workspace_id,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
+ EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
+ p.width,p.height,p.metadata,p.processed_at,
+ (p.thumbnail_id IS NOT NULL) AS ready,
+ (SELECT json_build_object('id',t.id,'state',t.state,'error',t.error)
+  FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' ORDER BY t.created DESC,t.id DESC LIMIT 1) AS task
+ FROM files f LEFT JOIN photos p ON p.file_id=f.id"""
+
+
+def binary():
+    return os.getenv("LUMEN_PHOTO_BIN", "/usr/local/bin/lumen-media")
+
+
+def ready():
+    return Path(binary()).is_file() and os.access(binary(), os.X_OK)
+
+
+def original(identity, user, workspace=None):
+    row = file_record(identity, user)
+    if (
+        row["purpose"] != "user"
+        or not row["current"]
+        or row["trashed"]
+        or row["mime"] not in ("image/jpeg", "image/png")
+        or (workspace is not None and row["workspace_id"] != workspace)
+    ):
+        raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
+    return row
+
+
+@router.get("")
+def library(
+    workspace: UUID,
+    q: str = Query(default="", max_length=200),
+    after: UUID | None = None,
+    limit: int = Query(default=60, ge=1, le=100),
+    favorites: bool = False,
+    trash: bool = False,
+    album: UUID | None = None,
+    place: str | None = Query(default=None, pattern=r"^-?\d{1,4}:-?\d{1,4}$"),
+    user=Depends(current_user),
+):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        if album:
+            get_album(db, album, workspace)
+        anchor = None
+        if after:
+            anchor = db.execute(
+                "SELECT created,id FROM files WHERE id=%s AND workspace_id=%s", (after, workspace)
+            ).fetchone()
+            if not anchor:
+                raise HTTPException(404, "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.")
+        cursor = " AND (f.created,f.id)<(%s,%s)" if anchor else ""
+        args = [workspace, "%" + q + "%"]
+        if anchor:
+            args.extend([anchor["created"], anchor["id"]])
+        filters = " AND f.trashed=%s"
+        args.append(trash)
+        if favorites:
+            filters += " AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)"
+        if album:
+            filters += " AND EXISTS(SELECT 1 FROM photo_album_items a WHERE a.album_id=%s AND a.family=f.family AND a.workspace_id=f.workspace_id)"
+            args.append(album)
+        if place:
+            filters += " AND (" + PLACE + ")=%s"
+            args.append(place)
+        rows = db.execute(
+            PROJECTION
+            + " WHERE f.workspace_id=%s AND f.name ILIKE %s AND "
+            + CATALOG
+            + cursor
+            + filters
+            + " ORDER BY f.created DESC,f.id DESC LIMIT %s",
+            (*args, limit + 1),
+        ).fetchall()
+    return {
+        "items": rows[:limit],
+        "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
+        "processor_ready": ready(),
+    }
+
+
+def get_album(db, identity, workspace=None, write=False):
+    row = db.execute("SELECT * FROM photo_albums WHERE id=%s", (identity,)).fetchone()
+    if not row or (workspace is not None and row["workspace_id"] != workspace):
+        raise HTTPException(404, "Album nicht gefunden.")
+    if write and db.execute("SELECT lumen_role(%s) AS role", (row["workspace_id"],)).fetchone()["role"] not in ("manager", "editor"):
+        raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
+    if write:
+        row = db.execute("SELECT * FROM photo_albums WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Album nicht gefunden.")
+    return row
+
+
+@router.get("/collections")
+def collections(workspace: UUID, user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        return db.execute("""SELECT count(*) FILTER(WHERE NOT f.trashed) AS library,
+          count(*) FILTER(WHERE f.trashed) AS trash,
+          count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)) AS favorites
+          FROM files f WHERE f.workspace_id=%s AND """ + CATALOG, (workspace,)).fetchone()
+
+
+ALBUM_SUMMARY = """SELECT a.*,
+ (SELECT count(*) FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
+  WHERE m.album_id=a.id AND """ + ELIGIBLE + """) AS count,
+ ARRAY(SELECT f.id FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
+  JOIN photos p ON p.file_id=f.id WHERE m.album_id=a.id AND """ + ELIGIBLE + """
+  ORDER BY f.created DESC,f.id DESC LIMIT 4) AS covers FROM photo_albums a"""
+
+
+@router.get("/albums")
+def albums(workspace: UUID, after: UUID | None = None, user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        anchor = get_album(db, after, workspace) if after else None
+        rows = db.execute(ALBUM_SUMMARY + " WHERE a.workspace_id=%s" +
+            (" AND (a.created,a.id)<(%s,%s)" if anchor else "") + " ORDER BY a.created DESC,a.id DESC LIMIT 61",
+            (workspace, anchor["created"], anchor["id"]) if anchor else (workspace,)).fetchall()
+    return {"items": rows[:60], "next_cursor": str(rows[59]["id"]) if len(rows)>60 else None}
+
+
+class AlbumName(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def valid_title(cls, value):
+        value = value.strip()
+        if not value or any(ord(c)<32 for c in value):
+            raise ValueError("Ungültiger Name")
+        return value
+
+
+class AlbumEdit(AlbumName):
+    revision: int = Field(ge=1)
+
+
+@router.post("/albums")
+def new_album(workspace: UUID, body: AlbumName, user=Depends(current_user)):
+    access(user, workspace, True)
+    with connection(user["id"]) as db:
+        return db.execute("INSERT INTO photo_albums(id,workspace_id,title) VALUES(%s,%s,%s) RETURNING *", (uuid4(), workspace, body.title)).fetchone()
+
+
+@router.get("/albums/{identity}")
+def album_detail(identity: UUID, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        get_album(db, identity)
+        return db.execute(ALBUM_SUMMARY + " WHERE a.id=%s", (identity,)).fetchone()
+
+
+@router.patch("/albums/{identity}")
+def rename_album(identity: UUID, body: AlbumEdit, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        row = get_album(db, identity, write=True)
+        if row["revision"] != body.revision:
+            raise HTTPException(409, "Das Album wurde inzwischen geändert. Bitte neu laden.")
+        return db.execute("UPDATE photo_albums SET title=%s,revision=revision+1 WHERE id=%s RETURNING *", (body.title, identity)).fetchone()
+
+
+@router.delete("/albums/{identity}")
+def delete_album(identity: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        row = get_album(db, identity, write=True)
+        if row["revision"] != revision:
+            raise HTTPException(409, "Das Album wurde inzwischen geändert. Bitte neu laden.")
+        db.execute("DELETE FROM photo_albums WHERE id=%s", (identity,))
+    return {"deleted": True}
+
+
+class AlbumItems(BaseModel):
+    files: list[UUID] = Field(min_length=1, max_length=200)
+    remove: bool = False
+
+
+@router.put("/albums/{identity}/items")
+def album_items(identity: UUID, body: AlbumItems, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        album = get_album(db, identity, write=True)
+        rows = db.execute("SELECT f.id,f.family FROM files f WHERE f.id=ANY(%s) AND f.workspace_id=%s AND " + ELIGIBLE + " FOR SHARE",
+            (body.files, album["workspace_id"])).fetchall()
+        if len(rows) != len(set(body.files)):
+            raise HTTPException(404, "Ein Foto ist nicht mehr verfügbar.")
+        changed = 0
+        for row in rows:
+            if body.remove:
+                changed += db.execute("DELETE FROM photo_album_items WHERE album_id=%s AND family=%s", (identity, row["family"])).rowcount
+            else:
+                changed += db.execute("INSERT INTO photo_album_items(album_id,workspace_id,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (identity, album["workspace_id"], row["family"], row["id"])).rowcount
+        if changed:
+            db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (identity,))
+    return {"updated": True}
+
+
+@router.get("/places")
+def places(workspace: UUID, after: str | None = Query(default=None, max_length=20), user=Depends(current_user)):
+    access(user, workspace)
+    with connection(user["id"]) as db:
+        rows = db.execute("""WITH located AS (SELECT f.id, p.metadata, """ + PLACE + """ AS place
+            FROM files f JOIN photos p ON p.file_id=f.id WHERE f.workspace_id=%s AND """ + ELIGIBLE + """
+            AND jsonb_typeof(p.metadata->'latitude')='number' AND jsonb_typeof(p.metadata->'longitude')='number'
+            AND (p.metadata->>'latitude')::numeric BETWEEN -90 AND 90
+            AND (p.metadata->>'longitude')::numeric BETWEEN -180 AND 180)
+            SELECT place AS id,count(*) AS count,avg((metadata->>'latitude')::float) AS latitude,
+            avg((metadata->>'longitude')::float) AS longitude,(array_agg(id ORDER BY id))[1] AS cover_id
+            FROM located WHERE (%s::text IS NULL OR place>%s) GROUP BY place ORDER BY place LIMIT 101""",
+            (workspace, after, after)).fetchall()
+    return {"items": rows[:100], "next_cursor": rows[99]["id"] if len(rows)>100 else None}
+
+
+@router.get("/{identity}")
+def detail(identity: UUID, user=Depends(current_user)):
+    original(identity, user)
+    with connection(user["id"]) as db:
+        row = db.execute(PROJECTION + " WHERE f.id=%s AND " + ELIGIBLE, (identity,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
+    return {**row, "processor_ready": ready()}
+
+
+class Process(BaseModel):
+    request_id: UUID
+
+
+@router.post("/{identity}/process")
+def start(identity: UUID, body: Process, user=Depends(current_user)):
+    from .jobs import NewTask, submit
+
+    photo = original(identity, user)
+    access(user, photo["workspace_id"], True)
+    return submit(
+        NewTask(
+            workspace_id=photo["workspace_id"],
+            kind="photo_process",
+            prompt="Fotovorschau erstellen: " + photo["name"],
+            media_file=identity,
+            idempotency_key="photo:" + str(body.request_id),
+        ),
+        user,
+    )
+
+
+@router.get("/{identity}/{kind}")
+def preview(identity: UUID, kind: Literal["thumbnail", "preview"], user=Depends(current_user)):
+    original(identity, user)
+    with connection(user["id"]) as db:
+        row = db.execute(
+            "SELECT thumbnail_id,preview_id FROM photos WHERE file_id=%s", (identity,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Für dieses Foto wurde noch keine Vorschau erstellt.")
+    response = download(row[kind + "_id"], preview=True, user=user)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response

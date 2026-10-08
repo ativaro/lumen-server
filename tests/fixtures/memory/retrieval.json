@@ -1,0 +1,1051 @@
+{
+  "entries": [
+    {
+      "id": "backup",
+      "title": "NAS-Sicherung",
+      "text": "Meine Dokumente werden jeden Abend auf dem NAS gesichert.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 0.0
+    },
+    {
+      "id": "style",
+      "title": "Antwortlänge",
+      "text": "Ich bevorzuge kurze Antworten ohne ausführliche Einleitung.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 1.0
+    },
+    {
+      "id": "database",
+      "title": "Projektdatenbank",
+      "text": "Für Projekt Atlas verwenden wir PostgreSQL 17.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 2.0
+    },
+    {
+      "id": "meeting",
+      "title": "Besprechung",
+      "text": "Das wöchentliche Teamgespräch findet dienstags um neun Uhr statt.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 3.0
+    },
+    {
+      "id": "printer",
+      "title": "Drucker reparieren",
+      "text": "Bestätigter Lösungsweg: Bei leerer Druckwarteschlange den Druckerdienst neu starten.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 4.0
+    },
+    {
+      "id": "food",
+      "title": "Mittagessen",
+      "text": "Ich esse vegetarisch und möchte keine Fleischgerichte vorgeschlagen bekommen.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 5.0
+    },
+    {
+      "id": "editor",
+      "title": "Texteditor",
+      "text": "Ich verwende Kate zum Bearbeiten von Quellcode.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 6.0
+    },
+    {
+      "id": "timezone",
+      "title": "Zeitzone",
+      "text": "Termine sollen in Europe/Zurich angezeigt werden.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 7.0
+    },
+    {
+      "id": "language",
+      "title": "Gesprächssprache",
+      "text": "Antworte standardmäßig auf Deutsch, außer ich frage nach einer anderen Sprache.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 8.0
+    },
+    {
+      "id": "project",
+      "title": "Projektziel",
+      "text": "Projekt Aurora soll den Energieverbrauch im Haus senken.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 9.0
+    },
+    {
+      "id": "retention",
+      "title": "Aufbewahrung",
+      "text": "Alte Sicherungen werden nach neunzig Tagen entfernt.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 10.0
+    },
+    {
+      "id": "offline",
+      "title": "Offline-Nutzung",
+      "text": "Meine Notizen müssen auch ohne Internetverbindung erreichbar bleiben.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 11.0
+    },
+    {
+      "id": "deploy",
+      "title": "Auslieferung",
+      "text": "Produktive Änderungen sollen erst nach meiner ausdrücklichen Freigabe ausgeliefert werden.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 12.0
+    },
+    {
+      "id": "theme",
+      "title": "Darstellung",
+      "text": "Ich bevorzuge ein dunkles Design mit türkisfarbenen Akzenten.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 13.0
+    },
+    {
+      "id": "drive",
+      "title": "Reisefotos",
+      "text": "Die Urlaubsbilder liegen im Ordner Bilder/Reisen auf dem NAS.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 14.0
+    },
+    {
+      "id": "network",
+      "title": "Netzwerkzugriff",
+      "text": "Der Dateiserver bietet SMB-Freigaben im lokalen Netz an.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 15.0
+    },
+    {
+      "id": "quiet",
+      "title": "Ruhezeiten",
+      "text": "Während Besprechungen sollen keine Benachrichtigungen aufpoppen.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 16.0
+    },
+    {
+      "id": "format",
+      "title": "Dateiformat",
+      "text": "Für langfristig lesbare Notizen verwende ich Markdown.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 17.0
+    },
+    {
+      "id": "restart",
+      "title": "Dienstwiederherstellung",
+      "text": "Bestätigte Lösung: Nach Einbinden der Datenplatte konnten API und Auftragsdienst wieder starten.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 18.0
+    },
+    {
+      "id": "hardware",
+      "title": "Serverausstattung",
+      "text": "Die kleine Server-VM verfügt über eine CPU und zwei GiB Arbeitsspeicher.",
+      "revision": "1",
+      "boundary": "alice",
+      "allowed": true,
+      "updated": 19.0
+    }
+  ],
+  "queries": [
+    {
+      "query": "NAS-Sicherung",
+      "expected": [
+        "backup"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "NAS Dokumente",
+      "expected": [
+        "backup"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wo liegt meine Sicherheitskopie?",
+      "expected": [
+        "backup"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Where are my documents backed up?",
+      "expected": [
+        "backup"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Où sont sauvegardés mes documents ?",
+      "expected": [
+        "backup"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "文档备份在哪里？",
+      "expected": [
+        "backup"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Antwortlänge",
+      "expected": [
+        "style"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "kurze Antworten",
+      "expected": [
+        "style"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Bitte fasse dich künftig knapp.",
+      "expected": [
+        "style"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "How verbose should your answers be?",
+      "expected": [
+        "style"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Je préfère une réponse concise.",
+      "expected": [
+        "style"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "回答は短くしてください",
+      "expected": [
+        "style"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Projektdatenbank",
+      "expected": [
+        "database"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "PostgreSQL 17",
+      "expected": [
+        "database"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Welches Datenbanksystem nutzt Atlas?",
+      "expected": [
+        "database"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Which database powers Atlas?",
+      "expected": [
+        "database"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quelle base de données utilise Atlas ?",
+      "expected": [
+        "database"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Atlas 使用什么数据库？",
+      "expected": [
+        "database"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Besprechung",
+      "expected": [
+        "meeting"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "dienstags neun",
+      "expected": [
+        "meeting"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wann treffen wir uns als Team?",
+      "expected": [
+        "meeting"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "When is our weekly team meeting?",
+      "expected": [
+        "meeting"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quand a lieu la réunion hebdomadaire ?",
+      "expected": [
+        "meeting"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "每周团队会议是什么时候？",
+      "expected": [
+        "meeting"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Drucker reparieren",
+      "expected": [
+        "printer"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Druckerdienst",
+      "expected": [
+        "printer"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wie haben wir das Druckproblem behoben?",
+      "expected": [
+        "printer"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What fixed the printer last time?",
+      "expected": [
+        "printer"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Comment avons-nous réparé l’imprimante ?",
+      "expected": [
+        "printer"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "印刷の問題をどう直しましたか",
+      "expected": [
+        "printer"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Mittagessen",
+      "expected": [
+        "food"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "vegetarisch",
+      "expected": [
+        "food"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Welche Ernährung soll bei Rezepten berücksichtigt werden?",
+      "expected": [
+        "food"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What dietary preference should recipes respect?",
+      "expected": [
+        "food"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quels plats correspondent à mon alimentation ?",
+      "expected": [
+        "food"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "食事の好みは何ですか",
+      "expected": [
+        "food"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Texteditor",
+      "expected": [
+        "editor"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Kate Quellcode",
+      "expected": [
+        "editor"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Womit programmiere ich am liebsten?",
+      "expected": [
+        "editor"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Which editor do I use for coding?",
+      "expected": [
+        "editor"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quel éditeur de code est-ce que j’utilise ?",
+      "expected": [
+        "editor"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "我用什么编辑器写代码？",
+      "expected": [
+        "editor"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Zeitzone",
+      "expected": [
+        "timezone"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Europe/Zurich",
+      "expected": [
+        "timezone"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Welche Ortszeit gilt für meinen Kalender?",
+      "expected": [
+        "timezone"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What timezone should my calendar use?",
+      "expected": [
+        "timezone"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Dans quel fuseau afficher mes rendez-vous ?",
+      "expected": [
+        "timezone"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "カレンダーのタイムゾーンは？",
+      "expected": [
+        "timezone"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Gesprächssprache",
+      "expected": [
+        "language"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Deutsch Sprache",
+      "expected": [
+        "language"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "In welcher Sprache sollst du antworten?",
+      "expected": [
+        "language"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What is my preferred response language?",
+      "expected": [
+        "language"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Dans quelle langue préfèré-je les réponses ?",
+      "expected": [
+        "language"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "默认回答语言是什么？",
+      "expected": [
+        "language"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Projektziel",
+      "expected": [
+        "project"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Aurora Energieverbrauch",
+      "expected": [
+        "project"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Was wollen wir mit Aurora erreichen?",
+      "expected": [
+        "project"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What is the goal of project Aurora?",
+      "expected": [
+        "project"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quel est l’objectif du projet Aurora ?",
+      "expected": [
+        "project"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Aurora 项目的目标是什么？",
+      "expected": [
+        "project"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Aufbewahrung",
+      "expected": [
+        "retention"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "neunzig Tagen",
+      "expected": [
+        "retention"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wie lange behalten wir Backups?",
+      "expected": [
+        "retention"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "How long do we retain backups?",
+      "expected": [
+        "retention"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Combien de temps garder les sauvegardes ?",
+      "expected": [
+        "retention"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "バックアップの保存期間は？",
+      "expected": [
+        "retention"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Offline-Nutzung",
+      "expected": [
+        "offline"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Notizen Internetverbindung",
+      "expected": [
+        "offline"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Kann ich unterwegs ohne Netz schreiben?",
+      "expected": [
+        "offline"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Must my notes work without internet?",
+      "expected": [
+        "offline"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Puis-je consulter mes notes hors connexion ?",
+      "expected": [
+        "offline"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "笔记能离线使用吗？",
+      "expected": [
+        "offline"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Auslieferung",
+      "expected": [
+        "deploy"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Produktive Freigabe",
+      "expected": [
+        "deploy"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Darfst du Änderungen direkt live stellen?",
+      "expected": [
+        "deploy"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Can you deploy changes without my approval?",
+      "expected": [
+        "deploy"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Faut-il mon accord avant une mise en production ?",
+      "expected": [
+        "deploy"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "本番への反映には承認が必要ですか",
+      "expected": [
+        "deploy"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Darstellung",
+      "expected": [
+        "theme"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "türkisfarbenen Akzenten",
+      "expected": [
+        "theme"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Welche Farben gefallen mir für die Oberfläche?",
+      "expected": [
+        "theme"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What color theme do I prefer?",
+      "expected": [
+        "theme"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quel thème visuel est-ce que je préfère ?",
+      "expected": [
+        "theme"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "界面的配色偏好是什么？",
+      "expected": [
+        "theme"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Reisefotos",
+      "expected": [
+        "drive"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Bilder/Reisen",
+      "expected": [
+        "drive"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wo finde ich meine Ferienaufnahmen?",
+      "expected": [
+        "drive"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Where are my vacation photos stored?",
+      "expected": [
+        "drive"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Où sont mes photos de vacances ?",
+      "expected": [
+        "drive"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "休暇の写真はどこですか",
+      "expected": [
+        "drive"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Netzwerkzugriff",
+      "expected": [
+        "network"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "SMB-Freigaben",
+      "expected": [
+        "network"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wie verbinden wir uns mit den gemeinsamen Ordnern?",
+      "expected": [
+        "network"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Which protocol exposes shared folders?",
+      "expected": [
+        "network"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quel protocole donne accès aux dossiers partagés ?",
+      "expected": [
+        "network"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "共有フォルダーのプロトコルは？",
+      "expected": [
+        "network"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Ruhezeiten",
+      "expected": [
+        "quiet"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Besprechungen Benachrichtigungen",
+      "expected": [
+        "quiet"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wann sollen Meldungen stumm bleiben?",
+      "expected": [
+        "quiet"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "When should notifications stay quiet?",
+      "expected": [
+        "quiet"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quand faut-il masquer les notifications ?",
+      "expected": [
+        "quiet"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "何時に通知を抑制しますか",
+      "expected": [
+        "quiet"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Dateiformat",
+      "expected": [
+        "format"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Markdown Notizen",
+      "expected": [
+        "format"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "In welchem Format speichern wir das Notizbuch?",
+      "expected": [
+        "format"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "Which format is used for lasting notes?",
+      "expected": [
+        "format"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quel format utilisons-nous pour les notes ?",
+      "expected": [
+        "format"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "笔记保存为什么格式？",
+      "expected": [
+        "format"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Dienstwiederherstellung",
+      "expected": [
+        "restart"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Datenplatte Auftragsdienst",
+      "expected": [
+        "restart"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Warum startete der Server nach dem Neustart nicht?",
+      "expected": [
+        "restart"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "What restored the server services after reboot?",
+      "expected": [
+        "restart"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Comment les services ont-ils redémarré ?",
+      "expected": [
+        "restart"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "何がサーバーの復旧につながりましたか",
+      "expected": [
+        "restart"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Serverausstattung",
+      "expected": [
+        "hardware"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "zwei GiB",
+      "expected": [
+        "hardware"
+      ],
+      "category": "exact"
+    },
+    {
+      "query": "Wie knapp sind die Ressourcen der virtuellen Maschine?",
+      "expected": [
+        "hardware"
+      ],
+      "category": "paraphrase"
+    },
+    {
+      "query": "How much memory does the small server have?",
+      "expected": [
+        "hardware"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "Quelles ressources possède la petite machine virtuelle ?",
+      "expected": [
+        "hardware"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "小型服务器有多少内存？",
+      "expected": [
+        "hardware"
+      ],
+      "category": "cross-language"
+    },
+    {
+      "query": "ZXQ-9282",
+      "expected": [],
+      "category": "no-match"
+    },
+    {
+      "query": "unicorn-laser-773",
+      "expected": [],
+      "category": "no-match"
+    },
+    {
+      "query": "不存在编号xyz991",
+      "expected": [],
+      "category": "no-match"
+    },
+    {
+      "query": "UnknownThing12345",
+      "expected": [],
+      "category": "no-match"
+    },
+    {
+      "query": "never-seen-id-999",
+      "expected": [],
+      "category": "no-match"
+    }
+  ]
+}

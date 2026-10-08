@@ -62,6 +62,8 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
+    preferences=client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
     note = client.post(
         "/api/documents",
         json=dict(
@@ -198,6 +200,8 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
+    preferences=client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
     job = client.post(
         "/api/tasks",
         json=dict(
@@ -292,7 +296,9 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
 
 
 def test_empty_server_read_catalogue_uses_real_adapters():
-    _, user = account()
+    client, user = account()
+    preferences=client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
     task = task_for(user)
     for name, spec in tools.TOOLS.items():
         schema = spec["model"].model_json_schema()

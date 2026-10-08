@@ -13,10 +13,18 @@ eigene Prozessinformationen und benötigte öffentliche CPU-/Speicherparameter.
 Schreibend: ausschließlich das eigene Engine-Profil. Symlink-Ziele unterliegen
 denselben Grenzen. Andere Profile, Serverdateien, PostgreSQL-Zugangsdaten und
 fremde Prozessumgebungen bleiben unlesbar. Metadatenänderungen, Ptrace, SysV IPC
-und io_uring sind über seccomp gesperrt. Signale bleiben innerhalb des Engine-Prozesses und seiner Kinder. Unix-Sockets und Socketpaare werden über seccomp vollständig gesperrt, einschließlich hochgesetzter Argumentbits; beim Start werden keine solchen Deskriptoren geerbt. Damit bleiben auch auf ABI 6–8 Unix-Dateisockets unerreichbar. ABI ≥9 vermittelt sie zusätzlich in Landlock.
+und io_uring sind über seccomp gesperrt. Signale bleiben innerhalb des Engine-Prozesses und seiner Kinder. Standard- und Offline-Pfade sperren Unix-Sockets und Socketpaare über seccomp vollständig, einschließlich hochgesetzter Argumentbits; beim Start werden keine solchen Deskriptoren geerbt. Damit bleiben auch auf ABI 6–8 Unix-Dateisockets unerreichbar. ABI ≥9 vermittelt sie zusätzlich in Landlock.
+
+Der explizite [native Gedächtnispfad](native-memory.md) benötigt ABI ≥9 und erlaubt
+Unix-Socketpaare für OpenCodes interne Skill-Unterprozesse. Die Erzeugung normaler
+Unix-Sockets bleibt gesperrt. Landlock verhindert Zugriffe auf benannte Sockets
+außerhalb des eigenen Profils und abstrakte Sockets außerhalb der Sandbox,
+einschließlich Datagrammversand über verbundene Socketpaare und aus Kindprozessen.
 
 TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53. Andere Engine-,
 API- und Datenbankports sind gesperrt. ABI ≥ 10 begrenzt zusätzlich UDP auf DNS.
+Im nativen Gedächtnispfad ist zusätzlich ausschließlich der diesem Lauf zugewiesene
+MCP-Port erreichbar; der Dienst prüft einen kurzlebigen, auftragsgebundenen Zugang.
 Dies ist keine Domain-Allowlist: HTTPS-Ziele bleiben erreichbar. Landlock verbirgt
 keine Dateimetadaten durch `stat`; daraus folgt keine Erlaubnis zum Lesen.
 KI-Werkzeuge bleiben zusätzlich standardmäßig gesperrt. Höchstens vier Prozesse

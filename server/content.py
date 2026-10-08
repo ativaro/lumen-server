@@ -21,6 +21,9 @@ def access(user, workspace, write=False):
 def event(db, workspace, kind, payload):
     # Serialize event allocation per workspace so a later committed ID cannot skip an earlier transaction.
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+    if kind in ('document.changed','document.deleted') and payload.get('kind') in ('memory', 'note'):
+        from .memory_retrieval import revoke
+        revoke(workspace)
     db.execute(
         "INSERT INTO events(workspace_id,kind,payload) VALUES (%s,%s,%s)", (workspace, kind, Jsonb(payload))
     )
@@ -90,6 +93,7 @@ def remove_member(workspace: UUID, person: UUID, user=Depends(current_user)):
     if access(user, workspace) != "manager":
         raise HTTPException(403, "Nur für die Bereichsverwaltung.")
     with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
         space = db.execute("SELECT * FROM workspaces WHERE id=%s FOR UPDATE", (workspace,)).fetchone()
         membership = db.execute(
             "SELECT role FROM memberships WHERE workspace_id=%s AND user_id=%s FOR UPDATE",
@@ -100,6 +104,8 @@ def remove_member(workspace: UUID, person: UUID, user=Depends(current_user)):
         if person == space["owner_id"]:
             raise HTTPException(400, "Der Eigentümer muss im Bereich bleiben.")
         db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (workspace, person))
+        from .memory_retrieval import revoke
+        revoke(workspace, person)
     return {"ok": True}
 
 
@@ -283,13 +289,16 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
     if old["kind"] == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
+        if old["kind"]=="memory":
+            from .memory_lifecycle import lock
+            lock(db,old["workspace_id"])
         path = (
             assigned_path(db, old["workspace_id"], identity, body.collection, old["note_path"])
             if old["kind"] == "note"
             else old["note_path"]
         )
         row = db.execute(
-            "UPDATE documents SET title=%s,body=%s,confirmed=%s,note_path=%s,ai_allowed=COALESCE(%s,ai_allowed),revision=revision+1,updated=now() WHERE id=%s AND revision=%s AND NOT deleted RETURNING *",
+            "UPDATE documents SET title=%s,body=%s,confirmed=%s,note_path=%s,ai_allowed=COALESCE(%s,ai_allowed),memory_meta=CASE WHEN kind='memory' THEN memory_meta || '{\"automatic\":false,\"verification\":\"\"}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s AND NOT deleted RETURNING *",
             (body.title, body.body, body.confirmed, path, body.ai_allowed, identity, body.revision),
         ).fetchone()
         if not row:
@@ -308,12 +317,16 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
     old = get_document(identity, user)
     access(user, old["workspace_id"], True)
     with connection(user["id"]) as db:
+        if old["kind"]=="memory":
+            from .memory_lifecycle import lock,forget
+            lock(db,old["workspace_id"])
         row = db.execute(
-            "UPDATE documents SET deleted=true,body='',title='',revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
+            "UPDATE documents SET deleted=true,body='',title='',memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
             (identity, revision),
         ).fetchone()
         if not row:
             raise HTTPException(409, "Inzwischen geändert.")
+        if old["kind"]=="memory":forget(db,old["workspace_id"],old)
         event(
             db,
             row["workspace_id"],

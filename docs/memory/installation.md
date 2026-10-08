@@ -1,0 +1,60 @@
+# Optionale lokale Bedeutungssuche
+
+Desktop: Lumen Wissen → Über dich → Bedeutungssuche einrichten, danach im vorhandenen
+Einrichtungsassistenten „Bedeutungssuche einrichten · ca. 128 MB Modell“ wählen.
+Server: in Lumen Wissen beim Gedächtnis; nur Serveradministratoren sehen den Installationsknopf.
+Gedächtnis-/Lernfreigaben und Synchronisation werden dadurch nicht aktiviert.
+Der Wizard zeigt auch Lösungen/automatische Übernahme und den Ressourcenhinweis.
+
+Qualifizierte erste Plattform: Linux x86_64 mit AVX2 und CPython 3.14, wie das
+gepinnt ausgelieferte Serverimage. Andere Plattformen behalten die Textsuche.
+Zusätzlich rund 500 MiB Arbeitsspeicher während der Suche; 128 MB Modelldateien,
+Laufzeitpakete und bis zu 256 MiB Index. Die Einrichtung verlangt 1 GiB freien
+Speicher. Der frische Testdownload belegte einschließlich Python-Paketen 317 MiB.
+
+Gemeinsamer Installer `memory_install.py`: getrennte virtuelle Umgebung, exakt
+gepinnte Binary-Wheels mit SHA-256, feste Modellrevision/Hashes, CPU-Funktionstest
+vor atomarer Aktivierung. Keine Suche lädt automatisch aus dem Netz nach. Modellkarte,
+Lizenz und Abhängigkeitshinweise werden mit installiert; Wheel-Lizenzen bleiben erhalten.
+Ein fehlgeschlagener Download oder entzogene Administratorrechte aktivieren keine
+unvollständige Umgebung. Erneutes Einrichten lädt gültige Bestandteile nicht erneut.
+Aktivierte Vorgängerumgebungen bleiben für einen gezielten Rückweg erhalten.
+
+Desktop nutzt den bestehenden abbrechbaren Setup-Prozess; Server nutzt seinen
+bestehenden Administrator-/Modelldownload-Pfad. Ein Dateilock verhindert parallele
+Installationen. Das Modell wird nur in einem separaten Prozess geladen und pro
+Installation gesperrt; API und Worker teilen denselben Modellordner. Bei belegtem
+Modell bleibt die Textsuche verfügbar. Der begrenzte Hintergrundaufbau läuft auch
+weiter, wenn das Zeitbudget der ersten Suche auf einer schwachen CPU abläuft.
+
+Prüfungen: frische native Installation mit echten Downloads, Prüfsummen und
+mehrsprachigem Abruf; Server-Setup mit echten HTTP-/PostgreSQL-Rechten; Fehler/Abbruch
+vor Aktivierung; Wizard-Einstellungen; Web-Komponente mit Tastatur und 320–1440 px.
+Der Browser-Komponententest simuliert die Setup-Antwort, die echte Installation
+wurde separat durch den authentifizierten HTTP-Endpunkt durchgeführt.
+## Ressourcenabnahme 08.10.2026
+
+Separater Compose-Teststack mit echten API-, Worker-, PostgreSQL-, Caddy- und
+Restic-Diensten, zusammen 1 CPU Quota und 1.872 MiB harte Containerlimits,
+Swap abgeschaltet. API/Worker je 736 MiB und 0,35 CPU; DB 224 MiB/0,20 CPU;
+Web 128 MiB/0,05 CPU; Restic 48 MiB/0,05 CPU. Keine Produktionsdaten verwendet.
+Dies begrenzt die App-Dienste; es ist keine vollständige VM mit mitgemessenem Gastkernel.
+
+Frisches Modell über authentifizierten Setup-Endpunkt installiert (22,65 s).
+Danach tatsächlicher deutsch/englischer Abruf in API und Worker (~2,1 s).
+5.000 synthetische kurze Einträge wurden mit begrenzten Hintergrundläufen in
+78,44 s vollständig aufgebaut; zeitweise Textfallback blieb sichtbar. Suchprozesse
+maximal ca. 506,2 MiB RSS, gesamter Workercontainer maximal 548,13 MiB; kein OOM,
+kein Limitereignis und kein Neustart. Weitere Container-Spitzen: API 108,38 MiB,
+DB 146,67 MiB, Web 31,41 MiB, Restic 15,87 MiB (nicht notwendigerweise gleichzeitig).
+
+Der erste Lauf entdeckte eine zu früh freigegebene Modellsperre beim Prozessabbau.
+Ein deterministischer Prozesstest reproduziert diese Überlappung; die Sperre bleibt
+jetzt bis zum Prozessende bestehen. Die obigen Werte stammen aus der korrigierten
+Version. `scripts/check_memory_budget.py` wiederholt den synthetischen Aufbau in
+einem ausdrücklich separaten begrenzten Container; Modell und Limits vorher prüfen.
+
+Nicht behauptet: gleichzeitige Bildverarbeitung, lokale generative Inferenz oder
+beliebig viele aktive Nutzer auf 2 GiB. Der generative Lern-/Werkzeugtest wurde
+separat gegen den konfigurierten Cloud-Anbieter durchgeführt. Die optionale Suche
+benötigt keine GPU und kein lokales generatives Modell.

@@ -1,0 +1,41 @@
+# Lernen und Freigaben
+
+Desktop und Server verwenden denselben `memory_learning.py`-Vertrag. Das konfigurierte
+Sprachmodell entscheidet semantisch in der Sprache der Unterhaltung. Der Speicher
+prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachricht, Größen,
+zulässige Ziele und bei Lösungen den Bezug auf die vorherige abgeschlossene Antwort.
+Es gibt keine sprachabhängigen Schlüsselwortlisten.
+
+Vier getrennte Einstellungen: verwenden, lernen, bestätigte Lösungen wiederverwenden,
+automatisch übernehmen. Alte Desktop-Einstellungen behalten ihr Verhalten; neue
+Server-Lernfunktionen beginnen ausgeschaltet und mit Vorschau statt Autoübernahme.
+Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrechte.
+
+Desktop-Prüfvorschläge liegen begrenzt (30) lokal und werden in Lumen Wissen geprüft.
+Server verwendet die bestehenden unveränderlichen Vorschläge beim jeweiligen Auftrag.
+Ein zusätzlicher werkzeugloser Modelllauf startet nur nach persönlichen Gesprächen,
+nicht nach Routinen, fremden Arbeitsräumen oder Geräte-Aufträgen. Ohne funktionierendes
+Modell bleibt die Unterhaltung gültig, der Lernstatus zeigt einen Fehlschlag; keine
+automatische Wiederholung und kein nachträglicher Chat-Vollimport.
+
+Manuelle Bearbeitung schützt vor automatischer Korrektur. Vergessen entfernt die
+aktive Erinnerung, lokale Warteschlangenkopien und verknüpfte Server-Vorschlagskopien.
+Minimale Löschmarker und Hashes verhindern bekannte Wiederaufnahmen. Ein völlig neu
+formuliertes sinngleiches Faktum ist damit nicht absolut erkennbar. Frühere Unterhaltungen
+und externe Sicherungen werden durch „Vergessen“ nicht rückwirkend gelöscht.
+
+Geprüft mit synthetischen Daten: reale Desktop-Speicher, native Vorschlagsfreigabe,
+authentifizierte Server-API/PostgreSQL, Mock-Engine-Vertrag ohne Werkzeuge und echte
+Web-Komponente mit Tastatur/320–1440 px. Das sind keine neuen Qualitätsmessungen eines
+realen generativen Modells. Laufzeitinstallation und vollständige Projekt-/MCP-Parität
+werden getrennt abgenommen.
+
+## Reale Modellprüfung am 08.10.2026
+
+Mit der vorhandenen DeepSeek-v4.1-flash-Verbindung über Ollama Cloud, OpenCode
+1.18.34 und ausschließlich synthetischem Konto: japanische Vorliebe extrahiert,
+als Vorschlag geprüft und freigegeben; englische Korrektur derselben ID mit
+Revision 2. Der Extraktionslauf verwendete echte Inferenz; die vorangehende
+Assistant-Bestätigung war eine Fixture. Dauer 16,55 Sekunden. Dies qualifiziert
+diesen Ablauf und dieses Modell, nicht automatisch alle Sprachen oder Anbieter.
+`tests/test_memory_learning_live.py` bleibt ausdrücklich opt-in.

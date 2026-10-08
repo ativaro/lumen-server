@@ -8,3 +8,5 @@
 .tool-activity strong { display: block; font-weight: 500; color: inherit; }
 .tool-activity small { display: block; margin-top: .125rem; }
 .tool-activity p { overflow-wrap: anywhere; }
+
+.tool-activity.memory-sources > p { margin: .5rem 1rem .75rem; }

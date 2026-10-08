@@ -15,6 +15,7 @@ export const deviceRights: Record<string, string> = {
   tasks: "Serveraufträge",
   artifacts: "Ergebnisdateien",
   memory: "Bestätigtes Gedächtnis",
+  memory_sync: "Persönliches Gedächtnis synchronisieren",
   notifications: "Benachrichtigungen",
   desktop: "Übergaben an diesen Desktop",
   system_read: "Systemabfragen ohne weitere Rückfragen",
