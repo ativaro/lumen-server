@@ -32,7 +32,7 @@ class PortRule(C.Structure):
     _fields_ = [("access", C.c_uint64), ("port", C.c_uint64)]
 
 
-def restrict(root, binary, port, read_only=(), network=True):
+def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
     if platform.machine() not in ("x86_64", "aarch64"):
         raise RuntimeError("Unsupported sandbox architecture")
     libc = C.CDLL(None, use_errno=True)
@@ -46,6 +46,9 @@ def restrict(root, binary, port, read_only=(), network=True):
     abi = call(444, 0, 0, 1)
     if abi < 6:
         raise RuntimeError("Engine requires Landlock ABI 6 or newer")
+    native_ipc = network and tool_port is not None
+    if native_ipc and abi < 9:
+        raise RuntimeError("Native skills require Landlock ABI 9 pathname socket isolation")
     fs = (1 << (17 if abi >= 9 else 16)) - 1
     rules = Rules(fs, 15 if abi >= 10 else 3, 3)
     fd = call(444, C.byref(rules), C.sizeof(rules), 0)
@@ -86,6 +89,8 @@ def restrict(root, binary, port, read_only=(), network=True):
         allow(root, fs & ~((1 << 6) | (1 << 11) | (1 << 15)))
         # HTTPS providers + DNS only. Other Engine/API/DB TCP ports are unreachable.
         ports = ([(1, port), (2, 443), (2, 53)] + ([(4, 0), (8, 53)] if abi >= 10 else [])) if network else []
+        if network and tool_port is not None:
+            ports.append((2, tool_port))
         for rights, value in ports:
             attr = PortRule(rights, value)
             call(445, fd, 2, C.byref(attr), 0)
@@ -114,8 +119,10 @@ def restrict(root, binary, port, read_only=(), network=True):
     if not context:
         raise RuntimeError("Cannot create seccomp policy")
     try:
-        # No inherited sockets (Popen closes descriptors). Denying AF_UNIX creation
-        # and socketpair also closes pathname socket access on Landlock ABI 6–8.
+        # No inherited sockets (Popen closes descriptors). Deny AF_UNIX creation.
+        # Native Bun subprocess pipes need socketpair; ABI9 RESOLVE_UNIX and
+        # scoped abstract sockets prevent reconnecting pairs outside this root/domain.
+        # Legacy/offline execution keeps the complete socketpair ban (including ABI6–8).
         # Match the low 32 bits: the kernel truncates the domain argument to int.
         compare = ArgComparison(0, 7, 0xFFFFFFFF, 1)  # SCMP_CMP_MASKED_EQ, AF_UNIX
         number = seccomp.seccomp_syscall_resolve_name(b"socket")
@@ -125,36 +132,49 @@ def restrict(root, binary, port, read_only=(), network=True):
             != 0
         ):
             raise RuntimeError("Cannot restrict UNIX socket creation")
+        if native_ipc:
+            compare = ArgComparison(0, 1, 1, 0)  # SCMP_CMP_NE: socketpair domain must be AF_UNIX.
+            number = seccomp.seccomp_syscall_resolve_name(b"socketpair")
+            if (
+                number < 0
+                or seccomp.seccomp_rule_add_array(context, 0x50000 | errno.EPERM, number, 1, C.byref(compare))
+                != 0
+            ):
+                raise RuntimeError("Cannot restrict subprocess socket pairs")
         denied_network = () if network else ("socket", "connect", "bind", "listen", "accept", "accept4")
-        for name in denied_network + (
-            "socketpair",
-            "chmod",
-            "fchmod",
-            "fchmodat",
-            "fchmodat2",
-            "chown",
-            "fchown",
-            "lchown",
-            "fchownat",
-            "setxattr",
-            "lsetxattr",
-            "fsetxattr",
-            "removexattr",
-            "lremovexattr",
-            "fremovexattr",
-            "utime",
-            "utimes",
-            "futimesat",
-            "utimensat",
-            "ptrace",
-            "process_vm_readv",
-            "process_vm_writev",
-            "pidfd_getfd",
-            "shmget",
-            "shmat",
-            "msgget",
-            "semget",
-            "io_uring_setup",
+        denied_pairs = () if native_ipc else ("socketpair",)
+        for name in (
+            denied_network
+            + denied_pairs
+            + (
+                "chmod",
+                "fchmod",
+                "fchmodat",
+                "fchmodat2",
+                "chown",
+                "fchown",
+                "lchown",
+                "fchownat",
+                "setxattr",
+                "lsetxattr",
+                "fsetxattr",
+                "removexattr",
+                "lremovexattr",
+                "fremovexattr",
+                "utime",
+                "utimes",
+                "futimesat",
+                "utimensat",
+                "ptrace",
+                "process_vm_readv",
+                "process_vm_writev",
+                "pidfd_getfd",
+                "shmget",
+                "shmat",
+                "msgget",
+                "semget",
+                "io_uring_setup",
+            )
         ):
             number = seccomp.seccomp_syscall_resolve_name(name.encode())
             if number >= 0 and seccomp.seccomp_rule_add(context, 0x50000 | errno.EPERM, number, 0) != 0:
@@ -168,9 +188,9 @@ def restrict(root, binary, port, read_only=(), network=True):
 
 
 if __name__ == "__main__":
-    root, binary, port = sys.argv[1:]
+    root, binary, port, *tool_ports = sys.argv[1:]
     try:
-        restrict(root, binary, int(port))
+        restrict(root, binary, int(port), tool_port=int(tool_ports[0]) if tool_ports else None)
         os.execve(binary, [binary, "serve", "--hostname", "127.0.0.1", "--port", port], os.environ)
     except Exception:
         sys.exit(126)

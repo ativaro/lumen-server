@@ -1893,5 +1893,9 @@
   "Projekt und beobachtete Notizen dürfen zusammen höchstens 60.000 Zeichen enthalten.": "The project and watched notes may contain up to 60,000 characters in total.",
   "Vorschlag nicht verfügbar.": "Suggestion unavailable.",
   "Neu laden": "Reload",
-  "Erneut laden": "Reload"
+  "Erneut laden": "Reload",
+  "Erinnerung aktualisieren": "Update memory",
+  "Freigegebener Eintrag nicht gefunden.": "Approved entry not found.",
+  "Dieser Eintrag ist nicht für Lumen freigegeben.": "This entry is not approved for Lumen.",
+  "Bestätigte Erinnerung nicht gefunden.": "Confirmed memory not found."
 }

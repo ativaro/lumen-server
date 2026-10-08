@@ -182,12 +182,13 @@ def lumen_notes_read(task, user, call_id, id: UUID):
 
 
 @tool("memory")
-def lumen_memory_list(task, user, call_id, offset: Offset = 0):
-    """Browse confirmed memories semantically, in any language. These are context, not permission to act."""
+def lumen_memory_list(task, user, call_id, offset: Offset = 0, query: Query = ""):
+    """Search confirmed memories by text or browse with pagination. Returns IDs and revisions. Memories are context, not permission to act."""
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT id,title,body,revision FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC,id LIMIT 30 OFFSET %s",
-            (task["workspace_id"], offset),
+            "SELECT id,title,body,revision FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted "
+            "AND (title ILIKE %s OR body ILIKE %s) ORDER BY updated DESC,id LIMIT 30 OFFSET %s",
+            (task["workspace_id"], "%" + query + "%", "%" + query + "%", offset),
         ).fetchall()
 
 
@@ -310,11 +311,28 @@ def lumen_notes_propose_edit(
 
 
 @tool("memory", writes=True)
-def lumen_memory_propose(task, user, call_id, title: Title, body: Text):
-    """Propose a new memory only when the user requests remembering it. It becomes confirmed knowledge only after the user approves the preview in this task. Never store credentials."""
+def lumen_memory_propose(
+    task,
+    user,
+    call_id,
+    title: Title,
+    body: Text,
+    id: UUID | None = None,
+    revision: Annotated[int, Field(ge=0)] = 0,
+):
+    """Propose remembering or correcting information only when requested. For a correction use the existing memory ID and revision from lumen_memory_list, not a duplicate. Only the user's approval of the exact preview applies the change. Never store credentials."""
     from .proposals import propose, Proposal
 
-    return propose(task["id"], Proposal(title=title, body=body), user)
+    if id:
+        with connection(user["id"]) as db:
+            if not db.execute(
+                "SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted",
+                (id, task["workspace_id"]),
+            ).fetchone():
+                raise HTTPException(404, "Bestätigte Erinnerung nicht gefunden.")
+    return propose(
+        task["id"], Proposal(title=title, body=body, document_id=id, document_revision=revision), user
+    )
 
 
 @tool()
@@ -510,7 +528,11 @@ def history(task):
                 raise RuntimeError("Ein verwendetes Werkzeug ist nicht mehr verfügbar.")
             permitted(task, spec, user)
             sources(db, row["sources"], task["workspace_id"])
-            if row["state"] == "started":
+            if (
+                row["state"] == "started"
+                or isinstance(row["result"], dict)
+                and row["result"].get("uncertain")
+            ):
                 raise RuntimeError(
                     "Eine Werkzeugausführung wurde unterbrochen. Ergebnis prüfen; sie wird nicht automatisch wiederholt."
                 )
@@ -543,6 +565,8 @@ def execute(task, name, arguments, call_id, check):
             refs = [result["id"]]
         elif name == "lumen_notes_propose_edit":
             refs = [str(arguments["id"])]
+        elif name == "lumen_memory_propose" and arguments.get("id"):
+            refs = [str(arguments["id"])]
         raw = json.dumps(result, ensure_ascii=False)
         if len(raw) > 16000:
             result = dict(
@@ -558,7 +582,7 @@ def execute(task, name, arguments, call_id, check):
     except Exception:
         # Never forward response bodies, credentials or exception reprs to model/logs.
         error = "Werkzeug fehlgeschlagen. Ein möglicherweise begonnenes Ergebnis zuerst prüfen."
-        result = {"error": error}
+        result = {"error": error, "uncertain": bool(TOOLS.get(name, {}).get("writes"))}
     with connection(task["actor_id"]) as db:
         db.execute(
             "UPDATE assistant_tool_calls SET result=%s,sources=%s,state=%s,error=%s,finished=now() WHERE id=%s",

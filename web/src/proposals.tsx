@@ -8,7 +8,7 @@ type Change = {
   document_id: string | null;
   title: string;
   body: string;
-  before: { title?: string; body?: string };
+  before: { title?: string; body?: string; kind?: string };
   state: string;
   expired: boolean;
 };
@@ -75,7 +75,11 @@ export function TaskChanges({
                 <Brain size={18} />
               )}{" "}
               {row.document_id
-                ? tr("Notiz überarbeiten")
+                ? tr(
+                    row.before.kind === "memory"
+                      ? "Erinnerung aktualisieren"
+                      : "Notiz überarbeiten",
+                  )
                 : tr("Für Lumen merken")}
             </h3>
             <small>

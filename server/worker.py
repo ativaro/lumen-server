@@ -28,6 +28,9 @@ def execute(task_id, generation=1):
             )
     if not task:
         return
+    from . import native_tools
+
+    native = native_tools.enabled(task)
 
     source_task_ids = [str(task["id"])]
 
@@ -83,7 +86,7 @@ def execute(task_id, generation=1):
                     "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted ORDER BY updated DESC LIMIT 30",
                     (task["workspace_id"],),
                 ).fetchall()
-            if task["kind"] == "assistant" and not task.get("watch_snapshot"):
+            if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native:
                 rows += db.execute(
                     "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 30",
                     (task["workspace_id"],),
@@ -155,6 +158,8 @@ def execute(task_id, generation=1):
                 )
                 or "Noch kein Gerät gekoppelt."
             )
+        elif native:
+            result = native_tools.run(task, context, check, progress)
         elif task.get("service_refs") or (
             task.get("tools_enabled") and task["kind"] == "assistant" and not task.get("routine_id")
         ):

@@ -42,18 +42,18 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
         before = {}
         if body.document_id:
             row = db.execute(
-                "SELECT title,body,revision,ai_allowed FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND NOT deleted",
+                "SELECT title,body,revision,kind,source_task,ai_allowed,confirmed FROM documents WHERE id=%s AND workspace_id=%s AND NOT deleted AND kind IN ('note','memory')",
                 (body.document_id, task["workspace_id"]),
             ).fetchone()
             if not row:
-                raise HTTPException(404, "Notiz nicht gefunden.")
-            if not row.pop("ai_allowed"):
-                raise HTTPException(
-                    403, "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Wissen freigeben."
-                )
+                raise HTTPException(404, "Freigegebener Eintrag nicht gefunden.")
+            if not (row["ai_allowed"] if row["kind"] == "note" else row["confirmed"]):
+                raise HTTPException(403, "Dieser Eintrag ist nicht für Lumen freigegeben.")
             if row["revision"] != body.document_revision:
                 raise HTTPException(409, "Notiz inzwischen geändert. Aktuelle Fassung laden.")
             before = row
+            if before["source_task"]:
+                before["source_task"] = str(before["source_task"])
         elif body.document_revision:
             raise HTTPException(400, "Eine neue Erinnerung hat noch keine Revision.")
         row = db.execute(
@@ -88,14 +88,18 @@ def approve(identity: UUID, user=Depends(current_user)):
             raise HTTPException(409, "Vorschlag ist abgelaufen oder bereits abgeschlossen.")
         if proposal["document_id"]:
             row = db.execute(
-                """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now()
-                WHERE id=%s AND workspace_id=%s AND revision=%s AND NOT deleted AND kind='note' RETURNING *""",
+                """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now(),
+                source_task=CASE WHEN kind='memory' THEN %s ELSE source_task END
+                WHERE id=%s AND workspace_id=%s AND revision=%s AND NOT deleted AND kind=%s
+                AND ((kind='note' AND ai_allowed) OR (kind='memory' AND confirmed)) RETURNING *""",
                 (
                     proposal["title"],
                     proposal["body"],
+                    proposal["task_id"],
                     proposal["document_id"],
                     proposal["workspace_id"],
                     proposal["document_revision"],
+                    proposal["before"].get("kind", "note"),
                 ),
             ).fetchone()
             if not row:
