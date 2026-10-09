@@ -43,38 +43,92 @@ def process(task, check, progress):
                 out.write(block)
         if count != row["size"] or digest.hexdigest() != row["sha256"]:
             raise RuntimeError("Der Foto-Inhalt stimmt nicht mit dieser Dateiversion überein.")
-        with (directory / "metadata.json").open("wb") as output:
-            child = subprocess.Popen(
+        if task.get("photo_recipe"):
+            (directory / "recipe.json").write_text(json.dumps(task["photo_recipe"]))
+
+        def run(command, output_name, timeout):
+            with (directory / output_name).open("wb") as output:
+                child = subprocess.Popen(
+                    command,
+                    stdout=output,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                    env={
+                        "PATH": "/usr/local/bin:/usr/bin:/bin",
+                        "LANG": "C.UTF-8",
+                        "HOME": temporary,
+                        "PYTHONDONTWRITEBYTECODE": "1",
+                        "OMP_NUM_THREADS": "2",
+                        "OPENBLAS_NUM_THREADS": "1",
+                    },
+                )
+                began = time.monotonic()
+                try:
+                    while child.poll() is None:
+                        check()
+                        original(row["id"], user, task["workspace_id"])
+                        if time.monotonic() - began > timeout:
+                            raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
+                        time.sleep(0.2)
+                    check()
+                finally:
+                    if child.poll() is None:
+                        child.terminate()
+                        try:
+                            child.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            child.wait(timeout=3)
+                return child.returncode
+
+        enhanced = (
+            task.get("photo_recipe", {}).get("operation", "basic") in ("cutout", "upscale", "restore")
+            if task.get("photo_recipe")
+            else False
+        )
+        if enhanced:
+            from .photo_analysis import python
+            from .photo_edit_models import root as model_root
+
+            progress("Bild wird mit lokalen Modellen bearbeitet …")
+            code = run(
                 [
-                    sys.executable,
+                    python(),
                     "-m",
-                    "server.photo_exec",
+                    "server.photo_edit_inference",
                     temporary,
-                    str(Path(binary()).resolve()),
+                    str(model_root()),
                     str(os.getpid()),
                 ],
-                stdout=output,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-                env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": temporary},
+                "model.json",
+                900,
             )
-            began = time.monotonic()
-            try:
-                while child.poll() is None:
-                    check()
-                    original(row["id"], user, task["workspace_id"])
-                    if time.monotonic() - began > 90:
-                        raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
-                    time.sleep(0.2)
-                check()
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=3)
+            if code:
+                raise RuntimeError(
+                    "Die lokale KI-Bearbeitung ist fehlgeschlagen. Eingabe höchstens 8 MP, Ausgabe höchstens 40 MP; prüfe Modelle und Serverspeicher."
+                )
+            (directory / "recipe.json").rename(directory / "applied-recipe.json")
+        if task["kind"] == "photo_ocr":
+            (directory / "ocr.request").touch()
+        code = run(
+            [
+                sys.executable,
+                "-m",
+                "server.photo_exec",
+                temporary,
+                str(Path(binary()).resolve()),
+                str(os.getpid()),
+                "ocr"
+                if task["kind"] == "photo_ocr"
+                else "enhanced"
+                if enhanced
+                else "edit"
+                if task.get("photo_recipe")
+                else "preview",
+            ],
+            "metadata.json",
+            90,
+        )
         output = directory / "metadata.json"
         if output.stat().st_size > 16384:
             raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
@@ -82,7 +136,15 @@ def process(task, check, progress):
             data = json.loads(output.read_text())
         except (ValueError, UnicodeError):
             data = {}
-        if child.returncode:
+        if code:
+            if data.get("error") == "color_profile":
+                raise RuntimeError(
+                    "Dieses Foto enthält ein Farbprofil oder mehr als 8 Bit Farbtiefe. Diese Bearbeitung ist noch nicht freigegeben; das Original bleibt unverändert."
+                )
+            if data.get("error") == "invalid_recipe":
+                raise RuntimeError(
+                    "Die gewählte Bearbeitung ist ungültig oder überschreitet die Grenze für Ausschnitt oder Pinselarbeit."
+                )
             if data.get("error") == "pixel_limit":
                 raise RuntimeError("Dieses Bild überschreitet die Grenze von 40 Megapixeln für Vorschauen.")
             raise RuntimeError(
@@ -105,7 +167,53 @@ def process(task, check, progress):
             images[kind] = path.read_bytes()
             if not images[kind].startswith(b"\xff\xd8"):
                 raise RuntimeError("Die erzeugte Bildvorschau ist ungültig.")
-        return {"metadata": data, "images": images}
+        result = {"metadata": data, "images": images}
+        if enhanced:
+            from .photo_edit_models import MODEL_FILES
+
+            model_report = directory / "model.json"
+            if model_report.stat().st_size > 16384:
+                raise RuntimeError("Ungültiger Modellbericht.")
+            report = json.loads(model_report.read_text())
+            expected = {
+                name: MODEL_FILES[name]
+                for name in (
+                    ["u2net.pth"]
+                    if task["photo_recipe"]["operation"] == "cutout"
+                    else ["realesr-general-x4v3.pth", "realesr-general-wdn-x4v3.pth"]
+                )
+            }
+            if (
+                report.get("models") != expected
+                or report.get("width") != data["width"]
+                or report.get("height") != data["height"]
+            ):
+                raise RuntimeError("Modellbericht und Bildvariante stimmen nicht überein.")
+            result["models"] = expected
+        if task.get("photo_recipe"):
+            variant = directory / "variant.png"
+            if not variant.is_file() or not 0 < variant.stat().st_size <= 64 * 1024**2:
+                raise RuntimeError("Die Bildvariante überschreitet die Ausgabegrenze von 64 MiB.")
+            result["variant"] = variant.read_bytes()
+            if not result["variant"].startswith(b"\x89PNG\r\n\x1a\n"):
+                raise RuntimeError("Die Bildvariante ist ungültig.")
+        if task["kind"] == "photo_ocr":
+            from .photo_ocr import binary as ocr_binary
+
+            progress("Text wird lokal erkannt (Deutsch und Englisch) …")
+            code = run(
+                [sys.executable, "-m", "server.photo_ocr_exec", temporary, ocr_binary(), str(os.getpid())],
+                "text.txt",
+                150,
+            )
+            output = directory / "text.txt"
+            if code or output.stat().st_size > 1024**2:
+                raise RuntimeError("Die Texterkennung ist fehlgeschlagen. Prüfe Bild und lokale Sprachdaten.")
+            text = output.read_text(encoding="utf-8").strip()
+            if len(text) > 160000:
+                raise RuntimeError("Der erkannte Text überschreitet die Grenze von 160.000 Zeichen.")
+            result["text"] = text
+        return result
 
 
 def output_ids(task):
@@ -116,6 +224,7 @@ def output_ids(task):
 
 
 def publish(db, task, processed):
+    check_quota(db, task["workspace_id"], 0)
     # The caller holds the successful generation/state transition on the task.
     # Lock the current original until metadata and both previews commit together.
     row = db.execute(
@@ -127,14 +236,35 @@ def publish(db, task, processed):
         raise RuntimeError("Dieses Foto wurde während der Verarbeitung ersetzt oder entfernt.")
     data, images = processed["metadata"], processed["images"]
     previous = db.execute("SELECT * FROM photos WHERE file_id=%s", (row["id"],)).fetchone()
-    if previous and previous["processor_version"] == VERSION:
-        # Repeats verify/repair the same immutable previews instead of accumulating copies.
-        # a processor version upgrade needs the retention migration planned in B8.
+    if previous:
+        old_images = {
+            kind: db.execute(
+                "SELECT * FROM files WHERE id=%s FOR UPDATE", (previous[kind + "_id"],)
+            ).fetchone()
+            for kind in images
+        }
+        check_quota(
+            db, task["workspace_id"], max(0, sum(len(images[k]) - old_images[k]["size"] for k in images))
+        )
         for kind, content in images.items():
-            old = db.execute("SELECT * FROM files WHERE id=%s", (previous[kind + "_id"],)).fetchone()
-            Objects(target(old["storage_target"])).put(
-                old["storage_key"] or str(old["id"]), io.BytesIO(content)
-            )
+            old = old_images[kind]
+            digest = hashlib.sha256(content).hexdigest()
+            old_key = old["storage_key"] or str(old["id"])
+            new_key = old_key if digest == old["sha256"] else str(output_ids(task)[kind])
+            Objects(target(old["storage_target"])).put(new_key, io.BytesIO(content))
+            if new_key != old_key:
+                db.execute(
+                    "UPDATE files SET storage_key=%s,sha256=%s,size=%s,version=version+1,revision=revision+1,updated=now() WHERE id=%s",
+                    (new_key, digest, len(content), old["id"]),
+                )
+                db.execute(
+                    "INSERT INTO storage_gc(target_id,key) SELECT %s,%s WHERE NOT EXISTS(SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s) ON CONFLICT DO NOTHING",
+                    (old["storage_target"], old_key, old["storage_target"], old_key),
+                )
+        db.execute(
+            "UPDATE photos SET width=%s,height=%s,metadata=%s,processor_version=%s,processed_at=now() WHERE file_id=%s",
+            (data["width"], data["height"], Jsonb(data), VERSION, row["id"]),
+        )
         return
     check_quota(db, task["workspace_id"], sum(map(len, images.values())))
     destination = target(category="app_data")
@@ -199,10 +329,19 @@ def cleanup_finished(db):
     # Cancel may commit before a worker dies, so running-only recovery is insufficient.
     # A terminal task can no longer publish; wait out its lease before removing its files.
     rows = db.execute(
-        """SELECT id FROM tasks WHERE kind='photo_process'
+        """SELECT id,kind FROM tasks WHERE kind IN ('photo_process','photo_analyze','photo_import','photo_edit','photo_ocr')
            AND state IN ('completed','cancelled','failed','interrupted') AND lease_until<now()
            ORDER BY lease_until FOR UPDATE SKIP LOCKED LIMIT 100"""
     ).fetchall()
     for row in rows:
-        cleanup(row["id"])
+        if row["kind"] == "photo_edit":
+            from .photo_edits import cleanup as cleanup_edit
+
+            cleanup_edit(row["id"])
+        elif row["kind"] == "photo_import":
+            from .photo_import import cleanup as cleanup_import
+
+            cleanup_import(row["id"])
+        else:
+            cleanup(row["id"])
         db.execute("UPDATE tasks SET lease_until=NULL WHERE id=%s", (row["id"],))

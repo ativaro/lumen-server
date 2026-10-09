@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/disintegration/imaging"
 )
 
 func TestProcessPreservesSourceAndOrientsPreviews(t *testing.T) {
@@ -41,6 +43,9 @@ func TestProcessPreservesSourceAndOrientsPreviews(t *testing.T) {
 		if err := os.WriteFile(path, source, 0600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(filepath.Join(dir, "ocr.request"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
 		metadata, err := process(path, dir)
 		if err != nil {
 			t.Fatal(err)
@@ -48,12 +53,12 @@ func TestProcessPreservesSourceAndOrientsPreviews(t *testing.T) {
 		if metadata.Width != 20 || metadata.Height != 40 {
 			t.Fatalf("orientation lost: %+v", metadata)
 		}
-		for _, name := range []string{"thumbnail.jpg", "preview.jpg"} {
+		for _, name := range []string{"thumbnail.jpg", "preview.jpg", "ocr.png"} {
 			f, err := os.Open(filepath.Join(dir, name))
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := jpeg.Decode(f)
+			out, _, err := image.Decode(f)
 			f.Close()
 			if err != nil {
 				t.Fatal(err)
@@ -92,8 +97,8 @@ func TestProcessBoundsFormatsAndTransparentPNG(t *testing.T) {
 	if img.Bounds().Dx() > 320 || img.Bounds().Dy() > 320 {
 		t.Fatal("unbounded thumbnail")
 	}
-	if color.GrayModel.Convert(img.At(0, 0)).(color.Gray).Y < 245 {
-		t.Fatal("transparent PNG needs white matte")
+	if color.GrayModel.Convert(img.At(0, 0)).(color.Gray).Y-color.GrayModel.Convert(img.At(20, 0)).(color.Gray).Y < 25 {
+		t.Fatal("transparent PNG needs a visible checkerboard")
 	}
 	for _, input := range [][]byte{[]byte("<svg/>"), []byte("broken jpeg"), buffer.Bytes()[:20]} {
 		os.WriteFile(path, input, 0600)
@@ -108,5 +113,149 @@ func TestProcessBoundsFormatsAndTransparentPNG(t *testing.T) {
 	os.WriteFile(path, oversized, 0600)
 	if _, err := process(path, dir); err == nil || err.Error() != "pixel_limit" {
 		t.Fatalf("unbounded decode: %v", err)
+	}
+}
+
+func TestEditRotationCropColorsAlphaAndProfiles(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 4; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: uint8(20 + x*40), G: 100, B: 180, A: 128})
+		}
+	}
+	edited, err := edit(img, []byte(`{"rotation":1,"width":50,"height":100,"saturation":-100}`))
+	if err != nil || edited.Bounds().Dx() != 1 || edited.Bounds().Dy() != 4 {
+		t.Fatalf("wrong edited bounds: %v", err)
+	}
+	c := color.NRGBAModel.Convert(edited.At(0, 0)).(color.NRGBA)
+	if c.R != c.G || c.G != c.B || c.A != 128 {
+		t.Fatalf("color/alpha lost: %+v", c)
+	}
+	for _, bad := range []string{`{"width":0,"height":100}`, `{"x":90,"width":20,"height":100}`, `{"width":100,"height":100,"rotation":4}`} {
+		if _, err := edit(img, []byte(bad)); err == nil {
+			t.Fatal("invalid recipe accepted")
+		}
+	}
+	var buffer bytes.Buffer
+	png.Encode(&buffer, img)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "original")
+	os.WriteFile(path, buffer.Bytes(), 0600)
+	os.WriteFile(filepath.Join(dir, "recipe.json"), []byte(`{"width":100,"height":100}`), 0600)
+	if _, err := process(path, dir); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(after, buffer.Bytes()) {
+		t.Fatal("original changed")
+	}
+	variant, err := os.Open(filepath.Join(dir, "variant.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := png.Decode(variant)
+	variant.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if color.NRGBAModel.Convert(decoded.At(0, 0)).(color.NRGBA) != img.NRGBAAt(0, 0) {
+		t.Fatal("export differs from pixel recipe")
+	}
+	// A gamma chunk must fail visibly until managed-color editing is qualified.
+	raw := buffer.Bytes()
+	chunk := make([]byte, 16)
+	binary.BigEndian.PutUint32(chunk, 4)
+	copy(chunk[4:8], "gAMA")
+	binary.BigEndian.PutUint32(chunk[8:12], 100000)
+	binary.BigEndian.PutUint32(chunk[12:], crc32.ChecksumIEEE(chunk[4:12]))
+	profiled := append(append(append([]byte{}, raw[:33]...), chunk...), raw[33:]...)
+	other := t.TempDir()
+	os.WriteFile(filepath.Join(other, "original"), profiled, 0600)
+	os.WriteFile(filepath.Join(other, "recipe.json"), []byte(`{"width":100,"height":100}`), 0600)
+	if _, err := process(filepath.Join(other, "original"), other); err == nil || err.Error() != "color_profile" {
+		t.Fatalf("unmanaged color accepted: %v", err)
+	}
+}
+
+func TestMaskPreservesHiddenRGBAndRejectsUnboundedWork(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 100))
+	img.SetNRGBA(50, 50, color.NRGBA{R: 47, G: 123, B: 211, A: 0})
+	restored, err := mask(img, []MaskMark{{X: 50, Y: 50, Radius: 2, Visible: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := restored.(*image.NRGBA).NRGBAAt(50, 50)
+	if c != (color.NRGBA{R: 47, G: 123, B: 211, A: 255}) {
+		t.Fatalf("restore lost hidden RGB: %v", c)
+	}
+	erased, err := mask(restored, []MaskMark{{X: 50, Y: 50, Radius: 2, Visible: false}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if erased.(*image.NRGBA).NRGBAAt(50, 50).A != 0 || restored.(*image.NRGBA).NRGBAAt(50, 50).A != 255 {
+		t.Fatal("mask modified source or failed to erase")
+	}
+	var buf bytes.Buffer
+	png.Encode(&buf, erased)
+	decoded, err := png.Decode(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := mask(decoded, []MaskMark{{X: 50, Y: 50, Radius: 2, Visible: true}})
+	if err != nil || again.(*image.NRGBA).NRGBAAt(50, 50) != c {
+		t.Fatal("PNG roundtrip lost recoverable RGB")
+	}
+	if _, err := mask(img, []MaskMark{{X: 101, Y: 0, Radius: 2}}); err == nil {
+		t.Fatal("invalid coordinate accepted")
+	}
+	large := image.NewNRGBA(image.Rect(0, 0, 2800, 2800))
+	marks := make([]MaskMark, 1000)
+	for i := range marks {
+		marks[i] = MaskMark{X: 50, Y: 50, Radius: 10}
+	}
+	if _, err := mask(large, marks); err == nil {
+		t.Fatal("unbounded brush work accepted")
+	}
+}
+
+func TestComparisonHashSeparatesStructureAndIgnoresEncodingScale(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 180, 180))
+	bright := image.NewNRGBA(img.Bounds())
+	other := image.NewNRGBA(img.Bounds())
+	for y := 0; y < 180; y++ {
+		for x := 0; x < 180; x++ {
+			v := uint8(30 + (x/20*37+y/20*71)%160)
+			img.SetNRGBA(x, y, color.NRGBA{v, v, v, 255})
+			bright.SetNRGBA(x, y, color.NRGBA{v + 20, v + 20, v + 20, 255})
+			z := uint8(30 + (x/20*13+y/20*29)%160)
+			other.SetNRGBA(x, y, color.NRGBA{z, z, z, 255})
+		}
+	}
+	a, b, c := comparisonHash(img), comparisonHash(bright), comparisonHash(other)
+	distance := func(a, b string) int {
+		n := 0
+		for i := range a {
+			if a[i] != b[i] {
+				n++
+			}
+		}
+		return n
+	}
+	if len(a) != 128 || len(b) != 128 || len(c) != 128 || distance(a, b) > 10 || distance(a, c) <= 10 {
+		t.Fatalf("unexpected visual distances: %d/%d", distance(a, b), distance(a, c))
+	}
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, imaging.Resize(img, 90, 90, imaging.Lanczos), &jpeg.Options{Quality: 65}); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := jpeg.Decode(&encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value := comparisonHash(decoded); len(value) != 128 || distance(a, value) > 10 {
+		t.Fatal("scaled JPEG lost similarity")
+	}
+	if comparisonHash(image.NewNRGBA(image.Rect(0, 0, 64, 64))) != "" {
+		t.Fatal("empty transparent photos must not form similarity candidates")
 	}
 }

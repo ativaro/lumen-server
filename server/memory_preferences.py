@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .auth import current_user
 from .db import connection
+from uuid import UUID
 
 router = APIRouter(prefix="/api/memory")
 
@@ -57,7 +58,75 @@ def update(body: Preferences, user=Depends(current_user)):
 def learning_status(user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = db.execute(
-            "SELECT memory_learning AS state FROM tasks WHERE actor_id=%s AND memory_learning!='' ORDER BY updated DESC LIMIT 1",
+            "SELECT id AS task_id,memory_learning AS state,updated FROM tasks WHERE actor_id=%s AND memory_learning!='' ORDER BY updated DESC LIMIT 1",
             (user["id"],),
         ).fetchone()
-    return row or dict(state="idle")
+        if row:
+            row.update(db.execute(
+                "SELECT count(*) FILTER (WHERE state='applied') AS saved,"
+                "count(*) FILTER (WHERE state='pending' AND expires>now()) AS pending "
+                "FROM proposals WHERE task_id=%s AND memory_meta->>'automatic'='true'",
+                (row["task_id"],),
+            ).fetchone())
+    return row or dict(state="idle", saved=0, pending=0)
+
+
+@router.get("/review")
+def review(include_items: bool = True, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        workspace = personal_workspace(db, user)
+        counts = db.execute(
+            "SELECT count(*) FILTER (WHERE confirmed) AS available,"
+            "count(*) FILTER (WHERE NOT confirmed) AS pending FROM documents "
+            "WHERE workspace_id=%s AND kind='memory' AND NOT deleted",
+            (workspace,),
+        ).fetchone()
+        rows = db.execute(
+            "SELECT id,title,body,revision,memory_meta FROM documents WHERE workspace_id=%s "
+            "AND kind='memory' AND NOT deleted AND NOT confirmed ORDER BY updated DESC,id LIMIT 100",
+            (workspace,),
+        ).fetchall() if include_items else []
+        return dict(counts, items=rows, enabled=load(db)["enabled"])
+
+
+def personal_workspace(db, user):
+    row = db.execute("SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)).fetchone()
+    if not row:
+        raise HTTPException(403, "Persönlicher Bereich nicht verfügbar.")
+    return row["id"]
+
+
+class MemoryRevision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    revision: int = Field(ge=1, strict=True)
+
+
+class Permissions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    items: list[MemoryRevision] = Field(min_length=1, max_length=100)
+    confirmed: bool = Field(strict=True)
+
+
+@router.post("/permissions")
+def permissions(body: Permissions, user=Depends(current_user)):
+    from .content import event
+    from .memory_lifecycle import lock
+
+    if len({item.id for item in body.items}) != len(body.items):
+        raise HTTPException(422, "Erinnerung mehrfach ausgewählt.")
+    with connection(user["id"]) as db:
+        workspace = personal_workspace(db, user)
+        lock(db, workspace)
+        for item in body.items:
+            row = db.execute(
+                "UPDATE documents SET confirmed=%s,revision=revision+1,updated=now() "
+                "WHERE id=%s AND workspace_id=%s AND kind='memory' AND NOT deleted "
+                "AND revision=%s RETURNING revision",
+                (body.confirmed, item.id, workspace, item.revision),
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Erinnerungen inzwischen geändert. Neu laden und erneut prüfen; nichts übernommen.")
+            event(db, workspace, "document.changed",
+                  dict(id=str(item.id), kind="memory", revision=row["revision"]))
+    return dict(changed=len(body.items))

@@ -1,0 +1,109 @@
+"""Explicit local photo text extraction and a separately confirmed Wissen copy."""
+
+from pathlib import Path
+import os
+from uuid import UUID, uuid5
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from .auth import current_user
+from .content import NoteOptions, access, assigned_path, event
+from .db import connection
+from .photos import ELIGIBLE, original
+
+router = APIRouter(prefix="/api/photos")
+
+
+def binary():
+    return os.getenv("LUMEN_PHOTO_OCR_BIN", "/usr/bin/tesseract")
+
+
+def ready():
+    return Path(binary()).is_file()
+
+
+@router.get("/text-recognition")
+def capabilities(user=Depends(current_user)):
+    return {"ready": ready(), "languages": ["deu", "eng"]}
+
+
+class Request(BaseModel):
+    request_id: UUID
+
+
+@router.get("/{identity}/text")
+def latest(identity: UUID, user=Depends(current_user)):
+    photo = original(identity, user)
+    with connection(user["id"]) as db:
+        return db.execute(
+            "SELECT * FROM tasks WHERE media_file=%s AND workspace_id=%s AND kind='photo_ocr' ORDER BY created DESC LIMIT 1",
+            (identity, photo["workspace_id"]),
+        ).fetchone()
+
+
+@router.post("/{identity}/text")
+def extract(identity: UUID, body: Request, user=Depends(current_user)):
+    from .jobs import NewTask, submit
+
+    photo = original(identity, user)
+    return submit(
+        NewTask(
+            workspace_id=photo["workspace_id"],
+            kind="photo_ocr",
+            media_file=identity,
+            prompt="Text aus Foto erkennen: " + photo["name"],
+            idempotency_key="photo-ocr:" + str(body.request_id),
+        ),
+        user,
+    )
+
+
+class SaveText(NoteOptions):
+    request_id: UUID
+    title: str = Field(min_length=1, max_length=200)
+    text: str = Field(min_length=1, max_length=160000)
+
+
+@router.post("/text/{task_id}/note")
+def save_note(task_id: UUID, body: SaveText, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        task = db.execute(
+            "SELECT * FROM tasks WHERE id=%s AND kind='photo_ocr' AND state='completed'", (task_id,)
+        ).fetchone()
+        if not task:
+            raise HTTPException(404, "Abgeschlossene Texterkennung nicht gefunden.")
+        access(user, task["workspace_id"], True)
+        from .memory_lifecycle import lock
+
+        lock(db, task["workspace_id"])
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(task["workspace_id"]),))
+        identity = uuid5(task_id, str(body.request_id))
+        source = db.execute(
+            "SELECT * FROM files f WHERE id=%s AND workspace_id=%s AND " + ELIGIBLE + " FOR SHARE",
+            (task["media_file"], task["workspace_id"]),
+        ).fetchone()
+        if not source:
+            raise HTTPException(409, "Die erkannte Fotoversion wurde inzwischen ersetzt oder entfernt.")
+        content = (
+            body.text.rstrip() + "\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen]"
+            f"(?app=photos&workspace={task['workspace_id']}&photo={source['id']}) · Dateiversion {source['version']}\n\n"
+            f"Lokal erkannt am: {task['updated'].isoformat()} · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n"
+        )
+        previous = db.execute("SELECT * FROM documents WHERE id=%s", (identity,)).fetchone()
+        if previous:
+            if (
+                previous["body"] != content
+                or previous["title"] != body.title
+                or previous["collection"] != (body.collection or "")
+                or previous["deleted"]
+            ):
+                raise HTTPException(409, "Diese Übernahme wurde bereits mit anderen Daten gespeichert.")
+            return previous
+        path = assigned_path(db, task["workspace_id"], identity, body.collection or "")
+        row = db.execute(
+            "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,ai_override) VALUES(%s,%s,%s,'note',%s,%s,%s,false) RETURNING *",
+            (identity, task["workspace_id"], user["id"], body.title, content, path),
+        ).fetchone()
+        event(
+            db, task["workspace_id"], "document.changed", {"id": str(identity), "kind": "note", "revision": 1}
+        )
+        return row

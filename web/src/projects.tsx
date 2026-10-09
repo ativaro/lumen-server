@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api, states, type Profile, type Space, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
+import { PhotoPicker, PhotoMaterial, type PhotoRef } from "./photo-material";
 import { Answer } from "./conversations";
 import { ProjectAutomation, type AutomationState } from "./project-automation";
 import { ProjectWatch, ProjectSuggestions } from "./project-watch";
@@ -26,14 +27,14 @@ import { Empty, PageTitle } from "./ui";
 import "./projects.css";
 
 type Kind = "project" | "initiative" | "manual" | "research" | "analysis" | "automation";
-type Item = {
+export type Item = {
   id: string;
   parent_id: string | null;
   kind: Kind;
   title: string;
   notes: string;
   goal: string;
-  attachments: Attachment[];
+  attachments: (Attachment | PhotoRef)[];
   depends: string[];
   done: boolean;
   archived: boolean;
@@ -43,7 +44,7 @@ type Item = {
   interval_minutes?: number;
   automation?: AutomationState | null;
 };
-type Overview = {
+export type Overview = {
   project: Item;
   items: Item[];
   notes: { id: string; title: string; ai_allowed?: boolean }[];
@@ -72,6 +73,8 @@ export function Projects({
   reload,
   onDirty,
   openNote,
+  openPhoto,
+  initialId,
 }: {
   profile: Profile;
   space: Space;
@@ -81,12 +84,14 @@ export function Projects({
   reload: () => Promise<void>;
   onDirty: (dirty: boolean) => void;
   openNote: (id: string) => void;
+  openPhoto: (id: string) => void;
+  initialId?: string;
 }) {
   const [data, setData] = useState<Overview | null>(null);
   const [draft, setDraft] = useState<Item | null>(null);
   const [dirty, setDirty] = useState(false);
   const [watchDirty, setWatchDirty] = useState(false);
-  const [tab, setTab] = useState<Tab>("notes");
+  const [tab, setTab] = useState<Tab>(initialId ? "material" : "notes");
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -135,7 +140,7 @@ export function Projects({
         const result = await api<Overview>("/projects/" + space.id, undefined, undefined, controller.signal);
         if (active) {
           setData(result);
-          setDraft((current) => current || result.project);
+          setDraft((current) => current || result.items.find(item => item.id === initialId) || result.project);
           setLoadError("");
         }
       } catch (e) {
@@ -562,7 +567,7 @@ export function Projects({
                     onDirty={setWatchDirty} />
                   <ProjectSuggestions workspace={space.id} openNote={id => { if (leave()) openNote(id); }} />
                 </>}
-                {saved && saved.revision !== draft.revision && (
+                {saved && saved.revision > draft.revision && (
                   <div className="lp-conflict" role="status">
                     <p>{tr("Dieser Eintrag wurde geändert. Dein Entwurf bleibt erhalten.")}</p>
                     <button className="text-button" onClick={() => choose(saved)}>
@@ -614,25 +619,28 @@ export function Projects({
                         "Wähle Notizen und Textdateien ausdrücklich als Kontext aus. Kopien werden beim Start eines Auftrags erstellt.",
                       )}
                     </p>
-                    <fieldset disabled={locked || busy} className="lp-fields">
-                      <div className="lp-material-add">
+                    <p>{tr("Angeheftete Fotos dienen nur als Projektmaterial. Sie werden nicht an ein KI-Modell gesendet.")}</p>
+                    <div className="lp-fields">
+                      <fieldset disabled={locked || busy} className="lp-material-add lp-fields">
                         <ContextPicker
                           workspace={space.id}
-                          value={draft.attachments}
-                          change={(attachments) => change({ attachments })}
+                          value={draft.attachments.filter((ref): ref is Attachment => ref.kind !== "photo")}
+                          change={(attachments) => change({ attachments: [...attachments, ...draft.attachments.filter(ref => ref.kind === "photo")] })}
                         />
-                        <span>{tr("Material hinzufügen")}</span>
-                      </div>
+                        <span>{tr("Textkontext hinzufügen")}</span>
+                        <PhotoPicker workspace={space.id} disabled={draft.attachments.length >= 20} add={ref => change({ attachments: [...draft.attachments.filter(old => old.kind !== "photo" || old.id !== ref.id), ref] })}/>
+                      </fieldset>
                       {draft.attachments.map((ref, index) => (
                         <div className="lp-resource" key={ref.id + index}>
-                          <FileText size={17} />
+                          {ref.kind === "photo" ? <PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={17} />
                           <span>
                             <strong>{ref.title}</strong>
                             <small>
                               {tr(ref.mode === "copy" ? "Kopie" : "Verknüpfung")} · v{ref.revision}
                             </small>
-                          </span>
+                          </span></>}
                           <button
+                            disabled={locked || busy}
                             aria-label={tr("Entfernen: ") + ref.title}
                             onClick={() =>
                               change({ attachments: draft.attachments.filter((_, i) => i !== index) })
@@ -642,7 +650,7 @@ export function Projects({
                           </button>
                         </div>
                       ))}
-                    </fieldset>
+                    </div>
                     {inherited.some((level) => level?.attachments.length) && (
                       <div className="lp-inherited">
                         <h3>{tr("Aus Projekt und Vorhaben")}</h3>
@@ -650,13 +658,13 @@ export function Projects({
                           (level) =>
                             level?.attachments.map((ref) => (
                               <div className="lp-resource" key={level.id + ref.id}>
-                                <FileText size={16} />
+                                {ref.kind === "photo" ? <PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={16} />
                                 <span>
                                   <strong>{ref.title}</strong>
                                   <small>
                                     {level.title} · v{ref.revision}
                                   </small>
-                                </span>
+                                </span></>}
                               </div>
                             )) || [],
                         )}
@@ -754,7 +762,7 @@ export function Projects({
                     )}
                     <p className="lp-context-note">
                       {tr(
-                        "Notizen, Ziele und ausgewähltes Material aus Projekt und Vorhaben werden beim Start mitgegeben.",
+                        "Notizen, Ziele und ausgewählter Textkontext aus Projekt und Vorhaben werden beim Start mitgegeben. Angeheftete Fotos bleiben ohne KI-Freigabe.",
                       )}
                     </p>
                     {draft.kind === "manual" ? (

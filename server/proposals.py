@@ -109,6 +109,10 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
 
 @router.post("/proposals/{identity}/approve")
 def approve(identity: UUID, user=Depends(current_user)):
+    return apply(identity, user)
+
+
+def apply(identity, user, generation=None):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
@@ -124,6 +128,30 @@ def approve(identity: UUID, user=Depends(current_user)):
         access(user, proposal["workspace_id"], True)
         if proposal["state"] != "pending" or not proposal["valid"]:
             raise HTTPException(409, "Vorschlag ist abgelaufen oder bereits abgeschlossen.")
+        if generation is not None:
+            from .service_tasks import guard
+
+            row = db.execute(
+                "SELECT collection,ai_override FROM documents WHERE id=%s AND kind='note' AND ai_allowed AND NOT deleted",
+                (proposal["document_id"],),
+            ).fetchone()
+            rule = (
+                db.execute(
+                    "SELECT edit_notes FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(%s,collection||'/')) ORDER BY length(collection) DESC LIMIT 1",
+                    (proposal["workspace_id"], row["collection"], row["collection"]),
+                ).fetchone()
+                if row
+                else None
+            )
+            if not rule or not rule["edit_notes"] or proposal["operation"] != "remember":
+                return None
+            task = guard(db, proposal["task_id"], user, generation, ("completed",))
+            if task.get("tool_device_id"):
+                from .devices import require
+
+                actor = dict(user, device_id=task["tool_device_id"])
+                require(actor, "tasks")
+                require(actor, "memory")
         if proposal["memory_meta"].get("automatic"):
             from .memory_lifecycle import fingerprint
 
@@ -196,8 +224,8 @@ def approve(identity: UUID, user=Depends(current_user)):
                 ),
             ).fetchone()
         db.execute(
-            "UPDATE proposals SET state='applied',applied_by=%s,document_id=%s WHERE id=%s",
-            (user["id"], row["id"], identity),
+            "UPDATE proposals SET state='applied',applied_by=%s,document_id=%s,applied_automatically=%s WHERE id=%s",
+            (user["id"], row["id"], generation is not None, identity),
         )
         event(
             db,
@@ -219,3 +247,54 @@ def revoke(identity: UUID, user=Depends(current_user)):
             raise HTTPException(409, "Vorschlag bereits abgeschlossen oder nicht freigegeben.")
         event(db, row["workspace_id"], "proposal.revoked", {"id": str(identity)})
     return {"ok": True}
+
+
+@router.post("/proposals/{identity}/undo")
+def undo(identity: UUID, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        from .memory_lifecycle import lock
+
+        visible = db.execute("SELECT workspace_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        if not visible:
+            raise HTTPException(404, "Vorschlag nicht gefunden.")
+        lock(db, visible["workspace_id"])
+        access(user, visible["workspace_id"], True)
+        proposal = db.execute("SELECT * FROM proposals WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if proposal["state"] != "applied" or proposal["before"].get("kind") != "note":
+            raise HTTPException(409, "Nur übernommene Notizänderungen können hier rückgängig gemacht werden.")
+        row = db.execute(
+            """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now()
+            WHERE id=%s AND workspace_id=%s AND kind='note' AND NOT deleted AND revision=%s RETURNING *""",
+            (
+                proposal["before"]["title"],
+                proposal["before"]["body"],
+                proposal["document_id"],
+                proposal["workspace_id"],
+                proposal["document_revision"] + 1,
+            ),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Notiz inzwischen geändert. Die neuere Fassung bleibt erhalten.")
+        db.execute("UPDATE proposals SET state='undone' WHERE id=%s", (identity,))
+        event(
+            db,
+            proposal["workspace_id"],
+            "document.changed",
+            {"id": str(row["id"]), "kind": "note", "revision": row["revision"]},
+        )
+    return row
+
+
+def finish(task):
+    """Apply only after all model/source checks succeeded; conflicts remain inspectable proposals."""
+    user = dict(id=task["actor_id"])
+    with connection(user["id"]) as db:
+        pending = db.execute(
+            "SELECT id FROM proposals WHERE task_id=%s AND state='pending' AND before->>'kind'='note' ORDER BY created LIMIT 10",
+            (task["id"],),
+        ).fetchall()
+    for item in pending:
+        try:
+            apply(item["id"], user, generation=task["generation"])
+        except HTTPException:
+            pass  # A revoked grant, stale note or changed task retains its manual preview.

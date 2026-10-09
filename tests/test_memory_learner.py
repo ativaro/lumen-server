@@ -45,6 +45,8 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
     assert len(calls) == 1
     proposals = client.get("/api/tasks/" + str(task["id"]) + "/proposals").json()
     assert len(proposals) == 1
+    status = client.get("/api/memory/learning-status").json()
+    assert status["pending"] == 1 and status["saved"] == 0 and status["task_id"] == str(task["id"])
     assert (
         client.get("/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")).json()
         == []
@@ -56,6 +58,9 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
     learn(completed(client, user, "詳しく"))
     updated = client.get("/api/documents/" + saved["id"]).json()
     assert updated["revision"] == 2 and updated["body"] == item["text"]
+    assert updated["memory_meta"]["correction"]
+    status = client.get("/api/memory/learning-status").json()
+    assert status["saved"] == 1 and status["pending"] == 0
     client.patch(
         "/api/documents/" + saved["id"],
         json=dict(title=updated["title"], body="Manual decision", revision=2, confirmed=True),
@@ -107,3 +112,15 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
         == []
     )
     assert client.get("/api/memory/learning-status").json()["state"] == "completed"
+    assert client.get("/api/memory/learning-status").json()["saved"] == 0
+
+
+def test_empty_learning_is_distinct_from_malformed_model_output(monkeypatch):
+    client, user = account()
+    settings = client.get("/api/memory/preferences").json()
+    client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
+    for raw, expected in [('{}', 'failed'), ('{"memories":null}', 'failed'), ('{"memories":[]}', 'completed')]:
+        monkeypatch.setattr("server.engine.respond", lambda *args: raw)
+        learn(completed(client, user, "Synthetic message"))
+        status = client.get("/api/memory/learning-status").json()
+        assert status["state"] == expected and status["saved"] == status["pending"] == 0

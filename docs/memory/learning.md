@@ -39,3 +39,20 @@ Revision 2. Der Extraktionslauf verwendete echte Inferenz; die vorangehende
 Assistant-Bestätigung war eine Fixture. Dauer 16,55 Sekunden. Dies qualifiziert
 diesen Ablauf und dieses Modell, nicht automatisch alle Sprachen oder Anbieter.
 `tests/test_memory_learning_live.py` bleibt ausdrücklich opt-in.
+
+## Freigaben und Lernergebnisse · 09.10.2026
+
+Lumen Wissen → Gedächtnis zeigt die Anzahl nutzbarer und noch gesperrter
+Erinnerungen. „Erinnerungen prüfen“ zeigt vollständige Inhalte; bis zu 100
+explizit ausgewählte Fassungen werden atomar freigegeben. Ändert sich eine
+Fassung vorher, wird nichts übernommen. Geräte/MCP können keine Freigabe setzen.
+Der Desktop-Abgleich bietet einen direkten Einstieg in diese Serveransicht.
+
+Eine reine Freigabe bewahrt automatische Herkunft und Bestätigung von Lösungen;
+wirkliche manuelle Inhalts-/Kategorieänderungen schützen weiterhin vor automatischer
+Korrektur. Synchronisierte Inhaltsänderungen bleiben erneut prüfpflichtig.
+Server-Lernstatus zeigt übernommene Einträge und offene Vorschläge samt Gesprächslink.
+Desktop meldet auch leere und fehlgeschlagene Lernläufe. Fehlerhafte Modellantworten
+werden nicht mehr als erfolgreicher leerer Lernlauf angezeigt. Die Korrektur-Markierung
+wird beim serverseitigen Lernen erhalten. Prüfungen: `tests/test_memory_review.py`, `tests/test_memory_learner.py` und
+`scripts/check_memory_review_browser.cjs`.

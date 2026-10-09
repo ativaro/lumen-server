@@ -270,3 +270,38 @@
     flex-basis: 100%;
   }
 }
+
+.knowledge-consent { margin: .5rem 0; padding: .7rem; border: 1px solid var(--line); border-radius: 12px; font-size: .85rem; }
+.knowledge-consent summary { display: flex; align-items: center; gap: .5rem; cursor: pointer; }
+.knowledge-consent label { display: grid; gap: .4rem; }
+.knowledge-consent select { width: 100%; min-width: 0; }
+.knowledge-consent small { display: block; margin-top: .6rem; }
+
+.knowledge-consent p, .knowledge-consent small { max-width: 80ch; }
+.knowledge-consent select { max-width: 360px; }
+.knowledge-consent .knowledge-consent-toggle { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; margin-top: .8rem; }
+.knowledge-consent-toggle input { width: auto; }
+
+.memory-readiness { display: flex; align-items: center; gap: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin: 16px 0; }
+.memory-readiness > div { flex: 1; min-width: 0; }
+.memory-readiness p { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
+.memory-review-dialog { width: min(680px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow: auto; box-sizing: border-box; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+.memory-review-dialog::backdrop { background: #0009; }
+.memory-review-dialog header, .memory-review-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.memory-review-dialog h2 { margin: 0; font-size: 20px; }
+.memory-review-dialog p { line-height: 1.6; }
+.memory-review-dialog fieldset { border: 0; padding: 0; min-width: 0; }
+.memory-review-dialog legend { font-size: 13px; color: var(--muted); padding: 12px 0; }
+.memory-review-list { max-height: 45dvh; overflow-y: auto; margin: 12px 0 20px; }
+.memory-review-list article { padding: 16px 0; border-top: 1px solid var(--line); }
+.memory-review-list details { margin: 8px 0 0 28px; }
+.memory-review-list summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.memory-review-list p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-review-list strong { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 620px) {
+  .memory-readiness { flex-wrap: wrap; gap: 12px; }
+  .memory-readiness > button { width: 100%; }
+  .memory-review-dialog { padding: 16px; }
+  .memory-review-dialog footer { flex-wrap: wrap; }
+  .memory-review-dialog footer button { flex: 1; }
+}

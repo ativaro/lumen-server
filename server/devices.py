@@ -2,7 +2,7 @@
 
 import secrets
 from uuid import UUID, uuid4
-from typing import Literal
+from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ConfigDict
 from psycopg.types.json import Jsonb
@@ -36,7 +36,7 @@ Capability = Literal[
     "system_read",
     "device_control",
 ]
-CAPABILITIES = ["backup", "tasks", "artifacts", "memory", "notifications", "desktop", "system_read", "drive"]
+CAPABILITIES = list(get_args(Capability))
 
 
 class Permissions(BaseModel):
@@ -155,7 +155,7 @@ def device_user(request: Request):
 
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
-    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1"]}
+    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1"]}
 
 
 @bridge.get("/sync")

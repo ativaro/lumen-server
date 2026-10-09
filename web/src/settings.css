@@ -1,0 +1,477 @@
+/* Graphite is scoped to settings; the rest of the server keeps its theme. */
+.content.settings-content {
+  max-width: 1600px;
+  padding: 24px;
+}
+.settings-layout {
+  --accent: #9bd3bf;
+  --line: #3a3c40;
+  --muted: #abadb1;
+  --soft: #2c2e32;
+  --surface: #232528;
+  display: grid;
+  grid-template-columns: 276px minmax(0, 1fr);
+  color: #f3f1ec;
+  background: #1b1c1e;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  min-height: 0;
+  height: calc(100dvh - 155px);
+  overflow: hidden;
+}
+.settings-sidebar {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 27px 16px 18px;
+  background: #222426;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.settings-sidebar h2 {
+  font-size: 23px;
+  letter-spacing: -0.5px;
+  padding: 0 8px;
+  margin-bottom: 23px;
+}
+.settings-search {
+  position: relative;
+  flex-direction: row;
+  align-items: center;
+  gap: 0;
+  margin-bottom: 18px;
+}
+.settings-search > svg {
+  position: absolute;
+  left: 13px;
+  pointer-events: none;
+  color: var(--muted);
+}
+.settings-search input {
+  padding: 11px 10px 11px 39px;
+  font-size: 13px;
+  border-radius: 9px;
+  background: #1c1e20;
+}
+.settings-scopes {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  background: #1a1b1d;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  margin-bottom: 24px;
+}
+.settings-scopes button {
+  flex: 1;
+  padding: 9px 3px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.settings-scopes button[aria-pressed="true"] {
+  color: #1b2c26;
+  background: var(--accent);
+  font-weight: 600;
+}
+.settings-sidebar nav {
+  display: grid;
+  gap: 7px;
+}
+.settings-sidebar nav button {
+  position: relative;
+  justify-content: flex-start;
+  padding: 14px 13px;
+  text-align: left;
+  border-radius: 9px;
+  color: #c3c6c8;
+  font-size: 14px;
+  min-height: 49px;
+}
+.settings-sidebar nav button:hover,
+.settings-apps:hover {
+  background: #2d3032;
+}
+.settings-sidebar nav button[aria-current="page"] {
+  background: #9bd3bf14;
+  color: #eef8f3;
+}
+.settings-sidebar nav button[aria-current="page"]::before {
+  content: "";
+  width: 3px;
+  border-radius: 5px;
+  background: var(--accent);
+  position: absolute;
+  left: 0;
+  top: 11px;
+  bottom: 11px;
+}
+.settings-sidebar nav button[aria-current="page"] > svg {
+  color: var(--accent);
+}
+.settings-unsaved {
+  margin-left: auto;
+  color: var(--accent);
+}
+.settings-apps {
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding: 20px 12px 3px;
+  border-radius: 0;
+  justify-content: flex-start;
+  font-size: 14px;
+  color: var(--muted);
+}
+.settings-apps svg:last-child {
+  margin-left: auto;
+}
+.settings-main {
+  padding: 29px clamp(22px, 3vw, 48px) 35px;
+  min-width: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.settings-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 23px;
+}
+.settings-heading {
+  margin-bottom: 28px;
+}
+.settings-heading h1 {
+  font-size: 30px;
+  line-height: 1.2;
+  letter-spacing: -0.8px;
+  font-weight: 600;
+  outline: none;
+}
+.settings-heading p {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.settings-page {
+  display: grid;
+  gap: 20px;
+}
+.settings-page[hidden] {
+  display: none;
+}
+.settings-layout .panel,
+.settings-layout .knowledge-memory-resources {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 23px;
+  margin: 0;
+  min-width: 0;
+  box-shadow: none;
+}
+.settings-layout .panel h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.25px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.settings-layout .panel > p {
+  font-size: 13px;
+  margin: 10px 0 18px;
+}
+.settings-layout .secondary,
+.settings-layout .primary,
+.settings-layout .panel form > button,
+.settings-layout fieldset > button {
+  border-radius: 8px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  background: #303438;
+}
+.settings-layout .primary,
+.settings-layout fieldset > button {
+  background: var(--accent);
+  color: #14251d;
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 25px;
+  padding: 21px 0;
+  border-bottom: 1px solid var(--line);
+}
+.settings-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.settings-row > span:first-child,
+.settings-destination > span {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.settings-row strong,
+.settings-destination strong {
+  font-weight: 500;
+  font-size: 14px;
+}
+.settings-row small,
+.settings-destination small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.settings-row .language-switch {
+  width: 160px;
+  background: #1d1f21;
+}
+.settings-tag {
+  background: #9bd3bf12;
+  color: var(--accent);
+  border: 1px solid #9bd3bf33;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.settings-destination {
+  display: flex;
+  gap: 16px;
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+.settings-destination:last-child {
+  border-bottom: 0;
+}
+.settings-destination > span {
+  flex: 1;
+}
+.settings-destination > svg {
+  color: var(--muted);
+}
+.settings-destination:hover strong,
+.settings-destination:hover > svg {
+  color: var(--accent);
+}
+.settings-results-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settings-layout .knowledge-memory-resources summary {
+  font-size: 17px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.settings-layout .knowledge-memory-resources p {
+  margin: 12px 0;
+  font-size: 13px;
+}
+.settings-layout .knowledge-memory-resources .check {
+  display: flex;
+  justify-content: space-between;
+  flex-direction: row-reverse;
+  text-align: left;
+  font-size: 14px;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+}
+.settings-layout .knowledge-memory-resources input[type="checkbox"] {
+  appearance: none;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border-radius: 20px;
+  background: #5a5e63;
+  position: relative;
+  border: 0;
+  cursor: pointer;
+}
+.settings-layout .knowledge-memory-resources input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f5f5f3;
+  left: 3px;
+  top: 3px;
+}
+.settings-layout .knowledge-memory-resources input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+.settings-layout
+  .knowledge-memory-resources
+  input[type="checkbox"]:checked::before {
+  left: 19px;
+}
+.settings-layout .knowledge-memory-resources input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.settings-layout :is(input, select, textarea) {
+  background-color: #1e2022;
+}
+.settings-layout input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.settings-layout :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@media (max-width: 1000px) {
+  .content.settings-content {
+    padding: 16px;
+  }
+  .settings-layout {
+    grid-template-columns: 235px minmax(0, 1fr);
+  }
+  .settings-sidebar {
+    padding-inline: 12px;
+  }
+  .settings-main {
+    padding: 25px 20px;
+  }
+}
+@media (max-width: 700px) {
+  .content.settings-content {
+    padding: 10px;
+  }
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  .settings-sidebar {
+    overflow: visible;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    padding: 20px 16px;
+  }
+  .settings-sidebar h2 {
+    margin-bottom: 15px;
+  }
+  .settings-scopes {
+    margin-bottom: 12px;
+  }
+  .settings-scopes button {
+    font-size: 12px;
+  }
+  .settings-sidebar nav {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px;
+  }
+  .settings-sidebar nav button {
+    font-size: 12px;
+    padding: 10px;
+    gap: 7px;
+  }
+  .settings-sidebar nav svg {
+    width: 17px;
+  }
+  .settings-apps {
+    margin-top: 14px;
+    padding-top: 15px;
+  }
+  .settings-main {
+    overflow: visible;
+    padding: 23px 16px;
+  }
+  .settings-heading h1 {
+    font-size: 25px;
+  }
+  .settings-layout .panel,
+  .settings-layout .knowledge-memory-resources {
+    padding: 17px;
+  }
+  .settings-row {
+    flex-wrap: wrap;
+    gap: 13px;
+  }
+  .settings-layout .form-grid {
+    grid-template-columns: 1fr;
+  }
+  .settings-layout .inline-actions {
+    flex-wrap: wrap;
+  }
+  .settings-layout .settings-row small {
+    overflow-wrap: anywhere;
+  }
+}
+
+.settings-active {
+  background: #191a1c;
+  --accent: #9bd3bf;
+  --line: #3a3c40;
+  --muted: #abadb1;
+  --soft: #2c2e32;
+  --surface: #232528;
+}
+.settings-active .server-nav,
+.settings-active .statusbar {
+  background: #222426;
+  border-color: var(--line);
+}
+.settings-active .brandmark {
+  border-color: #9bd3bf;
+  border-right-color: #535958;
+}
+.settings-active .server-nav button:hover {
+  background: #303438;
+}
+.settings-active .server-nav .account-menu > div {
+  background: #232528;
+}
+
+.settings-layout .knowledge-memory-resources .check {
+  margin: 0 !important;
+  padding: 13px 0;
+  min-height: 49px;
+}
+.settings-layout .memory-save-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 12px;
+}
+.settings-layout .memory-save-actions > span {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-active .server-nav .language-switch {
+  background: #232528;
+  border-color: #3a3c40;
+}
+
+.settings-layout .memory-explanation {
+  margin: 14px 0 0;
+}
+.settings-layout .memory-explanation summary {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.settings-layout .connection-choice {
+  border-color: var(--line);
+}
+.settings-layout .connection-choice.selected {
+  border-color: var(--accent);
+  background: #9bd3bf12;
+}

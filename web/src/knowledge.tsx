@@ -15,7 +15,10 @@ import {
 import { api, type Space } from "./api";
 import { Empty, PageTitle } from "./ui";
 import { MemorySearchStatus } from "./memory-search";
+import { KnowledgePermissions } from "./knowledge-permissions";
 import { MemoryPreferences } from "./memory-preferences";
+import { MemoryReview } from "./memory-review";
+const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Lösungswege", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Doc = {
   id: string;
@@ -26,7 +29,9 @@ type Doc = {
   source_task?: string | null;
   kind: string;
   collection: string;
+  memory_meta?: {kind?: string; correction?: boolean; source?: string};
   ai_allowed: boolean;
+  ai_override: boolean | null;
   updated: string;
 };
 export function Documents({
@@ -41,7 +46,7 @@ export function Documents({
   initial: { id: string; kind: string } | null;
 }) {
   const [kind, setKind] = useState(
-      initial?.kind === "memory" ? "memory" : "note",
+      initial?.kind === "memory" || (!initial && new URLSearchParams(location.search).get("memory") === "1") ? "memory" : "note",
     ),
     [docs, setDocs] = useState<Doc[]>([]),
     [doc, setDoc] = useState<Doc | null>(null),
@@ -64,6 +69,7 @@ export function Documents({
   const query = new URLSearchParams({ workspace: space.id, kind, q });
   if (kind === "note" && collection !== null)
     query.set("collection", collection);
+  if (kind === "memory" && collection !== null) query.set("memory_category", collection);
   useEffect(() => {
     onDirty(dirty);
     return () => onDirty(false);
@@ -164,7 +170,7 @@ export function Documents({
   const save = () =>
     mutate(async () => {
       if (!doc) return;
-      const updated = await api("/documents/" + doc.id, doc, "PATCH");
+      const updated = await api("/documents/" + doc.id, {...doc, ai_allowed: undefined, memory_kind: kind === "memory" ? doc.memory_meta?.kind || "fact" : undefined}, "PATCH");
       setDoc(updated);
       setDirty(false);
       await load();
@@ -177,6 +183,11 @@ export function Documents({
         title={tr("Lumen Wissen")}
       />
       {kind === "memory" && <><MemorySearchStatus workspace={space.id} /><MemoryPreferences /></>}
+      {kind === "memory" && space.private && space.role === "manager" && <MemoryReview key={space.id}
+        disabled={dirty || busy} changed={() => { setDoc(null); void load(); }} />}
+          {kind === "note" && collection && <KnowledgePermissions key={space.id + collection}
+            workspace={space.id} collection={collection} disabled={space.role !== "manager" || busy || dirty}
+            changed={() => { setDoc(null); load(); }} />}
       <div className="knowledge-workspace">
         <nav
           className="knowledge-navigation"
@@ -279,6 +290,11 @@ export function Documents({
                 {kind === "note" ? tr("Alle Notizen") : tr("Alle Erinnerungen")}
               </span>
             </button>
+            {kind === "memory" && Object.entries(memoryCategories).map(([key, title]) => (
+              <button key={key} className={collection === key ? "active" : ""}
+                aria-current={collection === key ? "page" : undefined} disabled={busy}
+                onClick={() => selectCollection(key)}><Brain size={16} /><span>{tr(title)}</span></button>
+            ))}
             {kind === "note" && (
               <>
                 <button
@@ -362,7 +378,7 @@ export function Documents({
             <h2>
               {collection === null
                 ? tr("Zuletzt bearbeitet")
-                : collection || tr("Ohne Sammlung")}
+                : kind === "memory" ? tr(memoryCategories[collection] || "Alle Erinnerungen") : collection || tr("Ohne Sammlung")}
             </h2>
             <button
               aria-label={
@@ -379,6 +395,7 @@ export function Documents({
                   const created = await api("/documents", {
                     workspace_id: space.id,
                     kind,
+                    memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
                     collection: kind === "note" ? collection || "" : undefined,
                     title:
                       kind === "memory"
@@ -417,10 +434,8 @@ export function Documents({
                   <strong>{d.title}</strong>
                   <small>{d.body.slice(0, 75) || tr("Noch ohne Inhalt")}</small>
                   <small>
-                    {d.collection ||
-                      (kind === "memory"
-                        ? tr("Erinnerung")
-                        : tr("Eigene Notiz"))}
+                    {kind === "memory" ? (d.confirmed ? tr("Für Lumen freigegeben") : tr("Noch nicht für Lumen freigegeben")) :
+                      d.collection || tr("Eigene Notiz")}
                   </small>
                 </span>
               </button>
@@ -455,25 +470,17 @@ export function Documents({
             <div className="knowledge-editor-heading">
               <span className="knowledge-location">
                 {kind === "memory"
-                  ? tr("Gedächtnis")
+                  ? tr(memoryCategories[doc.memory_meta?.kind || "fact"] || "Gedächtnis")
                   : doc.collection || tr("Meine Notizen")}
               </span>
-              <button
+              {kind === "memory" && <button
                 className="knowledge-share"
                 aria-pressed={!!shared}
                 disabled={readOnly || busy}
-                aria-label={
-                  kind === "note"
-                    ? tr("Lumen darf diese Notiz verwenden")
-                    : tr("Für Lumen und meine verbundenen Geräte freigeben")
-                }
+                aria-label={tr("Für Lumen und meine verbundenen Geräte freigeben")}
                 title={tr("Änderungen mit Speichern übernehmen.")}
                 onClick={() => {
-                  setDoc(
-                    kind === "note"
-                      ? { ...doc, ai_allowed: !doc.ai_allowed }
-                      : { ...doc, confirmed: !doc.confirmed },
-                  );
+                  setDoc({ ...doc, confirmed: !doc.confirmed });
                   setDirty(true);
                 }}
               >
@@ -483,7 +490,14 @@ export function Documents({
                   : space.private
                     ? tr("Nur für mich")
                     : tr("Für Lumen gesperrt")}
-              </button>
+              </button>}
+              {kind === "note" && <select aria-label={tr("KI-Freigabe dieser Notiz")}
+                disabled={readOnly || busy} value={doc.ai_override === null ? "inherit" : String(doc.ai_override)}
+                onChange={e => { setDoc({...doc, ai_override: e.target.value === "inherit" ? null : e.target.value === "true"}); setDirty(true); }}>
+                <option value="inherit">{tr("Sammlungsregel verwenden")}</option>
+                <option value="true">{tr("Einzeln freigegeben")}</option>
+                <option value="false">{tr("Einzeln gesperrt")}</option>
+              </select>}
               <details
                 className="knowledge-more"
                 key={doc.id}
@@ -583,6 +597,12 @@ export function Documents({
                 setDirty(true);
               }}
             />
+            {kind === "memory" && <label>{tr("Kategorie")}
+              <select disabled={readOnly || busy} value={doc.memory_meta?.kind || "fact"}
+                onChange={e => {setDoc({...doc, memory_meta: {...doc.memory_meta, kind:e.target.value}}); setDirty(true);}}>
+                {["fact","preference","decision","solution"].map(key => <option key={key} value={key}>{tr(memoryCategories[key])}</option>)}
+              </select>
+            </label>}
             {kind === "memory" && (
               <p className="muted">
                 {doc.source_task

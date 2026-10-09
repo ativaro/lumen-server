@@ -4,19 +4,7 @@ import { api } from "./api";
 import { tr } from "./i18n";
 import { DeviceRights, deviceRights } from "./device-rights";
 type Pairing = { id: string; url: string; state: string; device_id?: string };
-const initialRights = Object.keys(deviceRights).filter(
-  (k) =>
-    ![
-      "services",
-      "inbox",
-      "household",
-      "notes",
-      "vault_sync",
-      "wake",
-      "manage",
-      "approvals",
-    ].includes(k),
-);
+const initialRights = Object.keys(deviceRights);
 
 export function DevicePairing({
   onClose,
@@ -152,13 +140,13 @@ export function DevicePairing({
               <strong>{tr("Einmal bestätigen, verbunden bleiben")}</strong>
               <p>
                 {tr(
-                  "Systemstatus und Geräteinformationen sind danach ohne weitere Rückfragen abrufbar. Du kannst den Zugriff jederzeit widerrufen.",
+                  "Alle verfügbaren Funktionen sind vorausgewählt. Wähle ab, was du nicht nutzen möchtest. Notizen und persönliches Gedächtnis werden danach automatisch abgeglichen. Dateien, Projekte und Tresore benötigen weiterhin ein gewähltes Ziel.",
                 )}
               </p>
             </div>
           </div>
-          <details>
-            <summary>{tr("Fähigkeiten anpassen")}</summary>
+          <details open>
+            <summary>{tr("Verbundene Funktionen auswählen")}</summary>
             <DeviceRights
               selected={rights}
               onChange={setRights}

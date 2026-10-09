@@ -23,6 +23,7 @@ class Metadata(BaseModel):
     source: str = Field(default="", max_length=2000)
     evidence: str = Field(default="", max_length=500)
     automatic: bool = False
+    correction: bool = False
     verification: Literal["", "user"] = ""
 
 

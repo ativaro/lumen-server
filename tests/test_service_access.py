@@ -91,7 +91,7 @@ def test_restart_opt_in_device_scope_and_uncertain_write(monkeypatch):
     owner, user, config = setup_service(monkeypatch, always=True)
     broker._unlocked.clear()
     assert owner.get("/api/services", params={"workspace": config["workspace_id"]}).json()[0]["unlocked"]
-    device = owner.post("/api/devices", json={"name": "Existing default"}).json()
+    device = owner.post("/api/devices", json={"name": "Services disabled", "capabilities": []}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     assert "services" not in native.get("/bridge/me").json()["capabilities"]
     calls = []

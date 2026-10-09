@@ -149,7 +149,11 @@ def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_pat
     execute(another["id"])
     with connection() as db:
         assert (
-            db.execute("SELECT count(*) AS n FROM files WHERE purpose='photo_preview'").fetchone()["n"] == 2
+            db.execute(
+                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND workspace_id=%s",
+                (user["workspace_id"],),
+            ).fetchone()["n"]
+            == 2
         )
 
 
@@ -352,6 +356,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
                 owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
             worker.kill()
             worker.wait(timeout=5)
+
             def child_gone():
                 try:
                     return Path(f"/proc/{child}/stat").read_text().split()[2] == "Z"
@@ -385,3 +390,83 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
             if worker.poll() is None:
                 worker.kill()
                 worker.wait(timeout=5)
+
+
+def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monkeypatch, tmp_path):
+    import hashlib
+    from server import photo_jobs
+    from server.worker import execute
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    source = upload(client, user["workspace_id"])
+    execute(start(client, source).json()["id"])
+    with connection() as db:
+        before = db.execute(
+            "SELECT f.* FROM photos p JOIN files f ON f.id=p.preview_id WHERE p.file_id=%s", (source["id"],)
+        ).fetchone()
+    real_process = photo_jobs.process
+
+    def changed(task, check, progress):
+        result = real_process(task, check, progress)
+        result["images"] = {
+            kind: content[:-2] + b"\xff\xfe\x00\x05new" + content[-2:]
+            for kind, content in result["images"].items()
+        }
+        return result
+
+    monkeypatch.setattr(photo_jobs, "process", changed)
+    task = start(client, source).json()
+    execute(task["id"])
+    assert client.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+    with connection() as db:
+        after = db.execute(
+            "SELECT f.* FROM photos p JOIN files f ON f.id=p.preview_id WHERE p.file_id=%s", (source["id"],)
+        ).fetchone()
+        assert (
+            db.execute(
+                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND workspace_id=%s",
+                (user["workspace_id"],),
+            ).fetchone()["n"]
+            == 2
+        )
+        assert db.execute(
+            "SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s",
+            (before["storage_target"], before["storage_key"] or str(before["id"])),
+        ).fetchone()
+    content = client.get("/api/photos/" + source["id"] + "/preview").content
+    assert after["id"] == before["id"] and after["storage_key"] != (
+        before["storage_key"] or str(before["id"])
+    )
+    assert after["sha256"] == hashlib.sha256(content).hexdigest() and after["size"] == len(content)
+    assert client.get("/api/files/" + source["id"] + "/content").content == png()
+
+
+def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):
+    from server.db import connection
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    with connection() as db:
+        db.execute(
+            """INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256)
+               SELECT id,id,%s,%s,'Scale ' || n || '.png','image/png',1,repeat('a',64)
+               FROM (SELECT gen_random_uuid() AS id,n FROM generate_series(1,10001) n) seed""",
+            (user["workspace_id"], user["id"]),
+        )
+    seen, cursor = set(), None
+    for _ in range(101):
+        params = {"workspace": str(user["workspace_id"]), "limit": 100}
+        if cursor:
+            params["after"] = cursor
+        response = client.get("/api/photos", params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        identities = {photo["id"] for photo in page["items"]}
+        assert not identities & seen
+        seen.update(identities)
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert len(seen) == 10001 and cursor is None

@@ -15,7 +15,8 @@ const code = String.raw`async page => {
   if(p==='/api/me')data={user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false},workspaces:[{id:'space',title:'Lumen Zuhause',private:true,role:'manager'}]};
   if(p==='/api/health')data={worker:true};
   if(p==='/api/provider')data={provider:'opencode',model:'',base_url:'',configured:false,has_key:false};
-  if(p==='/api/security')data={totp:false};
+  if(p==='/api/security')data={two_factor:false};
+  if(/^\/api\/tasks\/[^/]+\/sources$/.test(p))data={items:[],unavailable:0};
   if(p==='/api/persona'){
    if(req.method()==='PUT'){
     const body=req.postDataJSON();
@@ -35,7 +36,7 @@ const code = String.raw`async page => {
  });
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
  await page.goto('ORIGIN');
- await page.getByRole('button',{name:'Einstellungen',exact:true}).click();
+ await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
  const editor=page.getByRole('region',{name:'Personas',exact:true});
  const presets=editor.getByRole('combobox',{name:'Persönlichkeitsvorlage',exact:true});
  await presets.selectOption('companion');
@@ -68,9 +69,9 @@ const code = String.raw`async page => {
  await page.evaluate(()=>{window.confirm=()=>true});
  await editor.getByRole('button',{name:'Aktuellen Stand laden',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.persona-settings select')?.value==='companion');
- await page.getByLabel('Sprache / Language').selectOption('en');
+ await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('en');
  await editor.getByRole('combobox',{name:'Personality preset',exact:true}).waitFor();
- await page.getByLabel('Sprache / Language').selectOption('de');
+ await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('de');
  await page.getByRole('button',{name:'Übersicht',exact:true}).click();
  const choice=page.getByRole('combobox',{name:'Persona für dieses Gespräch',exact:true});
  await choice.selectOption('challenger');
@@ -85,11 +86,11 @@ const code = String.raw`async page => {
  assert(tasks[0].persona_choice==='challenger'&&tasks[0].parent_id==='task-0','Follow-up lost persona or parent');
  await page.getByRole('button',{name:'Neuer Auftrag',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.persona-picker select')?.value==='');
- await page.getByRole('button',{name:'Einstellungen',exact:true}).click();
+ await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
  await editor.getByRole('button',{name:'Auf Lotse zurücksetzen',exact:true}).click();
  await editor.getByRole('button',{name:'Persönlichkeit übernehmen',exact:true}).click();
  await editor.getByRole('status').filter({hasText:'Persönlichkeit gespeichert.'}).waitFor();
- await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();
+ await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
  await presets.waitFor();assert(await presets.inputValue()==='guide','Reset not persistent');
  assert(errors.length===0,errors.join('\n'));
  return 'PASS: presets, live preview, customization, dirty navigation, failed save/conflict preserve draft, save/reload/reset, DE/EN, four widths, chat override/inheritance/new chat, no browser exceptions.';

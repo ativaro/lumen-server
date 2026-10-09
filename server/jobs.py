@@ -13,6 +13,7 @@ from .content import access, event
 from .db import connection
 from .context import ContextRef, prepare, sources
 from .persona import Choice
+from .photo_recipe import Recipe
 
 router = APIRouter(prefix="/api")
 
@@ -28,12 +29,18 @@ class NewTask(BaseModel):
         "text_transform",
         "transcription",
         "photo_process",
+        "photo_analyze",
+        "photo_import",
+        "photo_edit",
+        "photo_ocr",
         "speech",
         "radio_script",
         "meeting_summary",
     ] = "assistant"
     model: str | None = Field(default=None, max_length=200, pattern=r"^[a-zA-Z0-9_-]{1,80}/[^\s]{1,160}$")
     media_file: UUID | None = None
+    photo_import_id: UUID | None = None
+    photo_recipe: Recipe | None = None
     speech_language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
     service_ids: list[UUID] = Field(default_factory=list, max_length=5)
     parent_id: UUID | None = None
@@ -102,6 +109,25 @@ def submit(body, user, *, transaction=None, snapshots=None):
         and body.target != "server"
     ):
         raise HTTPException(400, "Medienaufträge werden auf dem Server verarbeitet.")
+    if body.photo_import_id and body.kind != "photo_import":
+        raise HTTPException(400, "Importquelle nur für Fotoimporte verwenden.")
+    if (body.photo_recipe is not None) != (body.kind == "photo_edit"):
+        raise HTTPException(400, "Bildbearbeitung benötigt ein gültiges Bearbeitungsrezept.")
+    if body.kind == "photo_import":
+        from .photo_import import validate
+
+        if (
+            not body.photo_import_id
+            or body.target != "server"
+            or body.context_ids
+            or body.attachments
+            or body.service_ids
+            or body.media_file
+            or body.parent_id
+            or body.model
+        ):
+            raise HTTPException(400, "Fotoimport benötigt genau eine bestätigte Importvorschau.")
+        validate(body.photo_import_id, body.workspace_id, user)
     if body.kind == "transcription":
         from .speech import recording, ready
 
@@ -116,15 +142,36 @@ def submit(body, user, *, transaction=None, snapshots=None):
         recording(body.media_file, user, body.workspace_id)
         if not ready():
             raise HTTPException(503, "Die lokale Spracherkennung ist noch nicht eingerichtet.")
-    elif body.kind == "photo_process":
+    elif body.kind in ("photo_process", "photo_analyze", "photo_edit", "photo_ocr"):
         from .photos import original, ready
 
         if (
-            not body.media_file or body.target != "server" or body.context_ids
-            or body.attachments or body.service_ids or body.parent_id or body.model
+            not body.media_file
+            or body.target != "server"
+            or body.context_ids
+            or body.attachments
+            or body.service_ids
+            or body.parent_id
+            or body.model
         ):
             raise HTTPException(400, "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.")
         original(body.media_file, user, body.workspace_id)
+        if body.kind == "photo_edit" and body.photo_recipe.operation in ("cutout", "upscale", "restore"):
+            from .photo_edit_models import ready as editing_ready
+
+            if not editing_ready():
+                raise HTTPException(503, "Die lokalen Bildbearbeitungsmodelle sind noch nicht eingerichtet.")
+        if body.kind == "photo_ocr":
+            from .photo_ocr import ready as ocr_ready
+            if not ocr_ready():
+                raise HTTPException(503, "Die lokale Texterkennung ist noch nicht eingerichtet.")
+        if body.kind == "photo_analyze":
+            from .photo_analysis import ready as analysis_ready
+
+            if not analysis_ready():
+                raise HTTPException(
+                    503, "Die lokalen Fotomodelle sind auf diesem Server noch nicht eingerichtet."
+                )
         if not ready():
             raise HTTPException(503, "Die lokale Bildverarbeitung fehlt im Server-Image.")
     elif body.media_file:
@@ -158,6 +205,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
         ):
             raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
     request = body.model_dump(mode="json", exclude_none=True)
+    if body.photo_recipe:
+        request["photo_recipe"] = body.photo_recipe.stored()
     if body.kind not in ("transcription", "speech"):
         request.pop("speech_language")
     if not request["service_ids"]:
@@ -177,6 +226,13 @@ def submit(body, user, *, transaction=None, snapshots=None):
             if replay["request_hash"] != request_hash:
                 raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
             return replay
+        if body.photo_import_id:
+            db.execute("SELECT id FROM photo_imports WHERE id=%s FOR UPDATE", (body.photo_import_id,))
+            if db.execute(
+                "SELECT id FROM tasks WHERE photo_import_id=%s AND state IN ('queued','running')",
+                (body.photo_import_id,),
+            ).fetchone():
+                raise HTTPException(409, "Dieser Import läuft bereits.")
         check_limits(db, user["id"], body.workspace_id)
         identity = uuid4()
         conversation = identity
@@ -217,8 +273,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
         services = references(db, body.service_ids, user, body.workspace_id)
         row = db.execute(
-            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id)
-          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
+            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
             (
                 identity,
                 body.workspace_id,
@@ -240,6 +296,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 persona_choice,
                 body.kind == "assistant" and body.target == "server",
                 user.get("device_id"),
+                body.photo_import_id,
+                Jsonb(body.photo_recipe.stored()) if body.photo_recipe else None,
             ),
         ).fetchone()
         if not row:

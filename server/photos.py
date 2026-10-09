@@ -1,6 +1,7 @@
 """A workspace-scoped photo view of existing immutable Drive originals."""
 
 import os
+from datetime import date
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
@@ -14,6 +15,13 @@ from .files import download, file_record
 router = APIRouter(prefix="/api/photos")
 CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png')"
 ELIGIBLE = CATALOG + " AND NOT f.trashed"
+CAPTURE_DAY = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END"
+# Pictus quality/tidy.go burstKey: same second, source folder, dimensions and camera.
+SERIES = """CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}$'
+ AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-') || substring(p.metadata->>'captured_local',11),'timestamp')
+ THEN md5(jsonb_build_array(f.storage_target,f.folder_id,
+ replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),
+ p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END"""
 PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text"
 PROJECTION = """SELECT f.id,f.workspace_id,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
@@ -51,13 +59,23 @@ def library(
     q: str = Query(default="", max_length=200),
     after: UUID | None = None,
     limit: int = Query(default=60, ge=1, le=100),
+    year: int | None = Query(default=None, ge=1, le=9999),
+    anniversary: date | None = None,
+    undated: bool = False,
+    digest: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+    series: str | None = Query(default=None, pattern=r"^[a-f0-9]{32}$"),
     favorites: bool = False,
     trash: bool = False,
     album: UUID | None = None,
+    person: UUID | None = None,
+    category: str | None = Query(default=None, max_length=30),
     place: str | None = Query(default=None, pattern=r"^-?\d{1,4}:-?\d{1,4}$"),
     user=Depends(current_user),
 ):
     access(user, workspace)
+    from .photo_categories import CATEGORIES
+    if category is not None and category not in CATEGORIES:
+        raise HTTPException(422, "Unbekanntes Motiv.")
     with connection(user["id"]) as db:
         if album:
             get_album(db, album, workspace)
@@ -74,17 +92,37 @@ def library(
             args.extend([anchor["created"], anchor["id"]])
         filters = " AND f.trashed=%s"
         args.append(trash)
+        if year:
+            filters += " AND extract(year FROM (" + CAPTURE_DAY + "))=%s"
+            args.append(year)
+        if anniversary:
+            filters += " AND to_char(("+CAPTURE_DAY+"),'MM-DD')=to_char(%s::date,'MM-DD') AND extract(year FROM ("+CAPTURE_DAY+"))<%s"
+            args.extend([anniversary, anniversary.year])
+        if undated:
+            filters += " AND ("+CAPTURE_DAY+") IS NULL"
+        if digest:
+            filters += " AND f.sha256=%s"
+            args.append(digest)
+        if series:
+            filters += " AND (" + SERIES + ")=%s"
+            args.append(series)
         if favorites:
             filters += " AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)"
         if album:
             filters += " AND EXISTS(SELECT 1 FROM photo_album_items a WHERE a.album_id=%s AND a.family=f.family AND a.workspace_id=f.workspace_id)"
             args.append(album)
+        if person:
+            filters += " AND EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.person_id=%s AND NOT x.hidden AND x.workspace_id=f.workspace_id)"
+            args.append(person)
+        if category:
+            filters += " AND EXISTS(SELECT 1 FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories) c WHERE a.file_id=f.id AND c->>'category'=%s)"
+            args.append(category)
         if place:
             filters += " AND (" + PLACE + ")=%s"
             args.append(place)
         rows = db.execute(
             PROJECTION
-            + " WHERE f.workspace_id=%s AND f.name ILIKE %s AND "
+            + " WHERE f.workspace_id=%s AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE %s AND "
             + CATALOG
             + cursor
             + filters
@@ -227,7 +265,9 @@ def places(workspace: UUID, after: str | None = Query(default=None, max_length=2
             avg((metadata->>'longitude')::float) AS longitude,(array_agg(id ORDER BY id))[1] AS cover_id
             FROM located WHERE (%s::text IS NULL OR place>%s) GROUP BY place ORDER BY place LIMIT 101""",
             (workspace, after, after)).fetchall()
-    return {"items": rows[:100], "next_cursor": rows[99]["id"] if len(rows)>100 else None}
+    from .photo_places import nearby
+
+    return {"items": [{**row, "locality": nearby(row["latitude"], row["longitude"])} for row in rows[:100]], "next_cursor": rows[99]["id"] if len(rows)>100 else None}
 
 
 @router.get("/{identity}")

@@ -187,6 +187,7 @@ def run(task, context, check, respond):
                 "Do not repeat failed, declined, uncertain or identical mutating requests. Maximum twelve app calls. "
                 "For general conversation, translation, rewriting or correction, answer directly. "
                 "For current weather, use weather location search and forecast tools; ask for the location if absent. "
+                "For a webpage or URL summary, read it with lumen_web_read, pass each returned next_offset as the next call's offset argument, and read all pages before answering; cite the source. "
                 "Available application tools: "
                 + json.dumps(
                     [{key: item[key] for key in ("name", "description")} for item in tools],

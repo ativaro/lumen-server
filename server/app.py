@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager, nullcontext
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
 from .db import migrate
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router
@@ -14,6 +15,14 @@ from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .content import router as content_router
 from .photos import router as photos_router
+from .photo_timeline import router as photo_timeline_router
+from .photo_organize import router as photo_organize_router
+from .photo_labels import router as photo_labels_router
+from .photo_import import router as photo_import_router
+from .photo_similarity import router as photo_similarity_router
+from .photo_ocr import router as photo_ocr_router
+from .photo_edits import router as photo_edits_router
+from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
@@ -200,6 +209,17 @@ app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
 app.include_router(notification_router)
 app.include_router(photo_locked_router)
+app.include_router(photo_timeline_router)
+app.include_router(photo_organize_router)
+app.include_router(photo_labels_router)
+app.include_router(photo_import_router)
+app.include_router(photo_similarity_router)
+app.include_router(photo_ocr_router)
+app.include_router(photo_edits_router)
+app.include_router(photo_discover_router)
 app.include_router(photos_router)
 app.include_router(memory_search_router)
 app.include_router(memory_sources_router)
+
+app.include_router(knowledge_permissions_router)
+app.include_router(knowledge_context_router)

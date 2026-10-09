@@ -87,7 +87,10 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                 if not routine:
                     raise HTTPException(404, "Die Automation ist nicht mehr verfügbar.")
                 if routine["watch_project"]:
-                    raise HTTPException(409, "Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.")
+                    raise HTTPException(
+                        409,
+                        "Bitte Mitdenken im Projekt erneut aktivieren. Dabei werden die aktuellen Quellen geprüft.",
+                    )
                 if db.execute(
                     "SELECT 1 FROM tasks WHERE routine_id=%s AND state NOT IN ('completed','failed','cancelled','interrupted')",
                     (routine["id"],),
@@ -112,6 +115,8 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                     attachments=[ContextRef(**ref) for ref in snapshots],
                     service_ids=[UUID(ref["id"]) for ref in refs],
                     media_file=current["media_file"],
+                    photo_import_id=current["photo_import_id"],
+                    photo_recipe=current["photo_recipe"],
                     speech_language=current["speech_language"],
                     idempotency_key=key,
                 ),

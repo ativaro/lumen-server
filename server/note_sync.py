@@ -86,6 +86,8 @@ def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Dep
     workspace = authorized(user, True, workspace)
     title, text = ("", "") if body.deleted else (body.title, body.body)
     with connection(user["id"]) as db:
+        from .memory_lifecycle import lock
+        lock(db, workspace)
         # serialize sync writes per private workspace (5000 notes maximum).
         # Split quota reservation from writes if throughput requires finer locks.
         # Keep this lock separate from the row -> event lock order.

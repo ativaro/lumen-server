@@ -106,3 +106,24 @@ def test_cursor_pagination_does_not_skip_changed_entries(isolated_database):
     second = native.get("/bridge/memories", params={"after": first["cursor"]}).json()
     assert len(second["items"]) == 2 and not second["more"]
     assert len({r["id"] for r in first["items"] + second["items"]}) == 102
+
+
+def test_categories_survive_replication_and_filter_before_pagination(isolated_database):
+    owner, user = account()
+    native, _ = paired(owner, ['memory_sync'])
+    assert 'memory_categories_v1' in native.get('/bridge/me').json()['sync_features']
+    ids = {}
+    for kind in ('fact','preference','decision','solution'):
+        identity=str(uuid4());ids[kind]=identity
+        response=native.post('/bridge/memories/'+identity,json=dict(operation_id=str(uuid4()),revision=0,
+            title=kind,body='Synthetic category example',metadata={'kind':kind,'correction':kind=='fact'}))
+        assert response.status_code==200
+    for category, expected in [('fact',[ids['fact']]),('solution',[ids['solution']]),('profile',[ids[k] for k in ('fact','preference','decision')]),('correction',[ids['fact']])]:
+        response=owner.get('/api/documents',params={'workspace':str(user['workspace_id']),'kind':'memory','memory_category':category})
+        assert response.status_code==200,response.text
+        assert {r['id'] for r in response.json()}==set(expected)
+    row=owner.get('/api/documents/'+ids['fact']).json()
+    changed=owner.patch('/api/documents/'+row['id'],json=dict(revision=row['revision'],title=row['title'],body=row['body'],memory_kind='decision')).json()
+    assert changed['memory_meta']['kind']=='decision'
+    assert native.get('/bridge/memories/'+row['id']).json()['memory_meta']['kind']=='decision'
+    assert owner.get('/api/documents',params={'workspace':str(user['workspace_id']),'kind':'memory','memory_category':'invalid'}).status_code==422

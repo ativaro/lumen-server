@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Lumen photo grid regression</title>
+<style>body{font:16px system-ui;margin:16px}#scroll{margin-top:100px;height:420px;overflow:auto;width:min(900px,100%)}button{min-height:40px}#grid button{width:100%;height:100%}</style></head>
+<body><h1>Lumen photo grid · synthetic 10,000 item check</h1><div id="root"></div>
+<script type="module">
+import React, {useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {VirtualGrid} from '../src/photo-grid.tsx';
+const h=React.createElement;
+function Check(){
+ const [count,setCount]=useState(10000),[focus,setFocus]=useState(),[calls,setCalls]=useState(0);
+ return h(React.Fragment,null,
+  h('button',{onClick:()=>setCount(10)},'Filter to 10'),
+  h('button',{onClick:()=>setFocus({index:9876,request:Date.now()})},'Focus photo 9876'),
+  h('output',{'data-calls':calls},'Tail calls: '+calls),
+  h('div',{id:'scroll'},h(VirtualGrid,{items:Array.from({length:count},(_,i)=>i),keyOf:String,minTileWidth:170,aspect:.8,gap:6,restoreFocus:focus,className:'grid',onEndReached:()=>setCalls(n=>n+1),renderItem:i=>h('button',{'data-photo':i},'Photo '+i)})));
+}
+createRoot(document.getElementById('root')).render(h(Check));
+</script></body></html>

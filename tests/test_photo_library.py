@@ -69,6 +69,8 @@ def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeyp
     places = response.json()["items"]
     assert len(places) == 1 and places[0]["count"] == 1
     place = places[0]
+    assert place["locality"]["country"] == "CH"
+    assert place["locality"]["distance_km"] < 2
     found = owner.get("/api/photos", params={**params, "place": place["id"]})
     assert found.status_code == 200, found.text
     assert [f["id"] for f in found.json()["items"]] == [photo["id"]]

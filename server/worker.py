@@ -133,11 +133,16 @@ def execute(task_id, generation=1):
         evaluation = None
         audio = None
         photo_result = None
+        analysis_result = None
+        edit_result = None
         if task["kind"] == "household_check":
             from .household import deadlines
 
             evaluation = deadlines(task)
             result = evaluation.summary
+        elif task["kind"] == "photo_import":
+            from .photo_import import process
+            result = process(task, check, progress)
         elif task["kind"] == "photo_process":
             from .photo_jobs import process
 
@@ -146,6 +151,27 @@ def execute(task_id, generation=1):
                 "Fotovorschau erstellt. [In Lumen Fotos öffnen]"
                 f"(?app=photos&workspace={task['workspace_id']}&photo={task['media_file']})"
             )
+        elif task["kind"] == "photo_ocr":
+            from .photo_jobs import process
+            photo_result = process(task, check, progress)
+            result = photo_result["text"]
+        elif task["kind"] == "photo_edit":
+            from .photo_jobs import process
+            from .photo_edits import output_id
+
+            edit_result = process(task, check, progress)
+            result = ("Bildvariante erstellt. Das Original bleibt erhalten. [In Lumen Fotos öffnen]"
+                      f"(?app=photos&workspace={task['workspace_id']}&photo={output_id(task)})")
+        elif task["kind"] == "photo_analyze":
+            with connection(task["actor_id"]) as db:
+                has_preview = db.execute("SELECT 1 FROM photos WHERE file_id=%s", (task["media_file"],)).fetchone()
+            if not has_preview:
+                from .photo_jobs import process as preview_process
+                photo_result = preview_process(task, check, progress)
+            from .photo_analysis import process
+            analysis_result = process(task, check, progress)
+            result = ("Personen und Motive analysiert. [In Lumen Fotos öffnen]"
+                      f"(?app=photos&workspace={task['workspace_id']}&photo={task['media_file']})")
         elif task["kind"] == "transcription":
             from .speech import transcribe
 
@@ -216,10 +242,16 @@ def execute(task_id, generation=1):
                 (result, task_id, generation),
             ).fetchone()
             if changed:
+                if edit_result is not None:
+                    from .photo_edits import publish
+                    publish(db, task, edit_result)
                 if photo_result is not None:
                     from .photo_jobs import publish
 
                     publish(db, task, photo_result)
+                if analysis_result is not None:
+                    from .photo_analysis import publish
+                    publish(db, task, analysis_result)
                 from .files import result_artifact
 
                 artifact = result_artifact(db, task, result, audio=audio)
@@ -256,6 +288,9 @@ def execute(task_id, generation=1):
             if changed:
                 event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
         if changed:
+            from .proposals import finish as finish_proposals
+            try:finish_proposals(task)
+            except Exception:logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
             from .memory_learner import learn
             try:learn(task)
             except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
@@ -301,7 +336,13 @@ def execute(task_id, generation=1):
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id)})
 
     finally:
-        if task["kind"] == "photo_process":
+        if task["kind"] == "photo_edit":
+            from .photo_edits import cleanup
+            cleanup(task["id"])
+        if task["kind"] == "photo_import":
+            from .photo_import import cleanup
+            cleanup(task["id"])
+        if task["kind"] in ("photo_process", "photo_analyze", "photo_ocr"):
             from .photo_jobs import cleanup
 
             cleanup(task["id"])
@@ -320,7 +361,13 @@ def recover_expired(db):
       error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
       WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,workspace_id,kind""").fetchall()
     for row in rows:
-        if row["kind"] == "photo_process":
+        if row["kind"] == "photo_edit":
+            from .photo_edits import cleanup
+            cleanup(row["id"])
+        if row["kind"] == "photo_import":
+            from .photo_import import cleanup
+            cleanup(row["id"])
+        if row["kind"] in ("photo_process", "photo_analyze", "photo_ocr"):
             from .photo_jobs import cleanup
 
             cleanup(row["id"])

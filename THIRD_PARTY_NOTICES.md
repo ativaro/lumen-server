@@ -263,3 +263,57 @@ The opt-in multilingual MiniLM model and isolated CPU runtime are pinned, verifi
 and installed separately. Original model card, Apache-2.0 license and dependency
 notices are included in server/memory-runtime/. Binary wheel licenses stay in the installed environment.
 No model weights or personal memory contents are included in this repository.
+
+## Local Lumen Fotos discovery
+
+- Motif taxonomy, prompt text, secondary-pet precision rule and person interaction
+  design ported from Pictus `9c5321023afccfe9f37b02437e3e92ed9e7720b6`
+  (`ai/pictus_ai.py`, `web/src/tabs/{Explore,Things,People}Tab.tsx`).
+- dlib 20.0.1: Boost Software License 1.0. Davis King's 5-point landmark and face
+  ResNet v1 weights: upstream CC0/public-domain statement, frozen at
+  `fd81b6308a6a73d4ce08859eb2f4b628a21e27a2`. License/model provenance copied into
+  `licenses/photos/`; the restricted 68-point weights are not included.
+- OpenCLIP 3.3.0: MIT. LAION CLIP ViT-B/32 laion2B-s34B-b79K model card declares
+  MIT, frozen at `1a25a446712ba5ee05982a381eed697ef9b435cf`.
+  Card retained at `licenses/photos/clip-model-card.md`.
+- The isolated Python environment retains dependency licenses in each installed
+  distribution. CPU Torch/Torchvision and all dependencies are pinned and hashed
+  in `deploy/photo-ai-requirements-hashed.txt`. No model download at runtime.
+
+## Offline photo locality names
+
+GeoNames cities1000 snapshot, retrieved 2026-10-09, CC BY 4.0. Lumen reduces
+the upstream TSV to identifier, name, country and coordinates and distributes
+the compressed result in `server/photo-data/cities1000.json.gz` (171174 places).
+Source: https://download.geonames.org/export/dump/cities1000.zip. Upstream README
+and full license are retained in `licenses/geonames/`. Reproduction and original
+ZIP SHA256 are recorded in `deploy/build_photo_places.py`.
+These names describe nearby localities, not addresses or verified boundaries.
+
+## Local photo editing models
+
+- U²-Net architecture and official general salient-object weights from
+  https://github.com/xuebinqin/U-2-Net, source revision
+  `ac7e1c817ecab7c7dff5ce6b1abba61cd213ff29`, Apache-2.0. Original general
+  `u2net.pth` linked by the authors' README; no separate portrait/human dataset
+  checkpoint is included. The unchanged architecture is vendored with attribution.
+- Real-ESRGAN SRVGGNetCompact from
+  https://github.com/xinntao/Real-ESRGAN, revision
+  `a4abfb2979a7bbff3f69f58f58ae324608821e27`, BSD-3-Clause. The official v0.2.5.0
+  general-x4v3 and general-wdn-x4v3 release weights are pinned by SHA256.
+  The unused BasicSR registry wiring is removed from the architecture copy.
+  Qualcomm's model distribution also identifies this trained model as BSD-3-Clause:
+  https://huggingface.co/qualcomm/Real-ESRGAN-General-x4v3/blob/main/LICENSE.
+- Source licenses are retained in `licenses/photo-edit/`; exact weight sizes,
+  download sources and hashes are in `deploy/fetch_photo_edit_models.py` and
+  `server/photo_edit_models.py`. No model downloading at runtime. Runtime uses
+  the already pinned CPU PyTorch/Pillow environment from photo discovery.
+
+## Local photo text recognition
+
+Tesseract OCR (Apache-2.0) and official German/English trained data run locally.
+Documentation: https://tesseract-ocr.github.io/tessdoc/. The Debian bookworm
+packages are pinned in deploy/Dockerfile (engine 5.3.0-2, language data
+1:4.1.0-2); package copyright and dependency notices remain in the container's
+/usr/share/doc/. Leptonica and image codec libraries are supplied by Debian.
+No OCR service or runtime language download is used.

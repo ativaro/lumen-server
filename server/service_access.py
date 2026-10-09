@@ -387,9 +387,11 @@ def send(cfg, op, body):
     return status, redact(result, cfg)
 
 
-def https_request(parsed, method, path, body, headers, limit=1024 * 1024):
+def https_request(
+    parsed, method, path, body, headers, limit=1024 * 1024, *, resolve_address=None, allow_redirects=False
+):
     """Bounded verified transport; caller must authorize the origin before calling."""
-    address = resolve(parsed)
+    address = (resolve_address or resolve)(parsed)
     channel = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=10)
     deadline = None
     expired = threading.Event()
@@ -417,6 +419,8 @@ def https_request(parsed, method, path, body, headers, limit=1024 * 1024):
         channel.request(method, path, body=body, headers=headers)
         response = channel.getresponse()
         if 300 <= response.status < 400:
+            if allow_redirects:
+                return response.status, {key.lower(): value for key, value in response.getheaders()}, b""
             raise ValueError("Redirect refused")
         payload = response.read(limit + 1)
         if expired.is_set():

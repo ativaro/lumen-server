@@ -7,13 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
-from .devices import Device, issue_device
+from .devices import Device, Capability, issue_device
 from .identity import digest
 
 router = APIRouter()
 
 
 class Confirmation(BaseModel):
+    capabilities: list[Capability] | None = Field(default=None, max_length=19)
     id: UUID
     code: str = Field(min_length=40, max_length=100)
 
@@ -85,6 +86,7 @@ def preview(body: Confirmation):
         "name": row["name"],
         "capabilities": row["capabilities"],
         "protocol": 1,
+        "pairing_features": ["capabilities_v1"],
         "account": row["account"],
         "email": row["email"],
     }
@@ -94,7 +96,11 @@ def preview(body: Confirmation):
 def approve(body: Confirmation):
     with connection() as db:
         row = pending(db, body)
-        device = issue_device(db, row["user_id"], row["name"], row["capabilities"])
+        rights = row["capabilities"] if body.capabilities is None else list(dict.fromkeys(body.capabilities))
+        if not set(rights) <= set(row["capabilities"]):
+            raise HTTPException(403, "Nicht angefragte Fähigkeiten können nicht freigegeben werden.")
+        row["capabilities"] = rights
+        device = issue_device(db, row["user_id"], row["name"], rights)
         db.execute(
             "UPDATE device_pairings SET state='connected',device_id=%s WHERE id=%s", (device["id"], body.id)
         )
@@ -106,6 +112,7 @@ def approve(body: Confirmation):
         "name": row["name"],
         "capabilities": row["capabilities"],
         "protocol": 1,
+        "pairing_features": ["capabilities_v1"],
         "account": row["account"],
         "email": row["email"],
     }

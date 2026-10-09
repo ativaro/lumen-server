@@ -83,6 +83,8 @@ def learn(task):
         )
         raw = respond(request, "", check)
         data = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
+        if not isinstance(data, dict) or not isinstance(data.get("memories"), list) or len(data["memories"]) > 3:
+            raise ValueError("Invalid learning response")
         items = validated_items(
             data.get("memories"), task["prompt"], context, solutions=settings["solutions"]
         )
@@ -126,6 +128,7 @@ def learn(task):
                             kind=item["kind"],
                             evidence=item["evidence"],
                             automatic=True,
+                            correction=item["correction"],
                             verification=item["verification"],
                             source="Lumen conversation " + str(task["id"]),
                         ),

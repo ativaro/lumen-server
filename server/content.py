@@ -128,6 +128,7 @@ def note_path(value):
 class NoteOptions(BaseModel):
     collection: str | None = Field(default=None, max_length=512)
     ai_allowed: bool | None = None
+    ai_override: bool | None = None
 
     @field_validator("collection")
     @classmethod
@@ -151,10 +152,11 @@ def collections(workspace: UUID, user=Depends(current_user)):
         return db.execute(
             """SELECT name,count(d.id) AS count FROM
             (SELECT name FROM note_collections WHERE workspace_id=%s
-             UNION SELECT collection FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted) c
+             UNION SELECT collection FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted
+             UNION SELECT collection FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL) c
             LEFT JOIN documents d ON d.workspace_id=%s AND d.kind='note' AND NOT d.deleted AND d.collection=c.name
             GROUP BY name ORDER BY name""",
-            (workspace, workspace, workspace),
+            (workspace, workspace, workspace, workspace),
         ).fetchall()
 
 
@@ -178,6 +180,8 @@ def delete_collection(body: Collection, workspace: UUID, user=Depends(current_us
         from .note_collections_sync import lock
 
         lock(db, workspace)
+        if db.execute("SELECT 1 FROM knowledge_permissions WHERE workspace_id=%s AND collection=%s AND allowed IS NOT NULL", (workspace, body.collection)).fetchone():
+            raise HTTPException(409, "Vor dem Entfernen die Sammlungsfreigabe aufheben.")
         if db.execute(
             "SELECT 1 FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND collection=%s",
             (workspace, body.collection),
@@ -206,6 +210,7 @@ def assigned_path(db, workspace, identity, collection, previous=None):
 
 
 class Document(NoteOptions):
+    memory_kind: Literal["fact", "preference", "decision", "solution"] = "fact"
     workspace_id: UUID
     kind: Literal["note", "memory", "project"] = "note"
     title: str = Field(min_length=1, max_length=200)
@@ -214,6 +219,7 @@ class Document(NoteOptions):
 
 
 class Edit(NoteOptions):
+    memory_kind: Literal["fact", "preference", "decision", "solution"] | None = None
     revision: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(max_length=200000)
@@ -228,13 +234,14 @@ def documents(
     user=Depends(current_user),
     collection: Annotated[str | None, Query(max_length=512)] = None,
     ai_only: bool = False,
+    memory_category: Literal["fact", "preference", "decision", "solution", "profile", "correction"] | None = None,
     offset: Annotated[int, Query(ge=0, le=5000)] = 0,
 ):
     access(user, workspace)
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT * FROM documents WHERE workspace_id=%s AND kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
-            (workspace, kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, offset),
+            "SELECT * FROM documents WHERE workspace_id=%s AND kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
+            (workspace, kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, memory_category, memory_category, memory_category, memory_category, offset),
         ).fetchall()
 
 
@@ -244,6 +251,8 @@ def create_document(body: Document, user=Depends(current_user)):
     if body.kind == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
+        from .memory_lifecycle import lock
+        lock(db, body.workspace_id)
         identity = uuid4()
         path = (
             assigned_path(db, body.workspace_id, identity, body.collection or "")
@@ -251,7 +260,7 @@ def create_document(body: Document, user=Depends(current_user)):
             else None
         )
         row = db.execute(
-            "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed,note_path,ai_allowed) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 identity,
                 body.workspace_id,
@@ -261,7 +270,8 @@ def create_document(body: Document, user=Depends(current_user)):
                 body.body,
                 body.confirmed,
                 path,
-                bool(body.ai_allowed),
+                body.ai_override if "ai_override" in body.model_fields_set else body.ai_allowed,
+                Jsonb({"kind":body.memory_kind} if body.kind == "memory" else {}),
             ),
         ).fetchone()
         event(
@@ -289,17 +299,25 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
     if old["kind"] == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
-        if old["kind"]=="memory":
-            from .memory_lifecycle import lock
-            lock(db,old["workspace_id"])
+        from .memory_lifecycle import lock
+        lock(db, old["workspace_id"])
         path = (
             assigned_path(db, old["workspace_id"], identity, body.collection, old["note_path"])
             if old["kind"] == "note"
             else old["note_path"]
         )
+        override = body.ai_override if "ai_override" in body.model_fields_set else body.ai_allowed
+        # Older clients submit the full document plus their changed ai_allowed value.
+        if body.ai_allowed is not None and body.ai_allowed != old["ai_allowed"]:
+            override = body.ai_allowed
+        memory_meta = {"kind": body.memory_kind} if body.memory_kind else {}
+        if (body.title, body.body) != (old["title"], old["body"]) or (
+            body.memory_kind and body.memory_kind != old["memory_meta"].get("kind", "fact")
+        ):
+            memory_meta.update(automatic=False, verification="")
         row = db.execute(
-            "UPDATE documents SET title=%s,body=%s,confirmed=%s,note_path=%s,ai_allowed=COALESCE(%s,ai_allowed),memory_meta=CASE WHEN kind='memory' THEN memory_meta || '{\"automatic\":false,\"verification\":\"\"}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s AND NOT deleted RETURNING *",
-            (body.title, body.body, body.confirmed, path, body.ai_allowed, identity, body.revision),
+            "UPDATE documents SET title=%s,body=%s,confirmed=%s,note_path=%s,ai_override=CASE WHEN %s THEN %s ELSE ai_override END,memory_meta=CASE WHEN kind='memory' THEN memory_meta || %s::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s AND NOT deleted RETURNING *",
+            (body.title, body.body, body.confirmed, path, bool({"ai_override", "ai_allowed"} & body.model_fields_set), override, Jsonb(memory_meta), identity, body.revision),
         ).fetchone()
         if not row:
             raise HTTPException(409, "Inzwischen geändert. Bitte den aktuellen Stand laden.")
@@ -394,7 +412,11 @@ def rename_collection(body: RenameCollection, workspace: UUID, user=Depends(curr
     from .note_collections_sync import lock
 
     with connection(user["id"]) as db:
+        from .memory_lifecycle import lock as permission_lock
+        permission_lock(db, workspace)
         lock(db, workspace)
+        if db.execute("SELECT 1 FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(collection,%s))", (workspace, source, source + "/")).fetchone():
+            raise HTTPException(409, "Vor dem Umbenennen die Sammlungsfreigabe entfernen.")
         known = {
             r["name"]
             for r in db.execute(

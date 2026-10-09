@@ -4,6 +4,13 @@ const code = String.raw`async page => {
   if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\//.test(page.url())) throw Error('Loopback required');
   const assert = (v, m) => { if (!v) throw Error(m); };
   const button = name => page.getByRole('button',{name,exact:true});
+  const viewer = page.locator('.photo-lightbox');
+  if (await viewer.isVisible()) {
+    const photoName = await viewer.locator('.photo-lightbox-header strong').innerText();
+    await viewer.getByRole('button',{name:'Foto schließen',exact:true}).click();
+    await page.locator('.photos-search').getByRole('button',{name:'Bilddetails',exact:true}).click();
+    await page.locator('.photos-card').filter({hasText:photoName}).click();
+  }
   const name = await page.locator('.photos-detail h2').innerText();
   const album = 'Browser collection ' + Date.now();
   await button('Zu Album hinzufügen').click();

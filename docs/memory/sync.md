@@ -51,3 +51,17 @@ erhalten, nach dem Backup angelegte Einträge werden erneut übertragen, vergess
 Einträge erneut gelöscht. Produktionsdaten und produktive Sicherungen wurden nicht
 angerührt. Client-Werkzeuge werden für diesen optionalen Test benötigt. Ein
 physisches Volume-/WAL-Disaster-Recovery ist damit nicht geprüft.
+
+### Connection choices and categories (2026-10-08)
+New pairing requests preselect every supported capability. Both the browser and
+Desktop confirmation can deselect capabilities; Desktop can only reduce the
+requested set. Existing devices retain their settings. On new Desktop pairing,
+selected notes and personal-memory sync are configured immediately. Projects,
+Drive folders, vaults and backup plans still require their existing content/target
+selection; selecting the capability does not invent a destination.
+
+Knowledge offers About you, Corrections, Solutions, Preferences, Facts and
+Decisions. Filters run before pagination. Memory kind travels in both directions;
+correction metadata is negotiated with `memory_categories_v1` for older servers.
+Replication still does not grant AI consent or copy private project memory into
+the personal account. Learning/use preferences remain separate and user-specific.

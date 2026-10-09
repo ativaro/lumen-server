@@ -106,3 +106,19 @@ def test_owner_can_cancel_pending_pairing_before_client_accepts():
         == 410
     )
     assert owner.get("/api/devices").json() == []
+
+
+def test_new_pairing_defaults_all_features_and_desktop_can_only_reduce_them():
+    from server.devices import CAPABILITIES
+    owner, _ = account()
+    native = TestClient(app)
+    request = invitation(owner)
+    body = {"id": request["id"], "code": request["code"]}
+    assert set(native.post('/bridge/pairings/preview', json=body).json()['capabilities']) == set(CAPABILITIES)
+    accepted = native.post('/bridge/pairings/approve', json={**body, 'capabilities':['notes','memory_sync']})
+    assert accepted.status_code == 200
+    assert accepted.json()['capabilities'] == ['notes','memory_sync']
+    limited = owner.post('/api/device-pairings', json={'name':'Limited','capabilities':['notes']}).json()
+    denied = native.post('/bridge/pairings/approve', json={**limited,'capabilities':['notes','memory_sync']})
+    assert denied.status_code == 403
+    assert native.post('/bridge/pairings/approve', json={**limited,'capabilities':[]}).json()['capabilities'] == []

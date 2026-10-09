@@ -10,7 +10,7 @@ def test_notes_revisions_replay_tombstones_and_device_scope():
     other, stranger = account()
     device = owner.post("/api/devices", json=dict(name="Notes", capabilities=["notes"])).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    denied_device = owner.post("/api/devices", json=dict(name="No notes")).json()
+    denied_device = owner.post("/api/devices", json=dict(name="No notes", capabilities=[])).json()
     denied = TestClient(app, headers={"Authorization": "Bearer " + denied_device["token"]})
     assert denied.get("/bridge/notes").status_code == 403
     identity = str(uuid4())

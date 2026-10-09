@@ -12,6 +12,7 @@ import { Projects } from "./projects";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Dashboard, AppCatalog } from "./dashboard";
 import { Empty, PageTitle } from "./ui";
+import type { PhotoNavigation } from "./photos";
 
 import React, { useEffect, useState } from "react";
 import { Answer, RecentConversations } from "./conversations";
@@ -248,7 +249,7 @@ function App() {
     [loading, setLoading] = useState(true),
     [space, setSpace] = useState(new URLSearchParams(location.search).get("workspace") ?? ""),
     [page, setPage] = useState(
-      new URLSearchParams(location.search).has("device") ? "devices" : (["projects", "files", "note", "notifications", "photos"].includes(new URLSearchParams(location.search).get("app") ?? "") ? new URLSearchParams(location.search).get("app")! : "home"),
+      new URLSearchParams(location.search).has("device") ? "devices" : (["projects", "files", "note", "notifications", "photos", "settings"].includes(new URLSearchParams(location.search).get("app") ?? "") ? new URLSearchParams(location.search).get("app")! : "home"),
     ),
     [tasks, setTasks] = useState<Task[]>([]),
     [selected, setSelected] = useState<Task | null>(null),
@@ -449,6 +450,7 @@ function App() {
       setError((e as Error).message);
     }
   };
+  const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id, space]);
   if (loading)
     return (
       <div className="loading">
@@ -459,7 +461,7 @@ function App() {
   if (!profile) return <Auth done={load} />;
   const current = profile.workspaces.find((w) => w.id === space)!;
   return (
-    <div className="shell">
+    <div className={page === "settings" ? "shell settings-active" : "shell"}>
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
@@ -565,7 +567,7 @@ function App() {
       <div className="main">
         <main
           id="main-content"
-          className={page === "home" ? "content dashboard-content" : "content"}
+          className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
           key={space}
         >
           {error && (
@@ -770,8 +772,9 @@ function App() {
             />
           )}
           {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
-            <Photos key={space} space={current} user={profile.user.id}
+            <Photos key={profile.user.id + ":" + space} space={current} user={profile.user.id} navigation={photoNavigation}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
+              openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
               openTask={(task) => { setSelected(task); setPage("tasks"); }} />
           </React.Suspense>}
@@ -833,6 +836,8 @@ function App() {
           )}
           {page === "projects" && (
             <Projects
+              initialId={jump?.kind === "project" ? jump.id : undefined}
+              openPhoto={id => { setJump({id, kind: "photo"}); setPage("photos"); }}
               openNote={id => { setJump({id, kind: "note"}); setPage("note"); }}
               key={current.id}
               profile={profile}
@@ -871,6 +876,7 @@ function App() {
           )}
           {["settings", "spaces"].includes(page) && (
             <SettingsPage
+              navigate={go}
               profile={profile}
               space={current}
               reload={load}

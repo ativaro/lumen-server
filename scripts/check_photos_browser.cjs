@@ -8,6 +8,17 @@ const code = String.raw`async page => {
   const button = name => page.getByRole('button', { name, exact: true });
   await page.getByLabel('Sprache / Language').selectOption('de');
   await page.getByRole('heading', {name:'Lumen Fotos', exact:true}).waitFor();
+  async function showSidePanel() {
+    const viewer = page.locator('.photo-lightbox');
+    if (await viewer.isVisible()) {
+      const name = await viewer.locator('.photo-lightbox-header strong').innerText();
+      await viewer.getByRole('button', {name:'Foto schließen',exact:true}).click();
+      const toggle = page.locator('.photos-search').getByRole('button',{name:'Bilddetails',exact:true});
+      if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+      await page.locator('.photos-card').filter({hasText:name}).click();
+    }
+  }
+  await showSidePanel();
   const photoName = await page.locator('.photos-detail h2').innerText();
   const img = page.locator('.photos-preview img');
   await img.waitFor();
@@ -18,6 +29,7 @@ const code = String.raw`async page => {
   await button('In Lumen Fotos öffnen').waitFor();
   await page.getByRole('complementary', {name:'Datei-Einblick'}).getByRole('heading', {name:photoName, exact:true}).waitFor();
   await button('In Lumen Fotos öffnen').click();
+  await page.locator('.photo-lightbox').waitFor(); await showSidePanel();
   await page.locator('.photos-detail h2').waitFor();
   assert(await page.locator('.photos-detail h2').innerText() === photoName, 'Drive return selected another file');
   for (const language of ['de', 'en']) {
@@ -43,6 +55,7 @@ const code = String.raw`async page => {
   await button('Auftrag öffnen').click();
   await page.getByRole('heading', {name:'Lumen Aufträge', exact:true}).waitFor();
   await page.getByRole('link', {name:'In Lumen Fotos öffnen', exact:true}).click();
+  await page.locator('.photo-lightbox').waitFor(); await showSidePanel();
   await page.locator('.photos-detail h2').waitFor();
   assert(await page.locator('.photos-detail h2').innerText() === photoName, 'Task result lost original');
   const after = await (await page.request.get(new URL(original, page.url()).href)).body();

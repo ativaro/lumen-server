@@ -14,6 +14,19 @@ FROM speech-build AS voice-build
 COPY deploy/fetch_voice.py server/voice_model.py /tmp/
 RUN python /tmp/fetch_voice.py && cmake -S /build/llama.cpp-b11433 -B /build/voice -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF -DLLAMA_OPENSSL=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF && cmake --build /build/voice --target llama-tts -j 4
 
+FROM speech-build AS photo-ai-build
+RUN python -m venv /opt/photo-ai
+COPY deploy/photo-ai-requirements-hashed.txt /tmp/photo-ai-requirements.txt
+COPY deploy/photo-ai-build-requirements.txt /tmp/photo-ai-build-requirements.txt
+RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/photo-ai-build-requirements.txt
+RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-build-isolation --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
+COPY server/__init__.py server/photo_models.py /build/photo/server/
+COPY deploy/fetch_photo_models.py /build/photo/deploy/
+RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
+COPY server/photo_edit_models.py /build/photo/server/
+COPY deploy/fetch_photo_edit_models.py /build/photo/deploy/
+RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
+
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
@@ -21,7 +34,11 @@ COPY requirements.lock requirements-hashed.txt ./
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt
 COPY deploy/fetch_engine.py /tmp/fetch_engine.py
 RUN python /tmp/fetch_engine.py && rm /tmp/fetch_engine.py
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
+COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
+COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
+COPY --from=photo-ai-build /opt/photo-edit-models /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media
 COPY --from=speech-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=speech-build /build/whisper.cpp-1.9.4/LICENSE /app/licenses/whisper.cpp/LICENSE

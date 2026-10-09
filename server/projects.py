@@ -30,12 +30,37 @@ class CreateItem(BaseModel):
         return value.strip()
 
 
+class PhotoRef(BaseModel):
+    id: UUID
+    kind: Literal["photo"]
+    revision: int = Field(ge=1)
+    mode: Literal["reference"] = "reference"
+
+
+def photo_material(db, ref, workspace):
+    # Project membership never grants access to another workspace's photos.
+    row = db.execute(
+        "SELECT name,version FROM files WHERE id=%s AND workspace_id=%s "
+        "AND purpose='user' AND current AND NOT trashed AND mime IN ('image/jpeg','image/png')",
+        (ref["id"], workspace),
+    ).fetchone()
+    if not row:
+        raise HTTPException(
+            404, "Das angeheftete Foto ist nicht mehr verfügbar. Bitte das Projektmaterial prüfen."
+        )
+    if row["version"] != ref["revision"]:
+        raise HTTPException(
+            409, "Die angeheftete Fotoversion stimmt nicht überein. Bitte das Projektmaterial prüfen."
+        )
+    return {**ref, "title": row["name"]}
+
+
 class EditItem(BaseModel):
     revision: int = Field(ge=0)
     title: str = Field(min_length=1, max_length=160)
     notes: str = Field(default="", max_length=12000)
     goal: str = Field(default="", max_length=8000)
-    attachments: list[ContextRef] = Field(default_factory=list, max_length=20)
+    attachments: list[ContextRef | PhotoRef] = Field(default_factory=list, max_length=20)
     depends: list[UUID] = Field(default_factory=list, max_length=50)
     done: bool = False
     operation: Literal["analysis", "research"] = "analysis"
@@ -246,7 +271,14 @@ def edit_item(workspace: UUID, identity: UUID, body: EditItem, user=Depends(curr
         old_refs = [{k: ref[k] for k in ("id", "kind", "revision", "mode")} for ref in item["attachments"]]
         attachments = item["attachments"]
         if refs != old_refs:
-            attachments = prepare(db, body.attachments, workspace)
+            text_refs = [ref for ref in body.attachments if ref.kind != "photo"]
+            prepared = iter(prepare(db, text_refs, workspace))
+            attachments = [
+                photo_material(db, ref, workspace)
+                if ref["kind"] == "photo"
+                else next(prepared)
+                for ref in refs
+            ]
             attachments = [{k: v for k, v in ref.items() if k != "text"} for ref in attachments]
         if item["kind"] == "project":
             if len(body.title) > 80:
@@ -392,7 +424,11 @@ def run_context(db, workspace, item, items):
         raise HTTPException(
             400, "Projektkontext ist zu lang. Notizen oder Ziel bitte kürzen (20.000 Zeichen)."
         )
-    attachments = [ContextRef(**ref) for ref in material.values()]
+    # Photos are visual project material only, never implicit model input.
+    for ref in material.values():
+        if ref["kind"] == "photo":
+            photo_material(db, ref, workspace)
+    attachments = [ContextRef(**ref) for ref in material.values() if ref["kind"] != "photo"]
     snapshot = [
         {"id": str(level["id"]), "title": level["title"], "revision": level["revision"]} for level in levels
     ]

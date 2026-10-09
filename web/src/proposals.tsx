@@ -12,6 +12,7 @@ type Change = {
   before: { title?: string; body?: string; kind?: string };
   state: string;
   expired: boolean;
+  applied_automatically: boolean;
 };
 export function TaskChanges({
   taskId,
@@ -85,8 +86,8 @@ export function TaskChanges({
             </h3>
             <small>
               {row.state === "applied"
-                ? tr("Übernommen")
-                : row.state === "revoked"
+                ? tr(row.applied_automatically ? "Durch Sammlungsfreigabe übernommen" : "Übernommen")
+                : row.state === "undone" ? tr("Rückgängig gemacht") : row.state === "revoked"
                   ? tr("Abgelehnt")
                   : row.expired
                     ? tr("Abgelaufen")
@@ -104,6 +105,13 @@ export function TaskChanges({
           )}
           <h4>{row.title}</h4>
           <p className="proposal-text">{row.body}</p>
+          {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}
+            onClick={async () => {
+              setBusy(row.id); setError("");
+              try { await api("/proposals/"+row.id+"/undo", {}); setRows(await api("/tasks/"+taskId+"/proposals")); }
+              catch (e) { setError((e as Error).message); }
+              finally { setBusy(""); }
+            }}>{tr("Änderung rückgängig machen")}</button>}
           {row.state === "pending" && !row.expired && writable && (
             <div className="inline-actions">
               <button

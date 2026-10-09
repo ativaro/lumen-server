@@ -1,14 +1,27 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
 import { api, states, type Space, type Task } from "./api";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import "./photos.css";
-import PhotoMap from "./photo-map";
+import PhotoText from "./photo-text";
+import PhotoEditor from "./photo-editor";
+import PhotoMap, { placeTitle, type PhotoPlace } from "./photo-map";
+import PhotoDiscover, { type DiscoveryFilter } from "./photo-discover";
+import PhotoAnnotations from "./photo-annotations";
+import PhotoImport from "./photo-import";
+import PhotoSimilar from "./photo-similar";
+import PhotoLabels from "./photo-labels";
+import PhotoBulk from "./photo-bulk";
+import PhotoDuplicates from "./photo-duplicates";
+import PhotoTimeline from "./photo-timeline";
+import { VirtualGrid } from "./photo-grid";
+import PhotoLightbox from "./photo-lightbox";
+import { AttachPhoto } from "./photo-material";
 
 const LockedPhotos = lazy(() => import("./photo-locked"));
 
-type Photo = {
+export type Photo = {
   favorite: boolean; revision: number; folder_id: string | null; trashed: boolean;
   id: string; workspace_id: string; name: string; size: number; created: string; version: number;
   width: number | null; height: number | null; ready: boolean; processed_at: string | null;
@@ -17,33 +30,63 @@ type Photo = {
 };
 type Album = { id: string; title: string; revision: number; count: number; covers: string[] };
 type AlbumPage = { items: Album[]; next_cursor: string | null };
-type Place = { id: string; count: number; latitude: number; longitude: number; cover_id: string };
+type Place = PhotoPlace & { cover_id: string };
 type PlacePage = { items: Place[]; next_cursor: string | null };
-type Scope = "library" | "collections" | "favorites" | "trash" | "album" | "places" | "locked";
+type Scope = "timeline" | "duplicates" | "import" | "discover" | "people" | "motifs" | "discovery" | "library" | "collections" | "favorites" | "trash" | "album" | "places" | "locked";
 type Counts = { library: number; favorites: number; trash: number };
 type Feed = { items: Photo[]; next_cursor: string | null; processor_ready: boolean };
+export type PhotoNavigation = {
+  scope: Scope; album: Album | null; place: Place | null; discovery: DiscoveryFilter | null;
+  q: string; query: string; detailMode: boolean; selectedId?: string; initialId?: string;
+  loaded: number; scrollY: number;
+};
 const active = (photo: Photo | null) => ["queued", "running"].includes(photo?.task?.state ?? "");
 const imageURL = (photo: Photo, kind: string) => `/api/photos/${photo.id}/${kind}?v=${encodeURIComponent(photo.processed_at ?? "")}`;
 
-export default function Photos({ space, user, initialId, openDrive, openTask }: {
-  space: Space; user: string; initialId?: string; openDrive: (id?: string) => void; openTask: (task: Task) => void;
+export default function Photos({ space, user, initialId, navigation, openDrive, openTask, openProject }: {
+  space: Space; user: string; initialId?: string; openDrive: (id?: string) => void; openTask: (task: Task) => void; openProject: (id: string) => void;
+  navigation: RefObject<PhotoNavigation | null>;
 }) {
+  const saved = useRef(!initialId || initialId === navigation.current?.initialId ? navigation.current : null).current;
+  const restoring = useRef(!!saved);
+  const [selecting,setSelecting]=useState(false),[chosen,setChosen]=useState<Photo[]>([]);
+  const [discovery, setDiscovery] = useState<DiscoveryFilter | null>(saved?.discovery ?? null);
+  const [detailMode, setDetailMode] = useState(saved?.detailMode ?? false);
+  const [restoreFocus, setRestoreFocus] = useState<{ index: number; request: number }>();
+  const feedBase = useRef("");
   const [feed, setFeed] = useState<Feed | null>(null), [selected, setSelected] = useState<Photo | null>(null);
-  const [q, setQ] = useState(""), [query, setQuery] = useState(""), [revision, setRevision] = useState(0);
+  const [q, setQ] = useState(saved?.q ?? ""), [query, setQuery] = useState(saved?.query ?? ""), [revision, setRevision] = useState(0);
   const [error, setError] = useState(""), [detailError, setDetailError] = useState(""), [imageError, setImageError] = useState(false);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
-  const [scope, setScope] = useState<Scope>("library"), [album, setAlbum] = useState<Album | null>(null);
+  const [scope, setScope] = useState<Scope>(saved?.scope ?? "library"), [album, setAlbum] = useState<Album | null>(saved?.album ?? null);
   const [albums, setAlbums] = useState<AlbumPage | null>(null), [counts, setCounts] = useState<Counts | null>(null);
-  const [places, setPlaces] = useState<PlacePage | null>(null), [place, setPlace] = useState<Place | null>(null);
+  const [places, setPlaces] = useState<PlacePage | null>(null), [place, setPlace] = useState<Place | null>(saved?.place ?? null);
   const [modal, setModal] = useState(""), [value, setValue] = useState(""), [notice, setNotice] = useState("");
   const [modalError, setModalError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const writable = space.role !== "reader";
   const request = useRef<{ file: string; id: string } | null>(null);
   const pagination = useRef<AbortController | null>(null), title = useRef<HTMLHeadingElement>(null);
-  const base = `/photos?workspace=${space.id}&q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}`;
-  const showFeed = !["collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
-  const heading = scope === "album" ? album?.title : scope === "places" && place ? `${place.latitude.toFixed(3)}, ${place.longitude.toFixed(3)}` : tr({library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
+  const base = `/photos?workspace=${space.id}&q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
+  const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
+  const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
+
+  // Only navigation survives an app switch; photo data and unlocked keys do not.
+  useLayoutEffect(() => {
+    navigation.current = { scope, album, place, discovery, q, query, detailMode,
+      selectedId: selected?.id, initialId, loaded: feed?.items.length ?? 0,
+      scrollY: restoring.current ? saved?.scrollY ?? 0 : window.scrollY };
+  });
+  useEffect(() => {
+    const rememberScroll = () => { if (navigation.current && !restoring.current) navigation.current.scrollY = window.scrollY; };
+    window.addEventListener("scroll", rememberScroll, { passive: true });
+    return () => window.removeEventListener("scroll", rememberScroll);
+  }, [navigation]);
+  useLayoutEffect(() => {
+    if (!restoring.current || loading || (scope === "collections" && !albums) || (scope === "places" && !places)) return;
+    restoring.current = false;
+    window.scrollTo(0, saved?.scrollY ?? 0);
+  }, [loading, feed, albums, places, scope, saved]);
 
   useEffect(() => {
     const c = new AbortController();
@@ -65,9 +108,11 @@ export default function Photos({ space, user, initialId, openDrive, openTask }: 
   }, [album?.id, revision]);
   useEffect(() => { if (modal) dialog.current?.showModal(); else dialog.current?.close(); }, [modal]);
   function navigate(next: Scope, target?: Album) {
-    setScope(next); setAlbum(target ?? null); setSelected(null); setPlace(null);
+    restoring.current = false;
+    setChoosingOff(); setDiscovery(null); setScope(next); setAlbum(target ?? null); setSelected(null); setPlace(null); setRestoreFocus(undefined);
     setQ(""); setQuery(""); setError(""); setNotice("");
   }
+  function setChoosingOff(){setSelecting(false);setChosen([]);}
   function showModal(kind: string) {
     setValue(kind === "rename" ? album?.title ?? "" : ""); setModalError(""); setModal(kind);
   }
@@ -106,21 +151,36 @@ export default function Photos({ space, user, initialId, openDrive, openTask }: 
   }
 
   useEffect(() => {
-    const c = new AbortController(); pagination.current?.abort(); setFeed(null); setLoading(true); setError("");
-    api<Feed>(base, undefined, undefined, c.signal).then(data => { if (!c.signal.aborted) setFeed(data); })
+    const c = new AbortController(); pagination.current?.abort(); pagination.current = null;
+    if (feedBase.current !== base) { setFeed(null); feedBase.current = base; }
+    if (!showFeed) { setLoading(false); return () => c.abort(); }
+    setLoading(true); setError("");
+    (async () => {
+      let data = await api<Feed>(base, undefined, undefined, c.signal);
+      // Reload only the previously visited pages, with fresh authorization.
+      const target = restoring.current ? saved?.loaded ?? 0 : 0;
+      while (!c.signal.aborted && data.next_cursor && data.items.length < target) {
+        const next = await api<Feed>(base + "&after=" + data.next_cursor, undefined, undefined, c.signal);
+        if (!next.items.length || next.next_cursor === data.next_cursor) break;
+        data = { ...next, items: [...data.items, ...next.items] };
+      }
+      if (!c.signal.aborted) setFeed(data);
+    })()
       .catch(e => { if (!c.signal.aborted) setError(e.message); })
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => { c.abort(); pagination.current?.abort(); };
-  }, [base, revision]);
+  }, [base, revision, showFeed]);
   useEffect(() => {
-    if (!initialId) return;
+    const resume = saved && (!initialId || initialId === saved.initialId);
+    const identity = resume ? saved.selectedId : initialId;
+    if (!identity) return;
     const c = new AbortController();
-    api<Photo>("/photos/" + initialId, undefined, undefined, c.signal).then(photo => {
-      if (!c.signal.aborted && photo.workspace_id === space.id) { navigate("library"); setSelected(photo); }
+    api<Photo>("/photos/" + identity, undefined, undefined, c.signal).then(photo => {
+      if (!c.signal.aborted && photo.workspace_id === space.id) { if (!resume) navigate("library"); setSelected(photo); }
     }).catch(e => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
   }, [initialId, space.id]);
-  useEffect(() => { setImageError(false); setDetailError(""); title.current?.focus(); }, [selected?.id]);
+  useEffect(() => { setImageError(false); setDetailError(""); if (detailMode) title.current?.focus(); }, [selected?.id, detailMode]);
   useEffect(() => {
     if (!selected || selected.trashed) return;
     const c = new AbortController(); let pending = false;
@@ -146,13 +206,13 @@ export default function Photos({ space, user, initialId, openDrive, openTask }: 
   }, [selected?.id, selected?.task?.state, revision]);
 
   async function more() {
-    if (!feed?.next_cursor || loading) return;
+    if (!feed?.next_cursor || loading || pagination.current) return;
     const c = new AbortController(); pagination.current = c; setLoading(true); setError("");
     try {
       const data = await api<Feed>(base + "&after=" + feed.next_cursor, undefined, undefined, c.signal);
       if (!c.signal.aborted) setFeed(old => old && ({ ...data, items: [...old.items, ...data.items] }));
     } catch (e) { if (!c.signal.aborted) setError((e as Error).message); }
-    finally { if (!c.signal.aborted) setLoading(false); }
+    finally { if (pagination.current === c) pagination.current = null; if (!c.signal.aborted) setLoading(false); }
   }
   async function process() {
     if (!selected || busy) return;
@@ -166,22 +226,67 @@ export default function Photos({ space, user, initialId, openDrive, openTask }: 
     finally { setBusy(false); }
   }
   function close() {
-    const id = selected?.id; setSelected(null);
-    requestAnimationFrame(() => document.getElementById("photo-" + id)?.focus());
+    const index = feed?.items.findIndex(photo => photo.id === selected?.id) ?? -1; setSelected(null);
+    if (index >= 0) setRestoreFocus({ index, request: Date.now() });
+    else title.current?.focus();
   }
+
+  const organize = selected && (<div className="photos-actions photos-organize">
+          {!selected.trashed && <button aria-pressed={selected.favorite} disabled={busy} onClick={() => mutate(async () => { await api(`/files/${selected.id}/favorite`, { favorite: !selected.favorite }, "PUT"); setSelected(old => old?.id === selected.id ? ({...old, favorite: !selected.favorite}) : old); })}><Star size={18} fill={selected.favorite ? "currentColor" : "none"}/>{tr(selected.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen")}</button>}
+          {writable && !selected.trashed && <><button disabled={busy} onClick={() => showModal("add")}><Plus size={18}/>{tr("Zu Album hinzufügen")}</button>{scope === "album" && album && <button disabled={busy} onClick={() => mutate(async () => { await api(`/photos/albums/${album.id}/items`, {files:[selected.id], remove:true}, "PUT"); setSelected(null); })}>{tr("Aus Album entfernen")}</button>}</>}
+          {writable && <button disabled={busy} onClick={() => showModal(selected.trashed ? "restore" : "trash")}><Trash2 size={17}/>{tr(selected.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button>}
+        </div>);
+  const links = selected && (<div className="photos-actions">{writable && !selected.trashed && <AttachPhoto key={selected.id} photo={selected} workspace={space.id} openProject={openProject}/>}<button onClick={() => openDrive(selected.id)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
+          {!selected.trashed && <><a href={`/api/files/${selected.id}/content?preview=true`} target="_blank" rel="noreferrer">{tr("Original ansehen")}</a>
+          <a href={`/api/files/${selected.id}/content`}>{tr("Original herunterladen")}</a></>}</div>);
+  const details = selected && (<section className="photos-detail" aria-labelledby="photo-title">
+        <header><h2 id="photo-title" tabIndex={-1} ref={title}>{selected.name}</h2><button onClick={close} aria-label={tr("Foto schließen")}><X size={20}/></button></header>
+        <button className="photos-enlarge" onClick={() => setDetailMode(false)}><Maximize2 size={17}/>{tr("Groß öffnen")}</button>
+        <div className="photos-preview">{selected.ready && !selected.trashed && !imageError ? <img key={selected.processed_at} src={imageURL(selected, "preview")} alt={selected.name} onError={() => setImageError(true)}/> : <Camera size={60} strokeWidth={1}/>}</div>
+        {imageError && <p role="alert">{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p>}
+        {!selected.ready && !selected.trashed && <p>{tr("Erstelle eine Vorschau auf deinem Server. Dabei werden Bildgröße und vorhandene Aufnahmedaten gelesen.")}</p>}
+        {detailError && <p className="error" role="alert">{detailError}</p>}
+        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{tr("Vorschauauftrag")}: {states[selected.task.state] ?? selected.task.state}</span>
+          <button onClick={async () => { try { openTask(await api<Task>("/tasks/" + selected.task!.id)); } catch (e) { setDetailError((e as Error).message); } }}>{tr("Auftrag öffnen")}</button>
+          {selected.task.error && <p className="error">{tr(selected.task.error)}</p>}
+        </div>}
+        {!selected.trashed && !selected.ready && space.role !== "reader" && <button className="primary" disabled={busy || active(selected) || !feed?.processor_ready} onClick={process}>{active(selected) ? <LoaderCircle size={18} className="spin"/> : <Camera size={18}/>} {tr("Vorschau erstellen")}</button>}
+        {!selected.trashed && !selected.ready && feed && !feed.processor_ready && <p>{tr("Die Bildverarbeitung ist auf diesem Server noch nicht verfügbar.")}</p>}
+        {organize}
+        <dl><dt>{tr("In Lumen seit")}</dt><dd>{new Date(selected.created).toLocaleString(locale())}</dd>
+          <dt>{tr("Dateiversion")}</dt><dd>{selected.version} · {(selected.size / 1024).toLocaleString(locale(), { maximumFractionDigits: 1 })} KiB</dd>
+          {selected.width && <><dt>{tr("Bildgröße")}</dt><dd>{selected.width} × {selected.height}</dd></>}
+          {selected.metadata?.captured_local && <><dt>{tr("Aufnahmezeit laut Kamera")}</dt><dd>{selected.metadata.captured_local}<small>{tr("Ortszeit ohne bestätigte Zeitzone")}</small></dd></>}
+          {selected.metadata?.model && <><dt>{tr("Kamera")}</dt><dd>{[selected.metadata.make, selected.metadata.model].filter(Boolean).join(" ")}</dd></>}
+          {selected.metadata?.latitude != null && <><dt>{tr("Standort laut Foto")}</dt><dd>{selected.metadata.latitude.toFixed(5)}, {selected.metadata.longitude?.toFixed(5)}</dd></>}
+        </dl>
+        {!selected.trashed && <PhotoEditor key={"editor:" + selected.id} id={selected.id} writable={writable} openTask={openTask}/>}
+        {!selected.trashed && <PhotoText key={selected.id+"-text"} photo={selected} writable={writable} openTask={openTask}/>}
+        {!selected.trashed && <PhotoSimilar key={selected.id+"-similar"} photo={selected} writable={writable} prepare={()=>{void process();}} changed={()=>setRevision(n=>n+1)}/>}
+        {!selected.trashed && <PhotoLabels key={"labels:" + selected.id} id={selected.id} writable={writable}/>}
+        {!selected.trashed && <PhotoAnnotations key={selected.id} photo={selected} writable={writable} revision={revision} changed={() => setRevision(n => n + 1)} openTask={openTask}/>}
+        {links}
+      </section>);
 
   return <section className="photos">
     <PageTitle eyebrow={space.title} title={tr("Lumen Fotos")} />
     <div className="photos-shell">
     <nav className="photos-nav" aria-label={tr("Fotobibliothek")}>
-      {([["library", "Alle Fotos", Images], ["collections", "Sammlungen", FolderHeart], ["favorites", "Favoriten", Star], ["places", "Orte", MapPin], ["locked", "Gesperrter Ordner", LockKeyhole], ["trash", "Papierkorb", Trash2]] as const).map(([key, label, Icon]) =>
+      {([["library", "Alle Fotos", Images], ["collections", "Sammlungen", FolderHeart], ["favorites", "Favoriten", Star], ["discover", "Entdecken", Compass], ["people", "Personen", ScanFace], ["places", "Orte", MapPin], ["motifs", "Motive", Shapes], ["timeline", "Rückblicke", Images], ["duplicates", "Duplikate", Images], ["import", "Importieren", Plus], ["locked", "Gesperrter Ordner", LockKeyhole], ["trash", "Papierkorb", Trash2]] as const).map(([key, label, Icon]) =>
         <button key={key} className={scope === key ? "active" : ""} onClick={() => navigate(key)} aria-current={scope === key ? "page" : undefined}><Icon size={18}/>{tr(label)}{counts && key in counts && <small>{counts[key as keyof Counts]}</small>}</button>)}
+      {!!albums?.items.length && <><span className="photos-nav-label">{tr("Deine Alben")}</span>{albums.items.slice(0,6).map(item => <button key={item.id} className={album?.id === item.id ? "active" : ""} onClick={() => navigate("album", item)} aria-current={album?.id === item.id ? "page" : undefined}><FolderHeart size={18}/><span>{item.title}</span></button>)}</>}
     </nav>
     <div className="photos-content">
-    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos wiederherstellen. Bestehende Dateiverweise werden durch den Papierkorb nicht widerrufen." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}</p></div>
+    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos wiederherstellen. Bestehende Dateiverweise werden durch den Papierkorb nicht widerrufen." : ["discover", "people", "motifs", "discovery"].includes(scope) ? "Deine Fotos über Personen, Orte und Motive wiederfinden." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}</p></div>
       {writable && scope === "collections" && <button className="primary" onClick={() => showModal("new")}><Plus size={17}/>{tr("Neues Album")}</button>}
       {writable && scope === "album" && <div className="photos-actions"><button onClick={() => showModal("rename")}>{tr("Umbenennen")}</button><button onClick={() => showModal("delete")}>{tr("Album löschen")}</button></div>}
     </header>}
+    {(["discover", "people", "motifs"] as string[]).includes(scope) && <PhotoDiscover key={space.id} workspace={space.id} writable={writable} view={scope as "discover" | "people" | "motifs"} navigate={navigate} filter={value => { navigate("discovery"); setDiscovery(value); }} openTask={openTask} revision={revision} changed={() => setRevision(n => n + 1)}/>}
+    {scope === "discovery" && <button className="photos-discover-back" onClick={() => navigate(discovery?.year || discovery?.anniversary || discovery?.undated ? "timeline" : discovery?.person ? "people" : "motifs")}>{tr(discovery?.year || discovery?.anniversary || discovery?.undated ? "Alle Rückblicke" : discovery?.person ? "Alle Personen" : "Alle Motive")}</button>}
+    {scope === "places" && !place && <button className="photos-discover-back" onClick={() => navigate("discover")}>{tr("Zurück zu Entdecken")}</button>}
+    {scope === "timeline" && <PhotoTimeline key={space.id} workspace={space.id} filter={f=>{navigate("discovery");setDiscovery(f);}}/>}
+    {scope === "duplicates" && <PhotoDuplicates openTask={openTask} key={space.id} workspace={space.id} writable={writable} changed={() => setRevision(n => n + 1)}/>}
+    {scope === "import" && <PhotoImport key={space.id} space={space} openTask={openTask} changed={() => setRevision(n => n + 1)}/>}
     {scope === "collections" && <>
       <div className="photos-collections">{([["library", "Alle Fotos", Images], ["favorites", "Favoriten", Star], ["trash", "Papierkorb", Trash2]] as const).map(([key, name, Icon]) => <button className="photos-collection" key={key} onClick={() => navigate(key)}><Icon size={27}/><strong>{tr(name)}</strong><small>{counts?.[key] ?? "…"} {tr("Fotos")}</small></button>)}</div>
       <button className="photos-collection photos-locked-shortcut" onClick={() => navigate("locked")}><LockKeyhole size={25}/><strong>{tr("Gesperrter Ordner")}</strong><small>{tr("Mit Passkey entsperren")}</small></button>
@@ -193,62 +298,40 @@ export default function Photos({ space, user, initialId, openDrive, openTask }: 
       {albums?.next_cursor && <button disabled={busy} onClick={moreAlbums}>{tr("Weitere Alben laden")}</button>}
     </>}
     {scope === "places" && !place && <>
-      {places && places.items.length > 0 && <PhotoMap places={places.items} select={item => { setPlace(item); setSelected(null); }}/>}
-      <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setPlace(item); setSelected(null); }}><span className="photos-tile"><img src={`/api/photos/${item.cover_id}/thumbnail`} alt="" loading="lazy"/></span><strong><MapPin size={16}/> {item.latitude.toFixed(3)}, {item.longitude.toFixed(3)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
+      {places && places.items.length > 0 && <PhotoMap places={places.items} select={item => { setChoosingOff(); setPlace(item); setSelected(null); }}/>}
+      <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setChoosingOff(); setPlace(item); setSelected(null); }}><span className="photos-tile"><img src={`/api/photos/${item.cover_id}/thumbnail`} alt="" loading="lazy"/></span><strong><MapPin size={16}/> {placeTitle(item)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
       {places && !places.items.length && <Empty icon={MapPin} title={tr("Noch keine Orte")} text={tr("Erstelle Fotovorschauen, um vorhandene GPS-Koordinaten zu lesen. Fotos ohne Standort bleiben in Alle Fotos.")}/>}
       {places?.next_cursor && <button disabled={busy} onClick={async () => { setBusy(true); try { const next = await api<PlacePage>(`/photos/places?workspace=${space.id}&after=${encodeURIComponent(places.next_cursor!)}`); setPlaces(old => old && ({...next, items:[...old.items,...next.items]})); } catch(e) {setError((e as Error).message);} finally {setBusy(false);} }}>{tr("Weitere Orte laden")}</button>}
     </>}
-    {scope === "places" && place && <button onClick={() => { setPlace(null); setSelected(null); }}>{tr("Alle Orte anzeigen")}</button>}
+    {scope === "places" && place && <button onClick={() => { setChoosingOff(); setPlace(null); setSelected(null); }}>{tr("Alle Orte anzeigen")}</button>}
     {notice && <p role="status">{notice}</p>}
     {showFeed && <>
-    <form className="photos-search" onSubmit={e => { e.preventDefault(); setQuery(q.trim()); }}>
-      <label><span className="sr-only">{tr("Fotos nach Dateiname suchen")}</span><Search size={18}/><input value={q} maxLength={200} onChange={e => setQ(e.target.value)} placeholder={tr("Fotos nach Dateiname suchen")}/></label>
+    <form className="photos-search" onSubmit={e => { e.preventDefault(); setSelected(null); setRestoreFocus(undefined); setQuery(q.trim());setChoosingOff(); }}>
+      <label><span className="sr-only">{tr("Fotos nach Dateiname oder Bildtext suchen")}</span><Search size={18}/><input value={q} maxLength={200} onChange={e => setQ(e.target.value)} placeholder={tr("Fotos nach Dateiname oder Bildtext suchen")}/></label>
       <button type="submit">{tr("Suchen")}</button>
+      {writable&&<button type="button" aria-pressed={selecting} onClick={()=>{setSelected(null);setChosen([]);setSelecting(v=>!v);}}>{tr("Mehrere auswählen")}</button>}
+      <button className="photos-detail-toggle" type="button" aria-pressed={detailMode} onClick={() => setDetailMode(value => !value)}><PanelRight size={18}/>{tr("Bilddetails")}</button>
       <button type="button" aria-label={tr("Neu laden")} onClick={() => setRevision(n => n + 1)}><RefreshCw size={18}/></button>
     </form>
 
+    {selecting&&<PhotoBulk photos={chosen} workspace={space.id} trash={scope==="trash"} done={()=>{setChosen([]);setRevision(n=>n+1);}} cancel={setChoosingOff}/>}
     {loading && !feed && <p role="status"><LoaderCircle className="spin" size={18}/> {tr("Fotos werden geladen …")}</p>}
     {feed && !feed.items.length && <><Empty icon={Camera} title={query ? tr("Keine passenden Fotos") : scope === "library" ? tr("Hier ist Platz für deine Fotos") : tr("Keine Fotos in dieser Auswahl")}
       text={query ? tr("Probiere einen anderen Dateinamen.") : scope === "album" ? tr("Öffne ein Foto in Alle Fotos und wähle Zu Album hinzufügen.") : scope === "library" ? tr("Lade JPEG- oder PNG-Dateien in Lumen Drive in diesen Arbeitsraum. Danach erscheinen sie hier.") : ""}/>
       {!query && scope === "library" && <button className="secondary" onClick={() => openDrive()}><Folder size={18}/>{tr("Lumen Drive öffnen")}</button>}</>}
-    <div className={"photos-layout" + (selected ? " has-selection" : "")}>
-      <div><div className="photos-grid" aria-label={tr("Fotos")}>
-        {feed?.items.map(photo => <button id={"photo-" + photo.id} className="photos-card" key={photo.id} aria-pressed={selected?.id === photo.id} onClick={() => setSelected(photo)}>
+    <div className={"photos-layout" + (selected && detailMode ? " has-selection" : "")}>
+      <div><VirtualGrid key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} minTileWidth={170} aspect={0.8} gap={6}
+        onEndReached={feed?.next_cursor && !loading ? more : undefined}
+        renderItem={photo => <button id={"photo-" + photo.id} className={"photos-card" + (!photo.ready || photo.trashed ? " is-unready" : "")} aria-label={photo.name} aria-pressed={selecting?chosen.some(p=>p.id===photo.id):selected?.id === photo.id} onClick={() => {if(selecting){setChosen(old=>old.some(p=>p.id===photo.id)?old.filter(p=>p.id!==photo.id):old.length<100?[...old,photo]:old);}else setSelected(photo);}}>
           <span className="photos-tile"><Camera size={32} strokeWidth={1}/>{photo.ready && !photo.trashed && <img src={imageURL(photo, "thumbnail")} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }}/>}</span>
-          <strong>{photo.favorite && <Star size={12} fill="currentColor"/>} {photo.name}</strong><small>{photo.ready ? `${photo.width} × ${photo.height}` : tr("Noch keine Vorschau")}</small>
-        </button>)}
-      </div>{feed?.next_cursor && <button className="secondary photos-more" disabled={loading} onClick={more}>{tr(loading ? "Wird geladen …" : "Weitere Fotos laden")}</button>}</div>
-      {selected && <section className="photos-detail" aria-labelledby="photo-title">
-        <header><h2 id="photo-title" tabIndex={-1} ref={title}>{selected.name}</h2><button onClick={close} aria-label={tr("Foto schließen")}><X size={20}/></button></header>
-        <div className="photos-preview">{selected.ready && !selected.trashed && !imageError ? <img key={selected.processed_at} src={imageURL(selected, "preview")} alt={selected.name} onError={() => setImageError(true)}/> : <Camera size={60} strokeWidth={1}/>}</div>
-        {imageError && <p role="alert">{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p>}
-        {!selected.ready && !selected.trashed && <p>{tr("Erstelle eine Vorschau auf deinem Server. Dabei werden Bildgröße und vorhandene Aufnahmedaten gelesen.")}</p>}
-        {detailError && <p className="error" role="alert">{detailError}</p>}
-        {!selected.trashed && selected.task && <div className="photos-job" role="status"><span>{tr("Vorschauauftrag")}: {states[selected.task.state] ?? selected.task.state}</span>
-          <button onClick={async () => { try { openTask(await api<Task>("/tasks/" + selected.task!.id)); } catch (e) { setDetailError((e as Error).message); } }}>{tr("Auftrag öffnen")}</button>
-          {selected.task.error && <p className="error">{tr(selected.task.error)}</p>}
-        </div>}
-        {!selected.trashed && !selected.ready && space.role !== "reader" && <button className="primary" disabled={busy || active(selected) || !feed?.processor_ready} onClick={process}>{active(selected) ? <LoaderCircle size={18} className="spin"/> : <Camera size={18}/>} {tr("Vorschau erstellen")}</button>}
-        {!selected.trashed && !selected.ready && feed && !feed.processor_ready && <p>{tr("Die Bildverarbeitung ist auf diesem Server noch nicht verfügbar.")}</p>}
-        <div className="photos-actions photos-organize">
-          {!selected.trashed && <button aria-pressed={selected.favorite} disabled={busy} onClick={() => mutate(async () => { await api(`/files/${selected.id}/favorite`, { favorite: !selected.favorite }, "PUT"); setSelected(old => old?.id === selected.id ? ({...old, favorite: !selected.favorite}) : old); })}><Star size={18} fill={selected.favorite ? "currentColor" : "none"}/>{tr(selected.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen")}</button>}
-          {writable && !selected.trashed && <><button disabled={busy} onClick={() => showModal("add")}><Plus size={18}/>{tr("Zu Album hinzufügen")}</button>{scope === "album" && album && <button disabled={busy} onClick={() => mutate(async () => { await api(`/photos/albums/${album.id}/items`, {files:[selected.id], remove:true}, "PUT"); setSelected(null); })}>{tr("Aus Album entfernen")}</button>}</>}
-          {writable && <button disabled={busy} onClick={() => showModal(selected.trashed ? "restore" : "trash")}><Trash2 size={17}/>{tr(selected.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button>}
-        </div>
-        <dl><dt>{tr("In Lumen seit")}</dt><dd>{new Date(selected.created).toLocaleString(locale())}</dd>
-          <dt>{tr("Dateiversion")}</dt><dd>{selected.version} · {(selected.size / 1024).toLocaleString(locale(), { maximumFractionDigits: 1 })} KiB</dd>
-          {selected.width && <><dt>{tr("Bildgröße")}</dt><dd>{selected.width} × {selected.height}</dd></>}
-          {selected.metadata?.captured_local && <><dt>{tr("Aufnahmezeit laut Kamera")}</dt><dd>{selected.metadata.captured_local}<small>{tr("Ortszeit ohne bestätigte Zeitzone")}</small></dd></>}
-          {selected.metadata?.model && <><dt>{tr("Kamera")}</dt><dd>{[selected.metadata.make, selected.metadata.model].filter(Boolean).join(" ")}</dd></>}
-          {selected.metadata?.latitude != null && <><dt>{tr("Standort laut Foto")}</dt><dd>{selected.metadata.latitude.toFixed(5)}, {selected.metadata.longitude?.toFixed(5)}</dd></>}
-        </dl>
-        <div className="photos-actions"><button onClick={() => openDrive(selected.id)}><Folder size={17}/>{tr("In Lumen Drive öffnen")}</button>
-          {!selected.trashed && <><a href={`/api/files/${selected.id}/content?preview=true`} target="_blank" rel="noreferrer">{tr("Original ansehen")}</a>
-          <a href={`/api/files/${selected.id}/content`}>{tr("Original herunterladen")}</a></>}</div>
-      </section>}
+          {photo.favorite && <span className="photos-favorite" aria-label={tr("Favorit")}><Star size={13} fill="currentColor"/></span>}<strong>{photo.name}</strong><small>{photo.ready ? `${photo.width} × ${photo.height}` : tr("Noch keine Vorschau")}</small>
+        </button>}/>{feed?.next_cursor && <button className="secondary photos-more" disabled={loading} onClick={more}>{tr(loading ? "Wird geladen …" : "Weitere Fotos laden")}</button>}</div>
+      {selected && detailMode && details}
     </div></>}
     {error && <p className="error" role="alert">{error}</p>}
     </div></div>
+    {selected && !detailMode && <PhotoLightbox photo={selected} list={feed?.items ?? []} source={imageURL} select={setSelected} close={close}
+      details={details} actions={<>{organize}{links}{error && <p className="error" role="alert">{error}</p>}{detailError && <p className="error" role="alert">{detailError}</p>}{notice && <p role="status">{notice}</p>}</>} loading={loading} hasMore={!!feed?.next_cursor} more={more}/>}
     <dialog ref={dialog} className="photos-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-labelledby="photo-dialog-title">
       <form onSubmit={e => { e.preventDefault(); void saveModal(); }}>
         <h2 id="photo-dialog-title">{tr(({new:"Neues Album", rename:"Album umbenennen", delete:"Album löschen", add:"Zu Album hinzufügen", trash:"In den Papierkorb", restore:"Wiederherstellen"} as Record<string,string>)[modal])}</h2>

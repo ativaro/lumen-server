@@ -128,10 +128,12 @@ def parse_pairing_uri(uri):
     return {"server": server}, {"id": str(UUID(params["id"][0])), "code": params["code"][0]}
 
 
-def pairing_request(uri, action):
+def pairing_request(uri, action, capabilities=None):
     if action not in ("preview", "approve", "decline"):
         raise ValueError("Ungültige Aktion.")
     config, body = parse_pairing_uri(uri)
+    if action == "approve" and capabilities is not None:
+        body["capabilities"] = capabilities
     result = request(config, "/bridge/pairings/" + action, body)
     if not isinstance(result, dict):
         raise ValueError("Ungültige Serverantwort.")
