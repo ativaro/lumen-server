@@ -229,7 +229,7 @@ def publish(db, task, processed):
     # Lock the current original until metadata and both previews commit together.
     row = db.execute(
         """SELECT * FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed
-                        AND purpose='user' AND mime IN ('image/jpeg','image/png') FOR UPDATE""",
+                        AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE""",
         (task["media_file"], task["workspace_id"]),
     ).fetchone()
     if not row:
@@ -267,7 +267,7 @@ def publish(db, task, processed):
         )
         return
     check_quota(db, task["workspace_id"], sum(map(len, images.values())))
-    destination = target(category="app_data")
+    destination = target(category="photos")
     identities = output_ids(task)
     for kind, content in images.items():
         identity = identities[kind]

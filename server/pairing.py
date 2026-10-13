@@ -7,14 +7,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
-from .devices import Device, Capability, issue_device
+from .devices import Device, Capability, CAPABILITIES, issue_device
 from .identity import digest
 
 router = APIRouter()
 
 
 class Confirmation(BaseModel):
-    capabilities: list[Capability] | None = Field(default=None, max_length=19)
+    capabilities: list[Capability] | None = Field(default=None, max_length=len(CAPABILITIES))
     id: UUID
     code: str = Field(min_length=40, max_length=100)
 

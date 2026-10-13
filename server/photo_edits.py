@@ -85,7 +85,7 @@ def publish(db, task, processed):
         raise RuntimeError("Das Ausgangsfoto wurde inzwischen entfernt oder ersetzt.")
     check_folder(db, task["workspace_id"], source["folder_id"])
     identity = output_id(task)
-    destination = target()
+    destination = target(category="photos")
     Objects(destination).put(str(identity), io.BytesIO(content))
     stem = source["name"].rsplit(".", 1)[0][:120] + " – bearbeitet"
     name = stem + ".png"

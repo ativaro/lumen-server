@@ -13,7 +13,7 @@ from .db import connection
 from .files import download, file_record
 
 router = APIRouter(prefix="/api/photos")
-CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png')"
+CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png') AND lumen_photo_contains(f.workspace_id,f.folder_id)"
 ELIGIBLE = CATALOG + " AND NOT f.trashed"
 CAPTURE_DAY = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END"
 # Pictus quality/tidy.go burstKey: same second, source folder, dimensions and camera.
@@ -50,6 +50,9 @@ def original(identity, user, workspace=None):
         or (workspace is not None and row["workspace_id"] != workspace)
     ):
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
+    with connection(user["id"]) as db:
+        if not db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (row["workspace_id"], row["folder_id"])).fetchone()["allowed"]:
+            raise HTTPException(404, "Dieses Bild liegt außerhalb der Fotobibliothek. Bitte in Lumen Reader öffnen.")
     return row
 
 

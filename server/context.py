@@ -30,7 +30,7 @@ def read(db, ref, workspace, metadata_only=False):
             raise HTTPException(404, "Die Kontextnotiz ist nicht mehr freigegeben.")
         if not row["ai_allowed"]:
             raise HTTPException(
-                403, "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Wissen freigeben."
+                403, "Diese Notiz ist für Lumen gesperrt. Bitte zuerst in Lumen Notes freigeben."
             )
         if row["revision"] != ref["revision"]:
             raise HTTPException(409, "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen.")

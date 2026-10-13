@@ -7,26 +7,26 @@ from server.db import connection
 from test_auth import account
 
 
-def test_remove_device_hides_connection_revokes_keys_and_keeps_backup_recovery():
+def test_remove_device_preserves_visible_orphan_revokes_keys_and_keeps_backup_recovery():
     owner, _ = account()
     other, _ = account()
     device = owner.post("/api/devices", json={"name": "Unsuccessful pairing"}).json()
     path = "/api/devices/" + device["id"]
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    assert other.delete(path + "?remove=true").status_code == 200
+    assert other.delete(path + "?remove=true").status_code == 404
     assert native.get("/bridge/me").status_code == 200
     assert owner.delete(path).status_code == 200
     assert len(owner.get("/api/devices").json()) == 1
     assert owner.delete(path + "?remove=true").status_code == 200
     assert owner.delete(path + "?remove=true").status_code == 200
-    assert owner.get("/api/devices").json() == []
+    assert owner.get("/api/devices").json()[0]["revoked"]
     assert native.get("/bridge/me").status_code == 401
     saved = owner.get("/api/devices?include_removed=true").json()
     assert len(saved) == 1 and saved[0]["id"] == device["id"] and saved[0]["revoked"]
     assert other.get("/api/devices?include_removed=true").json() == []
     with connection() as db:
         row = db.execute("SELECT backup_hash,revoked,removed FROM devices WHERE id=%s", (device["id"],)).fetchone()
-        assert row["backup_hash"] and row["revoked"] and row["removed"]
+        assert row["backup_hash"] and row["revoked"] and not row["removed"]
     from server.devices import token_user
     from fastapi import HTTPException
     import pytest

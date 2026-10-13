@@ -33,11 +33,12 @@ def origins():
 
 
 def target(identity=None, *, category="data"):
+    selecting = identity is None
     with connection() as db:
         if identity is None:
             chosen = db.execute("SELECT target_id FROM storage_classes WHERE name=%s", (category,)).fetchone()
             if not chosen:
-                raise HTTPException(409, "Bitte zuerst zusätzlichen Speicher für Vault einrichten.")
+                raise HTTPException(409, "Bitte zuerst Speicher einrichten: " + {"data": "Drive", "photos": "Photos", "app_data": "Anwendungsdaten", "vault": "Vault", "backup": "Backups"}.get(category, category) + ".")
             identity = chosen["target_id"]
         row = db.execute("SELECT * FROM storage_targets WHERE id=%s", (identity,)).fetchone()
     if not row:
@@ -45,6 +46,8 @@ def target(identity=None, *, category="data"):
     row["config"] = (
         json.loads(cipher().decrypt(row["config_cipher"].encode())) if row["config_cipher"] else {}
     )
+    if selecting and os.getenv("LUMEN_EXTERNAL_CONTENT_ONLY") == "true":
+        dedicated(row)
     return row
 
 
@@ -173,9 +176,8 @@ class RawObjects:
 
                 with closing(self.s3()) as client:
                     try:
-                        client.put_object(
-                            Bucket=self.config["bucket"], Key=name, Body=source, IfNoneMatch="*"
-                        )
+                        from .storage_multipart import put
+                        put(client, self.config["bucket"], name, source)
                         return
                     except ClientError as error:
                         if error.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
@@ -313,11 +315,11 @@ class Objects(RawObjects):
         source.seek(0, 2)
         size = source.tell()
         source.seek(0)
-        if size > 128 * 1024**2:
-            raise HTTPException(413, "Speicherobjekt überschreitet das Größenlimit.")
         digest = hashlib.file_digest(source, "sha256").hexdigest()
         source.seek(0)
         row = target(self.row["id"])
+        if os.getenv("LUMEN_EXTERNAL_CONTENT_ONLY") == "true":
+            dedicated(row)
         with connection() as db, storage_errors():
             # one writer per filesystem (or S3 target); sufficient for small VMs.
             resource = "s3:" + row["id"]
@@ -440,6 +442,7 @@ def settings(user=Depends(admin_user)):
         "classes": classes,
         "roots": [{"id": k, "name": v.get("title", k)} for k, v in roots().items()],
         "origins": origins(),
+        "external_only": os.getenv("LUMEN_EXTERNAL_CONTENT_ONLY") == "true",
     }
 
 
@@ -498,12 +501,12 @@ class Selection(BaseModel):
 
 @router.put("/classes/{category}")
 def assign(
-    category: Literal["data", "app_data", "backup", "vault"], body: Selection, user=Depends(admin_user)
+    category: Literal["data", "photos", "app_data", "backup", "vault"], body: Selection, user=Depends(admin_user)
 ):
     row = target(body.target_id)
     if row["kind"] == ("rest" if category != "backup" else "local"):
         raise HTTPException(400, "Dieses lokale Ziel gehört zur anderen Speicherklasse.")
-    if category in ("vault", "backup"):
+    if category in ("photos", "vault", "backup") or os.getenv("LUMEN_EXTERNAL_CONTENT_ONLY") == "true":
         dedicated(row)
     probe(row)
     with connection() as db:
@@ -541,6 +544,48 @@ class Limits(BaseModel):
     budget_bytes: int = Field(ge=1048576, le=2**53 - 1)
     reserve_bytes: int = Field(ge=0, le=2**53 - 1)
     reserve_percent: int = Field(ge=0, le=90)
+
+
+class TargetEdit(Limits):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    encryption_enabled: bool = Field(strict=True)
+    credentials: Credentials | None = None
+
+
+@router.get("/targets/{identity}")
+def target_details(identity: str, user=Depends(admin_user)):
+    row = target(identity)
+    # Explicit allowlist: never return credentials or the encrypted configuration.
+    return {key: row["config"].get(key, "") for key in ("endpoint", "bucket", "prefix", "region", "root")}
+
+
+@router.put("/targets/{identity}")
+def edit_target(identity: str, body: TargetEdit, user=Depends(admin_user)):
+    row = target(identity)
+    if not body.name.strip():
+        raise HTTPException(400, "Ein Name ist erforderlich.")
+    if row["kind"] == "rest":
+        raise HTTPException(400, "Dieses frühere Sicherungsziel ist nur für Wiederherstellungen verfügbar.")
+    config_cipher = None
+    if body.credentials:
+        if row["kind"] != "s3":
+            raise HTTPException(400, "Nur S3-Ziele verwenden diese Zugangsschlüssel.")
+        row["config"].update(
+            access_key=body.credentials.access_key.get_secret_value(),
+            secret_key=body.credentials.secret_key.get_secret_value(),
+        )
+        probe(row)
+        config_cipher = cipher().encrypt(json.dumps(row["config"]).encode()).decode()
+    with connection() as db:
+        db.execute(
+            """UPDATE storage_targets SET name=%s,budget_bytes=%s,reserve_bytes=%s,
+            reserve_percent=%s,encryption_enabled=%s,config_cipher=COALESCE(%s,config_cipher),
+            checked_at=CASE WHEN %s THEN now() ELSE checked_at END WHERE id=%s""",
+            (body.name.strip(), body.budget_bytes, body.reserve_bytes, body.reserve_percent,
+             body.encryption_enabled, config_cipher, config_cipher is not None, identity),
+        )
+    return {"ok": True}
 
 
 @router.put("/targets/{identity}/limits")
@@ -609,14 +654,17 @@ def collect_deleted():
 
 
 @contextmanager
-def upload_slot():
+def upload_slot(*, backup_lock=False):
     import tempfile
 
     with connection() as db:
-        if not db.execute("SELECT pg_try_advisory_xact_lock(86249062) ok").fetchone()["ok"]:
+        # Restic renews its lock separately; reserve one bounded metadata upload alongside bulk data.
+        if not db.execute(
+            "SELECT pg_try_advisory_xact_lock(%s) ok", (86249063 if backup_lock else 86249062,)
+        ).fetchone()["ok"]:
             raise HTTPException(503, "Eine Übertragung läuft bereits. Bitte erneut versuchen.")
         stats = os.statvfs(tempfile.gettempdir())
-        if stats.f_bavail * stats.f_frsize < 136 * 1024**2:
+        if stats.f_bavail * stats.f_frsize < (4096 if backup_lock else 136 * 1024**2):
             raise HTTPException(507, "Nicht genügend temporärer Speicher für die Übertragung.")
         yield
 

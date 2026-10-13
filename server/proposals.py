@@ -21,6 +21,9 @@ class Proposal(BaseModel):
     document_revision: int = Field(default=0, ge=0)
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(max_length=16000)
+    reason: str = Field(default="", max_length=2000)
+    manual_review: bool = False
+    related_notes: list[UUID] = Field(default_factory=list, max_length=8)
 
 
 @router.get("/tasks/{identity}/proposals")
@@ -86,6 +89,14 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
                 before["source_task"] = str(before["source_task"])
         elif body.document_revision:
             raise HTTPException(400, "Eine neue Erinnerung hat noch keine Revision.")
+        if body.manual_review or body.related_notes or body.reason:
+            targets = []
+            for target in dict.fromkeys(body.related_notes):
+                item = db.execute("SELECT id,title,revision FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted", (target, task["workspace_id"])).fetchone()
+                if not item or target == body.document_id:
+                    raise HTTPException(409, "Verknüpfungsziel fehlt oder ist nicht freigegeben.")
+                targets.append(dict(id=str(item["id"]), title=item["title"], revision=item["revision"]))
+            before["review"] = dict(reason=body.reason, manual=body.manual_review or bool(targets), targets=targets)
         row = db.execute(
             """INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,memory_meta,operation)
           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
@@ -128,6 +139,12 @@ def apply(identity, user, generation=None):
         access(user, proposal["workspace_id"], True)
         if proposal["state"] != "pending" or not proposal["valid"]:
             raise HTTPException(409, "Vorschlag ist abgelaufen oder bereits abgeschlossen.")
+        review = proposal["before"].get("review", {})
+        if generation is not None and review.get("manual"):
+            return None
+        for target in review.get("targets", []):
+            if not db.execute("SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND revision=%s AND kind='note' AND ai_allowed AND NOT deleted FOR SHARE", (target["id"], proposal["workspace_id"], target["revision"])).fetchone():
+                raise HTTPException(409, "Verknüpfungsziel geändert oder nicht mehr freigegeben. Bitte neu prüfen.")
         if generation is not None:
             from .service_tasks import guard
 
@@ -224,7 +241,7 @@ def apply(identity, user, generation=None):
                 ),
             ).fetchone()
         db.execute(
-            "UPDATE proposals SET state='applied',applied_by=%s,document_id=%s,applied_automatically=%s WHERE id=%s",
+            "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','applied','at',now())),state='applied',applied_by=%s,document_id=%s,applied_automatically=%s WHERE id=%s",
             (user["id"], row["id"], generation is not None, identity),
         )
         event(
@@ -240,7 +257,7 @@ def apply(identity, user, generation=None):
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = db.execute(
-            "UPDATE proposals SET state='revoked' WHERE id=%s AND state='pending' RETURNING workspace_id",
+            "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND state='pending' RETURNING workspace_id",
             (identity,),
         ).fetchone()
         if not row:
@@ -275,7 +292,7 @@ def undo(identity: UUID, user=Depends(current_user)):
         ).fetchone()
         if not row:
             raise HTTPException(409, "Notiz inzwischen geändert. Die neuere Fassung bleibt erhalten.")
-        db.execute("UPDATE proposals SET state='undone' WHERE id=%s", (identity,))
+        db.execute("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','undone','at',now())),state='undone' WHERE id=%s", (identity,))
         event(
             db,
             proposal["workspace_id"],
@@ -298,3 +315,33 @@ def finish(task):
             apply(item["id"], user, generation=task["generation"])
         except HTTPException:
             pass  # A revoked grant, stale note or changed task retains its manual preview.
+
+
+@router.get('/documents/{identity}/connections')
+def connections(identity: UUID, user=Depends(current_user)):
+    """Resolve explicit Markdown note references, including synced relative notebook paths."""
+    import re
+    import posixpath
+    from urllib.parse import unquote, urlsplit, parse_qs
+    from .content import get_document
+
+    source = get_document(identity, user)
+    paths, ids = [], []
+    for raw in re.findall(r'(?<!!)\[[^\]\n]*\]\(([^)\n]+)\)', source['body'])[:100]:
+        try:
+            url = urlsplit(raw)
+        except ValueError:
+            continue
+        if url.scheme or url.netloc:
+            continue
+        target = parse_qs(url.query).get('document', [''])[0]
+        try:
+            ids.append(UUID(target))
+        except ValueError:
+            if not source.get('note_path') or not url.path or url.path.startswith('/'):
+                continue
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(source['note_path']), unquote(url.path)))
+            if not path.startswith('../') and path.endswith('.md'):
+                paths.append(path)
+    with connection(user['id']) as db:
+        return db.execute("SELECT id,title,revision FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND (id=ANY(%s::uuid[]) OR note_path=ANY(%s::text[])) ORDER BY title,id LIMIT 100", (source['workspace_id'], ids, paths)).fetchall()

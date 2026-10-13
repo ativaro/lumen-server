@@ -129,7 +129,7 @@ def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Dep
                 (workspace,),
             ).fetchone()["n"]
             if count >= 5000:
-                raise HTTPException(413, "Maximal 5000 synchronisierte Notizen pro privatem Arbeitsraum.")
+                raise HTTPException(413, "Maximal 5000 synchronisierte Notizen pro privatem Projekt.")
             row = db.execute(
                 "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,note_assets) VALUES(%s,%s,%s,'note',%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *",
                 (identity, workspace, user["id"], title, text, body.path, Jsonb(body.assets)),

@@ -1,0 +1,57 @@
+"""Single-range downloads over immutable, seekable storage objects."""
+
+import re
+from fastapi import HTTPException
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
+
+
+def response(source, size, checksum, request, *, headers, media_type):
+    etag = '"' + checksum + '"'
+    headers = dict(headers, **{"ETag": etag, "Accept-Ranges": "bytes"})
+    start, end, status = 0, size - 1, 200
+    requested = request.headers.get("range") if request else None
+    if_range = request.headers.get("if-range") if request else None
+    if requested and (not if_range or if_range == etag):
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+        try:
+            if not match or not any(match.groups()) or not size:
+                raise ValueError()
+            first, last = match.groups()
+            if first:
+                start, end = int(first), min(int(last), size - 1) if last else size - 1
+            else:
+                if int(last) <= 0:
+                    raise ValueError()
+                start = max(0, size - int(last))
+            if start > end or start >= size:
+                raise ValueError()
+        except ValueError:
+            source.close()
+            raise HTTPException(
+                416, "Ungültiger Dateibereich.", headers={"Content-Range": f"bytes */{size}"}
+            ) from None
+        status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    headers["Content-Length"] = str(max(0, end - start + 1))
+
+    def chunks():
+        try:
+            source.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                data = source.read(min(128 * 1024, remaining))
+                if not data:
+                    raise OSError("Datei unvollständig.")
+                remaining -= len(data)
+                yield data
+        finally:
+            source.close()
+
+    return StreamingResponse(
+        chunks(),
+        status_code=status,
+        headers=headers,
+        media_type=media_type,
+        background=BackgroundTask(source.close),
+    )

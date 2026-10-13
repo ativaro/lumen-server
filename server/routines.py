@@ -300,7 +300,7 @@ def validate_sources(db, identities, workspace):
             "SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted",
             (identity, workspace),
         ).fetchone():
-            raise HTTPException(403, "Diese Quelle ist nicht im Arbeitsraum freigegeben.")
+            raise HTTPException(403, "Diese Quelle ist nicht im Projekt freigegeben.")
 
 
 @router.get("/routines/{identity}/history")

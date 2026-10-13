@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 CHUNK = 64 * 1024
 HEADER = struct.Struct(">8sQ32s")
 MAGIC = b"LUMOBJ01"
-MAX_SIZE = 128 * 1024**2
+MAX_SIZE = 2**63 - 1  # PostgreSQL bigint / format bound; capacity is enforced by the storage budget.
 
 
 def header(size):

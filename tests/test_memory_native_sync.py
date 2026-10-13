@@ -17,7 +17,7 @@ from test_memory_sync import paired
 def test_two_desktops_retry_conflict_forget_and_account_switch(isolated_database,tmp_path,monkeypatch,restore_mode):
     if restore_mode == 'database' and not all(shutil.which(p) for p in ('pg_dump', 'pg_restore')):
         pytest.skip('PostgreSQL client tools required for full backup/restore')
-    source=Path(__file__).resolve().parents[2]/'lumen-search-qml/files'
+    source=Path(os.environ.get('LUMEN_TEST_DESKTOP_FILES',str(Path(__file__).resolve().parents[2]/'lumen-search-qml/files')))
     if not (source/'memory_sync.py').exists():pytest.skip('Desktop memory adapter source required')
     monkeypatch.syspath_prepend(str(source))
     # Gio is provided by the distribution, not duplicated in the server environment.

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import procrastinate
+from fastapi import HTTPException
 from .db import connection, migrate
 from .content import event
 from .engine import respond
@@ -254,7 +255,18 @@ def execute(task_id, generation=1):
                     publish(db, task, analysis_result)
                 from .files import result_artifact
 
-                artifact = result_artifact(db, task, result, audio=audio)
+                artifact = None
+                try:
+                    with db.transaction():
+                        artifact = result_artifact(db, task, result, audio=audio)
+                except HTTPException as error:
+                    # A chat answer is already in PostgreSQL; its extra file is optional.
+                    if task["kind"] != "assistant" or task.get("routine_id") or audio is not None or error.status_code not in (503, 507):
+                        raise
+                    event(db, task["workspace_id"], "task.artifact_unavailable", {
+                        "id": str(task_id), "status": error.status_code,
+                    })
+                    logging.getLogger("lumen.worker").warning("task.artifact_unavailable task_id=%s", task_id)
                 db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, task_id))
             if task.get("routine_id") and changed:
                 fingerprint = hashlib.sha256(result.encode()).hexdigest()

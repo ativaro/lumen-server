@@ -317,3 +317,5 @@ packages are pinned in deploy/Dockerfile (engine 5.3.0-2, language data
 1:4.1.0-2); package copyright and dependency notices remain in the container's
 /usr/share/doc/. Leptonica and image codec libraries are supplied by Debian.
 No OCR service or runtime language download is used.
+
+- qrcode-generator 2.0.4 — MIT; local QR rendering for mobile login. License: licenses/qrcode-generator/LICENSE.

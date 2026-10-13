@@ -18,6 +18,38 @@ client = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(client)
 
 
+def test_disconnect_waits_for_server_and_preserves_originals_and_retry(monkeypatch, tmp_path):
+    import json
+    config = dict(server="https://example.invalid", device_id=str(uuid4()), token="synthetic")
+    monkeypatch.setattr(client, "ROOT", tmp_path)
+    monkeypatch.setattr(client, "CONFIG", tmp_path / "connection.json")
+    client.save_private(client.CONFIG, json.dumps(config))
+    original = tmp_path / "local-original"
+    original.write_bytes(b"keep")
+    calls = []
+
+    def request(config, path, body):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("response lost")
+        return dict(ok=True, device_id=config["device_id"])
+
+    monkeypatch.setattr(client, "request", request)
+    with pytest.raises(OSError):
+        client.disconnect(config)
+    assert client.read_config() == config
+    assert not list(tmp_path.glob("disconnected-*.json"))
+    client.disconnect(config)
+    assert not client.CONFIG.exists()
+    assert json.loads(next(tmp_path.glob("disconnected-*.json")).read_text()) == config
+    assert original.read_bytes() == b"keep"
+    changed = dict(config, device_id=str(uuid4()))
+    client.save_private(client.CONFIG, json.dumps(changed))
+    with pytest.raises(ValueError, match="geändert"):
+        client.disconnect(config)
+    assert len(calls) == 2 and client.read_config() == changed
+
+
 def test_native_link_is_bounded_and_has_no_credential_or_url_ambiguity():
     query = {"server": "https://localhost:18443", "id": str(uuid4()), "code": "x" * 43}
     link = "lumen-server://pair?" + urlencode(query)

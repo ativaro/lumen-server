@@ -14,6 +14,8 @@ const code = String.raw`async page => {
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(p==='/api/me')data={user:{id:'test',name:'Alex',email:'fixture@example.test',csrf:'test',admin:false},workspaces:[{id:'space',title:'Lumen Zuhause',private:true,role:'manager'}]};
   if(p==='/api/health')data={worker:true};
+  if(p==='/api/status')data={ready:true};
+  if(p==='/api/sync-preferences')data={enabled:false,revision:0,profile:{language:'de',appearance:'system'}};
   if(p==='/api/provider')data={provider:'opencode',model:'',base_url:'',configured:false,has_key:false};
   if(p==='/api/security')data={two_factor:false};
   if(/^\/api\/tasks\/[^/]+\/sources$/.test(p))data={items:[],unavailable:0};
@@ -28,9 +30,10 @@ const code = String.raw`async page => {
    data=catalogue;
   }
   if(p==='/api/tasks'){
-   if(req.method()==='POST'){const body=req.postDataJSON();data={...body,id:'task-'+tasks.length,title:body.prompt,state:'completed',created:new Date().toISOString(),result:'Synthetic answer',error:'',revision:1};tasks.unshift(data)}else data=tasks;
+   if(req.method()==='POST'){const body=req.postDataJSON();data={...body,id:'task-'+tasks.length,title:body.prompt,state:'completed',created:new Date().toISOString(),result:'Synthetic answer',error:'',revision:1};data.conversation_id=data.id;data.conversation_title=data.title;tasks.unshift(data)}else data=tasks;
   }
   if(p==='/api/conversations')data={items:tasks,next:null};
+  if(p.startsWith('/api/conversations/'))data=tasks.find(task=>p.endsWith(task.conversation_id));
   if(/^\/api\/tasks\/[^/]+$/.test(p))data=tasks.find(task=>p.endsWith(task.id));
   await route.fulfill({json:data});
  });
@@ -71,20 +74,28 @@ const code = String.raw`async page => {
  await page.waitForFunction(()=>document.querySelector('.persona-settings select')?.value==='companion');
  await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('en');
  await editor.getByRole('combobox',{name:'Personality preset',exact:true}).waitFor();
+ const englishPresets=editor.getByRole('combobox',{name:'Personality preset',exact:true});
+ await englishPresets.selectOption('kate');
+ assert((await editor.locator('.persona-preview').textContent()).includes('That is frustrating.'),'Kate preview was not translated');
+ assert(await editor.getByRole('textbox',{name:'Persona name',exact:true}).inputValue()==='Lumi','Kate changed the assistant name');
+ await editor.getByRole('button',{name:'Apply personality',exact:true}).click();
+ await editor.getByRole('status').filter({hasText:'Personality saved.'}).waitFor();
+ await page.reload();await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
+ await presets.waitFor();assert(await presets.inputValue()==='kate','Kate profile was not persisted');
  await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('de');
- await page.getByRole('button',{name:'Übersicht',exact:true}).click();
+ await page.getByRole('button',{name:'Gespräche',exact:true}).click();
  const choice=page.getByRole('combobox',{name:'Persona für dieses Gespräch',exact:true});
- await choice.selectOption('challenger');
+ await choice.selectOption('kate');
  await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).fill('Synthetic conversation');
- await page.getByRole('button',{name:'Auftrag starten',exact:true}).click();
- await page.getByText('Synthetic answer',{exact:true}).waitFor();
- assert(tasks[0].persona_choice==='challenger','Selected persona not submitted');
- await page.waitForFunction(()=>document.querySelector('.persona-picker select')?.value==='challenger');
+ await page.getByRole('button',{name:'Nachricht senden',exact:true}).click();
+ await page.getByRole('paragraph').filter({hasText:/^Synthetic answer$/}).waitFor();
+ assert(tasks[0].persona_choice==='kate','Selected persona not submitted');
+ await page.waitForFunction(()=>document.querySelector('.persona-picker select')?.value==='kate');
  await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).fill('Synthetic follow-up');
- await page.getByRole('button',{name:'Folgeauftrag starten',exact:true}).click();
+ await page.getByRole('button',{name:'Nachricht senden',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.user-message')?.textContent==='Synthetic follow-up');
- assert(tasks[0].persona_choice==='challenger'&&tasks[0].parent_id==='task-0','Follow-up lost persona or parent');
- await page.getByRole('button',{name:'Neuer Auftrag',exact:true}).click();
+ assert(tasks[0].persona_choice==='kate'&&tasks[0].parent_id==='task-0','Follow-up lost persona or parent');
+ await page.getByRole('button',{name:'Neues Gespräch',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.persona-picker select')?.value==='');
  await page.getByRole('button',{name:'Einstellungen',exact:true}).click();await page.locator('.settings-sidebar').getByRole('button',{name:'Persona',exact:true}).click();
  await editor.getByRole('button',{name:'Auf Lotse zurücksetzen',exact:true}).click();

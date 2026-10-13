@@ -13,6 +13,7 @@ from .devices import token_user
 router = APIRouter()
 # restic REST objects are fixed kinds and hex IDs. Directory listing and repository init are explicit.
 OBJECT = re.compile(r"^(?:config|(?:data|index|keys|locks|snapshots)(?:/[a-f0-9]{64})?/?)?$")
+LOCK_UPLOAD = re.compile(r"/backup/[0-9a-f-]{36}/locks/[a-f0-9]{64}")
 
 
 @router.api_route("/backup/{device}/{path:path}", methods=["GET", "HEAD", "POST", "DELETE"])
@@ -42,6 +43,7 @@ async def proxy(device: UUID, path: str, request: Request):
         raise HTTPException(403, "Falsches Sicherungsziel.")
     if not OBJECT.fullmatch(path):
         raise HTTPException(400, "Ungültiger Repository-Pfad.")
+    max_size = 4096 if path.startswith("locks/") else 128 * 1024**2
     if request.method == "DELETE" and not re.fullmatch(r"locks/[a-f0-9]{64}", path):
         raise HTTPException(403, "Sicherungen sind gegen Löschen geschützt.")
     if recovery and request.method not in ("GET", "HEAD") and not re.fullmatch(r"locks/[a-f0-9]{64}", path):
@@ -94,8 +96,8 @@ async def proxy(device: UUID, path: str, request: Request):
                 count = 0
                 async for chunk in request.stream():
                     count += len(chunk)
-                    if count > 128 * 1024**2:
-                        raise HTTPException(413, "Sicherungsblock größer als 128 MB.")
+                    if count > max_size:
+                        raise HTTPException(413, "Sicherungsblock überschreitet das Größenlimit.")
                     body.write(chunk)
                 response = await run_in_threadpool(
                     storage_request,
@@ -107,6 +109,7 @@ async def proxy(device: UUID, path: str, request: Request):
                     params,
                     request.headers,
                     body,
+                    recovery=recovery,
                 )
             if not recovery:
                 transfer_status(device, "")
@@ -121,8 +124,8 @@ async def proxy(device: UUID, path: str, request: Request):
         total = 0
         async for chunk in request.stream():
             total += len(chunk)
-            if total > 128 * 1024 * 1024:
-                raise HTTPException(413, "Sicherungsblock größer als 128 MB.")
+            if total > max_size:
+                raise HTTPException(413, "Sicherungsblock überschreitet das Größenlimit.")
             yield chunk
 
     headers = {

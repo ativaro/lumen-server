@@ -3,6 +3,19 @@ from uuid import uuid4
 from test_auth import account
 from server.db import connection
 from server.memory_learner import learn
+from test_native_tools import rpc
+
+
+def submit(task, items):
+    native=task['_native']
+    listing=rpc(native,'tools/list').json()['result']['tools']
+    assert {t['name'] for t in listing}=={'lumen_memory_learning_context','lumen_memory_learn'}
+    result=rpc(native,'tools/call',dict(name='lumen_memory_learning_context',arguments={}),2).json()['result']
+    assert not result.get('isError'),result
+    result=rpc(native,'tools/call',dict(name='lumen_memory_learn',arguments=dict(memories=[dict(path='',source_answer='',confirmed=False,correction=False,**item) if 'path' not in item else dict(source_answer='',confirmed=False,**item) for item in items])),3).json()['result']
+    if result.get('isError'):raise ValueError('Learning rejected')
+    return 'Tool submission completed'
+
 
 
 def completed(client, user, prompt):
@@ -31,8 +44,8 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
     def respond(task, context, check):
         check()
         calls.append(task)
-        assert task["_memory_learning"] and not task["tools_enabled"] and "ANY language" in task["prompt"]
-        return json.dumps(dict(memories=[item]), ensure_ascii=False)
+        assert task["_memory_learning"] and not task["tools_enabled"] and task["_native"]["learning"]
+        return submit(task,[item])
 
     monkeypatch.setattr("server.engine.respond", respond)
     task = completed(client, user, "短く")
@@ -94,7 +107,7 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     item = dict(
         title="ONLY_SYNTHETIC_TITLE", text="ONLY_SYNTHETIC_BODY", evidence="记住", kind="fact", scope="global"
     )
-    monkeypatch.setattr("server.engine.respond", lambda *args: json.dumps(dict(memories=[item])))
+    monkeypatch.setattr("server.engine.respond", lambda task,*args: submit(task,[item]))
     first = completed(client, user, "记住")
     learn(first)
     rows = client.get(
@@ -120,7 +133,27 @@ def test_empty_learning_is_distinct_from_malformed_model_output(monkeypatch):
     settings = client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True)).raise_for_status()
     for raw, expected in [('{}', 'failed'), ('{"memories":null}', 'failed'), ('{"memories":[]}', 'completed')]:
-        monkeypatch.setattr("server.engine.respond", lambda *args: raw)
+        monkeypatch.setattr("server.engine.respond", lambda task,*args: submit(task,[]) if raw=='{\"memories\":[]}' else raw)
         learn(completed(client, user, "Synthetic message"))
         status = client.get("/api/memory/learning-status").json()
         assert status["state"] == expected and status["saved"] == status["pending"] == 0
+
+
+def test_learning_trace_preserves_foreground_and_ephemeral_skips(monkeypatch):
+    from server.engine import record_native_trace
+    client, user = account()
+    task = completed(client, user, 'Synthetic preference')
+    record_native_trace(task, [], 'foreground-model')
+    record_native_trace(dict(task, _memory_learning=True), [], 'learning-model')
+    with connection() as db:
+        trace = db.execute('SELECT engine_trace FROM tasks WHERE id=%s', (task['id'],)).fetchone()['engine_trace']
+    assert trace['model'] == 'foreground-model'
+    assert trace['learning']['model'] == 'learning-model'
+    settings = client.get('/api/memory/preferences').json()
+    client.put('/api/memory/preferences', json=dict(settings, enabled=True, learn=True)).raise_for_status()
+    def never(*args):
+        raise AssertionError('Ephemeral conversation reached learning engine')
+    monkeypatch.setattr('server.engine.respond', never)
+    learn(dict(task, _ephemeral=True))
+    with connection() as db:
+        assert db.execute('SELECT memory_learning FROM tasks WHERE id=%s', (task['id'],)).fetchone()['memory_learning'] == ''

@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import errno
 import hashlib
 import json
@@ -10,7 +11,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.errors import UniqueViolation
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query, Request
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -227,9 +228,22 @@ async def upload(
     request_id: UUID | None = Form(None),
     expected_revision: int | None = Form(None),
     sha256: str | None = Form(None),
+    photos: bool = Form(False),
 ):
+    return await accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos)
+
+
+async def accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
+                        expected_revision=None, sha256=None, photos=False, *, staged=False):
     folder = folder if isinstance(folder, UUID) else None
+    photos = photos is True
     access(user, workspace, True)
+    from .photo_library import destination as photo_destination
+    if photos:
+        if file.content_type not in ("image/jpeg", "image/png"):
+            raise HTTPException(422, "Photos unterstützt hier JPEG und PNG.")
+        with connection(user["id"]) as db:
+            folder = photo_destination(db, workspace, folder)
     identity = (
         uuid5(user.get("device_id", user["id"]), str(workspace) + ":" + str(request_id))
         if isinstance(request_id, UUID)
@@ -237,19 +251,23 @@ async def upload(
     )
     expected_revision = expected_revision if isinstance(expected_revision, int) else None
     sha256 = sha256 if isinstance(sha256, str) else None
-    destination = storage_target()
+    if not photos and folder and file.content_type in ("image/jpeg", "image/png"):
+        with connection(user["id"]) as db:
+            photos = db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (workspace, folder)).fetchone()["allowed"]
+    destination = storage_target(category="photos" if photos else "data")
     store = Objects(destination)
     uploaded = False
     count = 0
     hasher = hashlib.sha256()
     try:
-        with tempfile.TemporaryFile() as out:
+        with (nullcontext(file.file) if staged else tempfile.TemporaryFile()) as out:
             while chunk := await file.read(1024 * 1024):
                 count += len(chunk)
-                if count > 64 * 1024 * 1024:
-                    raise HTTPException(413, "Maximal 64 MB pro Datei.")
+                if count > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
+                    raise HTTPException(413, "Speicherlimit dieses Projekts erreicht.")
                 hasher.update(chunk)
-                out.write(chunk)
+                if not staged:
+                    out.write(chunk)
             out.flush()
             os.fsync(out.fileno())
             if sha256 is not None and hasher.hexdigest() != sha256:
@@ -264,6 +282,8 @@ async def upload(
                 ).encode()
             ).hexdigest()
             with connection(user["id"]) as db:
+                if photos:
+                    photo_destination(db, workspace, folder)
                 old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
                 if old:
                     if old["upload_fingerprint"] != fingerprint:
@@ -273,6 +293,8 @@ async def upload(
             await run_in_threadpool(store.put, str(identity), out)
             uploaded = True
         with connection(user["id"]) as db:
+            if photos:
+                photo_destination(db, workspace, folder)
             check_quota(db, workspace, count)
             check_folder(db, workspace, folder)
             previous = db.execute(
@@ -330,7 +352,7 @@ def check_quota(db, workspace, size):
         "SELECT COALESCE(sum(size),0) AS n FROM files WHERE workspace_id=%s", (workspace,)
     ).fetchone()["n"]
     if stored + size > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
-        raise HTTPException(413, "Speicherlimit dieses Arbeitsraums erreicht.")
+        raise HTTPException(413, "Speicherlimit dieses Projekts erreicht.")
 
 
 def user_file(row):
@@ -343,6 +365,10 @@ def user_file(row):
 def file_record(identity, user):
     with connection(user["id"]) as db:
         row = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+        if row and row["purpose"] == "photo_locked":
+            # Old Drive/preview IDs are opaque tombstones after a move into the locked folder.
+            if not db.execute("SELECT 1 FROM photo_locked_assets WHERE id=%s", (identity,)).fetchone():
+                row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
     return row
@@ -354,7 +380,7 @@ def metadata(identity: UUID, user=Depends(current_user)):
 
 
 @router.get("/files/{identity}/content")
-def download(identity: UUID, preview: bool = False, user=Depends(current_user)):
+def download(identity: UUID, preview: bool = False, user=Depends(current_user), request: Request = None):
     row = file_record(identity, user)
     safe = {
         "image/png",
@@ -375,8 +401,9 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user)):
     }
     inline = preview and row["mime"] in safe
     source = open_content(identity)
-    return StreamingResponse(
-        iter(lambda: source.read(128 * 1024), b""),
+    from .file_ranges import response
+    return response(
+        source, row["size"], row["sha256"], request,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
             "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -384,7 +411,6 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user)):
             + "; filename*=UTF-8''"
             + quote(row["name"]),
         },
-        background=BackgroundTask(source.close),
     )
 
 
@@ -496,11 +522,16 @@ def immutable_file(
     purpose="user",
     saved_from=None,
 ):
-    """Bounded callers supply immutable bytes; same identity/content is a receipt replay."""
+    """Bytes or a seekable stream; identical identity/content is a receipt replay."""
     if purpose not in ("user", "context", "note_asset"):
         raise ValueError("Invalid file purpose")
     access(user, workspace, True)
-    digest = hashlib.sha256(content).hexdigest()
+    source = io.BytesIO(content) if isinstance(content, bytes) else content
+    source.seek(0, 2)
+    size = source.tell()
+    source.seek(0)
+    digest = hashlib.file_digest(source, "sha256").hexdigest()
+    source.seek(0)
     with connection(user["id"]) as db:
         check_quota(db, workspace, 0)
         previous = db.execute(
@@ -510,9 +541,9 @@ def immutable_file(
             if previous["sha256"] != digest or previous["name"] != name:
                 raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
             return previous
-        check_quota(db, workspace, len(content))
+        check_quota(db, workspace, size)
         destination = storage_target(category="data" if purpose == "user" else "app_data")
-        Objects(destination).put(str(identity), io.BytesIO(content))
+        Objects(destination).put(str(identity), source)
         row = db.execute(
             "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
@@ -521,7 +552,7 @@ def immutable_file(
                 user["id"],
                 name,
                 mime,
-                len(content),
+                size,
                 digest,
                 identity,
                 destination["id"],
@@ -547,19 +578,18 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
         if previous:
             return previous
     with open_content(identity) as source:
-        content = source.read(64 * 1024**2 + 1)
-    if len(content) > 64 * 1024**2:
-        raise HTTPException(413, "Maximal 64 MB pro Datei.")
-    if len(content) != row["size"] or hashlib.sha256(content).hexdigest() != row["sha256"]:
-        raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
-    try:
-        return immutable_file(
-            copy_id, row["workspace_id"], user, row["name"], content, row["mime"], saved_from=identity
-        )
-    except UniqueViolation:
-        # The source stays intact; give the deliberate copy a stable, distinguishable name.
-        original = Path(row["name"])
-        name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
-        return immutable_file(
-            copy_id, row["workspace_id"], user, name, content, row["mime"], saved_from=identity
-        )
+        source.seek(0, 2)
+        size = source.tell()
+        source.seek(0)
+        if size != row["size"] or hashlib.file_digest(source, "sha256").hexdigest() != row["sha256"]:
+            raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
+        try:
+            return immutable_file(
+                copy_id, row["workspace_id"], user, row["name"], source, row["mime"], saved_from=identity
+            )
+        except UniqueViolation:
+            original = Path(row["name"])
+            name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
+            return immutable_file(
+                copy_id, row["workspace_id"], user, name, source, row["mime"], saved_from=identity
+            )

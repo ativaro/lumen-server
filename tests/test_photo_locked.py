@@ -17,6 +17,9 @@ def envelope():
 def test_locked_photos_are_private_opaque_immutable_and_recoverable_from_trash(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account(); other,other_user=account()
+    from server.db import connection
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     assert owner.get('/api/photos/locked').json() is None
     setup=config(); response=owner.post('/api/photos/locked',json=setup)
     assert response.status_code==200,response.text
@@ -98,3 +101,85 @@ def test_locked_publication_journal_survives_failed_write_without_touching_drive
     collect_deleted()
     assert owner.get('/api/photos/locked/assets/'+identity+'/content').content==envelope()
     assert owner.get('/api/files/'+original['id']+'/content').status_code==200
+
+
+def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkeypatch, tmp_path):
+    from test_photos import upload
+    from server.db import connection
+    from server.storage import collect_deleted
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    owner, user = account(); other, _ = account()
+    source = upload(owner, user['workspace_id'])
+    owner.post('/api/photos/locked', json=config()).raise_for_status()
+    identity = str(uuid4()); route = '/api/photos/locked/assets/' + identity
+    owner.put(route, content=envelope(), headers={'Content-Type':'application/octet-stream'}).raise_for_status()
+    body = {'source_id':source['id'], 'revision':source['revision'], 'sha256':source['sha256']}
+    assert other.post(route+'/move-in', json=body).status_code == 404
+    assert owner.post(route+'/move-in', json={**body,'revision':999}).status_code == 409
+    assert owner.get('/api/files/'+source['id']+'/content').status_code == 200
+    result = owner.post(route+'/move-in', json=body)
+    assert result.status_code == 200, result.text
+    assert owner.get('/api/files/'+source['id']).status_code == 404
+    assert owner.get('/api/files/'+source['id']+'/content').status_code == 404
+    assert owner.get('/api/photos/'+source['id']).status_code == 404
+    assert owner.get('/api/photos', params={'workspace':str(user['workspace_id']), 'trash':True}).json()['items'] == []
+    with connection() as db:
+        assert db.execute('SELECT 1 FROM storage_gc WHERE key=%s', (source['id'],)).fetchone()
+    collect_deleted()
+    assert owner.get(route+'/content').content == envelope()
+    restored = upload(owner, user['workspace_id'])
+    out = {'file_id':restored['id'],'revision':1,'sha256':restored['sha256']}
+    assert owner.post(route+'/move-out', json={**out,'sha256':'0'*64}).status_code == 409
+    assert owner.get('/api/photos/locked/assets').json()['items']
+    result = owner.post(route+'/move-out', json=out)
+    assert result.status_code == 200, result.text
+    assert owner.get('/api/photos/locked/assets').json()['items'] == []
+    assert owner.get('/api/files/'+restored['id']+'/content').status_code == 200
+    assert owner.get(route+'/content').content == envelope()
+
+
+def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(monkeypatch, tmp_path):
+    from test_photos import upload, start
+    from server.db import connection
+    from server.photo_jobs import publish
+    from server.files import open_content
+    from server.storage import collect_deleted
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    owner, user = account(); reader, reader_user = account()
+    source = upload(owner, user['workspace_id'])
+    versioned = upload(owner, user['workspace_id'], 'Version.png')
+    latest = upload(owner, user['workspace_id'], 'Version.png', replaces=versioned['id'])
+    owner.post('/api/photos/locked', json=config()).raise_for_status()
+    reader.post('/api/photos/locked', json=config()).raise_for_status()
+    def envelope_for(client):
+        route='/api/photos/locked/assets/'+str(uuid4())
+        client.put(route, content=envelope(), headers={'Content-Type':'application/octet-stream'}).raise_for_status()
+        return route
+    route = envelope_for(owner); reader_route=envelope_for(reader)
+    def body(file): return {'source_id':file['id'],'revision':file['revision'],'sha256':file['sha256']}
+    with connection() as db:
+        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (user['workspace_id'],reader_user['id']))
+    assert reader.post(reader_route+'/move-in',json=body(source)).status_code==403
+    assert owner.post(route+'/move-in',json=body(latest)).status_code==409
+    task=start(owner,source).json()
+    assert owner.post(route+'/move-in',json=body(source)).status_code==409
+    with connection() as db:
+        publish(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+        preview=db.execute('SELECT * FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
+    assert owner.get('/api/files/'+str(preview['preview_id'])+'/content').status_code==200
+    assert owner.post(route+'/move-in',json=body(source)).status_code==200
+    assert owner.post(route+'/move-in',json=body(source)).status_code==200  # Lost-response retry.
+    for identity in (source['id'],preview['thumbnail_id'],preview['preview_id']):
+        assert owner.get('/api/files/'+str(identity)+'/content').status_code==404
+        assert reader.get('/api/files/'+str(identity)+'/content').status_code==404
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM photos WHERE file_id=%s',(source['id'],)).fetchone()
+        task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
+        try:
+            publish(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
+            assert False, 'late worker must not republish plaintext'
+        except RuntimeError:
+            pass
+    collect_deleted()
+    assert owner.get(route+'/content').content==envelope()

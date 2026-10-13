@@ -23,11 +23,13 @@ def grant(source: UUID, body: RecoveryGrant, user=Depends(current_user)):
         raise HTTPException(400, "Ein anderes, neu verbundenes Gerät auswählen.")
     with connection() as db:
         devices = db.execute(
-            "SELECT id,revoked FROM devices WHERE user_id=%s AND id=ANY(%s) ORDER BY id FOR UPDATE",
+            "SELECT id,revoked,backup_disposition FROM devices WHERE user_id=%s AND id=ANY(%s) ORDER BY id FOR UPDATE",
             (user["id"], [source, body.target_device]),
         ).fetchall()
         if len(devices) != 2 or next(d for d in devices if d["id"] == body.target_device)["revoked"]:
             raise HTTPException(404, "Gerät nicht verfügbar.")
+        if next(d for d in devices if d["id"] == source)["backup_disposition"] == "delete":
+            raise HTTPException(409, "Diese Sicherung wurde zur Löschung bestimmt.")
         db.execute(
             "UPDATE backup_recovery SET revoked=true WHERE user_id=%s AND source_device=%s AND target_device=%s",
             (user["id"], source, body.target_device),

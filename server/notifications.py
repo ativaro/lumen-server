@@ -31,7 +31,7 @@ def remind(body, user):
             "SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)
         ).fetchone()
         if not workspace:
-            raise HTTPException(404, "Privater Arbeitsraum fehlt.")
+            raise HTTPException(404, "Privates Projekt fehlt.")
         existing = db.execute(
             "SELECT * FROM notifications WHERE user_id=%s AND reminder_key=%s",
             (user["id"], body.idempotency_key),

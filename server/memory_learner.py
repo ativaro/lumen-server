@@ -1,13 +1,13 @@
-"""One bounded, tool-free learning pass after an opted-in personal conversation."""
+"""One native skill/tool learning pass after an opted-in personal conversation."""
 
-import json
 from .db import connection
 from .memory_preferences import load
-from .memory_learning import extraction_prompt, validated_items
+from .memory_learning import validated_items
+from .memory_agent import LearningSession, PROMPT
 
 
 def learn(task):
-    if task["kind"] != "assistant" or task.get("routine_id") or task.get("tool_device_id"):
+    if task["kind"] != "assistant" or task.get("routine_id") or task.get("tool_device_id") or task.get("_ephemeral") or task.get("_memory_learning"):
         return
     if not 1 <= len(task["prompt"].strip()) <= 6000:
         return
@@ -75,18 +75,25 @@ def learn(task):
         check()
         request = dict(
             task,
-            prompt=extraction_prompt(task["prompt"], candidates, context),
+            prompt=PROMPT,
             _memory_learning=True,
             tools_enabled=False,
             service_refs=[],
             routine_id=None,
         )
-        raw = respond(request, "", check)
-        data = json.loads(raw.strip().removeprefix("```json").removesuffix("```").strip())
-        if not isinstance(data, dict) or not isinstance(data.get("memories"), list) or len(data["memories"]) > 3:
-            raise ValueError("Invalid learning response")
+        from .native_tools import binding
+        from .engine import finish_native
+        learning = LearningSession(task["prompt"], candidates, context, solutions=settings["solutions"])
+        with binding(request, check, learning=learning) as native:
+            try:
+                respond({**request, "_native": native}, "", native["check"])
+            finally:
+                finish_native(request, native["id"])
+        check()
+        if learning.items is None:
+            raise ValueError("Learning tool was not called")
         items = validated_items(
-            data.get("memories"), task["prompt"], context, solutions=settings["solutions"]
+            learning.items, task["prompt"], context, solutions=settings["solutions"]
         )
         from .proposals import Proposal, propose, approve
         from .memory_sync import Metadata
@@ -147,7 +154,9 @@ def learn(task):
                     else:
                         rows.append(saved)
         state = "completed"
-    except Exception:
+    except Exception as error:
+        import logging
+        logging.getLogger(__name__).warning("memory.learning.failed: %s", type(error).__name__)
         # No source text/provider output in errors; no automatic retry or chat backlog.
         state = "failed"
     finally:

@@ -15,8 +15,9 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .content import access, event
 from .db import connection
-from .files import FolderName, check_folder, check_quota
-from .photos import get_album
+from .files import FolderName, check_quota
+from .photos import get_album, ELIGIBLE
+from .photo_library import destination as library_destination
 from .sources import open_source
 from .storage import Objects, target
 
@@ -63,9 +64,9 @@ def source_root(row, user):
 @router.post("")
 def scan(body: Scan, user=Depends(current_user)):
     access(user, body.workspace_id, True)
-    destination = target()
+    destination = target(category="photos")
     with connection(user["id"]) as db:
-        check_folder(db, body.workspace_id, body.folder_id)
+        body.folder_id = library_destination(db, body.workspace_id, body.folder_id)
         if body.album_id:
             get_album(db, body.album_id, body.workspace_id, write=True)
     fd, source, root_info = open_source(body.source_id, body.path, user, True)
@@ -123,7 +124,7 @@ def scan(body: Scan, user=Depends(current_user)):
 
     try:
         if source["workspace_id"] != body.workspace_id:
-            raise HTTPException(403, "Quelle gehört zu einem anderen Arbeitsraum.")
+            raise HTTPException(403, "Quelle gehört zu einem anderen Projekt.")
         walk(fd, body.path)
     finally:
         os.close(fd)
@@ -190,7 +191,7 @@ def report(identity: UUID, after: int = Query(-1, ge=-1), user=Depends(current_u
             (identity,),
         ).fetchone()
         pending_previews = db.execute(
-            "SELECT count(DISTINCT i.file_id) AS n FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND f.current AND NOT f.trashed AND p.file_id IS NULL",
+            "SELECT count(DISTINCT i.file_id) AS n FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND " + ELIGIBLE + " AND p.file_id IS NULL",
             (identity,),
         ).fetchone()["n"]
     with connection() as db:
@@ -234,13 +235,15 @@ def validate(identity, workspace, user):
     with connection(user["id"]) as db:
         row = manifest(db, identity, True)
         if row["workspace_id"] != workspace:
-            raise HTTPException(403, "Import gehört zu einem anderen Arbeitsraum.")
+            raise HTTPException(403, "Import gehört zu einem anderen Projekt.")
         copying = db.execute(
             "SELECT 1 FROM photo_import_items WHERE import_id=%s AND state IN ('pending','failed') LIMIT 1",
             (identity,),
         ).fetchone()
         if copying:
-            check_folder(db, workspace, row["folder_id"])
+            if row["folder_id"] is None:
+                raise HTTPException(409, "Dieser Import hat noch kein Photos-Verzeichnis. Bitte eine neue Importvorschau erstellen.")
+            library_destination(db, workspace, row["folder_id"])
             if row["album_id"]:
                 get_album(db, row["album_id"], workspace, write=True)
     if copying:
@@ -275,7 +278,7 @@ def process(task, check, progress):
 
     with connection(user["id"]) as db:
         pending = db.execute(
-            "SELECT DISTINCT i.file_id FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND f.current AND NOT f.trashed AND p.file_id IS NULL",
+            "SELECT DISTINCT i.file_id FROM photo_import_items i JOIN files f ON f.id=i.file_id LEFT JOIN photos p ON p.file_id=f.id WHERE i.import_id=%s AND " + ELIGIBLE + " AND p.file_id IS NULL",
             (row["id"],),
         ).fetchall()
     for item in pending:
@@ -360,11 +363,11 @@ def copy_item(row, item, task, user, check):
             ).fetchone()
             if current["state"] not in ("pending", "failed"):
                 return
-            check_folder(db, row["workspace_id"], row["folder_id"])
+            library_destination(db, row["workspace_id"], row["folder_id"])
             if row["album_id"]:
                 get_album(db, row["album_id"], row["workspace_id"], write=True)
             old = db.execute(
-                "SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND sha256=%s ORDER BY created,id LIMIT 1",
+                "SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
                 (row["workspace_id"], digest.hexdigest()),
             ).fetchone()
             state = "duplicate" if old else "imported"

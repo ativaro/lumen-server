@@ -10,8 +10,11 @@ from .auth import current_user
 from .db import connection
 from .identity import digest
 from .jobs import NewTask, submit, get_task, cancel_task, conversations, task_history
+from .device_lifecycle import BackupDisposition
+from .device_data import router as data_router
 
 router = APIRouter(prefix="/api")
+router.include_router(data_router)
 bridge = APIRouter(prefix="/bridge")
 
 
@@ -21,6 +24,7 @@ Capability = Literal[
     "artifacts",
     "memory",
     "memory_sync",
+    "preferences_sync",
     "notifications",
     "desktop",
     "services",
@@ -40,7 +44,7 @@ CAPABILITIES = list(get_args(Capability))
 
 
 class Permissions(BaseModel):
-    capabilities: list[Capability] = Field(default_factory=lambda: CAPABILITIES.copy(), max_length=19)
+    capabilities: list[Capability] = Field(default_factory=lambda: CAPABILITIES.copy(), max_length=len(CAPABILITIES))
     protocol: Literal[1] = 1
 
 
@@ -52,7 +56,7 @@ class Device(Permissions):
 def devices(user=Depends(current_user), include_removed: bool = False):
     with connection() as db:
         return db.execute(
-            """SELECT d.id,d.name,d.capabilities,d.protocol,d.revoked,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
+            """SELECT d.id,d.name,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
             (SELECT a.result FROM desktop_actions a WHERE a.device_id=d.id AND a.user_id=d.user_id
              AND a.app='system_snapshot' AND a.state='completed' ORDER BY a.updated DESC LIMIT 1) AS snapshot,
             CASE WHEN backup_state='running' AND backup_seen<now()-interval '15 minutes' THEN 'interrupted' ELSE backup_state END AS backup_state
@@ -97,12 +101,23 @@ def issue_device(db, user_id, name, capabilities=None):
 
 @router.delete("/devices/{identity}")
 def revoke(identity: UUID, user=Depends(current_user), remove: bool = False):
-    with connection() as db:
-        db.execute(
-            "UPDATE devices SET revoked=true,removed=removed OR %s WHERE id=%s AND user_id=%s",
-            (remove, identity, user["id"]),
-        )
-    return {"ok": True}
+    from .device_lifecycle import disconnect
+
+    return disconnect(identity, user["id"])
+
+
+@router.get("/devices/{identity}/disconnection")
+def disconnection(identity: UUID, user=Depends(current_user)):
+    from .device_lifecycle import overview
+
+    return overview(identity, user["id"])
+
+
+@router.post("/devices/{identity}/backup-disposition")
+def backup_disposition(identity: UUID, body: BackupDisposition, user=Depends(current_user)):
+    from .device_lifecycle import decide
+
+    return decide(identity, user["id"], body)
 
 
 @router.put("/devices/{identity}/permissions")
@@ -153,9 +168,34 @@ def device_user(request: Request):
     return token_user(token)
 
 
+@bridge.get("/disconnect")
+def disconnect_preview(user=Depends(device_user)):
+    from .device_lifecycle import overview
+
+    return overview(user["device_id"], user["id"])
+
+
+@bridge.post("/disconnect")
+def disconnect_self(request: Request):
+    from .device_lifecycle import disconnect
+
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token or len(token) > 200:
+        raise HTTPException(401, "Geräteschlüssel fehlt.")
+    # A revoked token may only repeat this idempotent disconnect, never read data or change retention.
+    with connection() as db:
+        row = db.execute(
+            "SELECT d.id,d.user_id FROM devices d JOIN users u ON u.id=d.user_id WHERE d.token_hash=%s AND u.active",
+            (digest(token),),
+        ).fetchone()
+    if not row:
+        raise HTTPException(401, "Gerät nicht verbunden.")
+    return disconnect(row["id"], row["user_id"])
+
+
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
-    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1"]}
+    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
 @bridge.get("/sync")

@@ -2,6 +2,7 @@ import json
 import hashlib
 from uuid import uuid4
 import httpx
+import pytest
 from test_auth import account
 from server.db import connection
 from server.persona import PRESETS, Profile, instruction
@@ -49,16 +50,17 @@ def test_personal_profile_permissions_validation_and_conflicts():
     assert reset["profile"]["length"] == "short" and reset["profile"]["name"] == "Lumen"
 
 
-def test_conversation_choice_inherits_resets_and_keeps_replay_stable():
+@pytest.mark.parametrize("preset", ["challenger", "kate"])
+def test_conversation_choice_inherits_resets_and_keeps_replay_stable(preset):
     client, user = account()
     body = {
         "workspace_id": str(user["workspace_id"]),
         "prompt": "Synthetic",
         "idempotency_key": str(uuid4()),
-        "persona_choice": "challenger",
+        "persona_choice": preset,
     }
     first = client.post("/api/tasks", json=body).json()
-    assert first["persona_choice"] == "challenger"
+    assert first["persona_choice"] == preset
     assert client.post("/api/tasks", json=body).json()["id"] == first["id"]
     assert client.post("/api/tasks", json={**body, "persona_choice": "maker"}).status_code == 409
     with connection() as db:
@@ -66,7 +68,7 @@ def test_conversation_choice_inherits_resets_and_keeps_replay_stable():
     follow = {**body, "parent_id": first["id"], "idempotency_key": str(uuid4())}
     follow.pop("persona_choice")
     second = client.post("/api/tasks", json=follow).json()
-    assert second["persona_choice"] == "challenger"
+    assert second["persona_choice"] == preset
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (second["id"],))
     reset = client.post(
@@ -91,6 +93,28 @@ def test_conversation_choice_inherits_resets_and_keeps_replay_stable():
     )
     client.put("/api/persona", json={"revision": 0, "profile": {"preset": "professional"}})
     assert client.post("/api/tasks", json=old).json()["id"] == task["id"]
+
+
+def test_kate_profile_keeps_identity_overrides_and_style_boundaries():
+    client, user = account()
+    profile = dict(preset="kate", name="Nova", address="sie", length="detailed", humor="none")
+    response = client.put("/api/persona", json={"revision": 0, "profile": profile})
+    assert response.status_code == 200, response.text
+    saved = client.get("/api/persona").json()["profile"]
+    assert all(saved[key] == value for key, value in profile.items())
+    from server.persona import KATE_STYLE, load
+
+    with connection(user["id"]) as db:
+        assert load(db, user["id"]) == saved
+        alternative = load(db, user["id"], "guide")
+    assert alternative["name"] == "Nova" and alternative["address"] == "sie"
+    assert KATE_STYLE in instruction(saved)
+    assert "no new tools, permissions" in instruction(saved)
+    assert '"length": "Ausführlich"' in instruction(saved)
+    assert '"humor": "Keiner"' in instruction(saved)
+    for preset in PRESETS:
+        assert (KATE_STYLE in instruction({"preset": preset})) == (preset == "kate")
+    assert Profile().preset == "guide"
 
 
 def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(monkeypatch, tmp_path):
@@ -130,6 +154,7 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
                 assert '"user_name": "Alex"' in system and '"address": "Sie"' in system
                 assert "no new tools, permissions" in system
                 assert "subordinate to the task, output format and tool permissions" in system
+                assert ("Kate character:" in system) == (preset == "kate")
                 if "format" in payload:
                     assert payload["format"]["type"] == "json_schema"
                     assert '"answer"' in json.dumps(payload["format"]["schema"])

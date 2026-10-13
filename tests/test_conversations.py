@@ -56,3 +56,52 @@ def test_conversations_pagination_context_and_continuation_races():
         ),
     )
     assert replay.status_code == 200 and replay.json()["id"] == child["id"]
+
+
+def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, tmp_path):
+    import json
+    from server.worker import execute
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    contexts = {}
+
+    def respond(task, context, check, progress):
+        contexts[task["prompt"]] = context
+        return json.dumps({"action": "answer", "text": "Answer to " + task["prompt"]})
+
+    monkeypatch.setattr("server.worker.respond", respond)
+    client, user = account()
+    outsider, _ = account()
+    workspace = str(user["workspace_id"])
+
+    def send(prompt, parent=None):
+        response = client.post("/api/tasks", json={
+            "workspace_id": workspace, "prompt": prompt,
+            "idempotency_key": str(uuid4()), **({"parent_id": parent} if parent else {}),
+        })
+        assert response.status_code == 200
+        task = response.json()
+        execute(task["id"])
+        assert client.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
+        return task
+
+    a = send("Topic A")
+    b = send("Topic B")
+    reply_a = send("Continue A", a["id"])
+    reply_b = send("Continue B", b["id"])
+    for root, reply in [(a, reply_a), (b, reply_b)]:
+        response = client.get("/api/conversations/" + root["conversation_id"])
+        assert response.status_code == 200
+        latest = response.json()
+        assert latest["id"] == reply["id"]
+        assert latest["conversation_id"] == root["conversation_id"]
+        assert latest["conversation_title"] == root["title"]
+        history = client.get("/api/tasks/" + latest["id"] + "/history").json()
+        assert [turn["prompt"] for turn in history] == [root["prompt"], reply["prompt"]]
+        assert outsider.get("/api/conversations/" + root["conversation_id"]).status_code == 404
+    listed = client.get("/api/conversations", params={"workspace": workspace}).json()["items"]
+    assert {row["conversation_id"]: row["title"] for row in listed} == {a["id"]: "Topic A", b["id"]: "Topic B"}
+    assert len(listed) == 2
+    assert "Topic A" in contexts["Continue A"] and "Topic B" not in contexts["Continue A"]
+    assert "Topic B" in contexts["Continue B"] and "Topic A" not in contexts["Continue B"]
+    assert "Topic A" not in contexts["Topic B"]

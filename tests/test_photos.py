@@ -19,10 +19,25 @@ def png(width=16, height=12):
     )
 
 
+def configure(client, workspace):
+    from server.db import connection
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    route = "/api/photos/settings?workspace=" + str(workspace)
+    current = client.get(route).json()
+    if not current["enabled"]:
+        folder = client.post("/api/file-folders", params={"workspace": str(workspace)}, json={"name": "Photos"}).json()["id"]
+        response = client.put(route, json={"enabled": True, "folder_id": folder, "revision": current["revision"]})
+        assert response.status_code == 200, response.text
+        current = response.json()
+    return current["folder_id"]
+
+
 def upload(client, workspace, name="Lake.png", data=None, **fields):
+    folder = configure(client, workspace)
     response = client.post(
         "/api/files",
-        data={"workspace": str(workspace), **fields},
+        data={"workspace": str(workspace), "folder": folder, **fields},
         files={"file": (name, png() if data is None else data, "image/png")},
     )
     assert response.status_code == 200, response.text
@@ -169,7 +184,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     destination = configure(owner, user, monkeypatch, tmp_path, "filesystem")
     with connection() as db:
         db.execute("UPDATE storage_targets SET encryption_enabled=true WHERE id=%s", (destination,))
-    for category in ("data", "app_data"):
+    for category in ("data", "photos", "app_data"):
         owner.put("/api/storage/classes/" + category, json={"target_id": destination}).raise_for_status()
     photo = upload(owner, user["workspace_id"])
     task = start(owner, photo).json()
@@ -191,6 +206,13 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     execute(task["id"])
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
     assert not list((tmp_path / "local/photo-jobs").glob("*"))
+    (tmp_path / "nas/.lumen-storage").write_text("synthetic-volume")
+    assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
+    assert owner.get("/api/photos/" + photo["id"] + "/preview").status_code == 200
+    retry = start(owner, photo).json()
+    execute(retry["id"])
+    assert owner.get("/api/tasks/" + retry["id"]).json()["state"] == "completed"
+    assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
 
 
 def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
@@ -448,12 +470,13 @@ def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
+    folder = configure(client, user["workspace_id"])
     with connection() as db:
         db.execute(
-            """INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256)
-               SELECT id,id,%s,%s,'Scale ' || n || '.png','image/png',1,repeat('a',64)
+            """INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256,folder_id)
+               SELECT id,id,%s,%s,'Scale ' || n || '.png','image/png',1,repeat('a',64),%s
                FROM (SELECT gen_random_uuid() AS id,n FROM generate_series(1,10001) n) seed""",
-            (user["workspace_id"], user["id"]),
+            (user["workspace_id"], user["id"], folder),
         )
     seen, cursor = set(), None
     for _ in range(101):

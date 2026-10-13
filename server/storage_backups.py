@@ -10,12 +10,18 @@ from .db import connection
 from .storage import Objects
 
 
-def request(row, device, owner, method, path, query, headers, body):
+def request(row, device, owner, method, path, query, headers, body, *, recovery=False):
     store = Objects(row)
     key = f"backups/{owner}/{device}/{path}"
     with connection() as db:
         if method in ("POST", "DELETE"):
             db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("backup:" + str(device),))
+            current = db.execute(
+                "SELECT revoked,backup_disposition FROM devices WHERE id=%s AND user_id=%s FOR SHARE",
+                (device, owner),
+            ).fetchone()
+            if not current or current["backup_disposition"] == "delete" or current["revoked"] and not recovery:
+                raise HTTPException(403, "Sicherungszugriff beendet.")
         if method == "POST" and not path and query == {"create": "true"}:
             return Response(status_code=200)
         if method == "GET" and path.rstrip("/") in ("data", "index", "keys", "locks", "snapshots"):

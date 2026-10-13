@@ -93,7 +93,7 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
                 (body.workspace_id, body.file_ids),
             ).fetchone()["n"]
             if count != len(body.file_ids):
-                raise HTTPException(403, "Ein Beleg ist nicht in diesem Arbeitsraum freigegeben.")
+                raise HTTPException(403, "Ein Beleg ist nicht in diesem Projekt freigegeben.")
         if not body.archived and (not found or found["archived"]):
             if (
                 db.execute(

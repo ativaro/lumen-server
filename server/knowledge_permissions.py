@@ -39,7 +39,7 @@ def save(body: Permission, workspace: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         lock(db, workspace)
         if db.execute("SELECT lumen_role(%s) AS role", (workspace,)).fetchone()["role"] != "manager":
-            raise HTTPException(403, "Nur die Arbeitsraumverwaltung darf Sammlungen freigeben.")
+            raise HTTPException(403, "Nur die Projektverwaltung darf Sammlungen freigeben.")
         old = db.execute(
             "SELECT revision FROM knowledge_permissions WHERE workspace_id=%s AND collection=%s",
             (workspace, body.collection),

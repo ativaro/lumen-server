@@ -265,3 +265,31 @@ def test_memory_extraction_denies_tools_preserves_chat_and_deletes_ephemeral_ses
     assert result=='{"memories":[]}'
     assert any(r.method=='DELETE' and r.url.path=='/session/learning' for r in calls)
     assert not any('UPDATE tasks SET engine_session' in str(call) for call in db.mock_calls)
+
+
+def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
+    from server import engine
+    from server import persona
+    from server.storage_assistant import Decision
+
+    monkeypatch.setattr(engine, "engine", lambda *a: ("http://engine", "test"))
+    monkeypatch.setattr(engine, "load_config", lambda *a: {"model": "test/model"})
+    db = MagicMock()
+    monkeypatch.setattr(engine, "connection", db)
+    monkeypatch.setattr(persona, "load", lambda *a: persona.DEFAULT)
+    calls = []
+    client_type = httpx.Client
+    def handle(request):
+        calls.append(request)
+        if request.url.path == "/session":
+            return httpx.Response(200, json={"id": "setup-session"})
+        if request.url.path.endswith("/message"):
+            payload = json.loads(request.content)
+            assert payload["format"]["schema"] == Decision.model_json_schema()
+            return httpx.Response(200, json={"info": {"role": "assistant", "time": {"completed": 1}, "structured": {"action": "answer", "text": "Welche NAS?"}}, "parts": []})
+        return httpx.Response(200, json=True)
+    monkeypatch.setattr(engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw))
+    result = engine.respond(dict(id="unused",actor_id="test",workspace_id="private",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=Decision.model_json_schema()), "", lambda: None)
+    assert json.loads(result)["text"] == "Welche NAS?"
+    db.return_value.__enter__.return_value.execute.assert_not_called()
+    assert calls[-1].method == "DELETE" and calls[-1].url.path == "/session/setup-session"

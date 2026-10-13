@@ -134,7 +134,7 @@ def publish(db, task, data):
 
     lock(db, task["workspace_id"])
     row = db.execute(
-        "SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') FOR UPDATE",
+        "SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE",
         (task["media_file"], task["workspace_id"]),
     ).fetchone()
     if not row:
@@ -145,12 +145,12 @@ def publish(db, task, data):
     # bounded household matching; replace with an index above 10,000 visible faces.
     candidates = db.execute(
         """SELECT x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id
-        WHERE x.workspace_id=%s AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' ORDER BY x.id LIMIT 10001""",
+        WHERE x.workspace_id=%s AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.workspace_id,f.folder_id) ORDER BY x.id LIMIT 10001""",
         (task["workspace_id"],),
     ).fetchall()
     if len(candidates) + len(data["faces"]) > 10000:
         raise RuntimeError(
-            "Die Personenerkennung unterstützt derzeit bis zu 10 000 sichtbare Gesichter je Arbeitsraum."
+            "Die Personenerkennung unterstützt derzeit bis zu 10 000 sichtbare Gesichter je Projekt."
         )
     used = set()
     for face in data["faces"]:

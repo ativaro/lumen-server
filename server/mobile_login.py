@@ -1,0 +1,124 @@
+"""Short-lived browser-approved login; QR possession alone cannot create a session."""
+import secrets
+from uuid import UUID, uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from .auth import current_user, limit, session_response
+from .db import connection
+from .identity import digest
+
+router = APIRouter(prefix="/api/auth/mobile")
+
+
+class Claim(BaseModel):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    verifier: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("")
+def create(request: Request, user=Depends(current_user)):
+    limit(request, "mobile:" + str(user["id"]))
+    identity, token = uuid4(), secrets.token_urlsafe(32)
+    with connection() as db:
+        db.execute("DELETE FROM mobile_logins WHERE expires<now() OR parent_hash=%s",
+                   (digest(request.cookies["lumen_session"]),))
+        row = db.execute(
+            """INSERT INTO mobile_logins(id,user_id,parent_hash,token_hash,check_code,expires)
+            VALUES(%s,%s,%s,%s,%s,now()+interval '2 minutes') RETURNING expires""",
+            (identity, user["id"], digest(request.cookies["lumen_session"]), digest(token),
+             f"{secrets.randbelow(1000000):06d}"),
+        ).fetchone()
+    return {"id": identity, "token": token, "expires": row["expires"]}
+
+
+def pending(db, token_hash):
+    row = db.execute(
+        """SELECT m.* FROM mobile_logins m JOIN sessions s ON s.token_hash=m.parent_hash
+        JOIN users u ON u.id=m.user_id WHERE m.token_hash=%s AND m.expires>now()
+        AND s.expires>now() AND u.active AND NOT m.consumed FOR UPDATE OF m,s,u""",
+        (token_hash,),
+    ).fetchone()
+    if not row:
+        raise HTTPException(410, "QR-Anmeldung abgelaufen. Bitte einen neuen Code erstellen.")
+    return row
+
+
+@router.post("/claim")
+def claim(body: Claim, request: Request):
+    limit(request, "mobile-claim")
+    with connection() as db:
+        row = pending(db, digest(body.token))
+        verifier = digest(body.verifier)
+        if row["verifier_hash"] and not secrets.compare_digest(row["verifier_hash"], verifier):
+            raise HTTPException(409, "Dieser Code wurde bereits gescannt. Bitte einen neuen erstellen.")
+        db.execute("UPDATE mobile_logins SET verifier_hash=%s WHERE id=%s", (verifier, row["id"]))
+    return {"check_code": row["check_code"]}
+
+
+@router.post("/exchange")
+def exchange(body: Claim, response: Response):
+    with connection() as db:
+        row = pending(db, digest(body.token))
+        if not row["verifier_hash"] or not secrets.compare_digest(row["verifier_hash"], digest(body.verifier)):
+            raise HTTPException(403, "Ungültige Gerätebestätigung.")
+        if not row["approved"]:
+            response.status_code = 202
+            return {"pending": True}
+        result = session_response(db, row["user_id"], response)
+        # session_response creates one session; identify it through its unique CSRF value.
+        db.execute("UPDATE sessions SET mobile_id=%s WHERE user_id=%s AND csrf=%s",
+                   (row["id"], row["user_id"], result["csrf"]))
+        db.execute("UPDATE mobile_logins SET consumed=true WHERE id=%s", (row["id"],))
+        return result
+
+
+def owned(db, identity, request, user):
+    row = db.execute(
+        """SELECT * FROM mobile_logins WHERE id=%s AND user_id=%s AND parent_hash=%s
+        AND expires>now() FOR UPDATE""",
+        (identity, user["id"], digest(request.cookies["lumen_session"])),
+    ).fetchone()
+    if not row:
+        raise HTTPException(410, "QR-Anmeldung abgelaufen. Bitte einen neuen Code erstellen.")
+    return row
+
+
+@router.get("/sessions")
+def sessions(user=Depends(current_user)):
+    with connection() as db:
+        return db.execute("SELECT mobile_id AS id,created,expires FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL AND expires>now() ORDER BY expires DESC", (user["id"],)).fetchall()
+
+
+@router.delete("/sessions/{identity}")
+def revoke(identity: UUID, user=Depends(current_user)):
+    with connection() as db:
+        db.execute("DELETE FROM sessions WHERE user_id=%s AND mobile_id=%s", (user["id"], identity))
+    return {"ok": True}
+
+
+@router.get("/{identity}")
+def status(identity: UUID, request: Request, user=Depends(current_user)):
+    with connection() as db:
+        row = owned(db, identity, request, user)
+    return {"state": "connected" if row["consumed"] else "approved" if row["approved"] else "claimed" if row["verifier_hash"] else "waiting",
+            "check_code": row["check_code"] if row["verifier_hash"] else None}
+
+
+@router.post("/{identity}/approve")
+def approve(identity: UUID, request: Request, user=Depends(current_user)):
+    with connection() as db:
+        row = owned(db, identity, request, user)
+        if not row["verifier_hash"] or row["consumed"]:
+            raise HTTPException(409, "Bitte zuerst mit dem iPhone scannen.")
+        db.execute("UPDATE mobile_logins SET approved=true WHERE id=%s", (identity,))
+    return {"ok": True}
+
+
+@router.delete("/{identity}")
+def cancel(identity: UUID, request: Request, user=Depends(current_user)):
+    with connection() as db:
+        row = db.execute("DELETE FROM mobile_logins WHERE id=%s AND user_id=%s AND parent_hash=%s RETURNING id",
+                         (identity, user["id"], digest(request.cookies["lumen_session"]))).fetchone()
+        if row:
+            db.execute("DELETE FROM sessions WHERE mobile_id=%s AND user_id=%s", (identity, user["id"]))
+    return {"ok": True}

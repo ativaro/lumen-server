@@ -3,7 +3,7 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
-from test_photos import png
+from test_photos import png, configure
 from test_auth import account
 from server.db import connection
 from server.worker import execute
@@ -26,6 +26,7 @@ def source(monkeypatch, tmp_path):
     (folder / "link.png").symlink_to(folder / "a.png")
     monkeypatch.setenv("LUMEN_SOURCE_ROOTS", json.dumps({"import-test": {"path": str(folder)}}))
     client, user = account()
+    configure(client, user["workspace_id"])
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
     attached = client.post(
@@ -104,6 +105,7 @@ def test_preview_import_checksums_album_and_repeated_scan(source):
 def test_scope_revocation_changed_input_and_traversal(source):
     client, user, folder, identity = source
     other, other_user = account()
+    configure(other, other_user["workspace_id"])
     for path in ("../", "/etc", "link.png"):
         assert client.post(
             "/api/photos/imports",
@@ -244,3 +246,23 @@ def test_cancel_during_preview_keeps_original_and_resume_repairs_preview(source,
     execute(resumed["id"])
     assert report(client, manifest)["previews_pending"] == 0
     assert client.get("/api/tasks/" + resumed["id"]).json()["state"] == "completed"
+
+
+def test_library_change_blocks_import_and_outside_duplicates_are_not_reused(source):
+    client, user, folder, _ = source
+    outside = client.post('/api/files', data={'workspace': str(user['workspace_id'])}, files={'file': ('Outside.png', image('red'), 'image/png')}).json()
+    manifest = scan(source)
+    execute(start(client, manifest)['id'])
+    imported = next(r for r in report(client, manifest)['items'] if r['path'] == 'a.png')
+    assert imported['file_id'] != outside['id'] and imported['state'] == 'imported'
+    legacy = scan(source)
+    with connection() as db:
+        db.execute('UPDATE photo_imports SET folder_id=NULL WHERE id=%s', (legacy['id'],))
+    denied = client.post('/api/photos/imports/' + legacy['id'] + '/start', json={'request_id': str(uuid4())})
+    assert denied.status_code == 409, denied.text
+    pending = scan(source)
+    route = '/api/photos/settings?workspace=' + str(user['workspace_id'])
+    current = client.get(route).json()
+    client.put(route, json={**{k:current[k] for k in ('folder_id','revision')}, 'enabled': False}).raise_for_status()
+    denied = client.post('/api/photos/imports/' + pending['id'] + '/start', json={'request_id': str(uuid4())})
+    assert denied.status_code == 409, denied.text

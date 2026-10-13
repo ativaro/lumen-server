@@ -1,5 +1,5 @@
 from test_auth import account
-from test_photos import upload, png
+from test_photos import configure, upload, png
 
 
 def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tmp_path):
@@ -82,7 +82,7 @@ def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
     client, user = account()
     workspace = str(user["workspace_id"])
     folder = client.post(
-        "/api/file-folders", params={"workspace": workspace}, json={"name": "Destination"}
+        "/api/file-folders", params={"workspace": workspace}, json={"name": "Destination", "parent_id": configure(client, workspace)}
     ).json()
     a = upload(client, workspace, "a.png", folder=folder["id"])
     b = upload(client, workspace, "b.png")
@@ -99,7 +99,7 @@ def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
     assert response.status_code == 200, response.text
     body["action"] = "restore"
     body["files"] = [{"id": p["id"], "revision": 2} for p in (a, b)]
-    assert client.post("/api/photos/organize", json=body).status_code == 404
+    assert client.post("/api/photos/organize", json=body).status_code == 409
     assert all(client.get("/api/files/" + p["id"]).json()["trashed"] for p in (a, b))
 
 
@@ -116,7 +116,7 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
     files = [upload(owner, workspace, f"series-{n}.png", data=png(16 + n)) for n in range(7)]
     secret = upload(other, outsider["workspace_id"], "secret.png")
     folder = owner.post(
-        "/api/file-folders", params={"workspace": workspace}, json={"name": "Elsewhere"}
+        "/api/file-folders", params={"workspace": workspace}, json={"name": "Elsewhere", "parent_id": configure(owner, workspace)}
     ).json()
     base = {"captured_local": "2026:10:09 10:00:00", "make": "Test", "model": "Demo"}
     for file in files + [secret]:

@@ -12,7 +12,9 @@ from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
 from .db import connection
-from .files import check_quota, download, open_content
+from .files import check_quota, download, open_content, file_record
+from .content import access, event
+from .photos import ELIGIBLE
 from .storage import Objects, target
 
 router = APIRouter(prefix="/api/photos/locked")
@@ -90,7 +92,7 @@ def setup(body: Setup, user=Depends(current_user)):
             raise HTTPException(409, "Der gesperrte Ordner ist bereits eingerichtet. Bitte neu laden.")
         workspace = db.execute("SELECT id FROM workspaces WHERE private AND owner_id=%s", (user["id"],)).fetchone()
         if not workspace:
-            raise HTTPException(409, "Privater Arbeitsraum nicht verfügbar.")
+            raise HTTPException(409, "Privates Projekt nicht verfügbar.")
         return db.execute("""INSERT INTO photo_locks(id,user_id,workspace_id,recovery,passkey)
           VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], workspace["id"], Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone()
 
@@ -152,7 +154,7 @@ async def upload(identity: UUID, request: Request, user=Depends(current_user)):
 
 
 def persist(identity, body, size, checksum, header_size, vault, user):
-    destination = target()
+    destination = target(category="photos")
     store = Objects(destination)
     with connection(user["id"]) as db:
         # Same lock order as Drive; one immutable envelope per asset, retries cannot replace it.
@@ -224,3 +226,91 @@ def trash(identity: UUID, body: Trash, user=Depends(current_user)):
         if not row:
             raise HTTPException(409, "Das Foto wurde inzwischen geändert. Bitte neu laden.")
         return row
+
+
+class MoveIn(BaseModel):
+    source_id: UUID
+    revision: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/assets/{identity}/move-in")
+def move_in(identity: UUID, body: MoveIn, user=Depends(current_user)):
+    asset_record(identity, user)
+    with connection(user["id"]) as db:
+        source = db.execute("SELECT * FROM files WHERE id=%s", (body.source_id,)).fetchone()
+    if not source:
+        raise HTTPException(404, "Datei nicht gefunden.")
+    access(user, source["workspace_id"], True)
+    with connection(user["id"]) as db:
+        # Serialize against Drive edits and photo worker publication before row locks.
+        check_quota(db, source["workspace_id"], 0)
+        asset = db.execute("SELECT * FROM photo_locked_assets WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        encrypted = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+        if asset and not asset["trashed"] and source["purpose"] == "photo_locked" and source["storage_key"] == encrypted["storage_key"] and source["storage_target"] == encrypted["storage_target"]:
+            return {"id": identity}
+        row = db.execute("SELECT * FROM files f WHERE f.id=%s AND " + ELIGIBLE + " FOR UPDATE", (body.source_id,)).fetchone()
+        if not asset or asset["trashed"] or not row or row["revision"] != body.revision or row["sha256"] != body.sha256:
+            raise HTTPException(409, "Das Foto wurde inzwischen geändert. Die Quelle bleibt erhalten.")
+        if db.execute("SELECT 1 FROM files WHERE family=%s AND id!=%s", (row["family"], row["id"])).fetchone():
+            raise HTTPException(409, "Dieses Foto hat mehrere Dateiversionen. Das Verschieben ist dafür noch nicht verfügbar; alle Versionen bleiben erhalten.")
+        if db.execute("SELECT 1 FROM tasks WHERE media_file=%s AND state NOT IN ('completed','failed','cancelled','interrupted')", (row["id"],)).fetchone():
+            raise HTTPException(409, "Für dieses Foto läuft noch ein Auftrag. Bitte zuerst abschließen oder stoppen.")
+        # Read back the durable envelope before withdrawing any plaintext reference.
+        with open_content(identity) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != encrypted["sha256"]:
+                raise HTTPException(409, "Die geschützte Übertragung konnte nicht bestätigt werden. Die Quelle bleibt erhalten.")
+        previews = db.execute("SELECT * FROM files WHERE saved_from=%s AND purpose='photo_preview' FOR UPDATE", (row["id"],)).fetchall()
+        # Keep opaque tombstones for existing foreign keys, never a plaintext trash copy.
+        # Privileged cleanup is limited to the already authorized source and its previews.
+        db.execute("RESET ROLE")
+        permission = db.execute("""SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id
+          WHERE m.workspace_id=%s AND m.user_id=%s AND u.active FOR SHARE OF m,u""",
+          (row["workspace_id"], user["id"])).fetchone()
+        if not permission or permission["role"] not in ("manager", "editor"):
+            raise HTTPException(403, "Keine Schreibberechtigung für dieses Projekt.")
+        db.execute("DELETE FROM photos WHERE file_id=%s", (row["id"],))
+        db.execute("DELETE FROM photo_analysis WHERE file_id=%s", (row["id"],))
+        db.execute("DELETE FROM photo_faces WHERE file_id=%s", (row["id"],))
+        db.execute("DELETE FROM photo_labels WHERE family=%s", (row["family"],))
+        db.execute("DELETE FROM reader_marks WHERE file_id=%s", (row["id"],))
+        db.execute("DELETE FROM file_favorites WHERE family=%s", (row["family"],))
+        db.execute("DELETE FROM photo_album_items WHERE family=%s", (row["family"],))
+        db.execute("""UPDATE tasks SET title='Geschütztes Foto',prompt='',result='',error='',photo_recipe=NULL,
+          revision=revision+1 WHERE media_file=%s AND kind IN ('photo_process','photo_analyze','photo_edit','photo_ocr')""", (row["id"],))
+        for old in [row, *previews]:
+            db.execute("""UPDATE files SET name=id::text||'.lumen-photo',mime='application/octet-stream',
+              purpose='photo_locked',trashed=true,folder_id=NULL,sha256=%s,size=0,storage_target=%s,storage_key=%s,
+              upload_fingerprint=NULL,revision=revision+1,updated=now() WHERE id=%s""",
+              (encrypted["sha256"], encrypted["storage_target"], encrypted["storage_key"], old["id"]))
+            db.execute("""INSERT INTO storage_gc(target_id,key) SELECT %s,%s WHERE NOT EXISTS
+              (SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s)
+              ON CONFLICT DO NOTHING""", (old["storage_target"], old["storage_key"] or str(old["id"]), old["storage_target"], old["storage_key"] or str(old["id"])))
+        db.execute("SET LOCAL ROLE lumen_app")
+        event(db, row["workspace_id"], "file.removed", {"id": str(row["id"]), "family": str(row["family"])})
+    return {"id": identity}
+
+
+class MoveOut(BaseModel):
+    file_id: UUID
+    revision: int = Field(ge=1)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/assets/{identity}/move-out")
+def move_out(identity: UUID, body: MoveOut, user=Depends(current_user)):
+    asset_record(identity, user)
+    output = file_record(body.file_id, user)
+    access(user, output["workspace_id"], True)
+    with connection(user["id"]) as db:
+        check_quota(db, output["workspace_id"], 0)
+        asset = db.execute("SELECT * FROM photo_locked_assets WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        row = db.execute("SELECT * FROM files f WHERE f.id=%s AND " + ELIGIBLE + " FOR SHARE", (body.file_id,)).fetchone()
+        if not asset or asset["revision"] != body.revision + (1 if asset["trashed"] else 0) or not row or row["sha256"] != body.sha256 or row["author_id"] != user["id"]:
+            raise HTTPException(409, "Das Ziel wurde inzwischen geändert. Das geschützte Foto bleibt erhalten.")
+        with open_content(body.file_id) as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != body.sha256:
+                raise HTTPException(409, "Die Rückübertragung konnte nicht bestätigt werden. Das geschützte Foto bleibt erhalten.")
+        if not asset["trashed"]:
+            db.execute("UPDATE photo_locked_assets SET trashed=true,revision=revision+1 WHERE id=%s", (identity,))
+    return {"id": body.file_id}

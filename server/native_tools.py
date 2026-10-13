@@ -26,11 +26,14 @@ NAMES = {
     "lumen_memory_read",
     "lumen_memory_propose",
     "lumen_memory_forget",
+    "lumen_vault_entries",
+    "lumen_vault_request",
+    "lumen_vault_request_status",
 }
 
 
 @contextmanager
-def binding(task, check):
+def binding(task, check, *, learning=None):
     task = deepcopy(task)
     identity, token = uuid4(), secrets.token_urlsafe(32)
     failure = []
@@ -42,8 +45,20 @@ def binding(task, check):
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
 
+    learning_calls = {}
+
     def call(request_id, name, arguments):
         validate()
+        if learning is not None:
+            key=json.dumps(request_id)
+            if key in learning_calls:
+                old_name, old_args, result = learning_calls[key]
+                if old_name != name or old_args != arguments: raise ValueError("Changed learning retry")
+                return result
+            result=learning.call(name, arguments)
+            validate()
+            learning_calls[key]=(name, deepcopy(arguments), result)
+            return result
         if name not in NAMES:
             raise RuntimeError("Werkzeug ist für diesen nativen Ablauf nicht freigegeben.")
         call_id = uuid5(identity, json.dumps(request_id))
@@ -68,6 +83,9 @@ def binding(task, check):
 
     async def list_tools(ctx, params):
         await anyio.to_thread.run_sync(validate)
+        if learning is not None:
+            from .memory_agent import TOOLS
+            return types.ListToolsResult(tools=[types.Tool(**row) for row in TOOLS])
         rows = await anyio.to_thread.run_sync(assistant_tools.catalogue, task)
         return types.ListToolsResult(
             tools=[
@@ -87,7 +105,16 @@ def binding(task, check):
                     content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
                     isError=isinstance(result, dict) and "error" in result,
                 )
-            except Exception:
+            except ValueError as error:
+                if learning is not None and learning.calls <= 6:
+                    return types.CallToolResult(content=[types.TextContent(type="text",text=str(error))],isError=True)
+                failure.append(True)
+                return types.CallToolResult(content=[types.TextContent(type="text",text="Lumen stopped this tool connection.")],isError=True)
+            except Exception as error:
+                if learning is not None:
+                    import logging, traceback
+                    frame=traceback.extract_tb(error.__traceback__)[-1]
+                    logging.getLogger(__name__).warning("memory.tool.failed: %s %s:%d",type(error).__name__,frame.name,frame.lineno)
                 failure.append(True)
                 return types.CallToolResult(
                     content=[
@@ -129,7 +156,7 @@ def binding(task, check):
                     raise RuntimeError("Native Werkzeugverbindung konnte nicht starten.")
                 time.sleep(0.01)
             yield dict(
-                id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port, check=validate
+                id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port, check=validate, learning=learning is not None
             )
         finally:
             active = False

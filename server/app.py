@@ -11,9 +11,12 @@ from .knowledge_permissions import router as knowledge_permissions_router, bridg
 from .db import migrate
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router
+from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
+from .mobile_login import router as mobile_login_router
 from .content import router as content_router
+from .photo_library import router as photo_library_router
 from .photos import router as photos_router
 from .photo_timeline import router as photo_timeline_router
 from .photo_organize import router as photo_organize_router
@@ -35,8 +38,9 @@ from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
+from .vault_catalogue import router as vault_catalogue_router
 from .routines import router as routines_router
-from .backups import router as backup_router
+from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
 from .pairing import router as pairing_router
@@ -64,6 +68,7 @@ from .media import router as media_router
 from .voice import router as voice_router
 from .household import router as household_router
 from .persona import router as persona_router
+from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
 from .notifications import router as notification_router
 from .memory_retrieval import router as memory_search_router
@@ -75,6 +80,8 @@ from .memory_sources import router as memory_sources_router
 @asynccontextmanager
 async def lifespan(app):
     migrate()
+    from .drive_uploads import reconcile
+    await asyncio.to_thread(reconcile)
     async with transport.router.lifespan_context(transport):
         yield
 
@@ -103,7 +110,11 @@ async def boundaries(request: Request, call_next):
         )
         from .storage import upload_slot
 
-        with upload_slot() if buffered else nullcontext():
+        with (
+            upload_slot(backup_lock=bool(LOCK_UPLOAD.fullmatch(request.url.path)))
+            if buffered
+            else nullcontext()
+        ):
             async with asyncio.timeout(180 if buffered else None):
                 response = await call_next(request)
     except TimeoutError:
@@ -132,6 +143,7 @@ async def boundaries(request: Request, call_next):
 
 
 app.include_router(auth_router)
+app.include_router(mobile_login_router)
 
 
 app.include_router(content_router)
@@ -150,6 +162,7 @@ app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
 app.include_router(vault_browser_router)
+app.include_router(vault_catalogue_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
 app.include_router(backup_router)
@@ -196,7 +209,9 @@ app.include_router(assistant_tools_router)
 
 app.include_router(voice_router)
 app.include_router(storage_router)
+app.include_router(storage_assistant_router)
 app.include_router(persona_router)
+app.include_router(sync_preferences_router)
 
 app.include_router(vault_storage_router)
 
@@ -217,6 +232,7 @@ app.include_router(photo_similarity_router)
 app.include_router(photo_ocr_router)
 app.include_router(photo_edits_router)
 app.include_router(photo_discover_router)
+app.include_router(photo_library_router)
 app.include_router(photos_router)
 app.include_router(memory_search_router)
 app.include_router(memory_sources_router)

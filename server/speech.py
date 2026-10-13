@@ -109,7 +109,7 @@ def recording(identity, user, workspace):
         or row["mime"] not in ("audio/wav", "audio/x-wav", "audio/wave")
         or row["size"] > 32 * 1024**2
     ):
-        raise HTTPException(400, "Bitte eine WAV-Aufnahme mit höchstens 32 MB aus diesem Arbeitsraum wählen.")
+        raise HTTPException(400, "Bitte eine WAV-Aufnahme mit höchstens 32 MB aus diesem Projekt wählen.")
     return row
 
 

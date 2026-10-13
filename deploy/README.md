@@ -37,6 +37,7 @@ Normale Gerätezugänge dürfen append-only Backups anlegen und lesen, aber kein
 
 ## Fehler eingrenzen
 
+- API/Worker starten nach einem Boot nicht, weil ein externer Bind-Pfad fehlt: direkte Datenträger-Bindings durch einen dauerhaft lokalen Stamm mit optionalen Unter-Mounts ersetzen; siehe [Speicher-Einrichtung](../docs/storage.md#festplatte-smb-oder-nfs). Docker nicht vom externen Ziel abhängig machen. So bleiben Chat und Einstellungen verfügbar; nur Zugriffe auf das fehlende Speicherziel scheitern.
 - Browser meldet `ERR_CERT_AUTHORITY_INVALID` beim lokalen Server: `python3 deploy/trust_local.py` importiert dessen öffentliche CA in den Chromium-NSS-Speicher des aktuellen Benutzers; Seite neu laden, gegebenenfalls Browser neu starten. Keine Zertifikatsprüfung abschalten. Das Skript berücksichtigt den alten und neuen NSS-Pfad gemäß [Chromium-Dokumentation](https://chromium.googlesource.com/chromium/src.git/+/refs/heads/main/docs/linux/cert_management.md). Für Firefox das exportierte öffentliche CA-Zertifikat über dessen Zertifikatsverwaltung importieren.
 - UI zeigt Serverfehler: Referenz-ID mit `docker compose logs api` abgleichen. Logs enthalten Fehlertyp und ID, keine Anfragekörper oder Schlüssel.
 - Auftragsdienst nicht bereit: `docker compose ps` und `docker compose logs --tail 80 worker`. Aufträge bleiben in PostgreSQL. Nach unklar abgebrochener Ausführung erfolgt kein blindes Wiederholen.

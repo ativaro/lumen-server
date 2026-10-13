@@ -14,6 +14,16 @@ pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_LIVE_PROVIDER_CONFIG'),
 
 def test_real_multilingual_learning_and_correction(live_engine, monkeypatch):  # noqa: F811
     client, user, _ = live_engine
+    real_respond=engine.respond
+    def diagnostic(*args,**kwargs):
+        try:return real_respond(*args,**kwargs)
+        except Exception as error:
+            import traceback
+            print(type(error).__name__, [(f.name,f.lineno) for f in traceback.extract_tb(error.__traceback__)])
+            raise
+    monkeypatch.setattr(engine,'respond',diagnostic)
+    monkeypatch.setenv('PATH','/usr/bin:/bin')
+    monkeypatch.setenv('LUMEN_OPENCODE_BIN',os.environ['LUMEN_LIVE_ENGINE_BIN'])
     cfg = json.loads(os.environ['LUMEN_LIVE_PROVIDER_CONFIG'])
     url = urlsplit(cfg['base_url'])
     monkeypatch.setenv('LUMEN_PROVIDER_ORIGINS', f'{url.scheme}://{url.netloc}')

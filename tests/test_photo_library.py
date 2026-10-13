@@ -32,10 +32,10 @@ def test_collections_preserve_originals_versions_and_workspace_boundaries(monkey
     newer = upload(owner, space, replaces=photo["id"], expected_revision=photo["revision"])
     assert feed(album=album["id"])[0]["id"] == newer["id"]
     assert feed(favorites=True)[0]["id"] == newer["id"]
-    trashed = owner.patch("/api/files/" + newer["id"], json={"name": newer["name"], "revision": newer["revision"], "trashed": True}).json()
+    trashed = owner.patch("/api/files/" + newer["id"], json={"name": newer["name"], "folder_id": newer["folder_id"], "revision": newer["revision"], "trashed": True}).json()
     assert feed(album=album["id"]) == []
     assert len(feed(trash=True)) == 1
-    owner.patch("/api/files/" + newer["id"], json={"name": newer["name"], "revision": trashed["revision"], "trashed": False})
+    owner.patch("/api/files/" + newer["id"], json={"name": newer["name"], "folder_id": newer["folder_id"], "revision": trashed["revision"], "trashed": False})
     assert len(feed(album=album["id"])) == 1
     assert owner.delete(route, params={"revision": album["revision"]}).status_code == 409
     album = owner.get(route).json()

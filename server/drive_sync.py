@@ -1,7 +1,7 @@
 """Drive transport for paired desktops; existing Files operations remain authoritative."""
 
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, Request
 from . import files, drive_folders
 from .auth import current_user
 from .content import access
@@ -10,6 +10,10 @@ from .devices import device_user, require
 
 router = APIRouter(prefix="/bridge/drive")
 web_router = APIRouter(prefix="/api/drive")
+from .drive_uploads import router as uploads_router
+
+router.include_router(uploads_router)
+web_router.include_router(uploads_router)
 
 
 def authorized(user, workspace, write=False):
@@ -154,10 +158,10 @@ def edit_file(identity: UUID, body: files.FileEdit, user=Depends(device_user)):
 
 
 @router.get("/files/{identity}/content")
-def download(identity: UUID, user=Depends(device_user)):
+def download(identity: UUID, user=Depends(device_user), request: Request = None):
     require(user, "drive")
     files.user_file(files.file_record(identity, user))
-    return files.download(identity, False, user)
+    return files.download(identity, False, user, request)
 
 
 @router.post("/upload")

@@ -59,7 +59,7 @@ def check_private_sources(kind, workspace_id, user_id):
                 (workspace_id, user_id),
             ).fetchone()
         if not private:
-            raise HTTPException(403, "Sicherungsberichte sind nur im privaten Arbeitsraum verfügbar.")
+            raise HTTPException(403, "Sicherungsberichte sind nur im privaten Projekt verfügbar.")
 
 
 def check_limits(db, user_id, workspace_id):
@@ -103,7 +103,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
         check_device(user)
         if body.context_ids or body.attachments or body.service_ids or body.target != "server":
-            raise HTTPException(400, "Fristenchecks verwenden nur Haushaltseinträge dieses Arbeitsraums.")
+            raise HTTPException(400, "Fristenchecks verwenden nur Haushaltseinträge dieses Projekts.")
     if (
         body.kind in ("transcription", "speech", "radio_script", "meeting_summary")
         and body.target != "server"
@@ -319,13 +319,15 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
 @router.post("/tasks")
 def create_task(body: NewTask, user=Depends(current_user)):
-    return submit(body, user)
+    return get_task(submit(body, user)["id"], user)
 
 
 TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     r.revision AS current_routine_revision,p.item_id AS project_item_id,
-    i.title AS project_item_title,i.kind AS project_kind,w.title AS workspace_title
-    FROM tasks t LEFT JOIN routines r ON r.id=t.routine_id
+    i.title AS project_item_title,i.kind AS project_kind,w.title AS workspace_title,
+    root.title AS conversation_title
+    FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id
+    LEFT JOIN routines r ON r.id=t.routine_id
     LEFT JOIN project_runs p ON p.task_id=t.id
     LEFT JOIN project_items i ON i.id=p.item_id
     JOIN workspaces w ON w.id=t.workspace_id """
@@ -392,12 +394,25 @@ def conversations(workspace: UUID, before: UUID | None = None, user=Depends(curr
           SELECT DISTINCT ON (conversation_id) * FROM tasks
           WHERE workspace_id=%s AND kind='assistant' AND NOT dismissed
           ORDER BY conversation_id,created DESC,id DESC
-        ) SELECT id,title,state,created,conversation_id FROM latest
-        WHERE (%s::uuid IS NULL OR (created,id)<(SELECT created,id FROM tasks WHERE id=%s AND workspace_id=%s))
-        ORDER BY created DESC,id DESC LIMIT 6""",
+        ) SELECT latest.id,root.title,latest.state,latest.created,latest.conversation_id FROM latest
+        JOIN tasks root ON root.id=latest.conversation_id AND root.workspace_id=latest.workspace_id
+        WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s AND workspace_id=%s))
+        ORDER BY latest.created DESC,latest.id DESC LIMIT 6""",
             (workspace, before, before, workspace),
         ).fetchall()
     return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
+
+
+@router.get("/conversations/{identity}")
+def latest_conversation(identity: UUID, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        row = db.execute(
+            TASK_SELECT + """WHERE t.conversation_id=%s AND t.kind='assistant' AND NOT t.dismissed
+            ORDER BY t.created DESC,t.id DESC LIMIT 1""", (identity,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Gespräch nicht gefunden.")
+    return row
 
 
 def history(db, identity):

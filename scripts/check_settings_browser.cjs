@@ -9,6 +9,7 @@ print(json.dumps(dict(profile=DEFAULT,revision=0,presets=[dict(id=k,title=v[0],d
 const code=String.raw`async page=>{
  const assert=(ok,message)=>{if(!ok)throw Error(message)};
  let admin=true,failSave=false,memory={enabled:true,learn:true,solutions:true,automatic:false,revision:1};
+ let syncPrefs={enabled:false,revision:0,profile:{language:"de",appearance:"glass"}};
  const errors=[],writes=[],catalogue=CATALOGUE;
  page.on('dialog',dialog=>dialog.accept());await page.unrouteAll();page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',async route=>{
@@ -16,6 +17,7 @@ const code=String.raw`async page=>{
   if(req.method()!=='GET')writes.push(p);
   if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
   if(p==='/api/me')data={user:{id:'fixture',name:'Alex',email:'alex@example.test',csrf:'fixture',admin},workspaces:[{id:'space',title:'Privat',private:true,role:'manager'}]};
+  if(p==='/api/sync-preferences'){if(req.method()==='PUT')syncPrefs={...req.postDataJSON(),revision:syncPrefs.revision+1};data=syncPrefs;}
   if(p==='/api/health')data={worker:true};
   if(p==='/api/provider')data={provider:'opencode',model:'',base_url:'',configured:false,has_key:false};
   if(p==='/api/security')data={two_factor:true};
@@ -63,6 +65,13 @@ const code=String.raw`async page=>{
  await shell.getByRole('searchbox',{name:'Search settings'}).fill('recovery');await shell.getByRole('region',{name:'Search results'}).getByRole('button',{name:/Security/}).waitFor();
  admin=false;await page.reload();await page.locator('.server-nav').getByLabel('Sprache / Language').selectOption('en');await shell.getByRole('heading',{name:'General',exact:true}).waitFor();assert(await shell.getByRole('button',{name:'Server',exact:true}).count()===0,'Non-admin sees server scope');
  await shell.getByRole('searchbox',{name:'Search settings'}).fill('encryption');assert(await shell.getByRole('region',{name:'Search results'}).getByRole('button',{name:/Storage/}).count()===0,'Search exposes admin option');
+ await shell.getByRole('searchbox',{name:'Search settings'}).fill('');await shell.getByRole('navigation').getByRole('button',{name:'General',exact:true}).click();
+ const prefs=shell.locator('section').filter({has:page.getByRole('heading',{name:'Server & synchronization',exact:true})});
+ const enabled=prefs.getByRole('checkbox',{name:'Synchronize personal preferences',exact:true});
+ assert(!(await enabled.isChecked()),'Preference sync must default off');
+ await enabled.check();await prefs.getByLabel('Desktop theme',{exact:true}).selectOption('graphite');await prefs.getByRole('button',{name:'Save',exact:true}).click();
+ await page.waitForFunction(()=>document.documentElement.lang==='de');assert(syncPrefs.enabled&&syncPrefs.profile.appearance==='graphite','Preference opt-in did not save');
+ for(const width of [360,1440]){await page.setViewportSize({width,height:1024});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Preference overflow '+width);await page.screenshot({path:'output/playwright/sync-settings-'+width+'.png',fullPage:true})}
  assert(!errors.length,errors.join('\n'));return {passed:true,viewports:[360,768,1440],writes:writes.length};
 }`.replace('ORIGIN',origin).replace('CATALOGUE',catalogue);
 try {

@@ -41,7 +41,7 @@ def test_native_projects_create_edit_offline_conflicts_and_reverse(isolated_data
     root = a.create("Native project", notes="Root notes", resources=[])
     initiative = projects.add(root, "", "Initiative", "initiative", notes="Plan")
     task = projects.add(root, initiative, "Task", notes="Details")
-    sync.configure(a, True, root)
+    sync.configure(a, True, all_projects=True)
     sync.configure(b, True)
     sync.synchronize(a)
     sync.synchronize(b)

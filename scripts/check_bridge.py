@@ -54,7 +54,7 @@ def backup_check():
 
     def restic(*args):
         result = subprocess.run(
-            [str(ROOT / ".runtime/restic"), "--cacert", config["ca_file"], *args],
+            [str(ROOT / ".runtime/restic"), "--option", "rest.connections=1", "--cacert", config["ca_file"], *args],
             env=env,
             capture_output=True,
             text=True,

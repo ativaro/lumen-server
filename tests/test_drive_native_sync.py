@@ -123,7 +123,7 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
 
     def interrupted(self, req, timeout):
         result = original(self, req, timeout)
-        if req.full_url.endswith("/upload") and lost[0]:
+        if req.full_url.endswith("/finish") and lost[0]:
             lost[0] = False
             raise OSError("Lost response")
         return result
