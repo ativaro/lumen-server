@@ -63,3 +63,26 @@ await deletion.open(encrypted, password);
 
 assert(!JSON.stringify(first.get(id)).includes("synthetic-secret"));
 assert.equal(first.field(id, "Password"), "synthetic-secret");
+{
+  const v=new VaultSession(); await v.create(password,"Consent fixture");
+  const token=v.put(null,{Title:"Example API",LumenType:"token",URL:"https://service.example/api?private=hidden",UserName:"private-id",Password:"synthetic-consent-secret",Notes:"private-note"});
+  const rows=v.catalogue();
+  assert.deepEqual(rows,[{id:token,title:"Example API",kind:"token",origin:"https://service.example"}]);
+  for(const hidden of ["private-id","synthetic-consent-secret","private-note","hidden"])
+    assert(!JSON.stringify(rows).includes(hidden));
+  assert.throws(()=>v.actionCredentials(token,"https://other.example"));
+  assert.equal(v.actionCredentials(token,"https://service.example").token_secret,"synthetic-consent-secret");
+  v.put(token,{Title:"Example API",LumenHidden:"1"});
+  assert.equal(v.get(token).fields.LumenHidden,"1");
+  assert.deepEqual(v.catalogue(),[]);
+  assert.throws(()=>v.actionCredentials(token,"https://service.example"));
+  const synced=new VaultSession();await synced.open(await v.save(),password);
+  assert.deepEqual(synced.catalogue(),[]);
+  synced.put(token,{Title:"Renamed while hidden"});
+  assert.deepEqual(synced.catalogue(),[]);
+  v.put(token,{Title:"Example API",LumenHidden:"0"});
+  assert.equal(v.catalogue().length,1);
+  v.flag(token,"LumenTrash",true);
+  assert.deepEqual(v.catalogue(),[]);
+  assert.throws(()=>v.actionCredentials(token,"https://service.example"));
+}

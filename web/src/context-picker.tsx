@@ -84,7 +84,7 @@ export function ContextPicker({
           )}
         </p>
         <p className="muted">
-          {tr("Notizen zuerst in Lumen Wissen für Lumen freigeben.")}
+          {tr("Notizen zuerst in Lumen Notes für Lumen freigeben.")}
         </p>
         {value.map((item, i) => (
           <div className="list-row" key={i}>
@@ -135,7 +135,7 @@ export function ContextPicker({
             <option value="">{tr("Auswählen …")}</option>
             {rows.map((row) => (
               <option key={row.id} value={row.id}>
-                {row.kind === "file" ? "Drive" : tr("Wissen")} · {row.title}
+                {row.kind === "file" ? "Drive" : tr("Notes")} · {row.title}
               </option>
             ))}
           </select>

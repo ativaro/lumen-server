@@ -1,4 +1,5 @@
 import { SaveToFiles } from "./save-to-files";
+import { ContextTranslation } from "./context-translation";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, Download, FileText, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -32,7 +33,7 @@ export default function Reader({ space, initialId, back }: {
     (async () => {
       try {
         const file = await api<ViewFile>("/files/" + selected, undefined, undefined, c.signal);
-        if (file.workspace_id !== space.id) throw Error(tr("Die Datei gehört zu einem anderen Arbeitsraum."));
+        if (file.workspace_id !== space.id) throw Error(tr("Die Datei gehört zu einem anderen Projekt."));
         if (c.signal.aborted) return;
         setChosen(file);
         if (["text", "markdown"].includes(viewKind(file))) {
@@ -58,7 +59,7 @@ export default function Reader({ space, initialId, back }: {
     {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={space.role !== "reader"}/></div>}
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}
     {!selected && <Empty icon={BookOpen} title={tr("Deine Dateien in Ruhe ansehen")} text={tr("PDF, Bilder, Text, Markdown, Audio und Video direkt aus Lumen Drive öffnen.")}/>}
-    {chosen && !loading && !error && <>
+    {chosen && !loading && !error && <ContextTranslation key={chosen.id} space={space} source={chosen.name}>
       {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} space={space} initialId={chosen.id} embedded/></Suspense>}
       {kind === "markdown" && <article className="lr-paper"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({alt}) => <span className="lr-image-note">[{tr("Bild")}: {alt}]</span>, a: ({href, children}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>{content || tr("Diese Datei ist leer.")}</ReactMarkdown></article>}
       {kind === "text" && <pre className="lr-text">{content || tr("Diese Datei ist leer.")}</pre>}
@@ -66,6 +67,6 @@ export default function Reader({ space, initialId, back }: {
       {kind === "audio" && <div className="lr-media"><FileText size={42}/><h2>{chosen.name}</h2><audio controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
       {kind === "video" && <div className="lr-media"><video controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
       {kind === "download" && <Empty icon={FileText} title={tr("Für dieses Format gibt es noch keine Vorschau")} text={tr("Du kannst die Datei herunterladen und in einer passenden Anwendung öffnen. Office-Dateien werden hier noch nicht gerendert.")}/>}
-    </>}
+    </ContextTranslation>}
   </section>;
 }

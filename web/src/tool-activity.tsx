@@ -7,7 +7,7 @@ import "./tool-activity.css";
 const names: Record<string, string> = {
   lumen_notes_search: "Notizen suchen", lumen_notes_read: "Notiz lesen",
   lumen_memory_read: "Erinnerung öffnen", lumen_memory_forget: "Vergessen vorbereiten",
-  lumen_memory_list: "Erinnerungen lesen", lumen_notes_propose_edit: "Notizänderung vorbereiten",
+  lumen_memory_list: "Erinnerungen lesen", lumen_notes_propose_edit: "Notizänderung vorbereiten", lumen_notes_propose_connections: "Zusammenhänge vorschlagen",
   lumen_memory_propose: "Erinnerung vorschlagen", lumen_files_search: "Dateien suchen",
   lumen_files_read: "Anhang lesen", lumen_files_versions: "Dateiversionen prüfen",
   lumen_tasks_list: "Aufträge prüfen", lumen_project_read: "Projekt lesen",
@@ -46,18 +46,35 @@ export function ToolActivity({ task }: { task: Task }) {
   if (error) return <p className="muted" role="status">{tr("Werkzeugverlauf nicht verfügbar")}: {error}</p>;
   if (!rows.length) return null;
   const active = task.state === "running";
+  const groups = new Map<string, Step[]>();
+  for (const row of rows) {
+    const group = groups.get(row.name) ?? [];
+    group.push(row);
+    groups.set(row.name, group);
+  }
+  const current = active ? [...rows].reverse().find(row => row.state === "started") : undefined;
+  const failed = rows.filter(row => row.state === "failed").length;
   return <details className="tool-activity">
     <summary><Wrench size={15} aria-hidden="true" />{tr("Werkzeuge")} · {rows.length}
-      <span>{tr(rows.some(r => r.state === "failed") ? "Fehler prüfen" : active ? "Lumen arbeitet" : "Ausführung ansehen")}</span>
+      <span>{current ? tr(names[current.name] || "Serverwerkzeug") : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
+        {failed > 0 && <> · {tr("Fehler prüfen")}: {failed}</>}</span>
     </summary>
     <ol aria-label={tr("Werkzeugverlauf")}>
-      {rows.map(row => {
-        const working = active && row.state === "started";
-        const Icon = row.state === "completed" ? Check : working ? LoaderCircle : CircleAlert;
-        const status = row.state === "completed" ? "Ausgeführt" : row.state === "failed" ? "Fehlgeschlagen" : working ? "Lumen arbeitet" : "Ergebnis prüfen";
-        return <li key={row.id}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
-          <div><strong>{tr(names[row.name] || "Serverwerkzeug")}</strong><small>{tr(status)}</small>
-            {row.error && <p role="status">{tr(row.error)}</p>}</div></li>;
+      {[...groups].map(([name, steps]) => {
+        const completed = steps.filter(row => row.state === "completed").length;
+        const failures = steps.filter(row => row.state === "failed").length;
+        const pending = steps.length - completed - failures;
+        const working = active && pending > 0;
+        const Icon = working ? LoaderCircle : failures || pending ? CircleAlert : Check;
+        const statuses = [
+          completed ? `${tr("Ausgeführt")}: ${completed}` : "",
+          failures ? `${tr("Fehlgeschlagen")}: ${failures}` : "",
+          pending ? `${tr(working ? "Lumen arbeitet" : "Ergebnis prüfen")}: ${pending}` : "",
+        ].filter(Boolean).join(" · ");
+        const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
+        return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
+          <div><strong>{tr(names[name] || "Serverwerkzeug")} <span>×{steps.length}</span></strong><small>{statuses}</small>
+            {errors.map(error => <p key={error} role="status">{tr(error)}</p>)}</div></li>;
       })}
     </ol>
   </details>;

@@ -18,7 +18,7 @@ export function ConnectedPermissions({space, navigate}: {space: Space; navigate:
   return <section className="panel form-panel" aria-label={tr("Lumen Freigaben")}>
     <h2><ShieldCheck size={20}/> {tr("Lumen Freigaben")}</h2>
     <p>{tr("Du legst den Rahmen fest. Lumen prüft die aktuellen Rechte vor der Ausführung. Synchronisierung und KI-Nutzung bleiben getrennt.")}</p>
-    <label>{tr("Wissenssammlung")}
+    <label>{tr("Notizsammlung")}
       <select value={selected} onChange={e => setSelected(e.target.value)}>
         <option value="">{tr("Sammlung auswählen …")}</option>
         {collections.map(row => <option key={row.name}>{row.name}</option>)}

@@ -237,7 +237,7 @@ export function Routines({
             </select>
             <small>
               {tr(
-                "Ohne Auswahl berücksichtigt der Notizbericht die für Lumen freigegebenen Notizen dieses Arbeitsraums. Sicherungsprüfungen bleiben auf deinen privaten Bereich beschränkt.",
+                "Ohne Auswahl berücksichtigt der Notizbericht die für Lumen freigegebenen Notizen dieses Projekts. Sicherungsprüfungen bleiben auf deinen privaten Bereich beschränkt.",
               )}
             </small>
           </label>

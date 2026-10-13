@@ -106,7 +106,7 @@ export function Recorder({
       </div>
       <p className="muted">
         {tr(
-          "Bis zu 15 Minuten. Die Aufnahme bleibt zunächst in diesem Browser. Erst Speichern überträgt sie in den gewählten Arbeitsraum.",
+          "Bis zu 15 Minuten. Die Aufnahme bleibt zunächst in diesem Browser. Erst Speichern überträgt sie in das gewählte Projekt.",
         )}
       </p>
       {error && (

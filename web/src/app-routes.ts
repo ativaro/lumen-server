@@ -1,0 +1,60 @@
+import { useEffect, useRef } from "react";
+
+const pages = new Set(["home", "apps", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
+export type AppRoute = { page: string; space: string; jump: { id: string; kind: string } | null };
+export function readAppRoute(url = new URL(location.href)): AppRoute {
+  const query = url.searchParams;
+  const app = query.get("app") || "home";
+  const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
+  const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
+  const id = query.get("file");
+  return { page, space: query.get("workspace") || "", jump: id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
+}
+
+// Browser history holds navigation only, never conversation text or credentials.
+export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: () => boolean) {
+  const latest = useRef({ route, restore, canLeave }); latest.current = { route, restore, canLeave };
+  const previous = useRef("");
+  const restoring = useRef(false);
+  const position = useRef(Number.isInteger(history.state?.position) ? history.state.position : 0);
+  const undo = useRef(false);
+  useEffect(() => {
+    if (!enabled) return;
+    const serialized = JSON.stringify(route);
+    if (restoring.current) { restoring.current = false; previous.current = serialized; return; }
+    if (previous.current === serialized) return;
+    const url = new URL(location.href);
+    url.searchParams.set("app", route.page);
+    if (route.space) url.searchParams.set("workspace", route.space);
+    else url.searchParams.delete("workspace");
+    url.searchParams.delete("file");
+    if (route.page !== "devices") url.searchParams.delete("device");
+    if (!["tasks", "conversations"].includes(route.page)) url.searchParams.delete("task");
+    url.searchParams.delete("memory");
+    if (!["note", "memory"].includes(route.page)) url.searchParams.delete("document");
+    if (route.page !== "photos") url.searchParams.delete("photo");
+    if (route.jump && ["reader", "file"].includes(route.jump.kind)) url.searchParams.set("file", route.jump.id);
+    const state = { lumenRoute: route, position: previous.current ? ++position.current : position.current };
+    if (previous.current) history.pushState(state, "", url);
+    else history.replaceState(state, "", url);
+    previous.current = serialized;
+  }, [route.page, route.space, route.jump?.id, route.jump?.kind, enabled]);
+  useEffect(() => {
+    if (!enabled) return;
+    const pop = (event: PopStateEvent) => {
+      if (undo.current) { undo.current = false; return; }
+      const next = event.state?.lumenRoute as AppRoute | undefined;
+      if (!next) return;
+      if (!latest.current.canLeave()) {
+        undo.current = true;
+        history.go(position.current - event.state.position);
+        return;
+      }
+      position.current = event.state.position;
+      restoring.current = true;
+      latest.current.restore(next);
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, [enabled]);
+}

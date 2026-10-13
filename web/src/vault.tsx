@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { VaultAssistant } from "./vault-assistant";
 import {
   LockKeyhole,
   UnlockKeyhole,
@@ -17,7 +18,6 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
-import { Backups } from "./backups";
 import { PageTitle } from "./ui";
 import {
   VaultWorker,
@@ -36,12 +36,14 @@ export function VaultPage({
   userId,
   action,
   dirty,
-  backups = false,
+  persistentUnlock = true,
+  onUnlockChange,
 }: {
   userId: string;
   dirty: (value: boolean) => void;
   action: (fn: () => Promise<void>) => void;
-  backups?: boolean;
+  persistentUnlock?: boolean;
+  onUnlockChange?: (scope: string | null) => void;
 }) {
   const [storage, setStorage] = useState<VaultStorageState | null>(null);
   const refreshStorage = async () =>
@@ -57,8 +59,7 @@ export function VaultPage({
   const mayLeave = () =>
     !draft || confirm(tr("Ungespeicherte Änderungen verwerfen?"));
   useEffect(() => () => dirty(false), []);
-  const [tab, setTab] = useState(backups ? "backups" : "vault"),
-    [shared, setShared] = useState<SharedVault[]>([]),
+  const [shared, setShared] = useState<SharedVault[]>([]),
     [scope, setScope] = useState("personal"),
     [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -71,33 +72,10 @@ export function VaultPage({
         eyebrow={tr("DEINE DATEN. IN DEINER HAND.")}
         title="Lumen Vault"
       />
-      <div className="vault-tabs" aria-label={tr("Lumen Vault")}>
-        <button
-          aria-pressed={tab === "vault"}
-          onClick={() => {
-            if (mayLeave()) setTab("vault");
-          }}
-        >
-          <LockKeyhole size={18} />
-          {tr("Tresor")}
-        </button>
-        <button
-          aria-pressed={tab === "backups"}
-          onClick={() => {
-            if (mayLeave()) setTab("backups");
-          }}
-        >
-          <ShieldCheck size={18} />
-          {tr("Sicherungen")}
-        </button>
-      </div>
       {storage && (!storage.ready || storage.legacy > 0) && (
         <VaultStorageSetup state={storage} refresh={refreshStorage} />
       )}
-      {tab === "backups" ? (
-        <Backups embedded action={action} />
-      ) : (
-        <>
+      <>
           <div className="vault-switch">
             <label>
               {tr("Tresor")}
@@ -147,6 +125,8 @@ export function VaultPage({
             </form>
           )}
           <VaultBrowser
+            onUnlockChange={onUnlockChange}
+            persistentUnlock={persistentUnlock}
             storageReady={!!storage?.ready}
             onDirty={changeDraft}
             key={scope}
@@ -154,23 +134,28 @@ export function VaultPage({
             scope={scope}
             shared={chosen}
           />
-        </>
-      )}
+      </>
     </>
   );
 }
-function VaultBrowser({
+export function VaultBrowser({
   userId,
   scope,
   shared,
   storageReady,
   onDirty,
+  persistentUnlock,
+  requestId,
+  onUnlockChange,
 }: {
   userId: string;
   scope: string;
   shared?: SharedVault;
   storageReady: boolean;
   onDirty: (value: boolean) => void;
+  persistentUnlock: boolean;
+  requestId?: string;
+  onUnlockChange?: (scope: string | null) => void;
 }) {
   const operationId = useRef(0);
   const worker = useRef<VaultWorker | null>(null),
@@ -191,6 +176,10 @@ function VaultBrowser({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [status, setStatus] = useState("");
+  useEffect(() => {
+    onUnlockChange?.(open ? scope : null);
+    return () => onUnlockChange?.(null);
+  }, [open, scope]);
   const [entries, setEntries] = useState<EntrySummary[]>([]),
     [selected, setSelected] = useState<string | null>(null),
     [filter, setFilter] = useState("all"),
@@ -563,6 +552,9 @@ function VaultBrowser({
           {status}
         </p>
       )}
+      <VaultAssistant requestId={requestId} scope={scope} worker={open ? worker.current : null}
+        version={head.current?.id || null} revision={viewKey} busy={busy || unsaved || retry}
+        signal={abort.current.signal} isCurrent={(w,v)=>worker.current===w && head.current?.id===v && !gate.current} />
       {!open ? (
         <div className="vault-locked">
           <div className="vault-emblem">
@@ -652,7 +644,7 @@ function VaultBrowser({
                       : "Tresor erstellen",
                 )}
               </button>
-              {hasPasskey && versions.some((v) => v.current) && (
+              {persistentUnlock && hasPasskey && versions.some((v) => v.current) && (
                 <button
                   type="button"
                   disabled={busy}
@@ -664,11 +656,11 @@ function VaultBrowser({
               )}
             </form>
           )}
-          <small>
+          {persistentUnlock && <small>
             {tr(
               "Face ID, Fingerabdruck oder Geräte-PIN kannst du nach dem ersten Entsperren einrichten.",
             )}
-          </small>
+          </small>}
           {!versions.some((v) => v.current) && (
             <small>
               {tr(
@@ -677,7 +669,7 @@ function VaultBrowser({
             </small>
           )}
         </div>
-      ) : (
+      ) : !requestId ? (
         <>
           <div className="vault-columns">
             <aside className="vault-sidebar">
@@ -718,7 +710,7 @@ function VaultBrowser({
                     {tr("Freigaben")}
                   </button>
                 )}
-                <button
+                {persistentUnlock && <button
                   disabled={busy || !window.PublicKeyCredential}
                   onClick={() =>
                     void run(async () => {
@@ -742,8 +734,8 @@ function VaultBrowser({
                 >
                   <Fingerprint size={18} />
                   {tr("Geräteentsperrung einrichten")}
-                </button>
-                {hasPasskey && (
+                </button>}
+                {persistentUnlock && hasPasskey && (
                   <button
                     onClick={() => {
                       localStorage.removeItem(context);
@@ -948,7 +940,7 @@ function VaultBrowser({
             </small>
           </footer>
         </>
-      )}
+      ) : null}
     </section>
   );
 }

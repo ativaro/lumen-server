@@ -9,6 +9,7 @@ import {
   Download,
 } from "lucide-react";
 import { CalendarView } from "./calendar";
+import { ContextTranslation } from "./context-translation";
 import { api, type Space } from "./api";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
@@ -157,7 +158,7 @@ export function Inbox({
     return (
       <Empty
         title={tr("Deine Post bleibt privat.")}
-        text={tr("Wechsle für Inbox in deinen privaten Arbeitsraum.")}
+        text={tr("Wechsle für Inbox in dein privates Projekt.")}
         icon={Mail}
       />
     );
@@ -327,7 +328,9 @@ export function Inbox({
                 <p>{message.sender}</p>
                 <small>{message.sent}</small>
                 <hr />
-                <div className="inbox-body">{message.body}</div>
+                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} space={space} source={message.subject}>
+                  <div className="inbox-body">{message.body}</div>
+                </ContextTranslation>
                 {message.truncated && (
                   <p>
                     {tr(

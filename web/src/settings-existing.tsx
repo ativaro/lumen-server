@@ -1,3 +1,4 @@
+import { Invitation } from "./invitation";
 import { useEffect, useState } from "react";
 import { Plus, KeyRound, Copy } from "lucide-react";
 import { api, type Profile, type Space } from "./api";
@@ -29,7 +30,7 @@ export function WorkspaceSettings({
       {spacesOnly && (
         <PageTitle
           eyebrow={tr("GEMEINSAM WEITERDENKEN")}
-          title={tr("Arbeitsräume")}
+          title={tr("Projekte")}
         />
       )}
       <section className="panel form-panel">
@@ -37,10 +38,10 @@ export function WorkspaceSettings({
         <p>
           {space.private
             ? tr(
-                "Dein privater Bereich ist ausschließlich für dich. Für Zusammenarbeit kannst du einen weiteren Arbeitsraum anlegen.",
+                "Dein privater Bereich ist ausschließlich für dich. Für Zusammenarbeit kannst du ein weiteres Projekt anlegen.",
               )
             : tr(
-                "Du bestimmst, wer in diesem Arbeitsraum lesen und mitarbeiten darf.",
+                "Du bestimmst, wer in diesem Projekt lesen und mitarbeiten darf.",
               )}
         </p>
         {members.map((m) => (
@@ -82,7 +83,7 @@ export function WorkspaceSettings({
         )}
       </section>
       <section className="panel form-panel">
-        <h2>{tr("Neuer Arbeitsraum")}</h2>
+        <h2>{tr("Neues Projekt")}</h2>
         <form
           className="inline-form"
           onSubmit={(e) => {
@@ -101,7 +102,7 @@ export function WorkspaceSettings({
             required
             maxLength={80}
             placeholder={tr("Zum Beispiel: Familie")}
-            aria-label={tr("Name des Arbeitsraums")}
+            aria-label={tr("Name des Projekts")}
           />
           <button className="secondary">
             <Plus size={16} />
@@ -129,20 +130,7 @@ export function WorkspaceSettings({
             <KeyRound size={16} />
             {tr("Einladung erstellen")}
           </button>
-          {invite && (
-            <div className="secret-once">
-              <code>{invite}</code>
-              <button
-                className="secondary"
-                onClick={() =>
-                  action(() => navigator.clipboard.writeText(invite))
-                }
-              >
-                <Copy size={16} />
-                {tr("Kopieren")}
-              </button>
-            </div>
-          )}
+          {invite && <Invitation key={invite} token={invite} action={action} />}
         </section>
       )}
     </>

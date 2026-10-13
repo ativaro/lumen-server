@@ -18,6 +18,10 @@ async function derive(key: CryptoKey, salt: string, info: string) {
 export function newRecovery() {
   return "LFP1-" + Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2,"0")).join("").toUpperCase().match(/.{8}/g)!.join("-");
 }
+export function confirmsRecovery(input: string, code: string) {
+  const clean = input.replace(/[\s-]/g, "").toUpperCase();
+  return clean === code.replace(/-/g, "").toUpperCase() || clean === code.slice(-8).toUpperCase();
+}
 async function recoveryKey(code: string, vault: string) {
   const clean = code.trim().replace(/-/g, "");
   if (!/^LFP1[0-9a-fA-F]{64}$/.test(clean)) throw Error("Ungültiger Wiederherstellungsschlüssel.");

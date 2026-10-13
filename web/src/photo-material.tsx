@@ -22,7 +22,7 @@ export function PhotoMaterial({ value, open }: { value: PhotoRef; open: (id: str
   }, [value.id, value.revision]);
   return <button type="button" className="photo-material-link" onClick={() => open(value.id)} disabled={failed}>
     {photo?.ready && !failed && !previewFailed ? <img src={`/api/photos/${value.id}/thumbnail`} alt="" onError={() => setPreviewFailed(true)} /> : <Camera size={24} />}
-    <span><strong>{value.title}</strong><small>v{value.revision} · {tr("Foto ohne KI-Freigabe")}</small><small>{tr(failed ? "Diese Fotoversion ist nicht verfügbar" : "In Lumen Fotos öffnen")}</small></span>
+    <span><strong>{value.title}</strong><small>v{value.revision} · {tr("Foto ohne KI-Freigabe")}</small><small>{tr(failed ? "Diese Fotoversion ist nicht verfügbar" : "In Photos öffnen")}</small></span>
   </button>;
 }
 
@@ -46,8 +46,8 @@ export function PhotoPicker({ workspace, disabled, add }: { workspace: string; d
   useEffect(() => { if (opened) { const timer = setTimeout(() => void load(), 200); return () => { clearTimeout(timer); request.current?.abort(); }; } }, [opened, query, workspace]);
   return <>
     <button type="button" className="secondary" disabled={disabled} onClick={() => { setQuery(""); setOpened(true); dialog.current?.showModal(); }}><Camera size={18}/>{tr("Fotos hinzufügen")}</button>
-    <dialog ref={dialog} className="photo-material-dialog" aria-label={tr("Lumen Fotos · Projektmaterial")} onClose={() => setOpened(false)}>
-      <header><h2>{tr("Lumen Fotos · Projektmaterial")}</h2><button type="button" aria-label={tr("Schließen")} onClick={() => dialog.current?.close()}><X/></button></header>
+    <dialog ref={dialog} className="photo-material-dialog" aria-label={tr("Photos · Projektmaterial")} onClose={() => setOpened(false)}>
+      <header><h2>{tr("Photos · Projektmaterial")}</h2><button type="button" aria-label={tr("Schließen")} onClick={() => dialog.current?.close()}><X/></button></header>
       <p>{tr(explanation)}</p>
       <label>{tr("Nach Dateiname suchen")}<input type="search" value={query} onChange={e => { request.current?.abort(); setRows([]); setNext(null); setSelected(null); setQuery(e.target.value); }}/></label>
       {error && <p role="alert" className="error">{error}</p>}
@@ -80,7 +80,7 @@ export function AttachPhoto({ photo, workspace, openProject }: { photo: Photo; w
     <dialog ref={dialog} className="photo-material-dialog" aria-label={tr("Lumen Projekte · Foto anheften")} onCancel={e => { if (busy) e.preventDefault(); }}>
       <header><h2>{tr("Lumen Projekte · Foto anheften")}</h2><button type="button" disabled={busy} aria-label={tr("Schließen")} onClick={() => dialog.current?.close()}><X/></button></header>
       <p><strong>{photo.name}</strong> · v{photo.version}</p><p>{tr(explanation)}</p>
-      <p className="muted">{tr("Ziele im selben Arbeitsraum. Es werden keine neuen Freigaben erstellt.")}</p>
+      <p className="muted">{tr("Ziele im selben Projekt. Es werden keine neuen Freigaben erstellt.")}</p>
       {error && <p role="alert" className="error">{error}</p>}
       {saved ? <><p role="status">{tr("Foto im Projekt angeheftet")}</p><button type="button" className="primary" onClick={() => openProject(target)}>{tr("Material in Lumen Projekte öffnen")}</button></> : <>
         <label>{tr("Projekt, Vorhaben oder Aufgabe")}<select disabled={busy} value={target} onChange={e => setTarget(e.target.value)}>{items.filter(available).map(row => <option key={row.id} value={row.id}>{row.kind === "project" ? row.title : `${items.find(parent => parent.id === row.parent_id)?.title} / ${row.title}`}</option>)}</select></label>

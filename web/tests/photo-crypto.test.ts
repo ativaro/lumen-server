@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
-import { CHUNK, master, newRecovery, wrapRecovery, recover, encryptPhoto, decryptPhoto, decryptHeader } from '../src/photo-crypto.ts';
+import { CHUNK, confirmsRecovery, master, newRecovery, wrapRecovery, recover, encryptPhoto, decryptPhoto, decryptHeader } from '../src/photo-crypto.ts';
 const raw=crypto.getRandomValues(new Uint8Array(32)), key=await master(raw), vault=crypto.randomUUID(), id=crypto.randomUUID();
 const code=newRecovery(), wrapped=await wrapRecovery(raw,code,vault);
+assert(confirmsRecovery(code,code));
+assert(confirmsRecovery(code.toLowerCase().replaceAll('-', ' \n'),code));
+assert(confirmsRecovery(' '+code.slice(-8).toLowerCase()+' ',code));
+assert(!confirmsRecovery('',code));
+assert(!confirmsRecovery(code.slice(0,8),code));
+assert(!confirmsRecovery('LFP1-'+(code[5]==='0'?'1':'0')+code.slice(6),code));
+assert(!confirmsRecovery(code+'0',code));
 assert.deepEqual(await recover(wrapped,code,vault),raw);
 await assert.rejects(()=>recover(wrapped,newRecovery(),vault));
 await assert.rejects(()=>recover(wrapped,code,crypto.randomUUID()));

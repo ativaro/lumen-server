@@ -472,6 +472,21 @@
 }
 .dw-connection .device-rights {
   font-size: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+}
+.dw-connection .device-rights label {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: left;
+}
+.dw-connection .device-rights input {
+  flex: 0 0 18px;
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .dw-connection .device-rights { grid-template-columns: 1fr; }
 }
 .dw-dialog {
   width: min(590px, calc(100vw - 30px));
@@ -775,3 +790,10 @@
 .action-result code { display: block; overflow-wrap: anywhere; font-size: 12px; }
 .action-result .dw-info-line { gap: 12px; align-items: baseline; }
 .action-result .dw-info-line strong { text-align: right; overflow-wrap: anywhere; }
+.device-retention { margin: 16px 0; overflow-wrap: anywhere; }
+.device-retention-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0; }
+.device-retention details { margin-top: 20px; }
+.device-retention summary { cursor: pointer; }
+.device-retention label { display: grid; gap: 8px; margin: 12px 0; }
+
+.dw-add-options { display: grid; gap: 14px; padding: 10px 0 20px; }

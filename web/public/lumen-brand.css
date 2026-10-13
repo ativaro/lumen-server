@@ -1,0 +1,48 @@
+/* Halo fein: the chosen web identity, shared by installed and source-built clients. */
+.brandmark.brandmark, .lf-mark.lf-mark {
+  display: inline-block;
+  flex-shrink: 0;
+  background: url("/app-icons/web/lumen-mark.svg") center / contain no-repeat;
+  border: 0;
+  border-radius: 0;
+  transform: none;
+  box-shadow: none;
+  color-scheme: inherit;
+}
+.brandmark.brandmark { width: 32px; height: 32px; }
+.lf-mark.lf-mark { width: 32px; height: 32px; background-image: url("/app-icons/web/lumen-drive.svg"); }
+.lumen-app-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 0;
+  color-scheme: inherit;
+}
+.server-apps button > .lumen-app-icon { width: 40px; height: 40px; margin-bottom: 6px; }
+.server-apps.catalog button > .lumen-app-icon { width: 48px; height: 48px; }
+/* Replace only web presentation; existing app bundles and mobile PNG assets remain compatible. */
+.lumen-app-icon[src="/app-icons/lumen-backups.png"] { content: url("/app-icons/web/lumen-backups.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-companion.png"] { content: url("/app-icons/web/lumen-companion.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-desktop.png"] { content: url("/app-icons/web/lumen-desktop.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-drive.png"] { content: url("/app-icons/web/lumen-drive.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-files.png"] { content: url("/app-icons/web/lumen-files.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-household.png"] { content: url("/app-icons/web/lumen-household.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-inbox.png"] { content: url("/app-icons/web/lumen-inbox.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-meetings.png"] { content: url("/app-icons/web/lumen-meetings.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-mobile.png"] { content: url("/app-icons/web/lumen-mobile.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-notification.png"] { content: url("/app-icons/web/lumen-notification.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-photos.png"] { content: url("/app-icons/web/lumen-photos.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-radio.png"] { content: url("/app-icons/web/lumen-radio.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-reader.png"] { content: url("/app-icons/web/lumen-reader.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-search.png"] { content: url("/app-icons/web/lumen-search.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-server.png"] { content: url("/app-icons/web/lumen-server.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-settings.png"] { content: url("/app-icons/web/lumen-settings.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-sound.png"] { content: url("/app-icons/web/lumen-sound.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-system.png"] { content: url("/app-icons/web/lumen-system.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-translate.png"] { content: url("/app-icons/web/lumen-translate.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-updater.png"] { content: url("/app-icons/web/lumen-updater.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-vault.png"] { content: url("/app-icons/web/lumen-vault.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-wissen.png"] { content: url("/app-icons/web/lumen-wissen.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-workbench.png"] { content: url("/app-icons/web/lumen-workbench.svg"); }

@@ -1,3 +1,4 @@
+import { NoteConnections } from "./note-connections";
 import { tr, locale } from "./i18n";
 import "./knowledge.css";
 import { useEffect, useRef, useState } from "react";
@@ -39,16 +40,16 @@ export function Documents({
   action,
   onDirty,
   initial,
+  mode = "note",
 }: {
+  mode?: "note" | "memory";
   space: Space;
   action: Action;
   onDirty: (dirty: boolean) => void;
   initial: { id: string; kind: string } | null;
 }) {
-  const [kind, setKind] = useState(
-      initial?.kind === "memory" || (!initial && new URLSearchParams(location.search).get("memory") === "1") ? "memory" : "note",
-    ),
-    [docs, setDocs] = useState<Doc[]>([]),
+  const kind = mode;
+  const [docs, setDocs] = useState<Doc[]>([]),
     [doc, setDoc] = useState<Doc | null>(null),
     [dirty, setDirty] = useState(false),
     [q, setQ] = useState(""),
@@ -180,9 +181,9 @@ export function Documents({
     <>
       <PageTitle
         eyebrow={tr("GEDANKEN, DIE BLEIBEN")}
-        title={tr("Lumen Wissen")}
+        title={tr(kind === "memory" ? "Lumen Gedächtnis" : "Lumen Notes")}
       />
-      {kind === "memory" && <><MemorySearchStatus workspace={space.id} /><MemoryPreferences /></>}
+      {kind === "memory" && <><MemoryPreferences /><details className="card"><summary>{tr("Suche und Leistung")}</summary><MemorySearchStatus workspace={space.id} /></details></>}
       {kind === "memory" && space.private && space.role === "manager" && <MemoryReview key={space.id}
         disabled={dirty || busy} changed={() => { setDoc(null); void load(); }} />}
           {kind === "note" && collection && <KnowledgePermissions key={space.id + collection}
@@ -191,33 +192,10 @@ export function Documents({
       <div className="knowledge-workspace">
         <nav
           className="knowledge-navigation"
-          aria-label={tr("Wissensbereiche und Sammlungen")}
+          aria-label={tr("Bereiche und Sammlungen")}
         >
           <div className="knowledge-areas">
-            {(
-              [
-                ["note", "Meine Notizen", BookOpen],
-                ["memory", "Gedächtnis", Brain],
-              ] as const
-            ).map(([value, label, Icon]) => (
-              <button
-                key={value}
-                className={kind === value ? "active" : ""}
-                aria-pressed={kind === value}
-                disabled={busy}
-                onClick={() => {
-                  if (kind === value) return;
-                  if (
-                    !dirty ||
-                    confirm(tr("Ungespeicherte Änderungen verwerfen?"))
-                  )
-                    setKind(value);
-                }}
-              >
-                <Icon size={17} />
-                <span>{tr(label)}</span>
-              </button>
-            ))}
+            <span className="knowledge-caption">{kind === "memory" ? <Brain size={17} /> : <BookOpen size={17} />} {tr(kind === "memory" ? "Was Lumen über dich weiß" : "Meine Notizen")}</span>
           </div>
           <h2 className="knowledge-caption">
             {kind === "note" ? tr("Sammlungen") : tr("Gedächtnis")}
@@ -367,8 +345,8 @@ export function Documents({
           aria-label={kind === "note" ? tr("Notizliste") : tr("Erinnerungen")}
         >
           <input
-            aria-label={tr("Notizen finden")}
-            placeholder={tr("Notizen finden …")}
+            aria-label={tr(kind === "memory" ? "Erinnerungen finden" : "Notizen finden")}
+            placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Notizen finden …")}
             value={q}
             disabled={busy}
             maxLength={200}
@@ -416,11 +394,11 @@ export function Documents({
           <div className="knowledge-note-list" aria-busy={loading}>
             {loading && (
               <p role="status" className="muted">
-                {tr("Notizen werden geladen …")}
+                {tr(kind === "memory" ? "Erinnerungen werden geladen …" : "Notizen werden geladen …")}
               </p>
             )}
             {!loading && docs.length === 0 && (
-              <p className="muted">{tr("Keine Notizen in dieser Auswahl.")}</p>
+              <p className="muted">{tr(kind === "memory" ? "Keine Erinnerungen in dieser Auswahl." : "Keine Notizen in dieser Auswahl.")}</p>
             )}
             {docs.map((d) => (
               <button
@@ -453,7 +431,7 @@ export function Documents({
                   })
                 }
               >
-                {tr("Weitere Notizen laden")}
+                {tr(kind === "memory" ? "Weitere Erinnerungen laden" : "Weitere Notizen laden")}
               </button>
             )}
           </div>
@@ -587,6 +565,7 @@ export function Documents({
                 {new Date(doc.updated).toLocaleString(locale())}
               </time>
             </p>
+            {!dirty && <NoteConnections key={doc.id} id={doc.id} revision={doc.revision}/>}
             <textarea
               aria-label={tr("Notiztext")}
               placeholder={tr("Hier beginnt dein Gedanke …")}
@@ -632,7 +611,7 @@ export function Documents({
             icon={BookOpen}
             title={
               kind === "memory"
-                ? tr("Wissen, das mitkommt")
+                ? tr("Erinnerungen, die mitkommen")
                 : tr("Ein guter Platz für deine Gedanken")
             }
             text={

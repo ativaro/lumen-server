@@ -1,0 +1,7 @@
+.mobile-login-heading { display:flex; gap:16px; align-items:flex-start; }
+.mobile-login-heading h2 { margin-top:0; }
+.mobile-login-pairing { display:flex; flex-wrap:wrap; align-items:center; gap:24px; padding:20px 0; }
+.mobile-login-pairing > div { flex:1; min-width:200px; }
+.mobile-login-pairing img { max-width:100%; height:auto; background:white; border-radius:12px; image-rendering:pixelated; }
+.mobile-login-code { display:block; font-size:2.5rem; font-variant-numeric:tabular-nums; letter-spacing:.18em; margin:16px 0; }
+.mobile-login-pairing small { display:block; margin-top:12px; }

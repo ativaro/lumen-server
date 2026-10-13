@@ -24,7 +24,7 @@ export function MemorySources({ task }: { task: Task }) {
       <strong>{source.title}</strong>
       <small>{tr(source.state === "changed" ? "Inzwischen geändert" : source.kind === "memory" ? "Lumen-Gedächtnis" : "Freigegebene Notiz")}</small>
       <a href={"?app=note&document="+encodeURIComponent(source.id)}>{tr("Öffnen / korrigieren")}</a>
-      {source.kind === "memory" && <small>{tr("Vergessen ist in Lumen Wissen möglich.")}</small>}
+      {source.kind === "memory" && <small>{tr("Vergessen ist im Lumen-Gedächtnis möglich.")}</small>}
     </div></li>)}</ol>
     {value.unavailable > 0 && <p className="muted">{tr("{0} Quellen nicht mehr freigegeben oder verfügbar.").replace("{0}", String(value.unavailable))}</p>}
   </details>;

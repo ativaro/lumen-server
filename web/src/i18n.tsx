@@ -25,13 +25,14 @@ export function tr(text: string | undefined) {
   const translated = (english as Record<string, string>)[key];
   return translated ? text.replace(key, translated) : text;
 }
-function choose(value: Language) {
+export function choose(value: Language, publish = true) {
   language = value;
   document.documentElement.lang = value;
   try {
     localStorage.setItem("lumen-language", value);
   } catch {}
   for (const notify of listeners) notify();
+  if (publish) window.dispatchEvent(new CustomEvent("lumen-language-change", { detail: value }));
 }
 export function LanguageSwitch() {
   const value = useLanguage();

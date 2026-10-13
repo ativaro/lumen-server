@@ -8,6 +8,7 @@ type Device = {
   id: string;
   name: string;
   revoked: boolean;
+  backup_disposition?: string;
   last_backup: string | null;
   last_check: string | null;
   last_restore: string | null;
@@ -53,7 +54,7 @@ export function Backups({
 }) {
   const [devices, setDevices] = useState<Device[]>([]),
     [grants, setGrants] = useState<Grant[]>([]);
-  const [source, setSource] = useState(""),
+  const [source, setSource] = useState(new URLSearchParams(location.search).get("source") ?? ""),
     [target, setTarget] = useState(""),
     [message, setMessage] = useState("");
   const load = async () => {
@@ -104,6 +105,7 @@ export function Backups({
                   {d.name}
                   {d.revoked ? tr(" · Gerät getrennt") : ""}
                 </strong>
+                {d.backup_disposition === "delete" && <small>{tr("Zur Löschung bestimmt · Status unter Geräte prüfen")}</small>}
                 <small>
                   {tr(operations[d.backup_operation]) || tr("Sicherung")} ·{" "}
                   {tr(states[d.backup_state]) || tr("Bereit")}
@@ -131,6 +133,7 @@ export function Backups({
               </span>
               <button
                 className="secondary"
+                disabled={d.backup_disposition === "delete"}
                 onClick={() => {
                   setSource(d.id);
                   setTarget("");

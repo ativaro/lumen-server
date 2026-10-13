@@ -3,8 +3,9 @@ import { Check, Link, Monitor, Plus, ShieldCheck, X } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { DeviceRights, deviceRights } from "./device-rights";
+import { dataAreas } from "./device-data";
 type Pairing = { id: string; url: string; state: string; device_id?: string };
-const initialRights = Object.keys(deviceRights);
+const initialRights = Object.keys(deviceRights).filter(key => !(key in dataAreas));
 
 export function DevicePairing({
   onClose,
@@ -140,7 +141,7 @@ export function DevicePairing({
               <strong>{tr("Einmal bestätigen, verbunden bleiben")}</strong>
               <p>
                 {tr(
-                  "Alle verfügbaren Funktionen sind vorausgewählt. Wähle ab, was du nicht nutzen möchtest. Notizen und persönliches Gedächtnis werden danach automatisch abgeglichen. Dateien, Projekte und Tresore benötigen weiterhin ein gewähltes Ziel.",
+                  "Wähle ausdrücklich die gewünschten Datenbereiche. Später kannst du sie unter Geräte → Serverdaten ändern. Die Verbindung aktiviert keinen lokalen Datenabgleich; diesen richtest du am Desktop unter Einstellungen → Server & Synchronisation ein.",
                 )}
               </p>
             </div>

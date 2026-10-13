@@ -54,7 +54,7 @@ export function ProjectWatch({ workspace, projectRevision, goal, notes, disabled
     {!goal.trim() && <p>{tr("Speichere zuerst ein Projektziel unter Notizen.")}</p>}
     <fieldset disabled={disabled || busy || !state}>
       <legend>{tr("Diese Notizen und künftige Fassungen beobachten")}</legend>
-      {!notes.some(n => n.ai_allowed) && <p>{tr("Gib zuerst die gewünschten Notizen in Lumen Wissen für die KI frei.")}</p>}
+      {!notes.some(n => n.ai_allowed) && <p>{tr("Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.")}</p>}
       <div className="watch-sources">{notes.map(note => <label key={note.id} className="watch-check">
         <input type="checkbox" checked={selected.includes(note.id)} disabled={!note.ai_allowed}
           onChange={e => { setSelected(ids => e.target.checked ? [...ids, note.id] : ids.filter(id => id !== note.id)); setDirty(true); }} />

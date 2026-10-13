@@ -119,10 +119,16 @@ export function MemoryPreferences({
         {!!learning.pending && <> · {learning.pending} {tr("Vorschläge warten auf Prüfung")}</>}
       </p>
       {learning.task_id && <a href={"/?task=" + learning.task_id}>{tr("Gespräch und Lernvorschläge öffnen")}</a>}
-      {expanded && <p><a href="/?app=note&memory=1">{tr("Erinnerungen prüfen")}</a></p>}
+      {expanded && <p><a href="/?app=memory">{tr("Erinnerungen prüfen")}</a></p>}
       {error && <p role="alert">{error}</p>}
       {value && (
         <fieldset disabled={busy} style={{ border: 0, padding: 0 }}>
+          <label className="check" style={{ margin: "10px 0" }}>
+            <input type="checkbox" checked={value.enabled && value.learn}
+              onChange={e => { setValue({...value, enabled: e.target.checked || value.enabled, learn: e.target.checked}); setNotice(""); }} />
+            {tr("Lumen lernt mich kennen")}
+          </label>
+          <details><summary>{tr("Einzelne Freigaben anpassen")}</summary>
           {fields.map(([key, title]) => (
             <label key={key} className="check" style={{ margin: "10px 0" }}>
               <input
@@ -137,6 +143,7 @@ export function MemoryPreferences({
               {tr(title)}
             </label>
           ))}
+          </details>
           {expanded ? (
             <details className="memory-explanation">
               <summary>{tr("Details zu Lernen und Freigaben")}</summary>

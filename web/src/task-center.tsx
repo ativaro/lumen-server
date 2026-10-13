@@ -82,6 +82,7 @@ export function TaskCenter({
   userId,
   newTask,
   openSource,
+  openConversation,
   loadMore,
   children,
 }: {
@@ -93,6 +94,7 @@ export function TaskCenter({
   userId: string;
   newTask: () => void;
   openSource: (page: string) => void;
+  openConversation: (task: Task) => void;
   loadMore?: () => void;
   children: ReactNode;
 }) {
@@ -195,11 +197,11 @@ export function TaskCenter({
   return (
     <>
       <PageTitle
-        eyebrow={tr("WAS LUMEN FÜR DICH AUSFÜHRT")}
-        title={tr("Lumen Aufträge")}
+        eyebrow={tr("WARTUNG & DIAGNOSE")}
+        title={tr("Aufträge prüfen")}
       >
         <button
-          className="primary"
+          className="secondary"
           disabled={!writable || busy}
           onClick={() => {
             setFilter("all");
@@ -218,7 +220,7 @@ export function TaskCenter({
         </strong>
         <span>
           {tr(
-            "Gespräche, Projekte und Automationen – alle Durchläufe an einem Ort.",
+            "Ausführungen, Fehler und Freigaben prüfen.",
           )}
         </span>
       </div>
@@ -331,6 +333,9 @@ export function TaskCenter({
               {tr(statusDetail(selected))}
             </p>
             <div className="task-primary-actions">
+              {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && !selected.watch_snapshot && (
+                <button onClick={() => openConversation(selected)}>{tr("Zum Gespräch")}</button>
+              )}
               {!terminal.has(selected.state) && (
                 <button
                   disabled={!writable || busy}

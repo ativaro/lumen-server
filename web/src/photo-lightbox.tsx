@@ -117,7 +117,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
     };
   }, [photo.id]);
 
-  return <dialog className="photo-lightbox" ref={dialog} aria-label={tr("Lumen Fotos – Bildansicht")} onCancel={e => { e.preventDefault(); close(); }}>
+  return <dialog className="photo-lightbox" ref={dialog} aria-label={tr("Photos – Bildansicht")} onCancel={e => { e.preventDefault(); close(); }}>
     <header className="photo-lightbox-header"><button autoFocus onClick={close} aria-label={tr("Foto schließen")}><X size={21}/></button><strong>{photo.name}</strong>
       <span>{index >= 0 ? `${index + 1} / ${list.length}${hasMore ? "+" : ""}` : ""}</span><button aria-pressed={info} onClick={() => setInfo(v => !v)}><Info size={18}/>{tr("Bilddetails")}</button></header>
     <div className={"photo-lightbox-body" + (info ? " with-info" : "")}>

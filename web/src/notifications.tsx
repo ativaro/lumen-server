@@ -1,3 +1,4 @@
+import { AppIcon } from "./app-icon";
 import { useEffect, useRef, useState } from "react";
 import { Bell, Check, Clock, ExternalLink, X, Undo2 } from "lucide-react";
 import { api } from "./api";
@@ -17,7 +18,7 @@ export function NotificationBell({ open }: { open:()=>void }) {
     return ()=>{controller.abort();clearInterval(timer);};
   },[]);
   return <button onClick={open} aria-label={"Lumen Notification"+(unread?` · ${unread}`:"")} title="Lumen Notification" className="notification-bell">
-    <Bell size={21}/>{unread>0 && <span className="notification-dot"/>}
+    <AppIcon name="notification"/>{unread>0 && <span className="notification-dot"/>}
   </button>;
 }
 

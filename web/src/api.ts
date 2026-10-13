@@ -74,6 +74,8 @@ export type Task = {
   generation?: number;
   attachments?: { title: string; mode: string; revision: number }[];
   kind?: string;
+  conversation_id?: string;
+  conversation_title?: string;
   parent_id?: string | null;
   id: string;
   title: string;

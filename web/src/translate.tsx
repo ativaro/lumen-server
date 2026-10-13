@@ -8,18 +8,26 @@ import { PageTitle, Empty } from "./ui";
 export function Translate({
   space,
   openTask,
+  initialText = "",
+  onDirty,
 }: {
   space: Space;
-  openTask: (task: Task) => void;
+  openTask?: (task: Task) => void;
+  initialText?: string;
+  onDirty?: (dirty: boolean) => void;
 }) {
   const [mode, setMode] = useState("translate"),
-    [text, setText] = useState(""),
+    [text, setText] = useState(initialText),
     [language, setLanguage] = useState("English"),
     [style, setStyle] = useState(""),
     [task, setTask] = useState<Task | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [copied, setCopied] = useState(false);
+  useEffect(() => {
+    onDirty?.(Boolean(initialText.trim()));
+    return () => onDirty?.(false);
+  }, [onDirty]);
   const attempt = useRef({ payload: "", key: "" });
   useEffect(() => {
     if (
@@ -103,7 +111,7 @@ export function Translate({
           <textarea
             id="translation-text"
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { setText(e.target.value); onDirty?.(Boolean(e.target.value.trim())); }}
             required
             maxLength={18000}
             placeholder={tr("Text einfügen …")}
@@ -189,9 +197,9 @@ export function Translate({
               )}
               {task.result && <Answer key={task.id} text={task.result} />}
               <div className="inline-actions">
-                <button className="secondary" onClick={() => openTask(task)}>
+                {openTask && <button className="secondary" onClick={() => openTask(task)}>
                   {tr("Auftrag öffnen")}
-                </button>
+                </button>}
                 {task.artifact_id && (
                   <a
                     className="secondary"

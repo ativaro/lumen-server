@@ -1,0 +1,6 @@
+.mobile-vault { padding: 16px; max-width: 1100px; margin: 0 auto; min-height: 100dvh; overflow-wrap: anywhere; }
+.mobile-vault .page-title { margin-top: 0; }
+.mobile-vault-error { padding: 12px; margin-bottom: 16px; border: 1px solid currentColor; border-radius: 8px; }
+.mobile-vault button, .mobile-vault input, .mobile-vault select { min-height: 44px; }
+.mobile-vault input, .mobile-vault textarea, .mobile-vault select { font-size: 16px; }
+@media (max-width: 480px) { .mobile-vault { padding: 12px; } }

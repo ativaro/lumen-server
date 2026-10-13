@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import { HardDrive, Database, ShieldCheck, Plus } from "lucide-react";
+import { HardDrive, Database, ShieldCheck, Plus, Cloud, Network, Pencil } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { StorageWizard } from "./storage-wizard";
 import "./storage.css";
+import { StorageEditor } from "./storage-editor";
 
-type Target = {
+export type Target = {
   id: string;
   name: string;
   kind: string;
@@ -25,11 +27,12 @@ type Target = {
     dedicated: boolean;
   };
 };
-type Storage = {
+export type Storage = {
   targets: Target[];
   classes: Record<string, string>;
   roots: { id: string; name: string }[];
   origins: string[];
+  external_only?: boolean;
 };
 
 export function StorageSettings({
@@ -38,11 +41,12 @@ export function StorageSettings({
 }: { initialAdding?: boolean; setupOnly?: boolean } = {}) {
   const [state, setState] = useState<Storage | null>(null);
   const [selection, setSelection] = useState<Record<string, string>>({});
-  const [kind, setKind] = useState("filesystem");
   const [adding, setAdding] = useState(initialAdding);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [editing, setEditing] = useState<Target | null>(null);
   async function load() {
     const data = await api<Storage>("/storage");
     setState(data);
@@ -68,31 +72,56 @@ export function StorageSettings({
     void load().catch((e) => setError(e.message));
   }, []);
   return (
-    <section
-      className="panel form-panel storage-settings"
-      aria-labelledby="storage-heading"
-    >
+    <section className="panel storage-settings" aria-labelledby="storage-heading">
       <div className="storage-heading">
-        <div>
-          <h2 id="storage-heading">{tr("Speicher")}</h2>
-          <p>{tr("Lege fest, wo Lumen Dateien und Sicherungen ablegt.")}</p>
-        </div>
-        <HardDrive size={26} />
+        <div><h2 id="storage-heading">{tr("Deine Speicherorte")}</h2><p>{tr("Status, Belegung und Verwendung auf einen Blick.")}</p></div>
+        <button className="primary" onClick={() => setAdding(true)} disabled={busy}><Plus size={16}/>{tr("Speicher hinzufügen")}</button>
       </div>
-      {error && (
-        <p role="alert" className="storage-error">
-          {error}
-        </p>
-      )}
+      {editing && state && <StorageEditor target={editing} storage={state} close={() => setEditing(null)} changed={load} />}
+      {error && <p role="alert" className="storage-error">{error}</p>}
       {notice && <p role="status">{notice}</p>}
-      {!state ? (
-        <p>{tr("Speicherziele werden geladen …")}</p>
-      ) : (
-        <>
-          {!setupOnly && (
-            <>
+      {!state ? <p>{tr("Speicherziele werden geladen …")}</p> : <>
+        {!setupOnly && <>
+          {state.targets.some(t => t.capacity.state === "unavailable") && <p className="storage-offline" role="status">{tr("Ein Speicher ist nicht erreichbar. Seine Daten bleiben dort zugeordnet; Lumen verwendet keinen lokalen Ersatz.")}</p>}
+          {state.targets.some(t => ["local", "rest"].includes(t.kind) && !Object.values(state.classes).includes(t.id)) && <button className="text-button" onClick={() => setShowLegacy(!showLegacy)} aria-expanded={showLegacy}>{tr(showLegacy ? "Frühere Speicherorte ausblenden" : "Frühere Speicherorte anzeigen")}</button>}
+          <div className="storage-card-grid">
+              {state.targets.filter(t => showLegacy || !["local", "rest"].includes(t.kind) || Object.values(state.classes).includes(t.id)).map((t) => (
+                <article className="storage-card" key={t.id}>
+                  <div className="storage-card-icon">{t.kind==="s3"?<Cloud size={22}/>:t.kind==="filesystem"?<Network size={22}/>:<HardDrive size={22}/>}</div>
+                  <div>
+                    <strong>
+                      {t.kind === "local" || t.kind === "rest"
+                        ? tr(t.name)
+                        : t.name}
+                    </strong>
+                    <small>
+                      {t.kind === "s3"
+                        ? tr("S3-kompatibel")
+                        : t.kind === "filesystem"
+                          ? tr("Festplatte / NAS")
+                          : tr("Lokal")}{" "}
+                      · {t.files} {tr("Dateiversionen")} · {t.devices}{" "}
+                      {tr("Geräte")}
+                    </small>
+                    <p className={"storage-state " + t.capacity.state} role="status">{tr(t.capacity.state === "full" ? "Schreibpause: Speichergrenze erreicht" : t.capacity.state === "warning" ? "Wenig freier Speicher" : t.capacity.state === "unavailable" ? "Speicher nicht erreichbar" : t.capacity.state === "legacy" ? "Bisheriges Sicherungsziel · nur Wiederherstellung" : "Speicher bereit")}</p>
+                    <p className="storage-card-usage">{t.capacity.used !== undefined ? <><strong>{size(t.capacity.used)}</strong> / {size(t.budget_bytes)}<small>{tr("Lumen-Belegung / Budget")}</small></> : <span>{tr("Belegung derzeit nicht verfügbar")}</span>}</p>
+                    {t.capacity.used !== undefined && <meter min={0} max={Math.max(1, t.budget_bytes)} value={Math.min(t.capacity.used, t.budget_bytes)} aria-label={tr("Lumen-Belegung")} />}
+                    <div className="storage-tags">{Object.entries(state.classes).filter(([, id]) => id === t.id).map(([category]) => <span key={category}>{tr(({data: "Drive", photos: "Photos", app_data: "Anwendungsdaten", vault: "Tresore", backup: "Backups"} as Record<string,string>)[category] || category)}</span>)}</div>
+                    <div className="storage-card-actions">
+                      {t.kind !== "rest" && <button className="secondary" disabled={busy} onClick={() => setEditing(t)} aria-label={tr("Bearbeiten") + ": " + t.name}><Pencil size={16}/>{tr("Bearbeiten")}</button>}
+                      <button className="text-button" disabled={busy} onClick={() => void run(async () => { await api("/storage/targets/" + t.id + "/check", {}); }, tr("Speicherziel erfolgreich geprüft."))}>{tr("Verbindung prüfen")}</button>
+                    </div>
+                  </div>
+                </article>
+              ))}
+
+          </div>
+          <h3>{tr("Hier speichert Lumen neue Daten")}</h3>
+          <div className="storage-purpose-summary">{Object.entries({data:"Drive",photos:"Photos",app_data:"Anwendungsdaten",vault:"Tresore",backup:"Backups"}).map(([key,label]) => <div key={key}><span>{tr(label)}</span><strong>{state.targets.find(t=>t.id===state.classes[key])?.name || tr("Noch nicht eingerichtet")}</strong></div>)}</div>
+          <p className="muted">{tr("Vorhandene Dateien werden nicht verschoben. Bereits verbundene Geräte behalten ihr Backup-Ziel.")}</p>
+          <details className="storage-management"><summary>{tr("Zuordnung ändern")}</summary>
               <div className="storage-classes">
-                {(["data", "app_data", "vault", "backup"] as const).map(
+                {(["data", "photos", "app_data", "vault", "backup"] as const).map(
                   (category) => (
                     <form
                       key={category}
@@ -114,7 +143,8 @@ export function StorageSettings({
                           <ShieldCheck size={20} />
                         )}
                         {category === "data"
-                          ? tr("Nutzerdateien")
+                          ? tr("Drive")
+                          : category === "photos" ? tr("Photos")
                           : category === "app_data"
                             ? tr("Anwendungsdaten")
                             : category === "vault"
@@ -126,6 +156,7 @@ export function StorageSettings({
                           ? tr(
                               "Uploads und bewusst in Drive gespeicherte Ergebnisse.",
                             )
+                          : category === "photos" ? tr("Originale, bearbeitete Fotos und Vorschauen. Separat vom Drive-Speicher zugeordnet.")
                           : category === "app_data"
                             ? tr(
                                 "Neue Kontextdateien, Notizanhänge und Auftragsergebnisse. Gedächtnistexte bleiben in der Datenbank.",
@@ -144,6 +175,7 @@ export function StorageSettings({
                           aria-label={
                             category === "data"
                               ? tr("Standardziel für Daten")
+                              : category === "photos" ? tr("Standardziel für Photos")
                               : category === "app_data"
                                 ? tr("Standardziel für Anwendungsdaten")
                                 : category === "vault"
@@ -164,15 +196,16 @@ export function StorageSettings({
                           </option>
                           {state.targets
                             .filter((t) =>
-                              category === "vault" || category === "backup"
-                                ? t.capacity.dedicated
+                              state.external_only || category === "photos" || category === "vault" || category === "backup"
+                                ? t.capacity.dedicated || t.id === state.classes[category]
                                 : t.kind !== "rest",
                             )
                             .map((t) => (
-                              <option value={t.id} key={t.id}>
+                              <option value={t.id} key={t.id} disabled={t.capacity.state === "unavailable"}>
                                 {t.kind === "local" || t.kind === "rest"
                                   ? tr(t.name)
                                   : t.name}
+                                {t.capacity.state === "unavailable" && ` · ${tr("Speicher nicht erreichbar")}`}
                               </option>
                             ))}
                         </select>
@@ -196,387 +229,12 @@ export function StorageSettings({
                   "Ein Wechsel verschiebt keine vorhandenen Daten. Nicht erreichbare Ziele werden nicht durch lokalen Speicher ersetzt.",
                 )}
               </p>
-              <StorageMigration kind="files" />
-              <h3>{tr("Speicherziele")}</h3>
-              {state.targets.map((t) => (
-                <div className="storage-target" key={t.id}>
-                  <HardDrive size={20} />
-                  <div>
-                    <strong>
-                      {t.kind === "local" || t.kind === "rest"
-                        ? tr(t.name)
-                        : t.name}
-                    </strong>
-                    <small>
-                      {t.kind === "s3"
-                        ? tr("S3-kompatibel")
-                        : t.kind === "filesystem"
-                          ? tr("Festplatte / NAS")
-                          : tr("Lokal")}{" "}
-                      · {t.files} {tr("Dateiversionen")} · {t.devices}{" "}
-                      {tr("Geräte")}
-                    </small>
-                    <p
-                      className={
-                        t.capacity.state === "full" ? "storage-error" : "muted"
-                      }
-                      role="status"
-                    >
-                      {tr(
-                        t.capacity.state === "full"
-                          ? "Schreibpause: Speichergrenze erreicht"
-                          : t.capacity.state === "warning"
-                            ? "Wenig freier Speicher"
-                            : t.capacity.state === "unavailable"
-                              ? "Speicher nicht erreichbar"
-                              : t.capacity.state === "legacy"
-                                ? "Bisheriges Sicherungsziel · nur Wiederherstellung"
-                                : "Speicher bereit",
-                      )}
-                      {t.capacity.used !== undefined && (
-                        <>
-                          {" "}
-                          · {size(t.capacity.used)} / {size(t.budget_bytes)}
-                        </>
-                      )}
-                      {t.capacity.free != null && (
-                        <>
-                          {" "}
-                          · {size(t.capacity.free)} {tr("frei")} ·{" "}
-                          {size(t.capacity.reserve || 0)} {tr("Reserve")}
-                        </>
-                      )}
-                    </p>
-                    {t.kind !== "rest" && (
-                      <div className="storage-encryption">
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={t.encryption_enabled}
-                            disabled={busy}
-                            onChange={(e) => {
-                              const enabled = e.currentTarget.checked;
-                              void run(async () => {
-                                await api(
-                                  "/storage/targets/" + t.id + "/encryption",
-                                  { enabled },
-                                  "PUT",
-                                );
-                              }, tr("Verschlüsselungseinstellung gespeichert."));
-                            }}
-                          />
-                          {tr("Zusätzliche Dateiverschlüsselung")}
-                        </label>
-                        <p className="muted">
-                          {tr(
-                            "Standardmäßig aus. Gilt für neue Dateien auf diesem Ziel. Bereits verschlüsselte Dateien bleiben geschützt. Tresore und Restic-Backups behalten ihre eigene Verschlüsselung.",
-                          )}
-                        </p>
-                      </div>
-                    )}
-                    {t.kind !== "rest" && (
-                      <details>
-                        <summary>{tr("Speichergrenzen anpassen")}</summary>
-                        <form
-                          className="form-grid"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const d = new FormData(e.currentTarget);
-                            void run(async () => {
-                              await api(
-                                "/storage/targets/" + t.id + "/limits",
-                                {
-                                  budget_bytes: Math.round(
-                                    Number(d.get("budget")) * 1024 ** 3,
-                                  ),
-                                  reserve_bytes: Math.round(
-                                    Number(d.get("reserve")) * 1024 ** 3,
-                                  ),
-                                  reserve_percent: Number(d.get("percent")),
-                                },
-                                "PUT",
-                              );
-                            }, tr("Speichergrenzen gespeichert."));
-                          }}
-                        >
-                          <label>
-                            {tr("Speicherbudget in GiB")}
-                            <input
-                              name="budget"
-                              type="number"
-                              min="0.01"
-                              max="8388607"
-                              step="0.01"
-                              required
-                              defaultValue={t.budget_bytes / 1024 ** 3}
-                              disabled={busy}
-                            />
-                          </label>
-                          {t.kind !== "s3" && (
-                            <>
-                              <label>
-                                {tr("Mindestens frei halten in GiB")}
-                                <input
-                                  name="reserve"
-                                  type="number"
-                                  min="0"
-                                  max="8388607"
-                                  step="0.01"
-                                  required
-                                  defaultValue={t.reserve_bytes / 1024 ** 3}
-                                  disabled={busy}
-                                />
-                              </label>
-                              <label>
-                                {tr("Mindestens frei halten in Prozent")}
-                                <input
-                                  name="percent"
-                                  type="number"
-                                  min="0"
-                                  max="90"
-                                  required
-                                  defaultValue={t.reserve_percent}
-                                  disabled={busy}
-                                />
-                              </label>
-                            </>
-                          )}
-                          <button disabled={busy}>{tr("Speichern")}</button>
-                        </form>
-                      </details>
-                    )}
-                    {t.kind === "s3" && (
-                      <details>
-                        <summary>{tr("Zugangsschlüssel erneuern")}</summary>
-                        <form
-                          className="form-grid"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const form = e.currentTarget;
-                            const data = Object.fromEntries(new FormData(form));
-                            void run(async () => {
-                              await api(
-                                "/storage/targets/" + t.id + "/credentials",
-                                data,
-                                "PUT",
-                              );
-                              form.reset();
-                            }, tr("Zugangsschlüssel geprüft und aktualisiert."));
-                          }}
-                        >
-                          <label>
-                            {tr("Zugriffsschlüssel")}
-                            <input
-                              name="access_key"
-                              type="password"
-                              autoComplete="off"
-                              required
-                              maxLength={256}
-                              disabled={busy}
-                            />
-                          </label>
-                          <label>
-                            {tr("Geheimer Schlüssel")}
-                            <input
-                              name="secret_key"
-                              type="password"
-                              autoComplete="new-password"
-                              required
-                              maxLength={512}
-                              disabled={busy}
-                            />
-                          </label>
-                          <button className="secondary" disabled={busy}>
-                            {tr("Prüfen und speichern")}
-                          </button>
-                        </form>
-                      </details>
-                    )}
-                  </div>
-                  <button
-                    className="secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void run(async () => {
-                        await api("/storage/targets/" + t.id + "/check", {});
-                      }, tr("Speicherziel erfolgreich geprüft."))
-                    }
-                  >
-                    {tr("Verbindung prüfen")}
-                  </button>
-                </div>
-              ))}
-            </>
-          )}
-          <button
-            className="secondary"
-            aria-expanded={adding}
-            onClick={() => setAdding(!adding)}
-            disabled={busy}
-          >
-            <Plus size={16} />
-            {tr("Speicherziel hinzufügen")}
-          </button>
-          {adding && (
-            <form
-              className="form-grid storage-new"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const data = Object.fromEntries(new FormData(form));
-                void run(async () => {
-                  await api("/storage/targets", { ...data, kind });
-                  form.reset();
-                  setAdding(false);
-                }, tr("Speicherziel geprüft und hinzugefügt. Du kannst es jetzt einer Speicherklasse zuordnen."));
-              }}
-            >
-              <label>
-                {tr("Name")}
-                <input
-                  name="name"
-                  required
-                  maxLength={80}
-                  placeholder={tr("Zum Beispiel: NAS im Example")}
-                  disabled={busy}
-                />
-              </label>
-              <label>
-                {tr("Anbindung")}
-                <select
-                  value={kind}
-                  onChange={(e) => setKind(e.target.value)}
-                  disabled={busy}
-                >
-                  <option value="filesystem">
-                    {tr("Festplatte / NAS (SMB, NFS)")}
-                  </option>
-                  <option value="s3">
-                    {tr("S3-kompatibel (zum Beispiel MinIO)")}
-                  </option>
-                </select>
-              </label>
-              {kind === "filesystem" ? (
-                <>
-                  <label>
-                    {tr("Freigegebenes Verzeichnis")}
-                    <select
-                      name="root"
-                      required
-                      disabled={busy || !state.roots.length}
-                    >
-                      <option value="">{tr("Verzeichnis auswählen")}</option>
-                      {state.roots.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <p>
-                    {state.roots.length
-                      ? tr(
-                          "Die Freigabe muss dauerhaft auf dem Server eingebunden sein.",
-                        )
-                      : tr(
-                          "Noch kein Verzeichnis freigegeben. Binde die Festplatte oder NAS-Freigabe auf dem Server ein und hinterlege sie in LUMEN_STORAGE_ROOTS.",
-                        )}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <label>
-                    {tr("S3-Adresse")}
-                    <select
-                      name="endpoint"
-                      required
-                      disabled={busy || !state.origins.length}
-                    >
-                      <option value="">{tr("Adresse auswählen")}</option>
-                      {state.origins.map((o) => (
-                        <option key={o}>{o}</option>
-                      ))}
-                    </select>
-                  </label>
-                  {!state.origins.length && (
-                    <p>
-                      {tr(
-                        "Gib die Adresse deines S3-Dienstes in LUMEN_STORAGE_S3_ORIGINS auf dem Server frei.",
-                      )}
-                    </p>
-                  )}
-                  <label>
-                    {tr("Bucket")}
-                    <input
-                      name="bucket"
-                      required
-                      maxLength={63}
-                      disabled={busy}
-                    />
-                  </label>
-                  <label>
-                    {tr("Präfix (optional)")}
-                    <input
-                      name="prefix"
-                      maxLength={120}
-                      pattern="[a-zA-Z0-9/_-]*"
-                      placeholder="lumen-server"
-                      disabled={busy}
-                    />
-                  </label>
-                  <label>
-                    {tr("Region")}
-                    <input
-                      name="region"
-                      defaultValue="us-east-1"
-                      required
-                      maxLength={80}
-                      disabled={busy}
-                    />
-                  </label>
-                  <label>
-                    {tr("Zugriffsschlüssel")}
-                    <input
-                      name="access_key"
-                      type="password"
-                      autoComplete="off"
-                      required
-                      maxLength={256}
-                      disabled={busy}
-                    />
-                  </label>
-                  <label>
-                    {tr("Geheimer Schlüssel")}
-                    <input
-                      name="secret_key"
-                      type="password"
-                      autoComplete="new-password"
-                      required
-                      maxLength={512}
-                      disabled={busy}
-                    />
-                  </label>
-                  <p>
-                    {tr(
-                      "Der Bucket muss bereits existieren. Lumen speichert die Schlüssel verschlüsselt auf dem Server.",
-                    )}
-                  </p>
-                </>
-              )}
-              <button
-                disabled={
-                  busy ||
-                  (kind === "filesystem"
-                    ? !state.roots.length
-                    : !state.origins.length)
-                }
-              >
-                {busy ? tr("Wird geprüft …") : tr("Prüfen und hinzufügen")}
-              </button>
-            </form>
-          )}
-        </>
-      )}
+
+          </details>
+          <details className="storage-management"><summary>{tr("Vorhandene Daten verwalten")}</summary><StorageMigration kind="files" /></details>
+        </>}
+        {adding && <StorageWizard storage={state} close={() => setAdding(false)} changed={load} />}
+      </>}
     </section>
   );
 }
@@ -623,7 +281,7 @@ export function StorageUsage({ workspace }: { workspace: string }) {
       <h2>{tr("Speicherbelegung")}</h2>
       <p>
         {tr(
-          "Dateien und Anwendungsdaten dieses Arbeitsraums bleiben getrennt. Cache und Sicherungen gehören zu deinem Konto.",
+          "Dateien und Anwendungsdaten dieses Projekts bleiben getrennt. Cache und Sicherungen gehören zu deinem Konto.",
         )}
       </p>
       {error && <p role="alert">{error}</p>}
@@ -637,7 +295,7 @@ export function StorageUsage({ workspace }: { workspace: string }) {
           <div>
             <dt>{tr("Anwendungsdaten")}</dt>
             <dd>{size(usage.application + usage.knowledge)}</dd>
-            <small>{tr("App-Dateien und gespeicherte Wissenstexte")}</small>
+            <small>{tr("App-Dateien, Notizen und Erinnerungen")}</small>
           </div>
           <div>
             <dt>{tr("Cache")}</dt>
@@ -646,7 +304,7 @@ export function StorageUsage({ workspace }: { workspace: string }) {
                 ? tr("Nicht ermittelbar")
                 : size(usage.cache)}
             </dd>
-            <small>{tr("Dein Engine-Cache in diesem Arbeitsraum")}</small>
+            <small>{tr("Dein Engine-Cache in diesem Projekt")}</small>
           </div>
           <div>
             <dt>{tr("Backups")}</dt>

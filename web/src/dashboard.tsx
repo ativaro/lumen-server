@@ -6,32 +6,34 @@ import {
   House,
   ArrowRight,
   BookOpen,
-  Check,
   ChevronRight,
   Clock,
   Cpu,
   Database,
-  FileText,
   Folder,
   GitBranch,
   Globe,
   Languages,
-  LoaderCircle,
   LockKeyhole,
   Mail,
-  MessageCircle,
   Monitor,
   Server,
   ShieldCheck,
-  X,
   Bell,
 } from "lucide-react";
-import { api, states, type Task } from "./api";
-import { Empty } from "./ui";
+import { api } from "./api";
 import { ProjectSuggestions } from "./project-watch";
+import { AppIcon } from "./app-icon";
+
+const appIcons: Record<string, string> = {
+  photos: "photos", files: "drive", note: "wissen", vault: "vault",
+  inbox: "inbox", translate: "translate", projects: "workbench",
+  notifications: "notification", household: "household", media: "meetings",
+  reader: "reader", "desktop-system": "system", spaces: "workbench", routines: "backups",
+};
 
 const apps = [
-  { id: "photos", name: "Lumen Fotos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
+  { id: "photos", name: "Photos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
   {
     id: "files",
     name: "Drive",
@@ -40,7 +42,7 @@ const apps = [
   },
   {
     id: "note",
-    name: "Wissen",
+    name: "Notes",
     icon: BookOpen,
     text: "Sammeln. Finden. Verstehen.",
   },
@@ -48,19 +50,13 @@ const apps = [
     id: "vault",
     name: "Vault",
     icon: LockKeyhole,
-    text: "Passwörter und Sicherungen.",
+    text: "Passwörter und Geheimnisse.",
   },
   {
     id: "inbox",
     name: "Inbox",
     icon: Mail,
     text: "Private Post. Bewusst versenden.",
-  },
-  {
-    id: "translate",
-    name: "Translate",
-    icon: Languages,
-    text: "Übersetzen. Überarbeiten. Korrigieren.",
   },
   {
     id: "projects",
@@ -82,24 +78,11 @@ export function AppCatalog({
         ...apps,
         ...(!compact
           ? [
-              {id:"notifications",name:"Notification",icon:Bell,text:tr("Meldungen, Ergebnisse und Erinnerungen")},
-              {
-                id: "household",
-                name: tr("Haushalt"),
-                icon: House,
-                text: tr("Verträge, Geräte und Fristen."),
-              },
               {
                 id: "media",
                 name: "Meeting & Radio",
                 icon: Headphones,
                 text: tr("Aufnahmen, Transkripte und Hörskripte."),
-              },
-              {
-                id: "reader",
-                name: "Reader",
-                icon: BookOpen,
-                text: tr("Dokumente lesen und markieren."),
               },
               {
                 id: "desktop-system",
@@ -115,7 +98,7 @@ export function AppCatalog({
               },
               {
                 id: "spaces",
-                name: tr("Arbeitsräume"),
+                name: tr("Projekte"),
                 icon: GitBranch,
                 text: tr("Gemeinsam an einem Ort."),
               },
@@ -123,7 +106,7 @@ export function AppCatalog({
           : []),
       ].map((app) => (
         <button key={app.id} onClick={() => go(app.id)}>
-          <app.icon size={31} strokeWidth={1.6} />
+          {appIcons[app.id] ? <AppIcon name={appIcons[app.id]} size={compact ? 56 : 72} /> : <app.icon size={31} strokeWidth={1.6} />}
           <strong>{tr(app.name)}</strong>
           <small>{tr(app.text)}</small>
         </button>
@@ -183,27 +166,22 @@ function Heading({
 export function Dashboard({
   workspace,
   openNote,
-  tasks,
   connected,
   workerReady,
   go,
-  selectTask,
   children,
 }: {
   workspace: string;
   openNote: (id: string) => void;
-  tasks: Task[];
   connected: boolean;
   workerReady: boolean;
   go: (page: string) => void;
-  selectTask: (task: Task) => void;
   children: ReactNode;
 }) {
   const [devices, setDevices] = useState<Device[] | null>(null),
     [deviceError, setDeviceError] = useState(false);
   const [metrics, setMetrics] = useState<Metrics | null>(null),
-    [history, setHistory] = useState<{ time: number; value: number }[]>([]),
-    [filter, setFilter] = useState("all");
+    [history, setHistory] = useState<{ time: number; value: number }[]>([]);
   const previous = useRef<Metrics | null>(null);
   useEffect(() => {
     let active = true;
@@ -271,20 +249,6 @@ export function Dashboard({
         `${(i / Math.max(1, history.length - 1)) * 300},${110 - sample.value}`,
     )
     .join(" ");
-  const visible = tasks
-    .filter(
-      (t) =>
-        filter === "all" ||
-        (filter === "active"
-          ? [
-              "running",
-              "queued",
-              "waiting_device",
-              "waiting_approval",
-            ].includes(t.state)
-          : t.state === "completed"),
-    )
-    .slice(0, 4);
   const [details, setDetails] = useState(false);
   return (
     <>
@@ -372,105 +336,15 @@ export function Dashboard({
             )}
           </section>
         </div>
-        <section className="panel activity-panel">
-          <div className="section-title">
-            <h2>{tr("Was gerade läuft")}</h2>
-            <select
-              aria-label={tr("Aufträge filtern")}
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            >
-              <option value="all">{tr("Alle")}</option>
-              <option value="active">{tr("Aktiv")}</option>
-              <option value="completed">{tr("Erledigt")}</option>
-            </select>
-          </div>
-          {visible.length ? (
-            <div className="activity-timeline">
-              {visible.map((t) => (
-                <article className={"activity " + t.state} key={t.id}>
-                  <i className="timeline-dot" />
-                  <button
-                    className="activity-button"
-                    onClick={() => selectTask(t)}
-                  >
-                    <span className="activity-icon">
-                      {t.state === "completed" ? (
-                        <Check />
-                      ) : t.state === "running" ? (
-                        <LoaderCircle className="spin" />
-                      ) : t.state === "failed" ? (
-                        <X />
-                      ) : (
-                        <FileText />
-                      )}
-                    </span>
-                    <span className="activity-info">
-                      <span className="activity-heading">
-                        <strong>{t.title}</strong>
-                        <time dateTime={t.created}>{when(t.created)}</time>
-                      </span>
-                      <span className="activity-state">
-                        {tr(states[t.state] ?? t.state)}
-                      </span>
-                      {t.state === "running" && (
-                        <span
-                          className="running-track"
-                          role="progressbar"
-                          aria-label={tr("Auftrag wird bearbeitet")}
-                        >
-                          <i />
-                        </span>
-                      )}
-                      <span className="activity-description">
-                        {t.state === "completed"
-                          ? tr("Ergebnis ansehen")
-                          : t.state === "running"
-                            ? tr("Läuft auf deinem Server.")
-                            : t.state === "failed"
-                              ? tr("Details zur Fehlermeldung ansehen")
-                              : t.state === "waiting_device"
-                                ? tr("Wird auf deinem Desktop fortgesetzt.")
-                                : tr("Auftrag öffnen")}
-                      </span>
-                    </span>
-                    <ChevronRight size={16} />
-                  </button>
-                </article>
-              ))}
-            </div>
-          ) : (
-            <div className="activity-empty">
-              <Empty
-                icon={MessageCircle}
-                title={
-                  filter === "all"
-                    ? tr("Platz für deinen nächsten Schritt.")
-                    : tr("Hier ist gerade alles ruhig.")
-                }
-                text={
-                  filter === "all"
-                    ? tr(
-                        "Stelle Lumen unten eine Frage. Dein Auftrag läuft weiter, auch wenn du den Browser schließt.",
-                      )
-                    : tr("Aufträge mit diesem Status erscheinen hier.")
-                }
-              />
-              <button className="secondary" onClick={() => go("routines")}>
-                <Clock size={16} />
-                {tr("Routine einrichten")}
-              </button>
-            </div>
-          )}
-          {tasks.length > 4 && (
-            <button
-              className="text-button activity-more"
-              onClick={() => go("tasks")}
-            >
-              {tr("Alle Aufträge")}
-              <ArrowRight size={15} />
-            </button>
-          )}
+        <section className="panel dashboard-conversations">
+          <Heading title={tr("Gespräche")} link={tr("Gespräche öffnen")} action={() => go("conversations")} />
+          {children}
+          <details className="dashboard-diagnostics">
+            <summary>{tr("Wartung & Diagnose")}</summary>
+            <p className="muted">{tr("Ausführungen, Fehler und Freigaben prüfen.")}</p>
+            <button onClick={() => go("tasks")}>{tr("Alle Aufträge anzeigen")}</button>
+            <button onClick={() => go("backups")}>{tr("Sicherungen")}</button>
+          </details>
         </section>
         <div className="dashboard-right">
           <section className="panel backup-panel">
@@ -641,10 +515,6 @@ export function Dashboard({
               </p>
             )}
           </section>
-        </div>
-        <div className="dashboard-composer">
-          {children}
-          <p>{tr("Aufträge laufen weiter, wenn du den Browser schließt.")}</p>
         </div>
       </div>
     </>

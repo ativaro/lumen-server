@@ -221,3 +221,8 @@
 .photo-similar-dialog > header { display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px; }
 .photo-similar-dialog > header h2 { margin:0;font-size:20px; }
 .photo-similar-dialog .photo-duplicate-compare { grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); }
+
+.photo-locked-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(220px,1fr)); gap: 16px; }
+.photo-locked-grid .photos-card { display: flex; height: auto; padding-bottom: 12px; border: 1px solid var(--line); }
+.photo-locked-grid .photo-locked-open { display: flex; width: 100%; gap: 8px; }
+.photo-locked-grid .photos-card > button:not(.photo-locked-open) { min-height: 36px; margin: 0 12px; text-align: left; }

@@ -4,6 +4,8 @@ const methods = [
   "open",
   "create",
   "list",
+  "catalogue",
+  "actionCredentials",
   "get",
   "field",
   "put",

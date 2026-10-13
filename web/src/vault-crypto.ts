@@ -147,6 +147,28 @@ export class VaultSession {
     if (!e) throw Error("Eintrag nicht gefunden.");
     return e;
   }
+  catalogue() {
+    return this.list().filter(e => !e.trash && !e.conflict && text(this.entry(e.id), "LumenHidden") !== "1").map(e => {
+      const entry=this.entry(e.id);
+      let origin="";
+      try {
+        const url=new URL(text(entry,"LumenApiBase") || text(entry,"URL"));
+        if (url.protocol==="https:" && !url.username && !url.password) origin=url.origin;
+      } catch { /* Entries without a service remain discoverable. */ }
+      return {id:e.id,title:e.title.slice(0,200),kind:["login","token","note","recovery"].includes(e.kind)?e.kind:"other",origin};
+    });
+  }
+  actionCredentials(id: string, expectedOrigin: string) {
+    const summary=this.catalogue().find(e=>e.id===id);
+    if (!summary || summary.kind!=="token" || !summary.origin || summary.origin!==expectedOrigin)
+      throw Error("Eintrag oder Ziel inzwischen geändert.");
+    const e=this.entry(id), connector=text(e,"LumenApiConnector") || "api";
+    if (!["api","bookstack"].includes(connector)) throw Error("Dieser Connector wird nicht unterstützt.");
+    const token_id=text(e,"LumenApiTokenId") || text(e,"UserName");
+    return {origin:summary.origin,auth:text(e,"LumenApiAuth") || (token_id?"token_pair":"bearer"),
+      header:text(e,"LumenApiSecretHeader") || "X-API-Key",id_header:text(e,"LumenApiIdHeader"),
+      token_id,token_secret:text(e,"Password")};
+  }
   field(id: string, key: string) {
     return text(this.entry(id), key);
   }
@@ -167,6 +189,7 @@ export class VaultSession {
             "LumenFavorite",
             "LumenTrash",
             "LumenConflict",
+            "LumenHidden",
           ].includes(k)
             ? text(e, k)
             : text(e, k)

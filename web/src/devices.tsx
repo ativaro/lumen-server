@@ -8,6 +8,7 @@ import {
   Download,
   HardDrive,
   Monitor,
+  Smartphone,
   Plus,
   RefreshCw,
   Search,
@@ -22,13 +23,19 @@ import { DeviceRights } from "./device-rights";
 import { DeviceManagement, DeviceManagers } from "./device-management";
 import { DeviceDiagnostics } from "./device-diagnostics";
 import { DeviceWake } from "./device-wake";
+import { MobileLogin } from "./mobile-login";
+import { MobileDeviceDetails } from "./mobile-device-details";
 import { DevicePairing } from "./device-pairing";
+import { DeviceLifecycle } from "./device-lifecycle";
+import { DeviceData } from "./device-data";
 import { gib } from "./native-apps";
 import { ActionPanel, actionLabels, actionOperation, actionTitle } from "./action-panel";
 import "./devices.css";
 
 type Device = {
   id: string;
+  kind?: "mobile";
+  expires?: string;
   name: string;
   capabilities: string[];
   revoked: boolean;
@@ -115,7 +122,7 @@ export function Devices({
   const [history, setHistory] = useState<any[]>([]),
     [error, setError] = useState(""),
     [loaded, setLoaded] = useState(false);
-  const [modal, setModal] = useState<"pair" | "fleet" | null>(null);
+  const [modal, setModal] = useState<"add" | "pair" | "mobile" | "fleet" | null>(null);
   const [command, setCommand] = useState<Command | null>(null),
     [sending, setSending] = useState(false);
   const commandLock = useRef(false),
@@ -127,11 +134,12 @@ export function Devices({
     rows[0];
   const id = device?.id;
   const load = useCallback(async () => {
-    const [d, m] = await Promise.all([
-      api<Device[]>("/devices"),
+    const [d, m, mobile] = await Promise.all([
+      api<Device[]>("/devices?include_removed=true"),
       api<any[]>("/managed-devices"),
+      api<{ id: string; created: string; expires: string }[]>("/auth/mobile/sessions"),
     ]);
-    setRows(d);
+    setRows([...d, ...mobile.map(s => ({ ...s, kind: "mobile" as const, name: "Lumen Mobile", capabilities: [], revoked: false, last_seen: null }))]);
     setManaged(m);
     setLoaded(true);
   }, []);
@@ -149,7 +157,7 @@ export function Devices({
     };
   }, [load]);
   useEffect(() => {
-    if (!id) {
+    if (!id || device?.kind === "mobile") {
       setHistory([]);
       return;
     }
@@ -171,7 +179,7 @@ export function Devices({
       live = false;
       clearInterval(timer);
     };
-  }, [id, actionPanel?.device]);
+  }, [id, device?.kind, actionPanel?.device]);
   useEffect(() => {
     if (!modal) return;
     dialog.current?.showModal();
@@ -311,8 +319,8 @@ export function Devices({
   }
   const status = (d: Device) =>
     tr(
-      d.revoked
-        ? "Zugriff beendet"
+      d.kind === "mobile" ? "Angemeldet" : d.revoked
+        ? "Getrennt / verwaist"
         : online(d)
           ? "Verbunden"
           : !d.last_seen
@@ -386,7 +394,7 @@ export function Devices({
           <button className="secondary" onClick={() => setModal("fleet")}>
             {tr("Mehrere Geräte")}
           </button>
-          <button className="primary" onClick={() => setModal("pair")}>
+          <button className="primary" onClick={() => setModal("add")}>
             <Plus size={18} />
             {tr("Gerät hinzufügen")}
           </button>
@@ -424,7 +432,7 @@ export function Devices({
           icon={Monitor}
           title={tr("Noch kein Gerät verbunden")}
           text={tr(
-            "Füge einen Desktop hinzu und bestätige die Verbindung einmal in Lumen.",
+            "Verbinde Lumen Desktop oder Lumen Mobile mit deinem Konto.",
           )}
         />
       ) : (
@@ -433,8 +441,7 @@ export function Devices({
             <div className="dw-list-label">
               <span>{tr("MEINE GERÄTE")}</span>
               <span>
-                {rows.filter(online).length} /{" "}
-                {rows.filter((d) => !d.revoked).length} {tr("verbunden")}
+                {rows.filter(d => d.kind !== "mobile" && !d.revoked).length} {tr("Desktop")} · {rows.filter(d => d.kind === "mobile").length} {tr("Mobil")}
               </span>
             </div>
             <label className="dw-search">
@@ -460,10 +467,10 @@ export function Devices({
                     aria-pressed={d.id === id}
                     onClick={() => choose(d.id)}
                   >
-                    <Monitor size={27} />
+                    {d.kind === "mobile" ? <Smartphone size={27} /> : <Monitor size={27} />}
                     <span>
                       <strong>{d.name}</strong>
-                      <small>{status(d)}</small>
+                      <small>{status(d)}{d.kind === "mobile" && " · " + stamp(d.created)}</small>
                     </span>
                     <i className={online(d) ? "live" : ""} />
                   </button>
@@ -480,12 +487,13 @@ export function Devices({
               <strong>{tr("Deine Geräte. Dein Zugriff.")}</strong>
               <p>
                 {tr(
-                  "Einmal verbinden. Freigegebene Abfragen ohne weitere Bestätigung.",
+                  "Zugriff prüfen. Verbindungen jederzeit trennen.",
                 )}
               </p>
             </div>
           </aside>
           <section className="dw-detail" aria-label={tr("Gerätedetails")}>
+            {device.kind === "mobile" ? <MobileDeviceDetails key={device.id} device={device} onChanged={load} /> : <>
             <div className="dw-device-hero">
               <div className="dw-device-icon">
                 <Monitor size={46} strokeWidth={1.3} />
@@ -500,8 +508,12 @@ export function Devices({
                 </p>
               </div>
             </div>
+            {device.revoked && <>
+              <DeviceLifecycle key={"orphan:" + device.id} device={device.id} revoked onChanged={load} />
+              <button className="secondary" onClick={() => setTab("Serverdaten")}>{tr("Daten für anderes Gerät freigeben")}</button>
+            </>}
             <div className="dw-tabs" aria-label={tr("Geräteansicht")}>
-              {["Übersicht", "Aktionen", "Verlauf", "Verbindung"].map((t) => (
+              {["Übersicht", "Aktionen", "Verlauf", "Serverdaten", "Verbindung"].map((t) => (
                 <button
                   key={t}
                   aria-pressed={tab === t}
@@ -529,7 +541,7 @@ export function Devices({
                       <DeviceWake
                         key={device.id}
                         device={device}
-                        devices={rows}
+                        devices={rows.filter(d => d.kind !== "mobile")}
                         reload={load}
                         onStart={request => openAction("wake", request)} onAction={recordWake} onError={setError} onBusy={setSending}
                         recent={related.find(
@@ -726,7 +738,7 @@ export function Devices({
                     <DeviceWake
                       key={device.id}
                       device={device}
-                      devices={rows}
+                      devices={rows.filter(d => d.kind !== "mobile")}
                       reload={load}
                         onStart={request => openAction("wake", request)} onAction={recordWake} onError={setError} onBusy={setSending}
                       recent={related.find(
@@ -776,6 +788,8 @@ export function Devices({
                 )}
               </div>
             )}
+            {tab === "Serverdaten" && <DeviceData key={device.id} device={device} devices={rows.filter(d => d.kind !== "mobile")} onChanged={load}
+              onChoose={next => { choose(next); setTab("Serverdaten"); }} />}
             {tab === "Verbindung" && (
               <div className="dw-connection">
                 <h3>{tr("Einmal freigegeben. Jederzeit widerrufbar.")}</h3>
@@ -823,44 +837,12 @@ export function Devices({
                         "Systemabfragen lassen sich hier ausschalten. Ein ausgeschalteter Schalter am Desktop bleibt ebenfalls wirksam.",
                       )}
                     </p>
-                    <button
-                      className="secondary"
-                      onClick={() =>
-                        action(async () => {
-                          if (
-                            confirm(tr("Zugriff für dieses Gerät beenden?"))
-                          ) {
-                            await api(
-                              "/devices/" + device.id,
-                              undefined,
-                              "DELETE",
-                            );
-                            await load();
-                          }
-                        })
-                      }
-                    >
-                      {tr("Verbindung trennen")}
-                    </button>
+                    <DeviceLifecycle key={"disconnect:" + device.id} device={device.id} revoked={false} onChanged={load} />
                   </>
                 )}
-                <button
-                  className="secondary"
-                  title={tr("Gerät entfernen")}
-                  onClick={() =>
-                    action(async () => {
-                      if (!confirm(device.name + ": " + tr("Gerät entfernen? Der Zugriff wird beendet. Vorhandene Sicherungen bleiben erhalten."))) return;
-                      await api("/devices/" + device.id + "?remove=true", undefined, "DELETE");
-                      await load();
-                      choose("");
-                    })
-                  }
-                >
-                  <Trash2 size={17} aria-hidden="true" />
-                  {tr("Gerät entfernen")}
-                </button>
               </div>
             )}
+            </>}
           </section>
           {actionPanel?.device === id && <ActionPanel name={device.name} action={panelAction} operation={actionPanel.operation} lastSeen={device.last_seen}
             busy={sending} error={error} onClose={() => { setActionPanel(null); actionTrigger.current?.focus(); }}
@@ -878,6 +860,13 @@ export function Devices({
           }}
         />
       )}
+      {(modal === "add" || modal === "mobile") && <dialog ref={dialog} className="dw-dialog" aria-label={tr("Gerät hinzufügen")} onCancel={() => setModal(null)}>
+        <div className="dw-dialog-heading"><h2>{tr(modal === "mobile" ? "Lumen Mobile verbinden" : "Gerät hinzufügen")}</h2><button aria-label={tr("Schließen")} onClick={() => { setModal(null); void load().catch(e => setError(e.message)); }}><X size={22}/></button></div>
+        {modal === "mobile" ? <MobileLogin /> : <div className="dw-add-options">
+          <button className="dw-action" onClick={() => setModal("pair")}><Monitor size={24}/><span><strong>Lumen Desktop</strong><small>{tr("Computer verbinden")}</small></span></button>
+          <button className="dw-action" onClick={() => setModal("mobile")}><Smartphone size={24}/><span><strong>Lumen Mobile</strong><small>{tr("Mit QR-Code anmelden")}</small></span></button>
+        </div>}
+      </dialog>}
       {modal === "fleet" && (
         <dialog
           ref={dialog}
@@ -896,7 +885,7 @@ export function Devices({
           <DeviceManagement
             refreshKey={JSON.stringify(rows.map((d) => [d.id, d.capabilities]))}
           />
-          <DeviceDiagnostics devices={rows} />
+          <DeviceDiagnostics devices={rows.filter(d => d.kind !== "mobile")} />
         </dialog>
       )}
     </div>

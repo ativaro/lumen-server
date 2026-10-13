@@ -6,12 +6,13 @@ import {createRoot} from 'react-dom/client';
 import Photos from '../src/photos.tsx';
 import '../src/style.css';
 const h=React.createElement;
-let denied=false, total=180, requests=0;
-const photo=i=>({id:String(i),name:`Navigation ${String(i).padStart(3,'0')}.png`,workspace_id:'test',favorite:false,revision:1,folder_id:null,trashed:false,size:100,created:'2026-01-01',version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:null});
+let denied=false, total=180, requests=0, generation=0;
+const photo=i=>({id:String(i),name:`Navigation ${String(i).padStart(3,'0')}${generation?' updated':''}.png`,workspace_id:'test',favorite:false,revision:1+generation,folder_id:null,trashed:false,size:100,created:'2026-01-01',version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:null});
 window.fetch=async(input,options={})=>{
  if(options.signal?.aborted) throw new DOMException('Aborted','AbortError');
  const url=new URL(input,location.origin), path=url.pathname;
  if(denied) return Response.json({detail:'Test access revoked'},{status:403});
+ if(path==='/api/photos/settings') return Response.json({enabled:true,folder_id:'pictures',revision:1,available:true});
  if(path==='/api/photos/albums') return Response.json({items:[],next_cursor:null});
  if(path==='/api/photos/collections') return Response.json({library:total,favorites:0,trash:0});
  if(path==='/api/photos/places') return Response.json({items:[],next_cursor:null});
@@ -24,7 +25,7 @@ window.fetch=async(input,options={})=>{
  return Response.json({items:[]});
 };
 function Check(){
- const [visible,setVisible]=useState(true),[user,setUser]=useState('first'),[initialId,setInitialId]=useState();
+ const [visible,setVisible]=useState(true),[user,setUser]=useState('first'),[initialId,setInitialId]=useState(),[serverRevision,setServerRevision]=useState(0);
  const navigation=useMemo(()=>({current:null}),[user]);
  const [result,setResult]=useState('');
  const leave=()=>{setVisible(false);setResult(`Saved scroll: ${Math.round(navigation.current?.scrollY??0)}; pages: ${requests}; items: ${navigation.current?.loaded??0}`);};
@@ -35,8 +36,10 @@ function Check(){
    h('button',{onClick:()=>{denied=true;setVisible(true);}},'Revoke access and return'),
    h('button',{onClick:()=>{total=5;setVisible(true);}},'Shrink catalogue and return'),
    h('button',{onClick:()=>{setInitialId('3');setVisible(true);}},'Open different photo'),
+   h('button',{onClick:()=>{generation++;setServerRevision(n=>n+1);}},'Refresh photo data'),
+   h('button',{onClick:()=>{denied=true;setServerRevision(n=>n+1);}},'Fail photo refresh'),
    h('output',null,result)),
-  visible?h(Photos,{key:user,space:{id:'test',title:'Synthetic navigation fixture',role:'owner',private:true},user,navigation,initialId,openDrive:leave,openTask:leave,openProject:leave}):h('p',null,'Other app; photo component unmounted'));
+  visible?h(Photos,{key:user,space:{id:'test',title:'Synthetic navigation fixture',role:'owner',private:true},user,navigation,initialId,serverRevision,openDrive:leave,openTask:leave,openProject:leave}):h('p',null,'Other app; photo component unmounted'));
 }
 createRoot(document.getElementById('root')).render(h(Check));
 </script></body></html>

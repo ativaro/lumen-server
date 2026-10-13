@@ -205,6 +205,16 @@ export function VaultEntry({
             </label>
           </>
         )}
+        <label className="vault-visibility">
+          <input
+            type="checkbox"
+            checked={fields.LumenHidden === "1"}
+            disabled={!editing || !writable || busy}
+            onChange={(e) => change("LumenHidden", e.target.checked ? "1" : "0")}
+          />
+          {tr("Für Lumen nicht freigeben")}
+        </label>
+        <small>{tr("Ausgeblendet: Lumen sieht weder diesen Eintrag noch seinen Namen. Sonst bleibt jede Verwendung einzeln zu bestätigen.")}</small>
         {keys
           .filter((key) => editing || fields[key])
           .map((key) => {

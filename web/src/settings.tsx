@@ -1,3 +1,5 @@
+import { SyncedPreferences } from "./sync-preferences";
+import { MobileLogin } from "./mobile-login";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Search,
@@ -27,6 +29,7 @@ import { StorageSettings, StorageUsage } from "./storage";
 import { Services } from "./services";
 import { AccountSecurity, WorkspaceSettings } from "./settings-existing";
 import "./settings.css";
+import PhotoSettings from "./photo-settings";
 
 type Scope = "personal" | "workspace" | "server";
 type Props = {
@@ -40,10 +43,11 @@ type Props = {
 };
 const scopes: Record<Scope, string> = {
   personal: "Persönlich",
-  workspace: "Arbeitsraum",
+  workspace: "Projekt",
   server: "Server",
 };
 const sections = [
+  { id: "photos", scope: "workspace", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
   {
     id: "general",
     scope: "personal",
@@ -58,7 +62,7 @@ const sections = [
     title: "Gedächtnis & Lernen",
     description: "Du bestimmst, was Lumen behalten und wiederverwenden darf.",
     icon: Brain,
-    keywords: "Erinnerungen Lernen Lösungen automatische Übernahme Wissen",
+    keywords: "Erinnerungen Lernen Lösungen automatische Übernahme Gedächtnis",
   },
   {
     id: "persona",
@@ -75,7 +79,7 @@ const sections = [
     description: "Schütze die Anmeldung bei deinem Konto.",
     icon: ShieldCheck,
     keywords:
-      "Passwort Anmeldung Authenticator TOTP 2FA Wiederherstellung Codes",
+      "Passwort Anmeldung Authenticator TOTP 2FA Wiederherstellung Codes iPhone Mobile QR",
   },
   {
     id: "notifications",
@@ -97,18 +101,18 @@ const sections = [
     id: "provider",
     scope: "workspace",
     title: "KI & Modelle",
-    description: "Dein Anbieter und das Modell für diesen Arbeitsraum.",
+    description: "Dein Anbieter und das Modell für dieses Projekt.",
     icon: Sparkles,
     keywords: "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine",
   },
   {
     id: "permissions",
     scope: "workspace",
-    title: "Wissen & Freigaben",
+    title: "Notes & Freigaben",
     description: "Welche Sammlungen Lumen lesen und bearbeiten darf.",
     icon: ShieldCheck,
     keywords:
-      "Notizen Sammlungen automatisch ändern Kontext Berechtigungen Wissen KI",
+      "Notizen Sammlungen automatisch ändern Kontext Berechtigungen Notes KI",
   },
   {
     id: "devices",
@@ -132,11 +136,11 @@ const sections = [
   {
     id: "members",
     scope: "workspace",
-    title: "Arbeitsräume & Mitglieder",
+    title: "Projekte & Mitglieder",
     description: "Gemeinsam arbeiten und Zugriffsrechte festlegen.",
     icon: Users,
     keywords:
-      "Personen Einladungen Rollen Leser Verwalten Zusammenarbeit Arbeitsraum erstellen",
+      "Personen Einladungen Rollen Leser Verwalten Zusammenarbeit Projekt erstellen",
   },
   {
     id: "apps",
@@ -151,7 +155,7 @@ const sections = [
     id: "usage",
     scope: "workspace",
     title: "Speicherbelegung",
-    description: "Dateien und App-Daten in diesem Arbeitsraum.",
+    description: "Dateien und App-Daten in diesem Projekt.",
     icon: HardDrive,
     keywords: "Dateien App Daten Cache Belegung Speicher",
   },
@@ -289,7 +293,7 @@ export function SettingsPage(props: Props) {
                 <span>
                   <strong>{tr("Sprache")}</strong>
                   <small>
-                    {tr("Gilt für diesen Browser. Wird sofort übernommen.")}
+                    {tr("Wird sofort übernommen. Bei aktiviertem Abgleich auch auf deinen verbundenen Geräten.")}
                   </small>
                 </span>
                 <LanguageSwitch />
@@ -304,6 +308,7 @@ export function SettingsPage(props: Props) {
                 <span className="settings-tag">{tr("Graphit")}</span>
               </div>
             </section>
+            <SyncedPreferences />
             <section className="panel form-panel">
               <h2>{tr("Schnell erreichen")}</h2>
               {["memory", "provider", "permissions"].map((id) => {
@@ -329,11 +334,14 @@ export function SettingsPage(props: Props) {
         return (
           <>
             <MemoryPreferences expanded onDirty={memoryDirty} />
+            <button className="settings-destination" onClick={() => navigate("memory")}>
+              <Brain size={20}/><span>{tr("Was Lumen über dich weiß")}</span><ChevronRight size={18}/>
+            </button>
             <section className="panel form-panel">
               <h2>{tr("Verbundene Inhalte")}</h2>
               <p>
                 {tr(
-                  "Synchronisation und KI-Zugriff bleiben getrennt. Freigaben gelten im jeweiligen Arbeitsraum.",
+                  "Synchronisation und KI-Zugriff bleiben getrennt. Freigaben gelten im jeweiligen Projekt.",
                 )}
               </p>
               {["permissions", "devices"].map((id) => {
@@ -358,18 +366,18 @@ export function SettingsPage(props: Props) {
       case "persona":
         return <PersonaSettings onDirty={personaDirty} />;
       case "security":
-        return <AccountSecurity action={props.action} />;
+        return <>{destination("Sicherungen", "Sicherungsstände und Wiederherstellung deiner Geräte prüfen.", "backups")}<MobileLogin /><AccountSecurity action={props.action} /></>;
       case "notifications":
         return (
           <section className="panel form-panel">
             <h2>{tr("Meldungen und ruhige Zeiten")}</h2>
             <p>
               {tr(
-                "Servermeldungen findest du in Lumen Notification. Ruhezeiten legst du pro Routine fest; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
+                "Servermeldungen findest du über die Glocke. Ruhezeiten legst du pro Routine fest; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
               )}
             </p>
             {destination(
-              "Lumen Notification",
+              "Meldungen",
               "Meldungen lesen, später erinnern lassen oder archivieren.",
               "notifications",
             )}
@@ -417,11 +425,11 @@ export function SettingsPage(props: Props) {
             )}
             {destination(
               "Lumen Drive",
-              "Dateien und Ordner des Arbeitsraums verwalten.",
+              "Dateien und Ordner des Projekts verwalten.",
               "files",
             )}
             {destination(
-              "Lumen Wissen",
+              "Lumen Notes",
               "Notizen, Sammlungen und Erinnerungen öffnen.",
               "note",
             )}
@@ -450,6 +458,8 @@ export function SettingsPage(props: Props) {
         );
       case "members":
         return <WorkspaceSettings {...props} spacesOnly={false} />;
+      case "photos":
+        return <PhotoSettings key={space.id} space={space} onDirty={props.onDirty} />;
       case "apps":
         return (
           <section className="panel form-panel">
@@ -465,7 +475,7 @@ export function SettingsPage(props: Props) {
               "files",
             )}
             {destination(
-              "Lumen Fotos",
+              "Photos",
               "Sammlungen, Analyse und Datenschutz.",
               "photos",
             )}
@@ -505,7 +515,7 @@ export function SettingsPage(props: Props) {
               <span>
                 <strong>{tr("Menschen einladen")}</strong>
                 <small>
-                  {tr("Konten, Arbeitsräume und Mitgliedschaften verwalten.")}
+                  {tr("Konten, Projekte und Mitgliedschaften verwalten.")}
                 </small>
               </span>
               <ChevronRight size={18} />

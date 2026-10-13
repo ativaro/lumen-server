@@ -163,7 +163,7 @@
   display: none;
 }
 .settings-layout .panel,
-.settings-layout .knowledge-memory-resources {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 11px;
@@ -270,16 +270,16 @@
   color: var(--muted);
   font-size: 13px;
 }
-.settings-layout .knowledge-memory-resources summary {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) summary {
   font-size: 17px;
   font-weight: 600;
   cursor: pointer;
 }
-.settings-layout .knowledge-memory-resources p {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) p {
   margin: 12px 0;
   font-size: 13px;
 }
-.settings-layout .knowledge-memory-resources .check {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) .check {
   display: flex;
   justify-content: space-between;
   flex-direction: row-reverse;
@@ -288,7 +288,7 @@
   padding: 15px 0;
   border-bottom: 1px solid var(--line);
 }
-.settings-layout .knowledge-memory-resources input[type="checkbox"] {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) input[type="checkbox"] {
   appearance: none;
   flex: 0 0 38px;
   width: 38px;
@@ -300,7 +300,7 @@
   border: 0;
   cursor: pointer;
 }
-.settings-layout .knowledge-memory-resources input[type="checkbox"]::before {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) input[type="checkbox"]::before {
   content: "";
   position: absolute;
   width: 16px;
@@ -310,15 +310,15 @@
   left: 3px;
   top: 3px;
 }
-.settings-layout .knowledge-memory-resources input[type="checkbox"]:checked {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) input[type="checkbox"]:checked {
   background: var(--accent);
 }
 .settings-layout
-  .knowledge-memory-resources
+  :is(.knowledge-memory-resources, .sync-preferences-fields)
   input[type="checkbox"]:checked::before {
   left: 19px;
 }
-.settings-layout .knowledge-memory-resources input[type="checkbox"]:disabled {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) input[type="checkbox"]:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -395,7 +395,7 @@
     font-size: 25px;
   }
   .settings-layout .panel,
-  .settings-layout .knowledge-memory-resources {
+  .settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) {
     padding: 17px;
   }
   .settings-row {
@@ -437,7 +437,7 @@
   background: #232528;
 }
 
-.settings-layout .knowledge-memory-resources .check {
+.settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) .check {
   margin: 0 !important;
   padding: 13px 0;
   min-height: 49px;
@@ -475,3 +475,8 @@
   border-color: var(--accent);
   background: #9bd3bf12;
 }
+
+.settings-layout .sync-preferences-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
+.settings-layout .sync-preferences-fields select { width: min(220px, 100%); }
+.settings-layout .sync-preferences-fields > button { margin-top: 18px; }
+.settings-layout .sync-preferences-fields .settings-row { flex-direction: row; flex-wrap: wrap; text-align: left; gap: 12px; }

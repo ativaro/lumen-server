@@ -393,7 +393,7 @@ export function Projects({
                         ? tr("Privater Bereich")
                         : project.role === "reader"
                           ? tr("Geteilt · Lesen")
-                          : tr("Projektarbeitsraum")}
+                          : tr("Projekt")}
                     </small>
                   </span>
                 </button>
@@ -672,7 +672,7 @@ export function Projects({
                     )}
                     <div className="lp-resource-links">
                       <button className="text-button" onClick={() => go("note")}>
-                        {tr("Lumen Wissen öffnen")}
+                        {tr("Lumen Notes öffnen")}
                         <ArrowUpRight size={15} />
                       </button>
                       <button className="text-button" onClick={() => go("files")}>
@@ -683,7 +683,7 @@ export function Projects({
                     {draft.kind === "project" && (
                       <small>
                         {data?.notes.length || 0} {tr("Notizen")} · {data?.files.length || 0}{" "}
-                        {tr("Dateien im Arbeitsraum")}
+                        {tr("Dateien im Projekt")}
                       </small>
                     )}
                   </div>
@@ -814,7 +814,7 @@ export function Projects({
                     />
                   ) : (
                     <div className="lp-results-overview">
-                      <h3>{tr("Aufträge im Arbeitsraum")}</h3>
+                      <h3>{tr("Aufträge im Projekt")}</h3>
                       <p>
                         {tr(
                           "Aufgabenergebnisse findest du bei der jeweiligen Aufgabe. Bisherige Aufträge bleiben hier erreichbar.",

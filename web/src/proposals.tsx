@@ -1,7 +1,8 @@
-import { tr } from "./i18n";
+import { tr, locale } from "./i18n";
 import { useEffect, useState } from "react";
 import { Check, X, FilePenLine, Brain } from "lucide-react";
 import { api } from "./api";
+import "./proposal-review.css";
 
 type Change = {
   id: string;
@@ -9,7 +10,9 @@ type Change = {
   operation: "remember" | "forget";
   title: string;
   body: string;
-  before: { title?: string; body?: string; kind?: string };
+  before: { title?: string; body?: string; kind?: string; revision?: number; decision?: {action: string; at: string}; review?: { reason: string; targets: {id: string; title: string; revision: number}[] } };
+  created: string;
+  task_id: string;
   state: string;
   expired: boolean;
   applied_automatically: boolean;
@@ -94,17 +97,23 @@ export function TaskChanges({
                     : tr("Wartet auf deine Freigabe")}
             </small>
           </div>
-          {row.document_id && (
-            <details>
-              <summary>
-                {tr("Bisher:")}
-                {row.before.title}
-              </summary>
-              <p className="proposal-text">{row.before.body}</p>
-            </details>
-          )}
-          <h4>{row.title}</h4>
-          <p className="proposal-text">{row.body}</p>
+          <div className="proposal-comparison" aria-label={tr("Was würde passieren?")}>
+            <section><span className="proposal-eyebrow">{tr("Bisher")}</span>
+              <h4>{row.before.title || tr("Noch kein Eintrag")}</h4>
+              <p className="proposal-text">{row.before.body || "—"}</p></section>
+            <section><span className="proposal-eyebrow">{tr(row.state === "applied" ? "Übernommene Fassung" : "Vorgeschlagene Fassung")}</span>
+              <h4>{row.title}</h4><p className="proposal-text">{row.operation === "forget" ? tr("Eintrag wird vergessen") : row.body}</p></section>
+          </div>
+          <details className="proposal-history"><summary>{tr("Warum ist das so?")}</summary>
+            {row.before.review?.reason && <><strong>{tr("Begründung des Vorschlags")}</strong><p>{row.before.review.reason}</p></>}
+            <p>{tr("Erstellt")}: {new Date(row.created).toLocaleString(locale())}</p>
+            {row.before.decision && <p>{tr("Letzte Entscheidung")}: {new Date(row.before.decision.at).toLocaleString(locale())}</p>}
+            <p>{tr("Ausgangsfassung")}: {row.before.revision ?? "—"}</p>
+            <a href={"/?task=" + row.task_id}>{tr("Ursprünglichen Auftrag öffnen")}</a>
+            {!!row.before.review?.targets.length && <><h4>{tr("Das gehört zusammen")}</h4>
+              {row.before.review.targets.map(target => <p key={target.id}><a href={"/?document=" + target.id}>{target.title}</a> · {tr("Fassung")} {target.revision}</p>)}
+              <p className="muted">{tr("Verknüpfungen, keine Kopien. Die Freigaben der Originale bleiben unverändert.")}</p></>}
+          </details>
           {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}
             onClick={async () => {
               setBusy(row.id); setError("");
