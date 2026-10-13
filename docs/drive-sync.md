@@ -27,7 +27,7 @@ isolierten installierten CLI-Profilen gegen HTTPS: Offlinekonflikte, Wiederholun
 Löschung gegen Änderung, Neustart und Rechteentzug bestanden. Leere Sammlungen
 werden bisher nicht übertragen und sind ein gesonderter Ausbaupunkt.
 
-Drive besitzt derzeit eine Ordnerebene, Uploadlimit 64 MB und Listenlimit 1000.
+Der damalige Ausgangsstand von Drive besaß eine Ordnerebene, Uploadlimit 64 MB und Listenlimit 1000.
 Ein vollständiger Ordnersync ist damit noch nicht vorhanden. Die spätere Nutzung
 wird pro Konto/Bereich/Ordner aktiviert; weder Installation noch Tests aktivieren
 persönliche Inhalte. Zusatzverschlüsselung bleibt Opt-in; Sync ist kein Backup.
@@ -95,8 +95,8 @@ separat protokolliert. Persönliche Daten bleiben bis zur Aktivierung unverbunde
 
 - Ein verbundenes Serverkonto pro Connector-Profil, ein bestehendes Notizbuch
   pro Wissen-Bindung; keine zusätzliche Kontenverwaltung oder zweite Sync-Engine.
-- Maximal 64 MB pro Datei, 10.000 lokale Einträge pro verbundener Wurzel und 32
-  Ordnerebenen. Größere Dateien werden gemeldet und ausgelassen. Aktive KDBX-
+- Keine feste 64-MiB-Dateigrenze im neuen Transferkandidaten; Arbeitsraumquota, Speicherbudget und freier Platz gelten weiterhin. 10.000 lokale Einträge pro verbundener Wurzel und 32
+  Ordnerebenen. Aktive KDBX-
   Dateien gehören zum Tresorabgleich; Symlinks und verschachtelte Mounts werden
   nicht verfolgt. Überlappende bekannte App-/Sync-Wurzeln werden abgewiesen.
 - Automatischer Abgleich bleibt Opt-in; geteilte Projekte benötigen gesonderte

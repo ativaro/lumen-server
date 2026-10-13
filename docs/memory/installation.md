@@ -32,6 +32,15 @@ mehrsprachigem Abruf; Server-Setup mit echten HTTP-/PostgreSQL-Rechten; Fehler/A
 vor Aktivierung; Wizard-Einstellungen; Web-Komponente mit Tastatur und 320–1440 px.
 Der Browser-Komponententest simuliert die Setup-Antwort, die echte Installation
 wurde separat durch den authentifizierten HTTP-Endpunkt durchgeführt.
+Seit der kontrollierten Installation am 08.10.2026 ist der persönliche Zwischenstand
+auch in der lokalen Benutzerinstallation aktiv: Desktop-Dateien aus `9d2b246`,
+Server API/Worker `lumen-server-memory:d894dd5`, Web
+`lumen-server-web-memory:d894dd5`. Beide Suchumgebungen sind installiert und mit
+synthetischer deutsch/englischer Suche geprüft. Bestehende Freigaben unverändert;
+persönlicher Sync und Server-Lernen bleiben opt-in. Offene Desktopfenster behalten
+ihren geladenen Stand bis zum nächsten Öffnen. Projektabgleich und vollständige
+Abrufparität sind noch nicht freigegeben. Keine Forgejo-Aktualisierung in diesem Schritt.
+
 ## Ressourcenabnahme 08.10.2026
 
 Separater Compose-Teststack mit echten API-, Worker-, PostgreSQL-, Caddy- und

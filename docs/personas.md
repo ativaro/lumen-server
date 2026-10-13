@@ -1,7 +1,7 @@
 # Lumen Server Personas
 
-Unter **Einstellungen → Personas** stehen dieselben fünf Vorlagen wie auf dem
-Desktop bereit: Lotse, Profi, Begleiter, Sparringspartner und Werkstattpartner.
+Unter **Einstellungen → Personas** stehen dieselben sechs Vorlagen wie auf dem
+Desktop bereit: Lotse, Profi, Begleiter, Sparringspartner, Werkstattpartner und Kate.
 Name, bevorzugter Nutzername, Auftreten, Anrede, Nähe, Antwortlänge, Direktheit,
 Humor und Eigeninitiative lassen sich persönlich anpassen. Die Vorschau ist
 illustrativ und benötigt keine Modellanfrage. Änderungen werden ausdrücklich
@@ -27,17 +27,74 @@ haben Vorrang vor dem Stil; „Eigeninitiative“ erteilt keine neuen Befugnisse
 - `GET/PUT /api/persona`: validiertes Profil und zentraler Vorlagen-/Feldkatalog.
   Kein freier Systemprompt und keine Bearbeitung fremder Konten.
 - Vorlagen-IDs, Merkmale und Promptvertrag entsprechen
-  `lumen-distribution/files/lumen_persona.py` (Desktop-Referenz vom 6. Oktober 2026).
+  `lumen-distribution/files/lumen_persona.py` (Desktop-Referenz vom 12. Oktober 2026).
   Der Server lädt das Profil des Auftragsautors unmittelbar vor der Modellanfrage.
 - `.venv/bin/pytest -q tests/test_personas.py tests/test_engine_contract.py` prüft
   Kontentrennung, CSRF, Validierung, Konflikte, Gesprächsauswahl, alte Anfrage-Hashes
-  und alle fünf Vorlagen durch den echten Worker mit kontrollierten Modellantworten.
+  und alle sechs Vorlagen durch den echten Worker mit kontrollierten Modellantworten.
 - `scripts/check_personas_browser.cjs` prüft synthetische Browserabläufe mit dem
   Backend-Katalog in `.runtime/persona-catalogue.json`: Speichern/Neuladen,
   Fehler-/Konflikterhalt, Navigation mit Entwurf, Vorschau, Zurücksetzen, Folgefragen,
   Deutsch/Englisch sowie 320/768/1024/1440 Pixel.
   CLI-Sitzung: `lumen-personas`; Variablen: `LUMEN_PLAYWRIGHT_CLI` und
   `LUMEN_BROWSER_TEST_URL` (gebauter Webstand auf Loopback).
+
+## Optionale Vorlage Kate (12. Oktober 2026)
+
+Kate ist warm, direkt und ehrlich: kurze, hilfreiche Antworten, begründete
+Einschätzungen bei passenden Fragen und Einfühlungsvermögen ohne Pathos.
+Die Vorlage basiert auf den quellcodeeigenen Standardtexten aus
+`/home/user/Documents/kate`, Stand `e91d4fab36c54b93830fe30b795840e5fc101f19`:
+
+- `server/lib/subconscious/identity-engine.ts`: SOUL, VOICE und Werte.
+- `server/lib/subconscious/empathy-detector.ts`: situationsgerechter Ton.
+- `server/lib/subconscious/opinion-engine.ts`: relevante, begründete Standpunkte;
+  verständliche Werkzeuge, praktische Ergebnisse und einfache Bedienung.
+- `server/lib/subconscious/persona-boundary.ts`: Software mit Charakter,
+  ohne erfundene menschliche Biografie oder Teamidentität.
+- `server/lib/chat/kate-identity-contract.ts`: Assistenzname und technische
+  Modellidentität unterscheiden; Providerinformationen nicht erfinden.
+
+Die Anpassung übernimmt den Charakter, keine privaten Identitätsdateien,
+Erinnerungen, Gefühlszustände, Nutzerprofile oder Berechtigungen von Kate.
+Pauschale Modell-/Lizenzurteile aus Kates Meinungsmodul werden nicht als Fakten
+übernommen. Die bestehende Lumen-Promptreihenfolge bleibt maßgeblich.
+Der eingestellte Assistenzname bleibt erhalten; wer „Kate“ als Namen möchte,
+kann ihn unter **Persönlich anpassen → Name der Persona** eintragen.
+Eigene Stilmerkmale haben Vorrang. Standard bleibt Lotse; kein Konto wird umgestellt.
+
+`098_kate_persona.sql` erweitert nur die zulässigen Gesprächsvorlagen.
+Desktop und Server verwenden denselben zusätzlichen Charaktertext ausschließlich
+bei Auswahl von `kate`; die bisherigen fünf Vorlagen behalten ihren Prompt.
+
+## Installiert und geprüft am 12. Oktober 2026
+
+Kate ist auf dem Desktop sowie auf Talos Staging und Produktion installiert.
+Die alte lokale Docker-Instanz wurde bei dieser Erweiterung nicht umgestellt.
+Desktop-Hauptprogramm, Suche und Files laden die neue Vorlage nach dem nächsten
+Prozessstart. Bereits geöffnete Gespräche wurden nicht unterbrochen.
+
+- 7 native Tests, 12 Server-/Engine-Tests und der Web-Build bestanden.
+- Browser: Auswählen/Speichern/Neuladen, Vorschau, persönliche Namen, Konflikte,
+  Folgefragen, neues Gespräch, DE/EN und 320/768/1024/1440 Pixel geprüft.
+- Installierte native Einstellungsseite mit temporären Einstellungen geprüft.
+  Desktop-/Server-Prompts stimmen überein; die fünf bisherigen Prompts sind unverändert.
+- Staging und Produktion: echte HTTPS-Profile und Gesprächsauswahl,
+  Revisionsprüfung, Migration 098, erhaltene Nutzerprofile und ausgelieferte
+  Asset-Hashes geprüft. Installierter Engine-Pfad mit kontrollierter Modellantwort
+  und unveränderten Werkzeugrechten geprüft; keine Bewertung echter Modellantworten.
+  Temporäre Testkonten und ihre Daten wurden wieder entfernt.
+- Vor Migration: verschlüsselte PostgreSQL-Sicherungen auf dem unabhängigen
+  Recovery-Laufwerk, vollständiges Rücklesen und Restore-Inhaltsverzeichnis geprüft.
+
+API/Worker: `b13b5f561232aa69d7b10e5f72a1a2ab95de86a5b5d2e603691af2a7ccea956e`.
+Web: `775dbdf044f8e960ed4e07fb7769014787f43781c6aa2d70d4405d21a17348ea`.
+Die Images ergänzen den vorher installierten Stand; das Halo-Design bleibt erhalten.
+Quellen, Prüfungen, Backups und Rückweg liegen unter
+`~/.local/state/lumen-cluster/releases/20261012-kate-persona/`.
+Beim Rückweg Migration 098 beibehalten, solange Kate-Auswahlen vorhanden sind;
+ältere Programme verwenden für diese Profile ihren bisherigen Ersatzstil.
+Kein Git-Commit oder Git-Push; private Container-Images wurden veröffentlicht.
 
 ## Lokal installiert am 6. Oktober 2026
 

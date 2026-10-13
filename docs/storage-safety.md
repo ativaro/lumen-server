@@ -6,6 +6,11 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
 
 ## Contract
 
+- Optional external mounts never gate Docker or the control plane. Bind only a
+  persistent local parent with host-to-container propagation; keep per-target
+  markers and refuse file writes when the external child is absent. Text chats
+  remain in PostgreSQL even when their optional report file cannot be written;
+  required file/audio/routine outputs still fail. See [mount setup](storage.md).
 - Reuse storage targets and Objects. File, application, vault and backup placements
   are explicit; vault starts unconfigured. Local-system targets are not valid vault
   or new backup destinations. A filesystem vault/backup root must be a different

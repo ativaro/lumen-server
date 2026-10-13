@@ -1,23 +1,5 @@
 # Lumen Server
 
-## Private installation / Private Installation
-
-GitHub (repository access required):
-
-```sh
-git clone --branch main --single-branch https://github.com/ativaro/lumen-server.git && cd lumen-server && ./install.sh
-```
-
-Forgejo (repository access and a trusted server certificate required):
-
-```sh
-git clone --branch main --single-branch https://git.example.com/ativaro/lumen-server.git && cd lumen-server && ./install.sh
-```
-
-Use your local Git credential manager. Do not paste passwords or tokens into these
-commands. Personal data, vaults and settings are not part of these repositories.
-See [FORGEJO.md](FORGEJO.md) for source-update scope.
-
 Ein privater Lumen-Arbeitsplatz im Browser, ein verschlüsseltes Sicherungsziel und ein dauerhafter Auftragsdienst für Docker. **Version 0.1 – erste lauffähige Basis; der vollständige Ausbauplan ist noch nicht abgeschlossen.**
 
 ![Lumen Home – laufende Oberfläche mit synthetischem Testkonto](design/server-home-implemented.png)
@@ -54,12 +36,18 @@ python3 deploy/trust_local.py
 
 Das behebt `ERR_CERT_AUTHORITY_INVALID`, ohne die TLS-Prüfung auszuschalten. Benötigt `certutil` (CachyOS/Arch: `nss`, Debian/Ubuntu: `libnss3-tools`). Danach die Seite neu laden; ein bereits laufender Browser kann einen vollständigen Neustart benötigen. Es wird ausschließlich die öffentliche CA dieser lokalen Docker-Installation importiert, kein privater Schlüssel und keine systemweite Einstellung.
 
-Ein öffentlicher Download-Einzeiler wird erst mit einem erreichbaren privaten Release bzw. einer ausdrücklich freigegebenen Veröffentlichung ergänzt. Ein erfundener GitHub-Download ist hier bewusst nicht dokumentiert.
+Privater Installations-Einzeiler (GitHub-Zugriff muss eingerichtet sein):
+
+```sh
+git clone https://github.com/ativaro/lumen-server.git && cd lumen-server && ./install.sh
+```
+
+Für Forgejo stattdessen `https://git.example.com/ativaro/lumen-server.git` verwenden. Zugangsdaten gehören in den Git-Credential-Manager, nicht in den Befehl.
 
 ## Was funktioniert
 
 - Einrichtung, Einladungen, private/geteilte Arbeitsräume und Lese-/Bearbeitungsrechte; Argon2-Passphrasen, optionale TOTP-Anmeldung und einmalige Recovery-Codes.
-- Lumen Home, Wissen mit [Sammlungen und ausdrücklicher KI-Freigabe pro Notiz](docs/wissen.md), konfliktgeschütztem Desktop-Notizabgleich und getrennten Erinnerungen; Lumen Drive mit Upload, Bildvorschau und Download; Suche innerhalb des gewählten Arbeitsraums.
+- Lumen Home, Notes mit [Sammlungen und ausdrücklicher KI-Freigabe pro Notiz](docs/wissen.md), konfliktgeschütztem Desktop-Notizabgleich und getrennten Erinnerungen; Lumen Drive mit Upload, Bildvorschau und Download; Suche innerhalb des gewählten Arbeitsraums.
 - **Lumen Vault im Browser:** persönliche und gemeinsame Tresore, Passwörter/Tokens/Notizen, Rollen und verschlüsselter Abgleich. Passkeys mit Geräte-PIN, Fingerabdruck oder Face ID auf unterstützten Geräten. Entschlüsselung bleibt im Browser. [Bedienung und Grenzen](docs/vault-web.md).
 - Nativer Vault: verschlüsselter KDBX-Austausch mit eigenen Gerätefreigaben, optionalem Hintergrundtransport bei gesperrtem Tresor und lokalem Zusammenführen nach dem Entsperren. [Desktop-Abgleich](docs/vault-sync.md).
 - Aufträge in PostgreSQL/Procrastinate, unabhängiger Worker, Abbruch und persistente Ergebnisse mit Markdown/Tabellen. Ein lokaler Notizbericht funktioniert ohne Modellkonto.
@@ -93,7 +81,7 @@ python3 desktop/install.py
 
 Dies installiert den `lumen-server://`-Handler und den noch nicht aktivierten Benutzer-Dienst. Die Komponente nutzt die bestehende PySide6-Laufzeit und das gewählte Lumen-Design. Auf dem aktuell eingerichteten Rechner ist sie bereits installiert. Der ältere CLI-Connector bleibt für automatisierte Installationen verfügbar.
 
-Der Connector öffnet keinen eingehenden Port. Er spiegelt bestätigte Erinnerungen separat nach `~/.config/lumen-server/memory.sqlite3`. `watch` gleicht alle 30 Sekunden ab und meldet neue Berichte über Desktop-Benachrichtigungen. Persönliche Notizen haben einen eigenen, standardmäßig ausgeschalteten Abgleich: Gerätefähigkeit **Notizen synchronisieren** im Server freigeben und **Lumen Wissen → Einstellungen → Serverabgleich …** aktivieren. [Ablauf und Grenzen](docs/note-sync.md).
+Der Connector öffnet keinen eingehenden Port. Er spiegelt bestätigte Erinnerungen separat nach `~/.config/lumen-server/memory.sqlite3`. `watch` gleicht alle 30 Sekunden ab und meldet neue Berichte über Desktop-Benachrichtigungen. Persönliche Notizen haben einen eigenen, standardmäßig ausgeschalteten Abgleich: Gerätefähigkeit **Notizen synchronisieren** im Server freigeben und **Lumen Notes → Einstellungen → Serverabgleich …** aktivieren. [Ablauf und Grenzen](docs/note-sync.md).
 
 MCP-Konfiguration privat erzeugen:
 

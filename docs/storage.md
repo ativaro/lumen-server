@@ -9,39 +9,96 @@ Unter **Einstellungen → Speicher** verwaltet die Serveradministration Speicher
 
 Die PostgreSQL-Datenbank, Notiztexte und temporäre Verarbeitung bleiben lokal. Das ist kein Verschieben des gesamten Server-Datenverzeichnisses. Nutzer-/App-Dateien dürfen lokal bleiben. Neue Tresore und Sicherungen benötigen ausdrücklich zusätzlichen Speicher; der bisherige lokale Restic-Dienst bleibt für Wiederherstellungen lesbar. Vorhandene Dateien werden mit `local-data`, vorhandene Geräte mit `local-backup` verknüpft. Ein neuer Standard verschiebt keine Daten. Auch ältere Versionen bleiben an ihrem ursprünglichen Ziel lesbar.
 
+## Große Gerätesicherungen
+
+Der native Client lädt Restic-Datenblöcke nacheinander hoch; Prüfungen und
+Wiederherstellungen lesen weiterhin parallel. Der Server hält zusätzlich einen
+separaten Uploadplatz für maximal 4 KiB große Restic-Sperrdateien frei, damit
+lange Sicherungen ihre Sperre erneuern können. Beide Plätze sind begrenzt;
+Authentifizierung, Speicherbudgets und Schutz vor Überschreiben gelten weiter.
+Dieses Verhalten ist unabhängig vom gewählten S3-, Dateisystem- oder REST-Ziel.
+
 ## Festplatte, SMB oder NFS
 
-1. Einen **dedizierten leeren Lumen-Ordner** auf dem gewünschten Datenträger einrichten; NAS-Freigaben zunächst auf dem Docker-Host mounten. Lumen führt keine privilegierten Mount-Befehle aus.
-2. Dort eine reguläre Datei `.lumen-storage` mit einer eindeutigen Kennung anlegen, etwa `example-nas-lumen-01`. Nur auf dem tatsächlich eingehängten Datenträger anlegen, niemals im leeren lokalen Mountpunkt! Die Kennung ist keine Zugangsinformation.
-3. Den Ordner beschreibbar in **api und worker** mounten. UID/GID 10001 benötigt Zugriff. Zum Beispiel `compose.override.yaml`:
+Der Server startet unabhängig von externen Datenträgern. Datenbank, Anmeldung,
+Einstellungen, Gesprächstexte und Engine-Arbeitsverzeichnis bleiben auf lokalem
+Systemspeicher. Nur Zugriffe auf das fehlende Ziel werden abgewiesen.
+
+1. Auf dem **lokalen Systemlaufwerk** einen dauerhaften, ausschließlich für Lumen
+   verwendeten Stamm anlegen, zum Beispiel `/srv/lumen/storage` (root, Modus 0755).
+   Diesen Stamm niemals selbst durch ein externes Laufwerk ersetzen.
+2. Datenträger oder NAS als **Unter-Mounts** darunter einbinden, beispielsweise
+   `/srv/lumen/storage/nas`. Auf dem Host optional konfigurieren: `nofail`, bei
+   Netzwerkfreigaben zusätzlich `_netdev` und passende Timeouts. Keine
+   `RequiresMountsFor`-/`WantsMountsFor`-Abhängigkeit von Docker auf diese Ziele.
+   Keine Automounts verwenden, die schon beim Statuslesen einen Mount erzwingen.
+3. Nur den stabilen lokalen Stamm in api und worker binden. `rslave` reicht
+   spätere Mounts und Unmounts vom Host in laufende Container weiter. Voraussetzung:
+   Linux-Docker-Host mit shared Mount-Propagation des Stamm-Dateisystems
+   (`findmnt -T /srv/lumen/storage -o TARGET,PROPAGATION`). Docker Desktop unterstützt
+   diese Propagation nicht; dort einen entsprechend eingerichteten Linux-Host nutzen.
+   Beispiel für `compose.override.yaml` (bestehende Image-/Volume-Einträge erhalten):
 
 ```yaml
 services:
   api:
     volumes:
       - type: bind
-        source: /mnt/nas/lumen
-        target: /storage/nas
+        source: /srv/lumen/storage
+        target: /storage
         bind:
           create_host_path: false
+          propagation: rslave
   worker:
     volumes:
       - type: bind
-        source: /mnt/nas/lumen
-        target: /storage/nas
+        source: /srv/lumen/storage
+        target: /storage
         bind:
           create_host_path: false
+          propagation: rslave
 ```
 
-In der `.env`-Datei (Dateiinhalt, kein Shell-Befehl):
+4. **Auf dem tatsächlich eingebundenen Datenträger** einen dedizierten leeren
+   Lumen-Ordner einrichten, z. B. `nas/lumen`. UID/GID 10001 benötigt Zugriff.
+   Dort eine reguläre Datei `.lumen-storage` mit einer eindeutigen Kennung anlegen,
+   etwa `example-nas-lumen-01`. Niemals im leeren lokalen Mountpunkt anlegen!
+5. Das Ziel in `.env` freigeben (Dateiinhalt, kein Shell-Befehl):
 
 ```dotenv
-LUMEN_STORAGE_ROOTS='{"nas":{"title":"Example NAS","path":"/storage/nas","marker":"example-nas-lumen-01"}}'
+LUMEN_STORAGE_ROOTS='{"nas":{"title":"Example NAS","path":"/storage/nas/lumen","marker":"example-nas-lumen-01"}}'
 ```
 
-Nach dem Neustart von api/worker steht das Verzeichnis zur Auswahl. „Prüfen und hinzufügen“ überprüft Schreiben, Lesen, Überschreibschutz und Löschen einer kleinen Testdatei. Es verwendet einen eigenen Unterordner pro Ziel. Die Freigabe muss atomare Hardlinks und fsync unterstützen; andernfalls wird sie nicht aktiviert. Symlinks als Speicherordner, Kennungsdatei oder Objekt sind gesperrt.
+Nach einmaligem Neuerstellen von api/worker steht das Verzeichnis zur Auswahl.
+„Prüfen und hinzufügen“ überprüft Schreiben, Lesen, Überschreibschutz und Löschen
+einer kleinen Testdatei. Es verwendet einen eigenen Unterordner pro Ziel. Die
+Freigabe muss atomare Hardlinks und fsync unterstützen; andernfalls wird sie nicht
+aktiviert. Symlinks als Speicherordner, Kennungsdatei oder Objekt sind gesperrt.
 
-Fehlt die Kennungsdatei nach einem Mount-Ausfall, bricht Lumen mit einer Speicherfehlermeldung ab. Es erzeugt keinen Ersatz auf der lokalen Platte. Netzwerk-Mounts können außerdem kernelbedingt hängen; Mount-Timeouts und die Startreihenfolge müssen auf dem Host eingerichtet sein.
+**Vorhandene direkte Mounts umstellen:** Bindings wie
+`/mnt/nas/lumen:/storage/nas` verhindern den Containerstart, wenn das Quellverzeichnis
+fehlt. Durch den stabilen Stamm ersetzen, statt Docker auf das externe Laufwerk
+warten zu lassen. Bestehende Daten nicht verschieben: Ein optionaler Host-Bind-Mount
+kann den bisherigen Lumen-Ordner unter dem neuen Stamm bereitstellen. Den bisherigen
+Containerpfad, die Ziel-ID und den Marker beibehalten; dann ändern sich keine
+Dateireferenzen. Bei anderen Containerpfaden nur die betreffende Freigabe in
+`LUMEN_STORAGE_ROOTS` anpassen. Neue Konfiguration mit `docker compose config --quiet`
+prüfen und nur api/worker neu erstellen; Images und Datenvolumes beibehalten.
+
+Fehlt ein Unter-Mount oder dessen Kennungsdatei, zeigt die Speicherverwaltung
+„Speicher nicht erreichbar“. Einstellungen bleiben bearbeitbar und Textgespräche
+funktionieren. Kann die zusätzliche Berichtsdatei eines Gesprächs wegen eines
+nicht erreichbaren oder vollen Ziels nicht gespeichert werden, bleibt die Antwort
+in PostgreSQL erhalten; es wird keine Ersatzdatei lokal angelegt. Das Ereignis
+`task.artifact_unavailable` hält dies fest. Datei-, Audio- und Routineaufträge
+werden nicht als erfolgreich ausgegeben, wenn erforderliche Inhalte fehlen.
+
+Sobald der Host das Ziel wieder einbindet, erkennt Lumen es beim nächsten Zugriff;
+kein Neustart des Servers erforderlich. Netzwerk-Mounts können kernelbedingt hängen:
+`nofail` schützt den Boot, ersetzt aber keine passenden I/O-Timeouts des NAS-Mounts.
+Eine ausgefallene lokale Datenbank/Systemplatte fällt nicht unter diesen Schutz.
+
+Technische Grundlage: [Docker Bind-Propagation](https://docs.docker.com/engine/storage/bind-mounts/).
 
 ## S3-kompatibel
 
@@ -61,7 +118,7 @@ Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und 
 
 Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Das Files-Arbeitsraumlimit bleibt `LUMEN_WORKSPACE_QUOTA_BYTES` (10 GiB); dies ist ein logisches Limit, keine Anzeige der physischen Kapazität. Ein größeres Ziel erhöht es nicht automatisch.
 
-Uploads bleiben auf 64 MiB pro Datei und 128 MiB pro Backup-Block begrenzt. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
+Drive-Uploads haben im neuen Transferkandidaten keine feste 64-MiB-Dateigrenze mehr. Speicherbudget, Arbeitsraumquota und freier Staging-/Temporärplatz bleiben verbindlich. Backup-Blöcke bleiben auf 128 MiB begrenzt. S3-Lesevorgänge verwenden begrenzte Range-Puffer; größere Uploads werden in S3-Multipart-Teile aufgeteilt. Drive benötigt lokalen Staging-Platz in Dateigröße. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
 
 **Für Disaster Recovery gehören PostgreSQL einschließlich Objektkatalog, LUMEN_SECRET_KEY und alle verwendeten Speicherziele zusammen.** Externe NAS-Ordner/Buckets müssen separat gesichert werden. Das bestehende `deploy/recovery.py` kopiert die lokalen Docker-Volumes, nicht automatisch externe Speicherziele. Bei einem Restore müssen dieselben Ziele, Marker und Freigaben wieder verfügbar sein. Externe Objektdateien sind kein eigenständig lesbarer Restic-Dateisystemordner; der Server stellt sie anhand des Datenbankkatalogs bereit.
 
@@ -146,3 +203,69 @@ sichern und vor Wiederinbetriebnahme identisch einbinden. Schlüsselwechsel ohne
 Neuverschlüsselung ist nicht unterstützt. Nach Migration/verschlüsselten Writes
 kein Rollback auf Server vor 061: entweder eine storage-kompatible Fassung verwenden
 oder einen vollständigen konsistenten Stand vor der Umstellung wiederherstellen.
+
+## Übersicht und Lumen-Einrichtung (12.10.2026)
+
+Einstellungen → Server → Speicher zeigt Zielkarten mit Zustand, Lumen-Belegung,
+Budget und Verwendung. Physischer freier Speicher, Limits, Verschlüsselung,
+Schlüsselwechsel und Verbindungsprüfung liegen unter „Details und Einstellungen“.
+Zuordnung und bestehende Migration bleiben separat zugänglich; Änderungen an
+Standards verschieben keine Daten und ändern keine gepinnten Gerätebackups.
+
+„Speicher hinzufügen“ führt durch Speicherart, Verbindung, Verwendung und Prüfung.
+Ein Fehler nach erfolgreicher Zielanlage lässt deren ID erhalten; Wiederholung
+setzt Limits/Zuordnungen fort, ohne erneut ein Ziel anzulegen. Bei fehlender
+Serverantwort nach Anlage erst die Übersicht neu laden, um einen unklaren Ausgang
+nicht durch blindes Wiederholen zu duplizieren.
+
+„Mit Lumen sprechen“ nutzt den persönlichen Modellanbieter und die Persona des
+Administrators. Der Assistent erhält Nachrichten sowie von ihm abgefragte,
+freigegebene Speichermetadaten, keine Wizard-Schlüssel oder Inhalte. Er kann
+`catalogue` und `inspect_root` ausführen. Letzteres liest Root/Marker ohne Dateien
+oder Unterverzeichnisse anzulegen; die eigentliche Schreibprüfung erfolgt beim
+Abschluss des Wizards. Ein `dedicated`-Ergebnis bezeichnet eine andere
+Dateisystempartition, nicht lediglich einen eigenen Ordner.
+
+Gespräche sind keine normalen Aufträge/Chats: kurzlebiger verschlüsselter,
+authentifizierter, nutzergebundener Fortsetzungskontext (30 Minuten), private
+Engine-Sitzungen werden nach jedem Entscheidungsschritt gelöscht. Sitzung und
+Adminrolle werden während des Laufs wiederholt geprüft. Höchstens vier
+Modellentscheidungen pro Nachricht, zwei gleichzeitige Einrichtungsläufe je
+API-Prozess. Vorschläge werden serverseitig gegen aktuelle Freigaben validiert und
+füllen erst nach „In den Wizard übernehmen“ die Felder. Der Assistent kann weder
+mounten noch formatieren, Netzwerkbereiche scannen oder Einstellungen ändern.
+Unbekannte NAS-Geräte werden durch Rückfragen/Anleitung erschlossen. Fehlender
+Provider blockiert nur die Hilfe, die manuelle Einrichtung bleibt verfügbar.
+
+Abnahme: `tests/test_storage_assistant.py`, `tests/test_engine_contract.py`,
+`scripts/check_storage_browser.cjs`; reale Modellprüfung separat im Releasebeleg.
+
+
+Installiert auf Talos Staging und Produktion am 12.10.2026. Echter Modellpfad
+und installierte HTTPS-Browseroberfläche bestanden; bestehende Ziele und
+Zuordnungen unverändert. Belege, Image-Identitäten und Rückweg:
+[tasks/storage-assistant.md](../tasks/storage-assistant.md).
+
+## Bestehende Speicher bearbeiten
+
+Auf jeder beschreibbaren Speicherkarte öffnet **Bearbeiten** einen gemeinsamen
+Dialog für Name, Budget, freie Reserve bei Laufwerken, zusätzliche Verschlüsselung
+und optionalen S3-Schlüsselwechsel. Der Server speichert die Einstellungen atomar;
+neue Schlüssel müssen zuerst die vorhandene Lese-/Schreibprüfung bestehen. Ohne
+Schlüsselwechsel bleiben verschlüsselte Zugangsdaten unangetastet. Die aktuellen
+Schlüssel werden niemals an den Browser zurückgegeben. Auch offline können Name
+und Grenzen bearbeitet werden, solange kein Schlüsselwechsel verlangt wird.
+
+Adresse, Bucket, Region, Präfix und Laufwerk werden zur Orientierung angezeigt.
+Der tatsächliche Ablageort bleibt unveränderlich, weil bestehende Dateien und
+Backups daran gebunden sind. Für einen anderen Ablageort ein neues Ziel einrichten;
+eine Umbenennung oder geänderte Standardzuordnung verschiebt keine Bestandsdaten.
+Historische REST-Ziele bleiben nur für Wiederherstellung verfügbar.
+
+API (nur Serveradministration): `GET /api/storage/targets/{id}` liefert ausschließlich
+freigegebene Verbindungsmetadaten. `PUT /api/storage/targets/{id}` übernimmt Name,
+Grenzen, Verschlüsselungswahl und optional `credentials` gemeinsam. Zusätzliche
+Felder (insbesondere Zielpfade/Adressen) werden abgewiesen. Bestehende einzelne
+Limits-/Encryption-/Credentials-Endpunkte bleiben für bisherige Aufrufer erhalten.
+Prüfung: `tests/test_storage_edit.py`, bestehende Safety-/Offline-Tests; Browserweg
+mit lokalen Testdaten inklusive Speichern, Abbrechen, DE/EN und 320–1440 px.

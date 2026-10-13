@@ -1,5 +1,11 @@
 # Lernen und Freigaben
 
+**Stand 13.10.2026:** Der nachstehende bisherige Lernweg bleibt auf Talos installiert.
+Der neue native Skill-/MCP-Weg ist in Quellen und lokalen Kandidaten geprüft;
+[Umsetzungsstatus](notes-system-status.md) und [Talos-Grenze](talos-compatibility.md)
+trennen beide Stände. Die neue Oberfläche heißt Lumen Notes; Gedächtnis ist separat
+über die Assistent-Einstellungen erreichbar.
+
 Desktop und Server verwenden denselben `memory_learning.py`-Vertrag. Das konfigurierte
 Sprachmodell entscheidet semantisch in der Sprache der Unterhaltung. Der Speicher
 prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachricht, Größen,
@@ -54,5 +60,4 @@ Korrektur. Synchronisierte Inhaltsänderungen bleiben erneut prüfpflichtig.
 Server-Lernstatus zeigt übernommene Einträge und offene Vorschläge samt Gesprächslink.
 Desktop meldet auch leere und fehlgeschlagene Lernläufe. Fehlerhafte Modellantworten
 werden nicht mehr als erfolgreicher leerer Lernlauf angezeigt. Die Korrektur-Markierung
-wird beim serverseitigen Lernen erhalten. Prüfungen: `tests/test_memory_review.py`, `tests/test_memory_learner.py` und
-`scripts/check_memory_review_browser.cjs`.
+wird beim serverseitigen Lernen erhalten. Nachweise: tasks/memory-improvements.md.

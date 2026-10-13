@@ -3,6 +3,44 @@
 Requested: browser password manager, shared vaults, conflict-safe synchronization,
 PIN/passkey/Face ID unlock. Existing personal KDBX transport remains compatible.
 
+## Explicit assistant catalogue and one-use consent (2026-10-13)
+
+The user explicitly extended the original boundary below for Desktop and Server.
+After local unlock and opt-in, the browser publishes only entry ID, title, type and
+HTTPS origin. This account-scoped catalogue remains visible to Lumen while locked;
+no username, URL path/query, private notes or protected fields are published.
+These selected labels are intentionally stored outside the KDBX and may reach the
+configured model. Removing the catalogue cancels pending requests; labels already
+included in conversations cannot be recalled.
+
+For token entries, the assistant can propose one fixed HTTPS API operation. Only
+the authenticated browser approval button may obtain the selected credential
+fields from the crypto worker and send them transiently to the server connector.
+The master password and complete vault remain in the browser. The connector uses
+the fields once for the approved origin/method/path/body; no approval/export tool
+is exposed to the model, and generic auto-approve cannot bypass the button.
+Version changes, lost membership, expiry, decline and replay fail closed. Existing
+administrator-approved service origins and hardened HTTPS transport are reused.
+Known credential reflections are rejected before storing or returning a result;
+arbitrary adversarial service encodings are not guaranteed detectable.
+
+This scoped exception replaces the older absolute statement below that no titles
+or plaintext fields ever cross the browser API. Secret plaintext never becomes
+model input intentionally; credential fields cross only for the exact approved
+connector action. Other entry types remain discoverable but are not supported by
+the server execution connector. Unlock/catalogue visibility grants no secret use.
+Pending requests now open the existing browser unlock form in a modal above the
+current page, including chat, when the matching vault is locked. Polling is
+restricted to visible, authenticated pages; the browser is not launched remotely.
+Password/passkey unlock and the exact operation approval remain separate. Closing
+the modal terminates its crypto worker. Dismissed requests are not prompted again
+within the same page session; a new request may prompt again. The normal Vault
+page's unlocked scope suppresses redundant password prompts. No master password
+is sent to the server or the model.
+Migration 100 adds owner-isolated catalogues and single-use requests, not secret
+storage. Rollback retains the additive tables. Installed on Staging, not promoted
+to production. Evidence and remaining limits: `../../tasks/vault-assistant-access.md`.
+
 ## Boundaries and acceptance
 
 - Decrypt/edit/encrypt KDBX in the browser only. No plaintext, master passwords,
