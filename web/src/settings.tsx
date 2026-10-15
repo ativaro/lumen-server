@@ -18,7 +18,7 @@ import {
   Monitor,
   CalendarClock,
 } from "lucide-react";
-import { type Profile, type Space } from "./api";
+import { type Profile } from "./api";
 import { tr, LanguageSwitch } from "./i18n";
 import { ProviderSetup } from "./provider-setup";
 import { PersonaSettings } from "./persona";
@@ -27,27 +27,24 @@ import { MemorySearchStatus } from "./memory-search";
 import { ConnectedPermissions } from "./connected-permissions";
 import { StorageSettings, StorageUsage } from "./storage";
 import { Services } from "./services";
-import { AccountSecurity, WorkspaceSettings } from "./settings-existing";
+import { AccountSecurity, AccountInvitations } from "./settings-existing";
 import "./settings.css";
-import PhotoSettings from "./photo-settings";
+import { AccountPhotoSettings } from "./photo-settings";
 
-type Scope = "personal" | "workspace" | "server";
+type Scope = "personal" | "apps" | "server";
 type Props = {
   profile: Profile;
-  space: Space;
-  reload: () => Promise<void>;
   action: (fn: () => Promise<unknown>) => Promise<void>;
-  spacesOnly: boolean;
   onDirty: (dirty: boolean) => void;
   navigate: (page: string) => void;
 };
 const scopes: Record<Scope, string> = {
   personal: "Persönlich",
-  workspace: "Projekt",
+  apps: "Lumen Apps",
   server: "Server",
 };
 const sections = [
-  { id: "photos", scope: "workspace", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
+  { id: "photos", scope: "apps", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
   {
     id: "general",
     scope: "personal",
@@ -99,15 +96,15 @@ const sections = [
   },
   {
     id: "provider",
-    scope: "workspace",
+    scope: "apps",
     title: "KI & Modelle",
-    description: "Dein Anbieter und das Modell für dieses Projekt.",
+    description: "Dein Anbieter und das Modell für Lumen.",
     icon: Sparkles,
     keywords: "OpenCode Ollama Zen API Key Inferenz Provider Modelle Engine",
   },
   {
     id: "permissions",
-    scope: "workspace",
+    scope: "apps",
     title: "Notes & Freigaben",
     description: "Welche Sammlungen Lumen lesen und bearbeiten darf.",
     icon: ShieldCheck,
@@ -116,7 +113,7 @@ const sections = [
   },
   {
     id: "devices",
-    scope: "workspace",
+    scope: "apps",
     title: "Geräte & Abgleich",
     description: "Verbundene Desktops und ihre Fähigkeiten verwalten.",
     icon: Monitor,
@@ -125,7 +122,7 @@ const sections = [
   },
   {
     id: "automation",
-    scope: "workspace",
+    scope: "apps",
     title: "Automationen",
     description:
       "Zeitpläne, Heartbeats und Freigaben für wiederkehrende Arbeit.",
@@ -134,17 +131,17 @@ const sections = [
       "Routinen Zeitplan Heartbeat Ruhezeiten proaktiv automatisch Aufgaben",
   },
   {
-    id: "members",
-    scope: "workspace",
-    title: "Projekte & Mitglieder",
-    description: "Gemeinsam arbeiten und Zugriffsrechte festlegen.",
+    id: "projects",
+    scope: "apps",
+    title: "Projekte",
+    description: "Materialien, Gespräche und Aufgaben zusammenführen.",
     icon: Users,
     keywords:
-      "Personen Einladungen Rollen Leser Verwalten Zusammenarbeit Projekt erstellen",
+      "Materialien Gespräche Aufgaben Projekt erstellen",
   },
   {
     id: "apps",
-    scope: "workspace",
+    scope: "apps",
     title: "Apps & Sicherungen",
     description: "Die Einstellungen deiner Lumen-Apps direkt erreichen.",
     icon: Grid2X2,
@@ -153,9 +150,9 @@ const sections = [
   },
   {
     id: "usage",
-    scope: "workspace",
+    scope: "apps",
     title: "Speicherbelegung",
-    description: "Dateien und App-Daten in diesem Projekt.",
+    description: "Dateien und App-Daten, auf die du Zugriff hast.",
     icon: HardDrive,
     keywords: "Dateien App Daten Cache Belegung Speicher",
   },
@@ -170,7 +167,7 @@ const sections = [
   },
   {
     id: "search-model",
-    scope: "workspace",
+    scope: "apps",
     title: "Lokale Suche",
     description: "Das gemeinsame Suchmodell und seine Ressourcen.",
     icon: Search,
@@ -211,18 +208,16 @@ function Destination({
 }
 
 export function SettingsPage(props: Props) {
-  const { profile, space, onDirty, navigate } = props;
+  const { profile, onDirty, navigate } = props;
   const [selected, setSelected] = useState("general"),
     [query, setQuery] = useState("");
   const [visited, setVisited] = useState<string[]>(["general"]);
   const [drafts, setDrafts] = useState<Record<string, boolean>>({});
   const main = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
-  const privateSpace = profile.workspaces.find((item) => item.private);
   const available = sections.filter(
     (item) =>
-      (item.scope !== "server" || profile.user.admin) &&
-      (item.id !== "connections" || privateSpace),
+      (item.scope !== "server" || profile.user.admin),
   );
   const current =
     available.find((item) => item.id === selected) ?? available[0];
@@ -256,6 +251,10 @@ export function SettingsPage(props: Props) {
       ),
     [],
   );
+  const photosDirty = useCallback(
+    (dirty: boolean) => setDrafts(old => old.photos === dirty ? old : { ...old, photos: dirty }),
+    [],
+  );
   useEffect(() => {
     onDirty(Object.values(drafts).some(Boolean));
   }, [drafts, onDirty]);
@@ -269,7 +268,6 @@ export function SettingsPage(props: Props) {
       main.current?.querySelector<HTMLElement>("h1")?.focus(),
     );
   }
-  if (props.spacesOnly) return <WorkspaceSettings {...props} />;
   const destination = (title: string, text: string, page: string) => (
     <Destination title={title} text={text} page={page} navigate={navigate} />
   );
@@ -341,7 +339,7 @@ export function SettingsPage(props: Props) {
               <h2>{tr("Verbundene Inhalte")}</h2>
               <p>
                 {tr(
-                  "Synchronisation und KI-Zugriff bleiben getrennt. Freigaben gelten im jeweiligen Projekt.",
+                  "Synchronisation und KI-Zugriff bleiben getrennt. Freigaben gelten für die jeweiligen Inhalte.",
                 )}
               </p>
               {["permissions", "devices"].map((id) => {
@@ -395,20 +393,17 @@ export function SettingsPage(props: Props) {
         );
       case "connections":
         return (
-          privateSpace && (
             <Services
-              space={privateSpace}
               admin={profile.user.admin}
               action={props.action}
             />
-          )
         );
       case "provider":
         return (
-          <ProviderSetup workspace={space.id} admin={profile.user.admin} />
+          <ProviderSetup admin={profile.user.admin} />
         );
       case "permissions":
-        return <ConnectedPermissions space={space} navigate={navigate} />;
+        return <ConnectedPermissions navigate={navigate} />;
       case "devices":
         return (
           <section className="panel form-panel">
@@ -425,7 +420,7 @@ export function SettingsPage(props: Props) {
             )}
             {destination(
               "Lumen Drive",
-              "Dateien und Ordner des Projekts verwalten.",
+              "Dateien und Ordner verwalten.",
               "files",
             )}
             {destination(
@@ -456,10 +451,10 @@ export function SettingsPage(props: Props) {
             )}
           </section>
         );
-      case "members":
-        return <WorkspaceSettings {...props} spacesOnly={false} />;
+      case "projects":
+        return destination("Lumen Projekte", "Materialien, Gespräche und Aufgaben zusammenführen.", "projects");
       case "photos":
-        return <PhotoSettings key={space.id} space={space} onDirty={props.onDirty} />;
+        return <AccountPhotoSettings profile={profile} onDirty={photosDirty} />;
       case "apps":
         return (
           <section className="panel form-panel">
@@ -492,11 +487,11 @@ export function SettingsPage(props: Props) {
           </section>
         );
       case "usage":
-        return <StorageUsage workspace={space.id} />;
+        return <StorageUsage />;
       case "storage":
         return <StorageSettings />;
       case "search-model":
-        return <MemorySearchStatus workspace={space.id} />;
+        return <MemorySearchStatus />;
       case "administration":
         return (
           <section className="panel form-panel">
@@ -506,20 +501,7 @@ export function SettingsPage(props: Props) {
               "Ressourcen und den Zustand deines Servers prüfen.",
               "desktop-system",
             )}
-            <button
-              className="settings-destination"
-              onClick={() =>
-                open(available.find((row) => row.id === "members")!)
-              }
-            >
-              <span>
-                <strong>{tr("Menschen einladen")}</strong>
-                <small>
-                  {tr("Konten, Projekte und Mitgliedschaften verwalten.")}
-                </small>
-              </span>
-              <ChevronRight size={18} />
-            </button>
+            <AccountInvitations action={props.action} />
           </section>
         );
     }
@@ -596,7 +578,7 @@ export function SettingsPage(props: Props) {
         <div className="settings-breadcrumb">
           {tr(scopes[current.scope])}
           <ChevronRight size={13} />
-          {current.scope === "workspace" ? space.title : tr(current.title)}
+          {tr(current.title)}
         </div>
         <header className="settings-heading">
           <h1 tabIndex={-1}>

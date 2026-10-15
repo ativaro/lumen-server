@@ -9,10 +9,12 @@ from fastapi import HTTPException
 from server import engine as e
 from test_auth import account
 
+pytestmark = pytest.mark.usefixtures("isolated_database")
+
 
 def test_setup_saves_only_after_a_response_and_keeps_old_connection_on_error(monkeypatch):
     client, user = account()
-    path = "/api/provider/setup?workspace=" + str(user["workspace_id"])
+    path = "/api/provider/setup"
     free = {"id": "opencode/free", "name": "Free chat", "provider": "opencode", "free": True}
     monkeypatch.setattr(e, "setup_models", lambda *args: ([free], free["id"]))
     attempted = []
@@ -32,7 +34,7 @@ def test_setup_saves_only_after_a_response_and_keeps_old_connection_on_error(mon
     assert e.load_config(user["id"]) == saved
     assert client.post(path, json={"model": "paid", "clear_key": True}).status_code == 400
     other, _ = account()
-    assert other.post(path, json={}).status_code == 403
+    assert other.get("/api/provider").json()["configured"] is False
 
 
 def test_secret_is_retained_only_for_the_same_origin_and_can_be_cleared():
@@ -72,11 +74,11 @@ def test_model_discovery_handles_null_and_never_uses_paid_anonymous_models(monke
             200, json=data, request=httpx.Request("GET", "http://engine/config/providers")
         ),
     )
-    rows, default = e.setup_models(cfg, "u", "w")
+    rows, default = e.setup_models(cfg, "u")
     assert [row["id"] for row in rows] == ["opencode/free"] and default == ""
     data["providers"] = None
     with pytest.raises(ValueError):
-        e.setup_models(cfg, "u", "w")
+        e.setup_models(cfg, "u")
 
 
 def test_setup_process_does_not_terminate_the_active_engine(monkeypatch):
@@ -89,11 +91,11 @@ def test_setup_process_does_not_terminate_the_active_engine(monkeypatch):
         e,
         "_processes",
         {
-            ("u", "w", digest): (active, "http://active", "a", time.monotonic()),
-            ("u", "w", "setup:" + digest): (preview, "http://preview", "b", time.monotonic()),
+            ("u", "account", digest): (active, "http://active", "a", time.monotonic()),
+            ("u", "account", "setup:" + digest): (preview, "http://preview", "b", time.monotonic()),
         },
     )
-    assert e.engine("u", "w", candidate=cfg) == ("http://preview", "b")
+    assert e.engine("u", candidate=cfg) == ("http://preview", "b")
     assert not terminated
 
 
@@ -126,10 +128,10 @@ def test_probe_requires_a_real_text_answer_and_cleans_session(monkeypatch):
         e.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs)
     )
     cfg = {"provider": "opencode", "model": "opencode/free"}
-    e.probe_model(cfg, "u", "w")
+    e.probe_model(cfg, "u")
     rejected[0] = True
     with pytest.raises(RuntimeError, match="Testanfrage abgelehnt") as error:
-        e.probe_model(cfg, "u", "w")
+        e.probe_model(cfg, "u")
     assert "never show" not in str(error.value)
     assert deleted == ["/session/session-test", "/session/session-test"]
 
@@ -156,7 +158,7 @@ def test_provider_origin_approval_is_admin_only_separate_and_revocable(monkeypat
     assert client.request("DELETE", "/api/services/origins", json=body).status_code == 200
     assert not e.provider_origin_allowed(cfg["base_url"])
     with pytest.raises(RuntimeError, match="nicht mehr"):
-        e.engine(user["id"], user["workspace_id"], candidate=cfg)
+        e.engine(user["id"], candidate=cfg)
     assert client.post("/api/services/origins", json={**body, "purpose": "unknown"}).status_code == 422
 
 
@@ -164,13 +166,13 @@ def test_model_preview_uses_draft_credentials_without_saving_or_inference(monkey
     client, user = account()
     original = {"provider": "ollama", "base_url": "https://ollama.com/v1", "api_key": "synthetic-private", "model": "ollama/old"}
     e.store_provider(user["id"], original)
-    path = "/api/provider/models?workspace=" + str(user["workspace_id"])
+    path = "/api/provider/models"
     rows = [{"id": "ollama/new", "name": "New", "provider": "ollama", "free": False}]
     seen = []
     stopped = []
     active = SimpleNamespace(terminate=lambda: stopped.append("active"))
     preview = SimpleNamespace(terminate=lambda: stopped.append("preview"))
-    prefix = (str(user["id"]), str(user["workspace_id"]))
+    prefix = (str(user["id"]), "account")
     monkeypatch.setattr(e, "_processes", {(*prefix, "active"): (active, "", "", 0), (*prefix, "setup:test"): (preview, "", "", 0)})
     def discover(cfg, *args):
         seen.append(cfg)
@@ -184,7 +186,7 @@ def test_model_preview_uses_draft_credentials_without_saving_or_inference(monkey
     assert e.load_config(user["id"]) == original and stopped == ["preview"]
     assert not e._setup_lock.locked()
     other, _ = account()
-    assert other.post(path, json={}).status_code == 403
+    assert other.get("/api/provider").json()["configured"] is False
     assert client.post(path, json={"provider": "custom", "base_url": "https://unapproved.invalid/v1"}).status_code == 400
     def rejected(*args):
         raise httpx.ConnectError("synthetic-private")

@@ -1,7 +1,9 @@
 # Meeting & Radio im Web
 
-Ein gemeinsamer App-Einstieg mit zwei Tabs. Medien bleiben im gewählten Arbeitsraum
-und verwenden die bestehenden versionierten Dateien, Quoten und RLS-Grenzen.
+Ein gemeinsamer App-Einstieg mit zwei Tabs. Die Medienbibliothek zeigt die
+berechtigten Inhalte des Kontos und verwendet bestehende Dateiversionen, Quoten
+und RLS-Grenzen. Neue Aufnahmen sind persönlich; vorhandene Medien behalten ihre
+Identität und Rechte. Es gibt keine globale Projektwahl.
 Keine heimliche Mikrofonaufnahme oder automatische Übertragung an Anbieter.
 
 1. Meeting: ausdrücklich gewählte Aufnahme hochladen/abspielen, vorhandenes
@@ -30,7 +32,7 @@ Sekunden Stille (Umgebungspegel einstellbar), nach zwölf Sekunden ohne Sprache.
 Ohne Audiodaten beendet ein Watchdog die Aufnahme; schon erfasste Daten bleiben
 bei einer Unterbrechung erhalten. Stoppen, Navigation und verspätete Berechtigung
 geben Tracks frei. Die Aufnahme bleibt als Blob im Browser und wird erst durch
-„Aufnahme speichern“ in den gewählten Arbeitsraum übertragen. Navigation warnt
+„Aufnahme speichern“ in das persönliche Konto übertragen. Navigation warnt
 vor Verlust; Radio-Wechsel während ungespeicherter Aufnahme bleibt gesperrt.
 
 Erkennung folgt als bewusster separater Auftrag. Noch kein automatisches Senden
@@ -48,9 +50,9 @@ Der Mikrofonknopf öffnet eine kleine Aufnahmeansicht. „Diktat starten“ erla
 ohne Stimme; höchstens 90 Sekunden). Umgebungspegel bleibt einstellbar. Das Ergebnis
 wird an den vorhandenen Entwurf angehängt, niemals automatisch an das LLM gesendet.
 
-`POST /api/speech/dictate?workspace=…` akzeptiert begrenztes Mono-PCM/WAV mit 16 kHz.
+`POST /api/speech/dictate` akzeptiert begrenztes Mono-PCM/WAV mit 16 kHz.
 Es verwendet dieselbe Offline-Erkennung und globale CPU-Begrenzung wie Meeting.
-Sitzung, Kontostatus und Schreibrecht werden während und nach der Erkennung erneut
+Sitzung und Kontostatus werden während und nach der Erkennung erneut
 geprüft. Das Audio liegt nur in einem privaten temporären Verzeichnis (Compose:
 API-tmpfs); kein Dateien-, Aufgaben-, Gedächtnis- oder Ereigniseintrag entsteht.
 Abbruch, Verbindungsverlust und Zeitlimit stoppen den Kindprozess und räumen auf.
@@ -58,3 +60,7 @@ Ein Container-Neustart entfernt auch nach hartem Prozessausfall verbliebene tmpf
 Der Sprachdialog mit Antwort-Wiedergabe bleibt ein eigener offener Schritt.
 
 Lokale Radio-Vertonung: [Vertrag und Ressourcen](voice-contract.md).
+
+Implizite Medienlisten in geteilten Gesprächen filtern private Kandidaten vor
+dem Ergebnislimit. Die persönliche Bibliothek selbst bleibt kontoweit. Siehe
+[Account-Vertrag und technische Übergänge](account-resources.md).

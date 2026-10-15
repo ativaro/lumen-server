@@ -6,7 +6,7 @@ export function wrapNote(value: string, start: number, end: number, marker: stri
 }
 
 export function prefixNote(value: string, start: number, end: number, prefix: string): NoteEdit {
-  const first = value.lastIndexOf("\n", start - 1) + 1;
+  const first = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
   const last = end > start && value[end - 1] === "\n" ? end - 1 : end;
   const newline = value.indexOf("\n", last);
   const stop = newline < 0 ? value.length : newline;

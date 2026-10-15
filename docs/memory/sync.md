@@ -1,12 +1,12 @@
-# Persönlicher Gedächtnisabgleich v1
+# Persönlicher Gedächtnisabgleich v2
 
-Separater Gerätevertrag `memory_sync_v1`, neue Opt-in-Fähigkeit `memory_sync`.
+Separater Gerätevertrag mit Antwort `protocol=2`, Opt-in-Fähigkeit `memory_sync`.
 Die bisherige Fähigkeit `memory` bleibt ausschließlich der bestätigte Lesespiegel.
-Konto und privater Arbeitsraum werden aus dem Geräteschlüssel abgeleitet, nie aus
-Clientparametern. Gemeinsame Arbeitsräume und lokale Projektpfade sind ausgeschlossen.
+Das persönliche Konto wird aus dem Geräteschlüssel abgeleitet, nie aus
+Clientparametern. Es gibt keine Arbeitsraumauswahl; lokale Projektpfade sind ausgeschlossen.
 
 - `GET /bridge/memories?after=0`: maximal 100 geänderte Einträge, `cursor`, `more`,
-  `protocol=1`, `user_id`, `workspace_id`. Cursor ist die Server-Ereignisnummer;
+  `protocol=2`, `user_id` (kein `workspace_id`). Cursor ist die Server-Ereignisnummer;
   ein Cursor jenseits des Serverstands liefert 409 statt Änderungen zu übergehen.
 - `GET /bridge/memories/{uuid}`: aktuelle Fassung einschließlich Löschmarker.
 - `POST /bridge/memories/{uuid}`: `operation_id` (einmal pro lokaler Änderung),
@@ -14,6 +14,11 @@ Clientparametern. Gemeinsame Arbeitsräume und lokale Projektpfade sind ausgesch
   Wiederholte identische Operation wird quittiert, andere Nutzlast bei gleicher ID
   mit 409 abgelehnt. Antwort: `applied`, `replayed`, quittierte `revision`, `memory`.
   Bei Versionskonflikt `applied=false` und aktuelle Fassung; keine stille Überschreibung.
+
+Gespeicherte v1-Identitäten sind reine Übergangsdaten: Der Client verifiziert
+Server, Konto und Gerät und behält vorhandene Scope-Schlüssel, Cursor und offene
+Operationen. Die alte interne Speicher-ID wird weder auswählbar noch in neue
+öffentliche Requests übernommen. Ein Kontowechsel übernimmt keine fremde Queue.
 
 Neue synchronisierte Einträge sind am Server **nicht** automatisch KI-freigegeben.
 Auch Inhaltsänderungen entziehen die bisherige Bestätigung bis zur erneuten Prüfung.

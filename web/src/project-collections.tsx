@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search, X } from "lucide-react";
+import { api, type Task } from "./api";
+import { tr, locale } from "./i18n";
+import { PageTitle } from "./ui";
+import "./projects.css";
+import "./project-collections.css";
+import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
+import { ProjectQuestion } from "./project-question";
+import { ProjectMembers } from "./project-members";
+
+export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
+export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task";
+type Resource = { id: string; title: string; kind?: string; task_kind?: string; archived?: boolean; state?: string; done?: boolean; revision?: number };
+export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
+type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
+type Page<T> = { items: T[]; next_offset: number | null };
+const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe" };
+
+export function ProjectCollections({ initialId, onSelect, onDirty, openResource, openPlanning, openQuestion }: {
+  openQuestion: (task:Task)=>void;
+  openPlanning: (project: Project) => void;
+  initialId?: string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
+  openResource: (kind: ResourceKind, id: string) => Promise<void>;
+}) {
+  const [asking,setAsking] = useState(false);
+  const [question,setQuestion] = useState("");
+  const [view,setView] = useState<JournalView>("journal");
+  const [members,setMembers] = useState(false),[membersDirty,setMembersDirty] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]), [next, setNext] = useState<number | null>(null);
+  const [selected, setSelected] = useState(initialId || ""), [data, setData] = useState<Detail | null>(null);
+  const [query, setQuery] = useState(""), [archived, setArchived] = useState(false);
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
+  const [draft, setDraft] = useState<Project | null>(null), [creating, setCreating] = useState(false);
+  const [picking, setPicking] = useState(false), [kind, setKind] = useState<ResourceKind>("file"), [term, setTerm] = useState("");
+  const [pickView,setPickView] = useState<JournalView>("journal");
+  const [resources, setResources] = useState<Resource[]>([]), [resourceNext, setResourceNext] = useState<number | null>(null);
+  const editor = useRef<HTMLDialogElement>(null), picker = useRef<HTMLDialogElement>(null);
+  const listRequest = useRef<AbortController | null>(null), detailRequest = useRef<AbortController | null>(null), resourceRequest = useRef<AbortController | null>(null);
+  const [loading, setLoading] = useState(true), [searching, setSearching] = useState(false);
+  const writable = !!data && data.project.role !== "reader";
+  const editable = writable && !data?.project.archived;
+
+  useEffect(() => { setSelected(initialId || ""); }, [initialId]);
+  useEffect(() => { onDirty(Boolean(draft || question.trim() || membersDirty)); return () => onDirty(false); }, [draft, question, membersDirty, onDirty]);
+  useEffect(() => { setQuestion(""); setView("journal"); }, [selected]);
+  useEffect(() => { if (draft) editor.current?.showModal(); else editor.current?.close(); }, [Boolean(draft)]);
+  useEffect(() => { if (picking) picker.current?.showModal(); else picker.current?.close(); }, [picking]);
+  useEffect(() => {
+    const controller = new AbortController(); listRequest.current = controller; setLoading(true); setNext(null);
+    const timer = setTimeout(() => { void api<Page<Project>>("/project-collections?query=" + encodeURIComponent(query), undefined, undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted) { setProjects(result.items); setNext(result.next_offset); }
+    }).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); }); }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query, refresh]);
+  useEffect(() => {
+    setData(null); if (!selected) return;
+    const controller = new AbortController(); detailRequest.current = controller;
+    void api<Detail>("/project-collections/" + selected, undefined, undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted) setData(result);
+    }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [selected, refresh]);
+  useEffect(() => {
+    if (!picking) return;
+    const controller = new AbortController(); resourceRequest.current = controller; setSearching(true); setResources([]); setResourceNext(null);
+    const timer = setTimeout(() => { void api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}`, undefined, undefined, controller.signal).then(result => {
+      if (!controller.signal.aborted) { setResources(result.items); setResourceNext(result.next_offset); }
+    }).catch(e => { if (!controller.signal.aborted) setError(e.message); }).finally(() => { if (!controller.signal.aborted) setSearching(false); }); }, 150);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [picking, kind, term, pickView]);
+
+  async function action(fn: () => Promise<void>) {
+    if (busy) return; setBusy(true); setError("");
+    try { await fn(); } catch (e) { if ((e as Error).name !== "AbortError") setError((e as Error).message); } finally { setBusy(false); }
+  }
+  async function moreProjects() {
+    const request = listRequest.current;
+    if (!request || request.signal.aborted || next === null) return;
+    const result = await api<Page<Project>>(`/project-collections?query=${encodeURIComponent(query)}&offset=${next}`, undefined, undefined, request.signal);
+    if (!request.signal.aborted) { setProjects(old => [...old, ...result.items]); setNext(result.next_offset); }
+  }
+  async function moreLinks() {
+    const request = detailRequest.current;
+    if (!request || request.signal.aborted || !data || data.next_offset === null) return;
+    const result = await api<Detail>(`/project-collections/${selected}?offset=${data.next_offset}`, undefined, undefined, request.signal);
+    if (request.signal.aborted) return;
+    if (result.project.revision !== data.project.revision) { setRefresh(x => x + 1); return; }
+    setData(old => old?.project.id === result.project.id ? { ...result, links: [...old.links, ...result.links] } : old);
+  }
+  async function moreResources() {
+    const request = resourceRequest.current;
+    if (!request || request.signal.aborted || resourceNext === null) return;
+    const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
+    if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
+  }
+  async function save() {
+    if (!draft) return;
+    const saved = await api<Project>("/project-collections" + (creating ? "" : "/" + draft.id), creating
+      ? { id: draft.id, title: draft.title, notes: draft.notes }
+      : { revision: draft.revision, title: draft.title, notes: draft.notes, archived: draft.archived }, creating ? "POST" : "PUT");
+    setSelected(saved.id); onSelect(saved.id); setDraft(null); setRefresh(x => x + 1);
+  }
+  async function changeLink(ref: Pick<ProjectReference, "kind" | "resource_id">, remove = false) {
+    if (!data) return;
+    if (!remove && (!picking || !editable || !assignable[pickView].includes(ref.kind) ||
+      !resources.some(r => r.id === ref.resource_id && r.kind === ref.kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))))) return;
+    await api(`/project-collections/${data.project.id}/links`, { ...ref, revision: data.project.revision }, remove ? "DELETE" : "POST");
+    setPicking(false); setRefresh(x => x + 1);
+  }
+  function closeEditor() { if (!busy && confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setDraft(null); }
+
+  function selectProject(id: string) {
+    if (question.trim() && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    setSelected(id); onSelect(id); setError("");
+  }
+  const visible = projects.filter(p => p.archived === archived);
+  const updated = (value?: string) => value && Number.isFinite(Date.parse(value))
+    ? new Date(value).toLocaleDateString(locale(), { day:"2-digit", month:"2-digit", year:"numeric" }) : "";
+
+  return <div className="lp-page lpc-page">
+    <PageTitle title={tr("Lumen Projekte")} eyebrow={tr("ALLES, WAS ZUSAMMENGEHÖRT")}>
+      <button className="primary" disabled={busy} onClick={() => { setCreating(true); setDraft({ id: crypto.randomUUID(), title: "", notes: "", revision: 1, archived: false, role: "manager" }); }}><Plus size={17}/>{tr("Neues Projekt")}</button>
+    </PageTitle>
+    <p className="lp-subtitle">{tr("Ein Ort für deine Quellen, Gespräche und nächsten Schritte.")}</p>
+    {error && <p role="alert" className="error">{error}<button onClick={() => { setError(""); setRefresh(x => x + 1); }}>{tr("Erneut laden")}</button></p>}
+    {!selected ? <section className="lpc-overview" aria-label={tr("Projektübersicht")}>
+      <div className="lpc-toolbar">
+        <label className="lp-search"><Search size={18}/><input type="search" aria-label={tr("Projekte suchen")} placeholder={tr("Projekte suchen …")} value={query} onChange={e => setQuery(e.target.value)}/></label>
+        <div className="lpc-filters" aria-label={tr("Projektfilter")}>
+          <button aria-pressed={!archived} onClick={() => setArchived(false)}>{tr("Aktiv")}</button>
+          <button aria-pressed={archived} onClick={() => setArchived(true)}>{tr("Archiv")}</button>
+        </div>
+      </div>
+      {loading && <p className="muted" role="status">{tr("Projekte werden geladen …")}</p>}
+      <nav className="lpc-cards" aria-label={tr("Projekt auswählen")}>
+        {visible.map(p => <button key={p.id} className="lpc-project-card" aria-label={p.title} onClick={() => selectProject(p.id)}>
+          <span className="lpc-card-top"><span className="lpc-project-icon"><FolderOpen size={21}/></span><time dateTime={p.updated}>{updated(p.updated)}</time></span>
+          <strong>{p.title}</strong><span className="lpc-card-description">{p.notes || tr("Quellen, Gespräche und Aufgaben an einem Ort sammeln.")}</span>
+          <span className="lpc-card-footer"><span>{tr(p.archived ? "Archiviert" : "Projekt öffnen")}</span><ArrowRight size={17}/></span>
+        </button>)}
+      </nav>
+      {!loading && !visible.length && <p className="lpc-empty">{tr(archived ? "Noch keine archivierten Projekte." : query ? "Keine passenden Projekte gefunden." : "Lege dein erstes Projekt an und sammle alles, was dazugehört.")}</p>}
+      {next !== null && <button disabled={busy || loading} onClick={() => void action(moreProjects)}>{tr("Weitere Projekte")}</button>}
+      {!!visible.length && <section className="lpc-recent" aria-label={tr("Zuletzt bearbeitet")}>
+        <header><h2>{tr("Zuletzt bearbeitet")}</h2><span>{tr("Deine Projekte im Blick")}</span></header>
+        {visible.slice(0,3).map(p => <button key={p.id} onClick={() => selectProject(p.id)}><FolderOpen size={18}/><span><strong>{p.title}</strong><small>{tr("Projektjournal öffnen")}</small></span><time dateTime={p.updated}>{updated(p.updated)}</time><ArrowRight size={16}/></button>)}
+      </section>}
+    </section> : <div className="lpc-detail">
+      <button className="lpc-back" onClick={() => selectProject("")}><ArrowLeft size={17}/>{tr("Alle Projekte")}</button>
+      <article aria-label={tr("Projektinhalt")}>
+        {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
+          <button onClick={() => openPlanning(data.project)}>{tr("Planung und Projektmaterial")}</button>
+          {data.project.role === "manager" && <button onClick={() => setMembers(true)}>{tr("Projektmitglieder")}</button>}
+          <ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
+            busy={busy} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={setView}
+            ask={() => setAsking(true)}
+            edit={() => { setCreating(false); setDraft({...data.project}); }}
+            pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
+            open={ref => void action(() => openResource(ref.kind,ref.resource_id))}
+            unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>
+
+        </>}
+      </article>
+    </div>}
+    {asking && data && <ProjectQuestion project={data.project} question={question} close={()=>setAsking(false)} opened={task=>{setAsking(false);setQuestion("");openQuestion(task);}}/>}
+    {members && <ProjectMembers projectId={selected} close={()=>setMembers(false)} changed={()=>setRefresh(x=>x+1)} onDirty={setMembersDirty}/>}
+    <dialog ref={editor} className="lp-editor" aria-label={tr(creating ? "Neues Projekt" : "Projekt bearbeiten")} onCancel={e => { e.preventDefault(); closeEditor(); }}>
+      {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>
+        <label>{tr("Name")}<input autoFocus required maxLength={160} value={draft.title} disabled={busy} onChange={e => setDraft({ ...draft, title:e.target.value })}/></label>
+        <label>{tr("Notizen")}<textarea rows={8} maxLength={12000} value={draft.notes} disabled={busy} onChange={e => setDraft({ ...draft, notes:e.target.value })}/></label>
+        {!creating && <label className="lp-check"><input type="checkbox" checked={draft.archived} disabled={busy} onChange={e => setDraft({ ...draft, archived:e.target.checked })}/>{tr("Projekt archivieren – Originalinhalte behalten")}</label>}
+        {error && <p role="alert" className="error">{error}{!creating && <button type="button" disabled={busy} onClick={() => {
+          if (confirm(tr("Ungespeicherte Änderungen verwerfen?"))) void action(async () => {
+            const latest = await api<Detail>("/project-collections/" + draft.id); setDraft(latest.project); setRefresh(x => x + 1);
+          });
+        }}>{tr("Aktuelle Fassung laden")}</button>}</p>}
+        <footer className="lp-editor-actions"><button type="button" disabled={busy} onClick={closeEditor}>{tr("Abbrechen")}</button><button disabled={busy || !draft.title.trim()}>{tr("Speichern")}</button></footer>
+      </form>}
+    </dialog>
+    <dialog ref={picker} className="lp-editor" aria-label={tr("Inhalt zuordnen")} onCancel={e => { if (busy) e.preventDefault(); else setPicking(false); }}>
+      <div className="lp-detail-body"><header className="lpc-heading"><h2>{tr("Inhalt zuordnen")}</h2><button disabled={busy} aria-label={tr("Schließen")} onClick={() => setPicking(false)}><X size={18}/></button></header>
+        <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{assignable[pickView].map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>
+        <input type="search" aria-label={tr("Inhalte suchen")} placeholder={tr("Inhalte suchen …")} value={term} onChange={e => setTerm(e.target.value)}/>
+        {error && <p role="alert" className="error">{error}</p>}
+        {resources.filter(r => r.kind === kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && ref.resource_id === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
+        {searching && <p className="muted" role="status">{tr("Inhalte werden gesucht …")}</p>}
+        {!searching && !resources.length && <p className="muted">{tr("Keine passenden Inhalte gefunden.")}</p>}
+        {resourceNext !== null && <button disabled={busy || searching} onClick={() => void action(moreResources)}>{tr("Weitere Inhalte")}</button>}
+      </div>
+    </dialog>
+  </div>;
+}

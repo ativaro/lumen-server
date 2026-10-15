@@ -49,11 +49,11 @@ export type Profile = {
     admin: boolean;
     csrf: string;
   };
-  workspaces: Space[];
+  can_create: boolean;
 };
 export type Task = {
   actor_id?: string;
-  workspace_id?: string;
+  can_write?: boolean;
   updated?: string;
   dismissed?: boolean;
   rerun_of?: string | null;
@@ -66,7 +66,6 @@ export type Task = {
   project_item_id?: string | null;
   project_item_title?: string | null;
   project_kind?: string | null;
-  workspace_title?: string;
 
   persona_choice?: string;
   target?: string;

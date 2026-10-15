@@ -1,36 +1,49 @@
 # Lumen: native Gedächtniswerkzeuge
 
-Quellstand vom 08.10.2026. Opt-in-Qualifikation, keine Produktivinstallation.
-**Der vollständige Ablauf ist mit `ollama/deepseek-v4.1-flash` geprüft;
-der native Pfad bleibt standardmäßig aus.**
+Dieses Dokument beschreibt den Quellvertrag vom 13.10.2026 für den weiterhin
+optionalen nativen Pfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
+als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneute
+Live-Modellabnahme des aktuellen Account-Kandidaten. Der nachgelagerte native
+Lerner vom 13.10.2026 wird unabhängig davon durch die persönlichen Lernschalter
+gesteuert; siehe [Server-Lernen](memory/server-native-learning.md).
+Der native Pfad normaler Assistant-Aufträge bleibt standardmäßig aus.
 
 ## Ablauf und Einbauorte
 
 `server/worker.py` wählt bei `LUMEN_NATIVE_MEMORY_TOOLS=true` für normale
-Assistant-Aufträge ohne Routinen oder Dienstreferenzen den nativen Pfad.
+Assistant-Aufträge mit aktivierten Werkzeugen und ohne Routinen oder
+Dienstreferenzen den nativen Pfad (`server/native_tools.py:enabled`).
 Ohne diese explizite Einstellung bleibt die bisherige Ausführung aktiv.
 Die Einstellung ist für die Qualifikation gedacht; sie stellt noch nicht alle
 App-Werkzeuge auf native Ausführung um.
 
-`server/engine.py` startet ein privates Engine-Profil mit dem gewöhnlichen
+`server/engine.py` startet unter `engines/<user>/account/native/<lauf-id>` ein
+eigenes temporäres Engine-Profil mit dem gewöhnlichen
 `skill`-Werkzeug und einem MCP-Server. `server/skills/lumen-memory/SKILL.md`
 beschreibt Lesen, Merken und Korrigieren. Die Engine führt die Modell-/Werkzeug-
 Schritte selbst aus. Kein StructuredOutput-Entscheidungsprotokoll in diesem Pfad.
 
-`server/native_tools.py` stellt mit dem installierten MCP-SDK vier bestehende
-Werkzeuge bereit: Notizsuche, Notizlesen, bestätigte Erinnerungen durchsuchen und
-Gedächtnisvorschau erstellen. Ein serverseitig erzeugter Zugang bindet die
-Verbindung an genau Auftrag, Generation, Benutzer und Arbeitsraum. Diese Identität
-ist kein Modellparameter. Die Sandbox erlaubt zusätzlich ausschließlich den
+`server/native_tools.py:NAMES` begrenzt den nativen Katalog auf Notizsuche/-lesen,
+Gedächtnissuche/-lesen, Erinnerungs-/Vergessensvorschläge und die vorhandenen
+Vault-Katalog-/Anfrage-/Statuswerkzeuge. Der tatsächlich sichtbare Katalog wird
+zusätzlich nach Geräte-, Gedächtnis- und Auftragsrechten gefiltert. Vault-Anfragen
+übernehmen keine Zugangswerte ins Modell und benötigen ihren eigenen expliziten
+Freigabeschritt. Der nachgelagerte Lerner erhält stattdessen nur seine zwei
+Werkzeuge für Lernkontext und Kandidatenabgabe.
+
+Ein serverseitig erzeugter Zugang bindet die Verbindung an genau Auftrag,
+Generation und Konto. Das interne Speicherziel des Auftrags dient der bestehenden
+Zugriffs- und Empfängerprüfung; es ist kein globaler Produktkontext und kein
+Modellparameter. Die Sandbox erlaubt zusätzlich ausschließlich den
 zugewiesenen Werkzeugport. Der Zugang und das temporäre Profil enden mit dem Lauf.
 
 Der native Skill-Lader verwendet OpenCodes normalen Ripgrep-Unterprozess.
-`server/sandbox.py` erlaubt dafür ausschließlich in diesem nativen Pfad lokale
-Unix-Socketpaare als Prozess-Pipes. Voraussetzung ist Landlock ABI 9 oder neuer:
-benannte Sockets außerhalb des Profils und abstrakte Sockets außerhalb seiner
-Sandbox bleiben gesperrt, ebenso die normale Erzeugung von Unix-Sockets.
-Auf älteren Kerneln startet der native Pfad nicht. Bestehende und Offline-Pfade
-behalten ihre vollständige Socketpaar-Sperre und ABI-6-Mindestanforderung.
+`server/sandbox.py` erlaubt dafür ausschließlich in diesem nativen Pfad bereits
+verbundene AF_UNIX-SOCK_STREAM-Paare als Prozess-Pipes, optional mit CLOEXEC/NONBLOCK.
+Datagramm-/SEQPACKET-Paare und die normale Erzeugung von Unix-Sockets bleiben
+gesperrt. Diese engere Grenze ist ab Landlock ABI 6 möglich und wurde auf dem
+Talos-Kernel mit ABI 7 geprüft; die früher breite Socketpaar-Freigabe benötigte ABI 9.
+Bestehende und Offline-Pfade behalten ihre vollständige Socketpaar-Sperre.
 
 `server/assistant_tools.py` und `server/proposals.py` verwenden die vorhandenen
 Fachrechte und Aufrufbelege. Korrekturen nehmen die bestehende Erinnerungs-ID samt
@@ -43,13 +56,24 @@ automatische Wiederholung.
 `web/src/proposals.tsx` zeigt diese Änderung als „Erinnerung aktualisieren“ mit
 vorherigem und vorgeschlagenem Inhalt. Nur „Genau so übernehmen“ speichert sie.
 Ein neuer Lauf liest die bestätigte Fassung erneut über das Werkzeug.
+Die getrennte automatische Lernübernahme folgt den persönlichen Einstellungen
+und aktueller Auftragsgeneration. Erreicht ein Ziel mehr Leser als das Gespräch,
+bleibt der Vorschlag manuell und zeigt einen Veröffentlichungshinweis. Eine erst
+nach Erstellung erweiterte Leserschaft einer unmarkierten Vorschau verlangt einen
+neuen Vorschlag (409). Kontoweite Leserechte erlauben keine automatische Weitergabe.
 
 ## Kontext und Cache
 
 Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
 Auftragsdaten getrennt. Erinnerungen werden im nativen Pfad über Werkzeuge geladen;
 es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
-Die Suche ist begrenzte Textsuche mit Seitennavigation, keine semantische Suche.
+Die Werkzeuge verwenden `server/memory_retrieval.py`: begrenzte Textsuche mit
+Seitennavigation und optionalem lokalem Bedeutungsmodell. Die Datenbank liefert
+aktuell zugängliche und für KI freigegebene Quellen; bei geteilten Antworten
+werden ungeeignete Kandidaten vor Ranking und Seitennavigation ausgeschlossen.
+Revision, Einwilligung und Rechte werden vor Verwendung erneut geprüft. Der
+Suchcache liegt unter `memory-index/accounts/<user>`; Widerruf invalidiert auch
+die erhaltenen Alt-Caches. Cachetreffer erteilen keine zusätzlichen Leserechte.
 
 Engine und Provider übernehmen ihr normales Prompt-Caching. `tasks.engine_trace`
 (Migration 068) speichert native Werkzeugzustände, geladene Skillnamen und die
@@ -58,16 +82,17 @@ Fehlende Nutzungsdaten sind unbekannt; Null ist kein belegter Treffer. Cache ers
 weder die Datenbank noch Kontextgrenzen. Wiederverwendung zwischen unabhängigen
 Läufen ist providerabhängig und wird nicht aus Treffern innerhalb eines Laufs abgeleitet.
 
-## Prüfung
+## Prüfwege für den aktuellen Quellvertrag
 
 - `tests/test_native_tools.py`: echter MCP-HTTP-Transport, falscher/abgelaufener
-  Zugang, fremder Arbeitsraum, Widerruf, Generation, Rolle und Gerät, identischer
+  Zugang, fremdes Konto, Quellenwiderruf, Generation, Rolle und Gerät, identischer
   Wiederholungsaufruf, konkurrierende Vorschauen, unklarer Schreibausgang und
   Aufräumen nach fehlgeschlagenem Engine-Start.
-- `tests/test_sandbox.py`: echte Kernelprüfung des einzelnen Werkzeugports;
-  andere Aufgaben-/API-/Datenbankports bleiben gesperrt. Verbundene Unix-Datagramm-
-  Socketpaare können weder vor noch nach `fork` fremde benannte oder abstrakte
-  Sockets über `connect`, `sendto` oder `sendmsg` erreichen.
+- `tests/test_sandbox.py` und `tests/test_native_pipes.py`: echte Kernelprüfung des
+  einzelnen Werkzeugports; andere Aufgaben-/API-/Datenbankports bleiben gesperrt.
+  Nur verbundene Stream-Paare sind zulässig. Fremde benannte/abstrakte Sockets sind
+  vor und nach `fork`, Schließen und Shutdown nicht erreichbar; ein Paar wird
+  auch nach Bind/Listen nicht zum von außen erreichbaren Listener.
 - `tests/test_native_tools_live.py`: explizite isolierte Modellqualifikation,
   mit normalen Nutzerprompts ohne Skillnamen, echter Vorschauübernahme und frischem Lauf.
   Benötigt die `LUMEN_LIVE_MODEL_*`- und `LUMEN_LIVE_ENGINE_BIN`-Testparameter.
@@ -77,6 +102,17 @@ Läufen ist providerabhängig und wird nicht aus Treffern innerhalb eines Laufs 
   OpenCode-Modell für die synthetische Prüfung; es gibt keinen automatischen Fallback.
 - Browser: deutsche/englische Vorschau, Aufklappen des bisherigen Inhalts,
   Übernahme und Rücklesen derselben ID mit Revision 2 und geändertem Inhalt.
+
+`tests/test_account_assistant_context.py` ergänzt kontoweite RLS-/Freigabeprüfungen,
+geteilte Quellen mit privaten Suchkandidaten, Empfängererweiterung vor/nach einer
+Vorschau und Zugriffsentzug vor Freigabe oder Wiederverwendung von Quellenbelegen.
+Für den Account-Kandidaten wurden Backend-/Browserprüfungen durchgeführt;
+eine neue externe Modellinferenz gehört nicht zu diesem Nachweis.
+
+## Historische native Abnahme vom 08.10.2026
+
+Die folgenden Modell-, Cache- und Testzahlen beziehen sich auf den damaligen
+opt-in Quellstand vor der Account-Umstellung.
 
 Mit OpenCode 1.18.34 und der vorhandenen Ollama-Cloud-Verbindung
 `ollama/deepseek-v4.1-flash` bestand der Live-Test in 15,47 Sekunden auf Landlock

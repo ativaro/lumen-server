@@ -74,26 +74,17 @@ def learning_status(user=Depends(current_user)):
 @router.get("/review")
 def review(include_items: bool = True, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        workspace = personal_workspace(db, user)
         counts = db.execute(
             "SELECT count(*) FILTER (WHERE confirmed) AS available,"
-            "count(*) FILTER (WHERE NOT confirmed) AS pending FROM documents "
-            "WHERE workspace_id=%s AND kind='memory' AND NOT deleted",
-            (workspace,),
+            "count(*) FILTER (WHERE NOT confirmed AND lumen_role(workspace_id) IN ('manager','editor')) AS pending FROM documents "
+            "WHERE kind='memory' AND NOT deleted",
         ).fetchone()
         rows = db.execute(
-            "SELECT id,title,body,revision,memory_meta FROM documents WHERE workspace_id=%s "
+            "SELECT id,title,body,revision,memory_meta FROM documents WHERE lumen_role(workspace_id) IN ('manager','editor') "
             "AND kind='memory' AND NOT deleted AND NOT confirmed ORDER BY updated DESC,id LIMIT 100",
-            (workspace,),
         ).fetchall() if include_items else []
         return dict(counts, items=rows, enabled=load(db)["enabled"])
 
-
-def personal_workspace(db, user):
-    row = db.execute("SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)).fetchone()
-    if not row:
-        raise HTTPException(403, "Persönlicher Bereich nicht verfügbar.")
-    return row["id"]
 
 
 class MemoryRevision(BaseModel):
@@ -116,9 +107,17 @@ def permissions(body: Permissions, user=Depends(current_user)):
     if len({item.id for item in body.items}) != len(body.items):
         raise HTTPException(422, "Erinnerung mehrfach ausgewählt.")
     with connection(user["id"]) as db:
-        workspace = personal_workspace(db, user)
-        lock(db, workspace)
+        targets = db.execute(
+            "SELECT id,workspace_id FROM documents WHERE id=ANY(%s::uuid[]) AND kind='memory' AND NOT deleted AND lumen_role(workspace_id) IN ('manager','editor')",
+            ([item.id for item in body.items],),
+        ).fetchall()
+        if len(targets) != len(body.items):
+            raise HTTPException(409, "Erinnerungen geändert oder nicht zum Bearbeiten freigegeben; nichts übernommen.")
+        for boundary in sorted({str(row["workspace_id"]) for row in targets}):
+            lock(db, boundary)
+        destinations = {row["id"]: row["workspace_id"] for row in targets}
         for item in body.items:
+            workspace = destinations[item.id]
             row = db.execute(
                 "UPDATE documents SET confirmed=%s,revision=revision+1,updated=now() "
                 "WHERE id=%s AND workspace_id=%s AND kind='memory' AND NOT deleted "

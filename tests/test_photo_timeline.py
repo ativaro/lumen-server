@@ -27,7 +27,7 @@ def test_calendar_dates_unknowns_and_timezone_boundary(monkeypatch, tmp_path):
     b = dated(owner, user, "December.png", "2021:12:31 23:20:00")
     invalid = dated(owner, user, "Invalid.png", "2020:02:31 10:00:00")
     special = [dated(owner,user,"Special-"+str(i)+".png",value) for i,value in enumerate(("today","-infinity"))]
-    dated(other, person, "Secret.png", "2020:01:01 23:20:00")
+    secret = dated(other, person, "Secret.png", "2020:01:01 23:20:00")
 
     class Clock:
         @staticmethod
@@ -44,7 +44,8 @@ def test_calendar_dates_unknowns_and_timezone_boundary(monkeypatch, tmp_path):
     west = owner.get("/api/photos/timeline", params={**params, "timezone": "America/Los_Angeles"}).json()
     assert west["today"] == "2025-12-31" and west["memory"]["cover_id"] == b["id"]
     assert owner.get("/api/photos/timeline", params={**params, "timezone": "../invalid"}).status_code == 422
-    assert other.get("/api/photos/timeline", params=params).status_code == 403
+    assert other.get("/api/photos/timeline").json()['years'][0]['count'] == 1
+    assert other.get('/api/photos',params={'year':2020}).json()['items'][0]['id'] == secret['id']
     for selection, expected in [
         ({"year": 2020}, a),
         ({"undated": True}, invalid),

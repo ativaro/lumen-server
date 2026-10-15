@@ -133,6 +133,8 @@ async def upload(
 
 def persist_version(identity, version, body, size, digest, epoch, expected, revoke, user):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db, user, 'vault_sync')
         vault = access(db, identity, ("owner",) if revoke else ("owner", "editor"))
         old = db.execute(
             "SELECT " + FIELDS + ",epoch FROM shared_vault_versions WHERE vault_id=%s AND id=%s",

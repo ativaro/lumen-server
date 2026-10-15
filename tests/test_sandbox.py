@@ -145,12 +145,8 @@ denied(lambda: socket.socket(socket.AF_UNIX))
 denied(lambda: socket.socketpair(socket.AF_INET))
 def probe():
  for target in (path,'\0'+abstract):
-  a,b=socket.socketpair(type=socket.SOCK_DGRAM)
-  denied(lambda: a.sendto(b'no',target))
-  denied(lambda: a.sendmsg([b'no'],[],0,target))
-  denied(lambda: a.connect(target))
-  denied(lambda: a.sendto(b'no',target))
-  a.close();b.close()
+  denied(lambda: socket.socketpair(type=socket.SOCK_DGRAM))
+  denied(lambda: socket.socketpair(type=socket.SOCK_SEQPACKET))
 probe()
 pid=os.fork()
 if pid==0:

@@ -25,29 +25,28 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_project_watch_with_real_model(live_engine):
-    from test_projects import save
+    from test_projects import save, collection
     from test_project_watch import due
 
     owner, user, cfg = live_engine
-    workspace = str(user["workspace_id"])
-    project = owner.get(f"/api/projects/{workspace}").json()["project"]
+    project_id = collection(owner)["id"]
+    project = owner.get(f"/api/projects/{project_id}").json()["project"]
     project = save(
         owner,
-        workspace,
+        project_id,
         project,
         goal="The kitchen installation must take place after delivery. Identify conflicting dates and suggest the next step.",
     ).json()
     note = owner.post(
         "/api/documents",
         json=dict(
-            workspace_id=workspace,
             title="Kitchen schedule",
             ai_allowed=True,
             body="The kitchen will be delivered on 20 October. Installation is booked for 19 October.",
         ),
     ).json()
     response = owner.put(
-        f"/api/projects/{workspace}/watch",
+        f"/api/projects/{project_id}/watch",
         json=dict(
             revision=0,
             project_revision=project["revision"],
@@ -70,7 +69,7 @@ def test_project_watch_with_real_model(live_engine):
     worker.execute(task["id"])
     result = owner.get("/api/tasks/" + str(task["id"])).json()
     assert result["state"] == "completed", result.get("error")
-    rows = owner.get(f"/api/projects/{workspace}/suggestions").json()
+    rows = owner.get(f"/api/projects/{project_id}/suggestions").json()
     assert rows, "The real model must identify the concrete schedule conflict."
     text = " ".join(row["detail"] + " " + row["next_step"] for row in rows)
     assert "19" in text and "24" in text, text
@@ -200,7 +199,7 @@ def live_engine(isolated_database, monkeypatch, tmp_path):
         base_url=origin + "/v1",
         api_key="",
     )
-    root = tmp_path / "engines" / str(user["id"]) / str(user["workspace_id"])
+    root = tmp_path / "engines" / str(user["id"]) / "account"
     root.mkdir(parents=True)
     shutil.copy2(os.environ["LUMEN_LIVE_ENGINE_BIN"], root / "engine-real")
     shutil.copy2(os.environ["LUMEN_LIVE_MODEL_CA"], root / "ca.pem")
@@ -238,11 +237,9 @@ def live_engine(isolated_database, monkeypatch, tmp_path):
 
 def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp_path):
     owner, user, cfg = live_engine
-    workspace = str(user["workspace_id"])
     note = owner.post(
         "/api/documents",
         json=dict(
-            workspace_id=workspace,
             title="Invoice record",
             ai_allowed=True,
             body="Invoice R-42 for 120 CHF is unpaid. Payment was due on 2026-09-01.",
@@ -251,7 +248,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
     task = owner.post(
         "/api/tasks",
         json=dict(
-            workspace_id=workspace,
             prompt="Summarize the explicitly selected invoice in one sentence. Include the amount and invoice number.",
             context_ids=[note["id"]],
             idempotency_key=str(uuid4()),
@@ -279,7 +275,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
         shutil.copyfile(speech_fixture / "small-q5_1.bin", speech.model_path())
         dictated = owner.post(
             "/api/speech/dictate",
-            params={"workspace": workspace},
             content=(speech_fixture / "jfk.wav").read_bytes(),
             headers={"Content-Type": "audio/wav"},
         )
@@ -288,7 +283,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
         utterance = owner.post(
             "/api/tasks",
             json={
-                "workspace_id": workspace,
                 "prompt": dictated.json()["text"] + "\nReply in English in one short sentence.",
                 "idempotency_key": str(uuid4()),
             },
@@ -300,7 +294,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
         spoken = owner.post(
             "/api/media/speak",
             json={
-                "workspace_id": workspace,
                 "text": reply["result"],
                 "language": "en",
                 "idempotency_key": str(uuid4()),
@@ -317,7 +310,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
         followup = owner.post(
             "/api/tasks",
             json={
-                "workspace_id": workspace,
                 "parent_id": reply["id"],
                 "prompt": "What subject were we discussing? Reply with at most five English words.",
                 "idempotency_key": str(uuid4()),
@@ -335,7 +327,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
         media = owner.post(
             "/api/media/script",
             json={
-                "workspace_id": workspace,
                 "mode": mode,
                 "text": "Invoice R-42 is for 120 CHF. During the meeting Mia agreed to pay invoice R-42 on Friday.",
                 "language": "English",
@@ -357,7 +348,6 @@ def test_actual_worker_result_and_semantic_routine(live_engine, monkeypatch, tmp
     routine = owner.post(
         "/api/routines",
         json=dict(
-            workspace_id=workspace,
             name="Invoice review",
             kind="assistant",
             prompt="Check whether the selected invoice is unpaid and overdue. Use the stable finding key invoice-r42-overdue if action is needed. Report in English. Return only the required JSON object.",
@@ -672,7 +662,6 @@ def service_tool_loop(owner, user, root, monkeypatch):
                 "/api/services",
                 json={
                     "id": identity,
-                    "workspace_id": str(user["workspace_id"]),
                     "title": "Isolated invoice service",
                     "origin": origin,
                     "token_secret": secret,
@@ -692,7 +681,6 @@ def service_tool_loop(owner, user, root, monkeypatch):
             read = owner.post(
                 "/api/tasks",
                 json={
-                    "workspace_id": str(user["workspace_id"]),
                     "service_ids": [identity],
                     "prompt": "Read the selected invoice item and report its reference and amount.",
                     "idempotency_key": str(uuid4()),
@@ -710,7 +698,6 @@ def service_tool_loop(owner, user, root, monkeypatch):
             task = owner.post(
                 "/api/tasks",
                 json={
-                    "workspace_id": str(user["workspace_id"]),
                     "service_ids": [identity],
                     "prompt": "Change the invoice title to Reviewed using the change operation. Request the real change, not an explanation. After the change has been approved and completed, report the invoice reference and amount. Never repeat a completed operation.",
                     "idempotency_key": str(uuid4()),

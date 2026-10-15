@@ -29,10 +29,8 @@ const providers = [
   { id: "opencode", name: "OpenCode Zen", url: "" },
 ];
 export function ProviderSetup({
-  workspace,
   admin = false,
 }: {
-  workspace: string;
   admin?: boolean;
 }) {
   const [origins, setOrigins] = useState<
@@ -89,7 +87,7 @@ export function ProviderSetup({
       active = false;
       modelRequest.current?.abort();
     };
-  }, [workspace]);
+  }, []);
   const provider =
     mode === "free" ? "opencode" : choice === "custom" ? custom : choice;
   const address = mode === "free" ? "" : base;
@@ -114,7 +112,7 @@ export function ProviderSetup({
     setModelsLoading(true);
     setModelError("");
     try {
-      const rows = await api<Model[]>("/provider/models?workspace=" + workspace, body, "POST", request.signal);
+      const rows = await api<Model[]>("/provider/models", body, "POST", request.signal);
       if (!request.signal.aborted) {
         setModels(rows);
         if (!rows.length) setModelError(tr("Keine Modelle gefunden. Du kannst eine Modell-ID manuell eingeben."));
@@ -195,7 +193,7 @@ export function ProviderSetup({
           setMessage("");
           try {
             const result = await api<{ model: Model; models: Model[] }>(
-              "/provider/setup?workspace=" + workspace,
+              "/provider/setup",
               {
                 provider,
                 api_key: mode === "free" ? "" : key,

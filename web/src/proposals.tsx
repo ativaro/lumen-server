@@ -10,7 +10,7 @@ type Change = {
   operation: "remember" | "forget";
   title: string;
   body: string;
-  before: { title?: string; body?: string; kind?: string; revision?: number; decision?: {action: string; at: string}; review?: { reason: string; targets: {id: string; title: string; revision: number}[] } };
+  before: { title?: string; body?: string; kind?: string; revision?: number; decision?: {action: string; at: string}; review?: { reason: string; audience_expanded?: boolean; targets: {id: string; title: string; revision: number}[] } };
   created: string;
   task_id: string;
   state: string;
@@ -97,6 +97,10 @@ export function TaskChanges({
                     : tr("Wartet auf deine Freigabe")}
             </small>
           </div>
+          {row.before.review?.audience_expanded && row.state === "pending" && <p role="note">
+            {tr("Diese Änderung wird für weitere Personen sichtbar. Prüfe den Inhalt vor der Übernahme.")}{" "}
+            <a href={"/?document=" + row.document_id}>{row.before.title}</a>
+          </p>}
           <div className="proposal-comparison" aria-label={tr("Was würde passieren?")}>
             <section><span className="proposal-eyebrow">{tr("Bisher")}</span>
               <h4>{row.before.title || tr("Noch kein Eintrag")}</h4>

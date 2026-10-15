@@ -1,8 +1,6 @@
 # Lumen: Kontodaten und Gerätezugriff
 
-Nutzervertrag vom 11.10.2026. Auf Staging, Produktion und lokal installiert.
-Example Org ist mit Produktion verbunden; Nachweise und Rückweg stehen in
-`../tasks/example-org-production-switch.md`.
+Nutzervertrag vom 11.10.2026. Quellenänderung; noch kein persönlicher Wechsel.
 
 ## Verhalten
 
@@ -58,8 +56,4 @@ lokale Inhalte unverändert, bewusste Zustimmung/Ablehnung.
 `scripts/check_device_data_browser.cjs`: Auswahl, Fehler, Wiederholung, Wechsel
 zwischen Geräten, Orphan zu Zielgerät, Deutsch/Englisch und schmale Ansicht.
 Web: `npm --prefix web run build`; Tests: `.venv/bin/pytest -q tests/test_device_data.py`.
-Installierter Staging-Simulator: alle acht Prüfgruppen bestanden. Zusätzlich
-realer Wechsel zwischen lokaler HTTPS-Instanz und Staging mit isoliertem Desktop,
-neuen Schlüsseln beim Rückweg und erhaltenen lokalen Testdaten. Die persönliche
-Altsicherung wurde auch nach Gerätewiderruf über eine lesende Recovery-Freigabe
-erfolgreich geöffnet; die Prüffile konnte wiederhergestellt werden.
+Vor persönlichem Wechsel bleiben isolierter Staging-Test und Releaseprüfung nötig.

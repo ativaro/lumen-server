@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw } from "lucide-react";
-import { api, states, type Space, type Task } from "./api";
+import { api, states, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { monoWav } from "./audio";
 import { Recorder } from "./recorder";
@@ -9,12 +9,12 @@ import { Empty, PageTitle } from "./ui";
 
 type Recording = { id: string; name: string; mime: string; size: number };
 export function Media({
-  space,
+  canCreate,
   admin,
   onDirty,
   openTask,
 }: {
-  space: Space;
+  canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
   openTask: (task: Task) => void;
@@ -69,8 +69,8 @@ export function Media({
   );
   async function refresh() {
     const [f, t, s, v] = await Promise.all([
-      api("/media/library?workspace=" + space.id),
-      api("/media/tasks?workspace=" + space.id),
+      api("/media/library"),
+      api("/media/tasks"),
       api("/speech/status"),
       api("/voice/status"),
     ]);
@@ -93,7 +93,7 @@ export function Media({
   }
   useEffect(() => {
     void run(refresh);
-  }, [space.id]);
+  }, []);
   async function preview(value: Recording) {
     const response = await fetch("/api/files/" + value.id + "/content");
     if (!response.ok)
@@ -105,14 +105,14 @@ export function Media({
   return (
     <>
       <PageTitle
-        eyebrow="LUMEN MEETING & RADIO"
-        title={tr("Zuhören. Verstehen. Weiterdenken.")}
+        eyebrow={tr("AUFNEHMEN, VERSTEHEN, WEITERVERWENDEN")}
+        title={tr("Audio Studio")}
       />
       <div className="inbox-toolbar">
         <div className="segmented" aria-label={tr("Medien-Ansichten")}>
           {[
-            ["meeting", "Meeting"],
-            ["radio", "Radio"],
+            ["meeting", "Aufnahmen"],
+            ["radio", "Hörstücke"],
           ].map(([id, title]) => (
             <button
               key={id}
@@ -120,7 +120,7 @@ export function Media({
               disabled={recordingDirty}
               onClick={() => setTab(id)}
             >
-              {title}
+              {tr(title)}
             </button>
           ))}
         </div>
@@ -137,11 +137,11 @@ export function Media({
       {busy && <p role="status">{tr("Wird verarbeitet …")}</p>}
       {tab === "meeting" && (
         <Recorder
-          disabled={busy || space.role === "reader"}
+          disabled={busy || !canCreate}
           onDirty={setRecordingDirty}
           save={async (blob, name) => {
             const data = new FormData();
-            data.set("workspace", space.id);
+
             data.set("file", blob, name);
             const saved = await api("/files", data);
             // Upload is committed: a failed refresh must not make a retry duplicate it.
@@ -165,7 +165,7 @@ export function Media({
                   className="sr-only"
                   type="file"
                   accept="audio/*"
-                  disabled={busy || space.role === "reader"}
+                  disabled={busy || !canCreate}
                   onChange={(e) => {
                     const recording = e.target.files?.[0];
                     e.target.value = "";
@@ -174,7 +174,7 @@ export function Media({
                       if (recording.size > 64 * 1024 ** 2)
                         throw Error(tr("Maximal 64 MB pro Datei."));
                       const data = new FormData();
-                      data.set("workspace", space.id);
+
                       data.set("file", recording);
                       await api("/files", data);
                       await refresh();
@@ -221,7 +221,7 @@ export function Media({
                 </p>
                 <button
                   className="primary"
-                  disabled={busy || !ready || space.role === "reader"}
+                  disabled={busy || !ready || !canCreate}
                   onClick={() =>
                     run(async () => {
                       const response = await fetch(
@@ -253,9 +253,7 @@ export function Media({
                         .map((v) => v.toString(16).padStart(2, "0"))
                         .join("");
                       const existing = await api(
-                        "/files?workspace=" +
-                          space.id +
-                          "&name=" +
+                        "/files?name=" +
                           encodeURIComponent(name),
                       );
                       let input = existing[0];
@@ -267,12 +265,12 @@ export function Media({
                         );
                       if (!input) {
                         const form = new FormData();
-                        form.set("workspace", space.id);
+
                         form.set("file", converted, name);
                         input = await api("/files", form);
                       }
                       const task = await submit("/media/transcribe", {
-                        workspace_id: space.id,
+
                         file_id: input.id,
                       });
                       await refresh();
@@ -342,7 +340,7 @@ export function Media({
             e.preventDefault();
             void run(async () => {
               const task = await submit("/media/script", {
-                workspace_id: space.id,
+
                 mode: tab,
                 text,
                 attachments,
@@ -357,7 +355,7 @@ export function Media({
         >
           <fieldset
             className="calendar-fields"
-            disabled={busy || recordingDirty || space.role === "reader"}
+            disabled={busy || recordingDirty || !canCreate}
           >
             <label>
               {tr(tab === "meeting" ? "Transkript" : "Quelltext")}
@@ -371,7 +369,6 @@ export function Media({
             </label>
             <div className="inline-actions">
               <ContextPicker
-                workspace={space.id}
                 value={attachments}
                 change={setAttachments}
               />
@@ -497,12 +494,12 @@ export function Media({
                   busy ||
                   !voice.resources ||
                   !text.trim() ||
-                  space.role === "reader"
+                  !canCreate
                 }
                 onClick={() =>
                   run(async () => {
                     const task = await submit("/media/speak", {
-                      workspace_id: space.id,
+
                       text,
                       language: voiceLanguage,
                     });
@@ -520,13 +517,13 @@ export function Media({
       )}
       <section className="panel inbox-accounts">
         <div className="panel-heading">
-          <h2>{tr("Deine Medienaufträge")}</h2>
+          <h2>{tr("Ergebnisse & Verlauf")}</h2>
           <button disabled={busy} onClick={() => run(refresh)}>
             {tr("Aktualisieren")}
           </button>
         </div>
         {!jobs.length && (
-          <p className="muted">{tr("Noch keine Medienaufträge.")}</p>
+          <p className="muted">{tr("Noch keine Audio-Ergebnisse.")}</p>
         )}
         {jobs.map((t) => (
           <div className="list-row" key={t.id}>

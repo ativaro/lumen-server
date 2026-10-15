@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from test_auth import account
-from test_projects import save
+from test_projects import save, collection
 from server.db import connection
 from server.routines import tick
 from server.worker import execute
@@ -11,13 +11,12 @@ from server.worker import recover_expired
 
 def setup_watch():
     client, user = account()
-    space = str(user["workspace_id"])
+    space = collection(client)["id"]
     project = client.get(f"/api/projects/{space}").json()["project"]
     project = save(client, space, project, goal="Einbau vor dem Liefertermin vermeiden.").json()
     note = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=space,
             title="Lieferung",
             body="Lieferung am 20. Oktober.",
             ai_allowed=True,
@@ -141,7 +140,7 @@ def test_watch_rejects_foreign_sources_roles_and_stale_configuration(isolated_da
     stranger, other = account()
     foreign = stranger.post(
         "/api/documents",
-        json=dict(workspace_id=str(other["workspace_id"]), title="Private", body="secret", ai_allowed=True),
+        json=dict(title="Private", body="secret", ai_allowed=True),
     ).json()
     config = dict(
         revision=routine["revision"],
@@ -149,9 +148,9 @@ def test_watch_rejects_foreign_sources_roles_and_stale_configuration(isolated_da
         enabled=True,
         source_ids=[foreign["id"]],
     )
-    assert client.put(f"/api/projects/{space}/watch", json=config).status_code == 403
-    assert stranger.get(f"/api/projects/{space}/watch").status_code == 403
-    assert stranger.get(f"/api/projects/{space}/suggestions").status_code == 403
+    assert client.put(f"/api/projects/{space}/watch", json=config).status_code in (403, 409)
+    assert stranger.get(f"/api/projects/{space}/watch").status_code == 404
+    assert stranger.get(f"/api/projects/{space}/suggestions").status_code == 404
     assert (
         client.put(
             f"/api/projects/{space}/watch", json={**config, "source_ids": [note["id"]], "revision": 0}
@@ -165,10 +164,11 @@ def test_watch_rejects_foreign_sources_roles_and_stale_configuration(isolated_da
         == 400
     )
     assert client.delete("/api/routines/" + routine["id"]).status_code == 400
-    assert client.get(f"/api/routines?workspace={space}").json() == []
-    shared = client.post("/api/workspaces", json={"title": "Shared"}).json()["id"]
-    client.post(f"/api/workspaces/{shared}/members", json=dict(email=other["email"], role="reader"))
-    assert stranger.put(f"/api/projects/{shared}/watch", json={**config, "revision": 0}).status_code == 403
+    assert client.get("/api/routines").json() == []
+    shared = collection(client, "Shared")["id"]
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (shared, other["id"]))
+    assert stranger.put(f"/api/projects/{shared}/watch", json={**config, "revision": 0}).status_code in (403, 404)
 
 
 def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database, monkeypatch, tmp_path):

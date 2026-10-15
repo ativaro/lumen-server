@@ -1,0 +1,143 @@
+"""Mobile sessions carry explicit device grants; unclassified routes fail closed."""
+import secrets
+from uuid import UUID, uuid4
+from fastapi import HTTPException
+from .db import connection
+from .identity import digest
+
+AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts')
+TOOL_AREAS = {
+    'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),
+    'lumen_weather_forecast': ('tasks',), 'lumen_tasks_list': ('tasks',),
+    'lumen_notes_search': ('notes',), 'lumen_notes_read': ('notes',),
+    'lumen_notes_propose_edit': ('notes',), 'lumen_notes_propose_connections': ('notes',),
+    'lumen_memory_list': ('memory',), 'lumen_memory_read': ('memory',),
+    'lumen_memory_propose': ('memory',), 'lumen_memory_forget': ('memory',),
+    'lumen_vault_entries': ('vault_sync',), 'lumen_vault_request': ('vault_sync',),
+    'lumen_vault_request_status': ('vault_sync',), 'lumen_vault_status': ('vault_sync',),
+    'lumen_drive_search': ('drive','photos'),
+    'lumen_files_search': ('drive','photos','artifacts'),
+    'lumen_files_read': ('drive','photos','artifacts'),
+    'lumen_files_versions': ('drive','photos','artifacts'),
+    'lumen_drive_folders': ('drive','photos'), 'lumen_drive_create_folder': ('drive','photos'),
+}
+
+
+def tool_areas(name):
+    if name not in TOOL_AREAS:
+        raise HTTPException(403, 'Dieses Werkzeug ist für mobile Geräte nicht freigegeben.')
+    return TOOL_AREAS[name]
+
+
+def bind(db, user_id, csrf, identity=None):
+    identity = identity or uuid4()
+    db.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (user_id,))
+    if db.execute("SELECT count(*) n FROM devices WHERE user_id=%s AND NOT revoked", (user_id,)).fetchone()['n'] >= 20:
+        raise HTTPException(409, 'Zuerst eine nicht mehr benötigte Geräteverbindung trennen.')
+    db.execute("INSERT INTO devices(id,user_id,name,token_hash,capabilities,kind) VALUES(%s,%s,'Lumen Mobile',%s,%s,'mobile')",
+               (identity, user_id, 'mobile-session:' + str(identity), list(AREAS)))
+    revoke = secrets.token_urlsafe(32)
+    db.execute('UPDATE sessions SET device_id=%s,mobile_id=%s,revoke_hash=%s WHERE user_id=%s AND csrf=%s',
+               (identity, identity, digest(revoke), user_id, csrf))
+    return revoke
+
+
+def area(user, name):
+    from .devices import require
+    require(user, name)
+
+
+def lock(db, user, name):
+    if user.get('device_kind') == 'mobile':
+        from psycopg.errors import InsufficientPrivilege
+        try:
+            db.execute('SELECT lumen_lock_mobile(%s,%s)', (user['device_id'], name))
+        except InsufficientPrivilege:
+            raise HTTPException(403, 'Die Gerätefreigabe wurde entzogen.') from None
+
+
+def object_id(request):
+    try:
+        return UUID(request.path_params['identity'])
+    except (ValueError, KeyError):
+        raise HTTPException(404, 'Eintrag nicht gefunden.') from None
+
+
+def authorize(request, user):
+    path = getattr(request.scope.get('route'), 'path', '')
+    method = request.method
+    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation')}:
+        return
+    required = None
+    if path == '/api/documents':
+        kind = request.query_params.get('kind', 'note') if method == 'GET' else 'note'
+        required = {'note':'notes', 'memory':'memory_sync', 'project':'projects'}.get(kind)
+    elif path in ('/api/documents/{identity}', '/api/documents/{identity}/export'):
+        with connection(user['id']) as db:
+            row = db.execute('SELECT kind FROM documents WHERE id=%s', (object_id(request),)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Eintrag nicht gefunden.')
+        required = {'note':'notes', 'memory':'memory_sync', 'project':'projects'}.get(row['kind'])
+    elif path in ('/api/note-collections', '/api/note-drafts/tags', '/api/note-templates', '/api/note-drafts/template', '/api/notes/daily'):
+        required = 'notes'
+    elif path == '/api/memory/preferences':
+        required = 'memory_sync'
+    elif (method, path) == ('POST','/api/files'):
+        # The parsed destination is checked again by accept_upload, including retries.
+        required = 'drive' if 'drive' in user['capabilities'] else 'photos'
+    elif (method, path) == ('GET','/api/drive/inventory'):
+        required = 'drive'
+    elif path in ('/api/files/{identity}/content', '/api/files/{identity}/favorite'):
+        with connection(user['id']) as db:
+            row = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s', (object_id(request),)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Datei nicht gefunden.')
+        required = 'photos' if row['photo'] or row['purpose'] == 'photo_locked' else {'note_asset':'notes','task_result':'artifacts','context':'tasks'}.get(row['purpose'],'drive')
+    elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/{identity}/{kind}') and method == 'GET':
+        required = 'photos'
+    elif path in {
+        '/api/vault/personal/versions', '/api/vault/personal/versions/{identity}',
+        '/api/vault/personal/versions/{identity}/content', '/api/vault/shared',
+        '/api/vault/shared/{identity}/members', '/api/vault/shared/{identity}/versions',
+        '/api/vault/shared/{identity}/versions/{version}', '/api/vault/shared/{identity}/versions/{version}/content',
+        '/api/vault/assistant/catalogue', '/api/vault/assistant/requests',
+        '/api/vault/assistant/requests/{identity}', '/api/vault/assistant/requests/{identity}/approve',
+        '/api/vault/assistant/requests/{identity}/decline',
+    } or (method, path) == ('GET','/api/vault/storage'):
+        required = 'vault_sync'
+    elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
+        required = 'tasks'
+    if not required:
+        raise HTTPException(403, 'Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.')
+    area(user, required)
+
+
+def task_scope(task):
+    if not task.get('tool_device_id'):
+        return None
+    with connection() as db:
+        row = db.execute('SELECT kind,revoked,permissions_revision,capabilities,EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=devices.id AND s.expires>now()) AS signed_in FROM devices WHERE id=%s AND user_id=%s',
+                         (task['tool_device_id'], task['actor_id'])).fetchone()
+    if not row or row['kind'] != 'mobile':
+        return None
+    if row['revoked'] or not row['signed_in'] or 'tasks' not in row['capabilities']:
+        raise RuntimeError('Mobile Gerätefreigabe entzogen.')
+    version = row['permissions_revision']
+    if task.setdefault('_mobile_permissions_revision', version) != version:
+        raise RuntimeError('Mobile Gerätefreigaben geändert. Auftrag erneut starten.')
+    return set(row['capabilities'])
+
+
+def task_sources(db, task):
+    scopes = task_scope(task)
+    if scopes is None:
+        return
+    kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
+    required = {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
+    required |= {'notes' if a['kind'] == 'note' else 'drive' for a in task['attachments']}
+    files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
+    if files:
+        rows = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
+        required |= {'photos' if r['photo'] or r['purpose']=='photo_locked' else {'note_asset':'notes','task_result':'artifacts','context':'tasks'}.get(r['purpose'],'drive') for r in rows}
+    if not required <= scopes:
+        raise HTTPException(403, 'Kontext ist für dieses mobile Gerät nicht freigegeben.')

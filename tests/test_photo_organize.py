@@ -18,11 +18,10 @@ def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tm
     ).json()["items"]
     assert {p["id"] for p in compared} == {a["id"], b["id"]}
     body = {
-        "workspace_id": workspace,
         "files": [{"id": p["id"], "revision": p["revision"]} for p in (a, b)],
         "action": "trash",
     }
-    assert other.post("/api/photos/organize", json=body).status_code == 403
+    assert other.post("/api/photos/organize", json=body).status_code == 409
     assert (
         owner.post(
             "/api/photos/organize",
@@ -60,7 +59,6 @@ def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
     b = upload(client, workspace, "b.png")
     album = client.post("/api/photos/albums", params={"workspace": workspace}, json={"title": "Batch"}).json()
     body = {
-        "workspace_id": workspace,
         "files": [{"id": p["id"], "revision": 1} for p in (a, b)],
         "action": "album-add",
         "album_id": album["id"],
@@ -87,7 +85,6 @@ def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
     a = upload(client, workspace, "a.png", folder=folder["id"])
     b = upload(client, workspace, "b.png")
     body = {
-        "workspace_id": workspace,
         "files": [{"id": p["id"], "revision": 1} for p in (a, b)],
         "action": "trash",
     }
@@ -139,7 +136,7 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
             (Jsonb({**base, "captured_local": "2026:02:31 10:00:00"}), files[5]["id"]),
         )
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (files[6]["id"],))
-    assert other.get("/api/photos/series", params={"workspace": workspace}).status_code == 403
+    assert other.get("/api/photos/series").json()["items"] == []
     response = owner.get("/api/photos/series", params={"workspace": workspace})
     assert response.status_code == 200, response.text
     groups = response.json()["items"]

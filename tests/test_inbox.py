@@ -29,7 +29,6 @@ def setup(monkeypatch, tmp_path):
         target_ids[protocol] = response.json()["id"]
     cfg = dict(
         id=str(uuid4()),
-        workspace_id=str(user["workspace_id"]),
         title="Synthetic inbox",
         address="owner@example.test",
         username="synthetic-user",
@@ -51,7 +50,7 @@ def test_private_accounts_revoke_device_scope_and_no_secret_echo(monkeypatch, tm
         other.post("/api/inbox/targets", json=dict(host="mail.test", port=993, protocol="imap")).status_code
         == 403
     )
-    assert other.get("/api/inbox/accounts", params={"workspace": cfg["workspace_id"]}).status_code == 403
+    assert other.get("/api/inbox/accounts").json() == []
     assert owner.post("/api/inbox/accounts", json={**cfg, "store_credentials": False}).status_code == 422
     assert owner.post("/api/inbox/accounts", json={**cfg, "password": SECRET + "\n"}).status_code == 422
     assert SECRET not in owner.post("/api/inbox/accounts", json={**cfg, "password": SECRET + "\n"}).text
@@ -148,7 +147,7 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
             "UPDATE mail_drafts SET state='sending',started=now()-interval '5 minutes' WHERE id=%s",
             (pending["id"],),
         )
-    rows = owner.get("/api/inbox/drafts", params={"workspace": cfg["workspace_id"]}).json()
+    rows = owner.get("/api/inbox/drafts").json()
     assert next(r for r in rows if r["id"] == pending["id"])["state"] == "uncertain"
 
 
@@ -417,3 +416,6 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                 server.server_close()
                 thread.join()
     assert len(received) == 2
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

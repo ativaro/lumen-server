@@ -14,7 +14,6 @@ import subprocess
 import threading
 import time
 import sys
-from uuid import UUID
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import httpx
@@ -44,13 +43,13 @@ def load_config(user_id):
     return json.loads(cipher().decrypt(row["config_cipher"].encode())) if row else {}
 
 
-def engine(user_id, workspace_id, *, candidate=None, native=None):
+def engine(user_id, *, candidate=None, native=None):
     config = load_config(user_id) if candidate is None else candidate
     if config.get("base_url") and not provider_origin_allowed(config["base_url"]):
         raise RuntimeError("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben.")
     key = (
         str(user_id),
-        str(workspace_id),
+        "account",
         ("native:" + native["id"] + ":" if native else "setup:" if candidate is not None else "")
         + hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
     )
@@ -84,7 +83,7 @@ def engine(user_id, workspace_id, *, candidate=None, native=None):
             Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve()
             / "engines"
             / str(user_id)
-            / str(workspace_id)
+            / "account"
         )
         if candidate is not None:
             root = root / "setup"
@@ -187,9 +186,8 @@ def engine(user_id, workspace_id, *, candidate=None, native=None):
         for _ in range(100):
             if proc.poll() == 126:
                 raise RuntimeError(
-                    "Die Engine-Isolation benötigt Linux mit Landlock ABI "
-                    + ("9" if native else "6")
-                    + " und libseccomp. Bitte den Serverkernel aktualisieren."
+                    "Die Engine-Isolation benötigt Linux mit Landlock ABI 6 und libseccomp. "
+                    "Bitte die Server-Isolation prüfen."
                 )
             if proc.poll() is not None:
                 raise RuntimeError("Die KI-Engine konnte nicht starten.")
@@ -220,7 +218,7 @@ def finish_native(task, identity):
         Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve()
         / "engines"
         / str(task["actor_id"])
-        / str(task["workspace_id"])
+        / "account"
         / "native"
         / identity
     )
@@ -342,12 +340,9 @@ def catalogue_models(data):
 
 
 @router.get("/provider/models")
-def models(workspace: UUID, user=Depends(current_user)):
-    from .content import access
-
-    access(user, workspace)
+def models(user=Depends(current_user)):
     try:
-        url, password = engine(user["id"], workspace)
+        url, password = engine(user["id"])
         response = httpx.get(url + "/config/providers", auth=("opencode", password), timeout=20)
         response.raise_for_status()
         return catalogue_models(response.json())
@@ -384,7 +379,7 @@ def respond(task, context, check, progress=None):
     native = task.get("_native")
     learning = task.get("_memory_learning", False)
     learning_deadline = time.monotonic()+60 if learning else None
-    url, password = engine(task["actor_id"], task["workspace_id"], **({"native": native} if native else {}))
+    url, password = engine(task["actor_id"], **({"native": native} if native else {}))
     cfg = load_config(task["actor_id"])
     model = task.get("model") or cfg.get("model", "")
     with httpx.Client(base_url=url, auth=("opencode", password), timeout=5 if learning else 30) as client:
@@ -597,7 +592,7 @@ def record_native_trace(task, messages, model):
         )
 
 
-def setup_models(cfg, user_id, workspace):
+def setup_models(cfg, user_id):
     """Use the provider's model list for compatible APIs, OpenCode's catalogue otherwise."""
     if cfg["base_url"]:
         response = httpx.get(
@@ -622,7 +617,7 @@ def setup_models(cfg, user_id, workspace):
             if isinstance(row, dict) and isinstance(row.get("id"), str) and 0 < len(row["id"]) < 180
         ]
         return models, ""
-    url, password = engine(user_id, workspace, candidate=cfg)
+    url, password = engine(user_id, candidate=cfg)
     response = httpx.get(url + "/config/providers", auth=("opencode", password), timeout=20)
     response.raise_for_status()
     data = response.json()
@@ -634,11 +629,11 @@ def setup_models(cfg, user_id, workspace):
     return rows, cfg["provider"] + "/" + preferred if isinstance(preferred, str) else ""
 
 
-def finish_setup(user_id, workspace):
+def finish_setup(user_id):
     try:
         with _lock:
             for key, (proc, _, _, _) in list(_processes.items()):
-                if key[:2] == (str(user_id), str(workspace)) and key[2].startswith("setup:"):
+                if key[:2] == (str(user_id), "account") and key[2].startswith("setup:"):
                     proc.terminate()
                     del _processes[key]
     finally:
@@ -646,18 +641,15 @@ def finish_setup(user_id, workspace):
 
 
 @router.post("/provider/models")
-def preview_models(body: Provider, workspace: UUID, user=Depends(current_user)):
+def preview_models(body: Provider, user=Depends(current_user)):
     """List models for a draft connection without testing inference or saving it."""
-    from .content import access
-
-    access(user, workspace)
     cfg = provider_config(body, load_config(user["id"]))
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
     if not _setup_lock.acquire(blocking=False):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
-        rows, _ = setup_models(cfg, user["id"], workspace)
+        rows, _ = setup_models(cfg, user["id"])
         return rows
     except (RuntimeError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
         raise HTTPException(
@@ -665,12 +657,12 @@ def preview_models(body: Provider, workspace: UUID, user=Depends(current_user)):
             "Modelle konnten nicht geladen werden. Prüfe Schlüssel und Anbieteradresse oder trage die Modell-ID manuell ein.",
         ) from None
     finally:
-        finish_setup(user["id"], workspace)
+        finish_setup(user["id"])
 
 
-def probe_model(cfg, user_id, workspace):
+def probe_model(cfg, user_id):
     """One explicit, context-free test request; never uploads notes or files."""
-    url, password = engine(user_id, workspace, candidate=cfg)
+    url, password = engine(user_id, candidate=cfg)
     with httpx.Client(base_url=url, auth=("opencode", password), timeout=20) as client:
         response = client.post(
             "/session",
@@ -722,10 +714,7 @@ def probe_model(cfg, user_id, workspace):
 
 
 @router.post("/provider/setup")
-def setup_provider(body: Provider, workspace: UUID, user=Depends(current_user)):
-    from .content import access
-
-    access(user, workspace)
+def setup_provider(body: Provider, user=Depends(current_user)):
     cfg = provider_config(body, load_config(user["id"]))
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
@@ -745,7 +734,7 @@ def setup_provider(body: Provider, workspace: UUID, user=Depends(current_user)):
                 cfg["model"],
             )
         else:
-            rows, preferred = setup_models(cfg, user["id"], workspace)
+            rows, preferred = setup_models(cfg, user["id"])
         if not rows:
             raise RuntimeError(
                 "Für diesen Anbieter ist gerade kein passendes Modell verfügbar. Wähle einen anderen Anbieter oder ein Modell unter Erweitert."
@@ -757,7 +746,7 @@ def setup_provider(body: Provider, workspace: UUID, user=Depends(current_user)):
         else:
             chosen = next((m for m in rows if m["id"] == preferred), rows[0])
         cfg["model"] = chosen["id"]
-        probe_model(cfg, user["id"], workspace)
+        probe_model(cfg, user["id"])
         cfg["model_name"] = chosen["name"]
         cfg["verified_at"] = datetime.now(timezone.utc).isoformat()
         store_provider(user["id"], cfg)
@@ -770,4 +759,4 @@ def setup_provider(body: Provider, workspace: UUID, user=Depends(current_user)):
             "Die Einrichtung konnte nicht abgeschlossen werden. Prüfe Schlüssel und Anbieteradresse oder versuche es erneut. Deine bisherige Verbindung bleibt erhalten.",
         ) from None
     finally:
-        finish_setup(user["id"], workspace)
+        finish_setup(user["id"])

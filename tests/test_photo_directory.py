@@ -1,3 +1,4 @@
+from legacy_photo_fixtures import shared_library, revoke
 from uuid import uuid4
 from test_auth import account
 from test_photos import png, start
@@ -12,11 +13,15 @@ def folder(client, workspace, name, parent=None):
 
 
 def settings(client, workspace, **data):
-    route = '/api/photos/settings?workspace=' + str(workspace)
-    if not data:
-        return client.get(route)
-    data.setdefault('revision', client.get(route).json()['revision'])
-    return client.put(route, json=data)
+    with connection() as db:
+        row=db.execute('SELECT id FROM photo_libraries WHERE workspace_id=%s',(workspace,)).fetchone()
+    route='/api/photos/settings'
+    current=client.get(route,params={'library_id':str(row['id'])} if row else {})
+    if not data:return current
+    data.setdefault('revision',current.json()['revision'])
+    if row:data['library_id']=str(row['id'])
+    return client.put(route,json=data)
+
 
 
 def put(client, workspace, name, **data):
@@ -27,8 +32,9 @@ def test_directory_scope_reader_and_settings_permissions(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account()
     guest, other = account()
-    space = owner.post('/api/workspaces', json={'title': 'Photo directory'}).json()['id']
-    owner.post(f'/api/workspaces/{space}/members', json={'email': other['email'], 'role': 'reader'})
+    space = shared_library(owner, other, personal=True)
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT DO NOTHING")
     root = folder(owner, space, 'Pictures')
     child = folder(owner, space, 'Trip', root['id'])
     outside = folder(owner, space, 'Documents')

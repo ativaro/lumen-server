@@ -7,11 +7,16 @@ from .memory_agent import LearningSession, PROMPT
 
 
 def learn(task):
-    if task["kind"] != "assistant" or task.get("routine_id") or task.get("tool_device_id") or task.get("_ephemeral") or task.get("_memory_learning"):
+    if task["kind"] != "assistant" or task.get("routine_id") or task.get("_ephemeral") or task.get("_memory_learning"):
         return
+    from .mobile_devices import task_scope, lock as mobile_lock
+    if task.get('tool_device_id'):
+        scopes = task_scope(task)
+        if scopes is None or 'memory' not in scopes:
+            return  # Paired desktops learn locally; mobile additionally needs memory consent.
     if not 1 <= len(task["prompt"].strip()) <= 6000:
         return
-    user = dict(id=task["actor_id"], workspace_id=task["workspace_id"])
+    user = dict(id=task["actor_id"])
     with connection(user["id"]) as db:
         settings = load(db)
         if not settings["enabled"] or not settings["learn"]:
@@ -27,9 +32,10 @@ def learn(task):
         ).fetchone():
             return
         rows = db.execute(
-            "SELECT id,title,body,revision,memory_meta FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 40",
-            (task["workspace_id"],),
+            "SELECT id,title,body,revision,memory_meta FROM documents WHERE kind='memory' AND confirmed AND NOT deleted ORDER BY updated DESC LIMIT 40",
         ).fetchall()
+        if not settings["solutions"]:
+            rows = [row for row in rows if row["memory_meta"].get("kind") != "solution"]
         from .jobs import history
 
         previous = history(db, task["id"])[:-1]
@@ -45,6 +51,8 @@ def learn(task):
     ]
 
     def check():
+        if task.get('tool_device_id'):
+            task_scope(task)
         with connection(user["id"]) as db:
             if load(db) != settings:
                 raise RuntimeError("Memory consent changed")
@@ -55,8 +63,8 @@ def learn(task):
                 raise RuntimeError("Conversation unavailable")
             for r in rows:
                 if not db.execute(
-                    "SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND revision=%s AND confirmed AND NOT deleted",
-                    (r["id"], task["workspace_id"], r["revision"]),
+                    "SELECT 1 FROM documents WHERE id=%s AND revision=%s AND kind='memory' AND confirmed AND NOT deleted",
+                    (r["id"], r["revision"]),
                 ).fetchone():
                     raise RuntimeError("Memory source changed")
             if (
@@ -95,7 +103,7 @@ def learn(task):
         items = validated_items(
             learning.items, task["prompt"], context, solutions=settings["solutions"]
         )
-        from .proposals import Proposal, propose, approve
+        from .proposals import Proposal, propose, apply
         from .memory_sync import Metadata
 
         for item in items:
@@ -111,6 +119,8 @@ def learn(task):
                 continue
             check()
             with connection(user["id"]) as db:
+                if task.get('tool_device_id'):
+                    mobile_lock(db, dict(user, device_id=task['tool_device_id'], device_kind='mobile'), 'memory')
                 db.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                     ("memory-preferences:" + str(user["id"]),),
@@ -120,8 +130,8 @@ def learn(task):
                 from .memory_lifecycle import fingerprint
 
                 if db.execute(
-                    "SELECT 1 FROM memory_forgotten WHERE workspace_id=%s AND digest=ANY(%s)",
-                    (task["workspace_id"], [fingerprint(item[k]) for k in ("title", "text", "evidence")]),
+                    "SELECT 1 FROM memory_forgotten WHERE digest=ANY(%s)",
+                    ([fingerprint(item[k]) for k in ("title", "text", "evidence")],),
                 ).fetchone():
                     continue
                 preview = propose(
@@ -143,7 +153,9 @@ def learn(task):
                     user,
                 )
                 if settings["automatic"]:
-                    saved = approve(preview["id"], user)
+                    saved = apply(preview["id"], user, generation=task["generation"])
+                    if saved is None:
+                        continue
                     if old:
                         old.update(
                             body=saved["body"],

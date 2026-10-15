@@ -12,7 +12,7 @@ import {
   type PDFDocumentProxy,
 } from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 GlobalWorkerOptions.workerSrc = worker;
@@ -22,14 +22,13 @@ type FileRow = {
   mime: string;
   version: number;
   size: number;
+  can_write: boolean;
 };
 type Mark = { id: string; page: number; quote: string; note: string };
 export default function Reader({
-  space,
   initialId,
   embedded = false,
 }: {
-  space: Space;
   initialId?: string;
   embedded?: boolean;
 }) {
@@ -45,12 +44,13 @@ export default function Reader({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false);
+  const [chosen, setChosen] = useState<FileRow | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null),
     transcript = useRef<HTMLParagraphElement>(null);
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
   useEffect(() => {
     let alive = true;
-    api<FileRow[]>("/files?workspace=" + space.id)
+    api<FileRow[]>("/files")
       .then((rows) => {
         if (alive) {
           setFiles(rows.filter((f) => f.mime === "application/pdf"));
@@ -60,9 +60,10 @@ export default function Reader({
     return () => {
       alive = false;
     };
-  }, [space.id, initialId]);
+  }, [initialId]);
   useEffect(() => {
     setDoc(null);
+    setChosen(null);
     setMarks([]);
     setPage(1);
     setQuote("");
@@ -76,6 +77,9 @@ export default function Reader({
     setLoading(true);
     (async () => {
       try {
+        const metadata = await api<FileRow>("/files/" + selected, undefined, undefined, controller.signal);
+        if (!alive) return;
+        setChosen(metadata);
         const response = await fetch("/api/files/" + selected + "/content", {
           signal: controller.signal,
         });
@@ -193,7 +197,6 @@ export default function Reader({
       setBusy(false);
     }
   }
-  const chosen = files.find((f) => f.id === selected);
   return (
     <>
       {!embedded && <PageTitle eyebrow={tr("LESEN & FESTHALTEN")} title="Lumen Reader" />}
@@ -299,7 +302,7 @@ export default function Reader({
                 >
                   {text || tr("Kein auslesbarer Text auf dieser Seite.")}
                 </p>
-                {space.role !== "reader" && (
+                {chosen?.can_write === true && (
                   <button
                     onClick={() => {
                       const selection = window.getSelection();
@@ -324,7 +327,7 @@ export default function Reader({
             <p className="muted">
               {chosen?.name} · {tr("Version")} {chosen?.version}
             </p>
-            {doc && space.role !== "reader" && (
+            {doc && chosen?.can_write === true && (
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -365,7 +368,7 @@ export default function Reader({
                 </button>
                 {mark.quote && <blockquote>{mark.quote}</blockquote>}
                 {mark.note && <p className="preserve-lines">{mark.note}</p>}
-                {space.role !== "reader" && (
+                {chosen?.can_write === true && (
                   <button
                     aria-label={tr("Markierung entfernen")}
                     onClick={async () => {

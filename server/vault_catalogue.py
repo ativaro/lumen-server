@@ -319,7 +319,9 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
 
 
 def execute(identity, value, user):
+    from .mobile_devices import lock
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         row = db.execute(
             "SELECT *,expires>now() valid FROM vault_use_requests WHERE id=%s FOR UPDATE", (identity,)
         ).fetchone()
@@ -346,6 +348,7 @@ def execute(identity, value, user):
     state = "uncertain"
     try:
         with connection(user["id"]) as db:
+            lock(db, user, 'vault_sync')
             fresh = db.execute(
                 "SELECT version_id,entries FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
             ).fetchone()

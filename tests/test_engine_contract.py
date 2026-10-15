@@ -243,25 +243,30 @@ def test_project_automation_keeps_full_text_and_denies_tools(monkeypatch):
     assert engine.respond(task, "sources", lambda: None) == "# Full project report"
 
 
-def test_memory_extraction_denies_tools_preserves_chat_and_deletes_ephemeral_session(monkeypatch):
+def test_native_learning_scopes_tools_preserves_chat_and_deletes_ephemeral_session(monkeypatch):
     from server import engine
-    monkeypatch.setattr(engine,'engine',lambda *args:('http://engine','synthetic'))
+    monkeypatch.setattr(engine,'engine',lambda *args,**kwargs:('http://engine','synthetic'))
     monkeypatch.setattr(engine,'load_config',lambda *args:{'model':'test/model'})
     db=MagicMock();monkeypatch.setattr(engine,'connection',db)
     calls=[];client_type=httpx.Client
     def handle(request):
         calls.append(request)
+        if request.url.path=='/mcp':return httpx.Response(200,json={'lumen':{'status':'connected'}})
+        if request.url.path=='/skill':return httpx.Response(200,json=[{'name':'lumen-memory-learning'}])
+        if request.url.path=='/session/status':return httpx.Response(200,json={})
         if request.url.path=='/session':
-            assert json.loads(request.content)['permission']==[{'permission':'*','pattern':'*','action':'deny'}]
+            assert json.loads(request.content)['permission']==[{'permission':'*','pattern':'*','action':'deny'}, {'permission':'skill','pattern':'lumen-memory-learning','action':'allow'}, {'permission':'lumen_*','pattern':'*','action':'allow'}]
             return httpx.Response(200,json={'id':'learning'})
         if request.url.path.endswith('/prompt_async'):
             body=json.loads(request.content)
-            assert 'agent' not in body and 'no tools' in body['system']
+            from server.memory_agent import PROMPT
+            assert body['agent']=='lumen-native' and body['system']==PROMPT
+            assert 'format' not in body
             return httpx.Response(200,json=True)
-        if request.method=='GET':return httpx.Response(200,json=[{'info':{'role':'assistant','time':{'completed':1}},'parts':[{'type':'text','text':'{"memories":[]}'}]}])
+        if request.method=='GET':return httpx.Response(200,json=[{'info':{'role':'assistant','finish':'stop','time':{'completed':1}},'parts':[{'type':'text','text':'{"memories":[]}'}]}])
         return httpx.Response(200,json=True)
     monkeypatch.setattr(engine.httpx,'Client',lambda **kw:client_type(transport=httpx.MockTransport(handle),**kw))
-    result=engine.respond(dict(id='task',actor_id='user',workspace_id='workspace',title='Learn',prompt='Synthetic extraction',_memory_learning=True),'',lambda:None)
+    result=engine.respond(dict(id='task',actor_id='user',workspace_id='workspace',generation=1,title='Learn',prompt='Synthetic extraction',_memory_learning=True,_native={'learning':True}),'',lambda:None)
     assert result=='{"memories":[]}'
     assert any(r.method=='DELETE' and r.url.path=='/session/learning' for r in calls)
     assert not any('UPDATE tasks SET engine_session' in str(call) for call in db.mock_calls)

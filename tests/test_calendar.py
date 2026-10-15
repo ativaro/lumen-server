@@ -19,7 +19,6 @@ def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
     ).json()
     cfg = dict(
         id=str(uuid4()),
-        workspace_id=str(user["workspace_id"]),
         title="Calendar",
         target_id=t["id"],
         path="/dav",
@@ -32,7 +31,7 @@ def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
     assert cfg["password"] not in result.text
     assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
     assert owner.post("/api/calendar/accounts", json={**cfg, "password": "changed"}).status_code == 409
-    assert other.get("/api/calendar/accounts", params={"workspace": cfg["workspace_id"]}).status_code == 403
+    assert other.get("/api/calendar/accounts").json() == []
     monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
     assert other.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
     p = dict(
@@ -271,7 +270,6 @@ def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
     identity = str(uuid4())
     cfg = dict(
         id=identity,
-        workspace_id=str(user["workspace_id"]),
         title="Private",
         target_id=target["id"],
         path="/",
@@ -305,3 +303,6 @@ def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
     response = owner.post(url)
     assert response.json()["state"] == "uncertain" and "secret" not in response.text
     assert owner.post(url).status_code == 409 and len(writes) == 1
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

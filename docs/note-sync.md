@@ -1,15 +1,15 @@
 # Notizabgleich: privat und in gemeinsamen Bereichen
 
-Im Server zeigt [Lumen Wissen](wissen.md) die abgeglichenen Ordner als Sammlungen.
+Im Server zeigt [Lumen Notes](wissen.md) die abgeglichenen Ordner als Sammlungen.
 KI-Freigaben sind davon getrennt: Synchronisieren allein erlaubt Lumen noch keinen
 Zugriff als Auftragskontext. Die Serverfreigabe wird dort pro Notiz gesetzt;
 lokale Desktop-Freigaben werden nicht automatisch übernommen.
 
-Opt-in in Lumen Wissen für den ausgewählten Notizordner und die aktuelle
-Serververbindung. Das Gerät benötigt die standardmäßig ausgeschaltete Fähigkeit
-`notes`. Texte liegen im privaten oder bewusst ausgewählten gemeinsamen
-Serverbereich. Ordnerpfade werden mitabgeglichen; verknüpfte Anhänge sind separat
-opt-in. Das Lumen-Gedächtnis und Dateien außerhalb dieses Notizbuchs bleiben getrennt.
+Der Abgleich benötigt die Gerätefähigkeit `notes`, eine gültige Kontoverbindung
+und ein zugeordnetes lokales Notizbuch. Neue Inhalte gehören zum Konto;
+bestehende gemeinsame Ressourcen behalten ihre Rechte. Verknüpfte Anhänge
+werden nur entsprechend ihrer gesonderten Freigabe übertragen. Gedächtnis und
+Dateien außerhalb des Notizbuchs bleiben getrennt.
 
 Vertrag: stabile UUID je Markdown-Notiz, lokale Checkpoints je Serveridentität und
 Notizordner, bedingtes Schreiben gegen die zuletzt bestätigte Serverrevision.
@@ -24,10 +24,9 @@ Ordner, unvollständige Scans und Rechteentzug führen zum Abbruch, nicht zur
 Interpretation als gelöschte Notizen. Rechteentzug löscht keine lokalen Kopien.
 
 Automatik: über den vorhandenen Desktop-Verbindungsdienst auch bei geschlossenem
-Wissen; bei geöffnetem Wissen zusätzlich bei ruhendem Editor in regelmäßigen Abständen; manuelles Anstoßen im selben Dialog. Offline-Änderungen
-werden beim nächsten erfolgreichen Durchlauf abgeglichen. Kein automatischer
-Abgleich vor ausdrücklicher Aktivierung und keine Aktivierung persönlicher Daten
-durch Installation/Tests. Sicherungen bleiben ein unabhängiger Schutz.
+Notes; bei geöffnetem Notes zusätzlich bei ruhendem Editor in regelmäßigen Abständen; manuelles Anstoßen im selben Dialog. Offline-Änderungen
+werden beim nächsten erfolgreichen Durchlauf abgeglichen. Die konkrete Aktivierung verwaltet Lumen Notes für die jeweilige Verbindung;
+Installation und Tests dürfen keine persönlichen Notizbücher als Testdaten verwenden. Sicherungen bleiben ein unabhängiger Schutz.
 
 Abnahme mit synthetischen Notizordnern: zwei Geräte, Server-Webänderungen,
 Offline-Änderungen, Bearbeitung gegen Bearbeitung/Löschung, verlorene Antwort,
@@ -38,8 +37,8 @@ Fähigkeit/Widerruf, Ordner-/Symlinkschutz und unveränderter lokaler Entwurf.
 
 1. Desktop wie bisher koppeln. Im Server unter **Geräte → Fähigkeiten verwalten**
    ausdrücklich **Notizen synchronisieren** zulassen.
-2. In **Lumen Wissen → Einstellungen → Serverabgleich …** Server, Konto und
-   persönlichen Notizordner prüfen und den Abgleich aktivieren.
+2. In **Lumen Notes** die Serververbindung, das Konto und das zugeordnete
+   persönliche Notizbuch prüfen.
 3. **Jetzt abgleichen** oder den Hintergrundabgleich alle 60 Sekunden nutzen.
    Neue Desktopnotizen übernehmen den relativen Serverpfad; ältere Notizen ohne Pfad liegen in **Server**.
    Parallele lokale Fassungen erscheinen dort als **Konflikt · …**.

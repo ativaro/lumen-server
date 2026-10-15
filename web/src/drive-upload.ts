@@ -5,7 +5,7 @@ import { tr } from "./i18n";
 type State = {id: string; offset: number; size: number};
 const chunkSize = 4 * 1024 ** 2;
 
-export async function uploadDrive<T>(file: File, workspace: string, folder: string | null,
+export async function uploadDrive<T>(file: File, account: string, folder: string | null,
   previous: {id: string; revision: number} | undefined, progress: (done: number, total: number) => void): Promise<T> {
   const hash = await createSHA256(); hash.init();
   for (let offset = 0; offset < file.size; offset += chunkSize) {
@@ -15,14 +15,14 @@ export async function uploadDrive<T>(file: File, workspace: string, folder: stri
   const sha256 = hash.digest("hex");
   // Stable per intended destination/version: reselecting the same file resumes it.
   const keyHash = await createSHA256();
-  keyHash.init(); keyHash.update(JSON.stringify([workspace, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type]));
+  keyHash.init(); keyHash.update(JSON.stringify([account, folder, file.name, file.size, sha256, previous?.id, previous?.revision, file.type]));
   const hex = keyHash.digest("hex").slice(0, 32);
   const pendingKey = "lumen-drive-upload:" + hex;
   let requestId = localStorage.getItem(pendingKey);
   if (!requestId) { requestId = crypto.randomUUID(); localStorage.setItem(pendingKey, requestId); }
 
   let state = await api<State>("/drive/uploads/" + requestId, {
-    workspace, folder, name: file.name, size: file.size, sha256,
+    folder, name: file.name, size: file.size, sha256,
     mime: /^[\w.+-]+\/[\w.+-]+$/.test(file.type) ? file.type : "application/octet-stream",
     replaces: previous?.id ?? null, revision: previous?.revision ?? null,
   });

@@ -4,10 +4,10 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from croniter import croniter
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
 from .jobs import check_private_sources
 
@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api")
 
 
 class Routine(BaseModel):
-    workspace_id: UUID
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=100)
     kind: Literal["summary", "backup_check", "assistant", "household_check"] = "summary"
     prompt: str = Field(default="", max_length=20000)
@@ -51,38 +51,42 @@ class Routine(BaseModel):
 
 
 @router.get("/routines")
-def routines(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def routines(user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT * FROM routines WHERE workspace_id=%s AND project_item_id IS NULL AND NOT watch_project ORDER BY created",
-            (workspace,),
+        rows = db.execute(
+            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM routines WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created"
         ).fetchall()
+        return [public(row) for row in rows]
+
+
+def public(row):
+    return {key: value for key, value in row.items() if key != "workspace_id"}
 
 
 @router.post("/routines")
 def create(body: Routine, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
-    check_private_sources(body.kind, body.workspace_id, user["id"])
+    storage = personal_storage(user)
+    check_private_sources(body.kind, storage, user["id"])
     if body.kind == "household_check":
         from .household import check_device
 
         check_device(user)
     with connection(user["id"]) as db:
-        validate_sources(db, body.source_ids, body.workspace_id)
+        validate_sources(db, body.source_ids, destination=storage)
         from .service_tasks import references
 
-        service_refs = references(db, body.service_ids, user, body.workspace_id)
+        service_refs = references(db, body.service_ids, user, storage)
     values = body.model_dump()
     values["source_ids"] = Jsonb([str(x) for x in body.source_ids])
     values["service_refs"] = Jsonb(service_refs)
-    values.update(id=uuid4(), user_id=user["id"])
+    values.update(id=uuid4(), user_id=user["id"], workspace_id=storage)
     with connection(user["id"]) as db:
-        return db.execute(
+        row = db.execute(
             """INSERT INTO routines(id,user_id,workspace_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs)
          VALUES (%(id)s,%(user_id)s,%(workspace_id)s,%(name)s,%(kind)s,%(prompt)s,%(trigger)s,%(interval_minutes)s,%(cron)s,%(timezone)s,%(quiet_start)s,%(quiet_end)s,%(source_ids)s,%(service_refs)s) RETURNING *""",
             values,
         ).fetchone()
+    return public(dict(row, can_write=True))
 
 
 class Enabled(BaseModel):
@@ -101,6 +105,8 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
         access(user, r["workspace_id"], True)
         if r["revision"] != body.revision:
             raise HTTPException(409, "Routine inzwischen geändert. Bitte neu laden.")
+        if body.enabled:
+            validate_sources(db, r["source_ids"], destination=r["workspace_id"])
         if body.enabled and r["kind"] == "household_check":
             from .household import check_device
 
@@ -115,8 +121,8 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
                 )
         next_run = next_time(r, datetime.now(timezone.utc))
         db.execute(
-            "UPDATE routines SET enabled=%s,next_run=%s,revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events WHERE workspace_id=%s) WHERE id=%s",
-            (body.enabled, next_run, r["workspace_id"], identity),
+            "UPDATE routines SET enabled=%s,next_run=%s,revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=%s",
+            (body.enabled, next_run, identity),
         )
     return {"ok": True}
 
@@ -124,9 +130,11 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
 @router.delete("/routines/{identity}")
 def delete(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        if db.execute(
-            "SELECT 1 FROM routines WHERE id=%s AND (project_item_id IS NOT NULL OR watch_project)", (identity,)
-        ).fetchone():
+        row = db.execute("SELECT * FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Routine nicht gefunden.")
+        access(user, row["workspace_id"], True)
+        if row["project_item_id"] or row["watch_project"]:
             raise HTTPException(400, "Diese Automation wird in Projekte verwaltet.")
         db.execute("DELETE FROM routines WHERE id=%s", (identity,))
     return {"ok": True}
@@ -138,8 +146,6 @@ class Revision(Routine):
 
 @router.put("/routines/{identity}")
 def edit(identity: UUID, body: Revision, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
-    check_private_sources(body.kind, body.workspace_id, user["id"])
     if body.kind == "household_check":
         from .household import check_device
 
@@ -148,10 +154,17 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
     values["identity"] = identity
     values["source_ids"] = Jsonb([str(x) for x in body.source_ids])
     with connection(user["id"]) as db:
-        validate_sources(db, body.source_ids, body.workspace_id)
+        old = db.execute("SELECT workspace_id FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if not old:
+            raise HTTPException(404, "Routine nicht gefunden.")
+        storage = old["workspace_id"]
+        access(user, storage, True)
+        check_private_sources(body.kind, storage, user["id"])
+        validate_sources(db, body.source_ids, destination=storage)
         from .service_tasks import references
 
-        service_refs = references(db, body.service_ids, user, body.workspace_id)
+        service_refs = references(db, body.service_ids, user, storage)
+        values["workspace_id"] = storage
         values["service_refs"] = Jsonb(service_refs)
         row = db.execute(
             """UPDATE routines SET name=%(name)s,kind=%(kind)s,prompt=%(prompt)s,
@@ -162,22 +175,22 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
         ).fetchone()
         if not row:
             raise HTTPException(409, "Routine inzwischen geändert oder nicht freigegeben.")
-    return row
+    return public(dict(row, can_write=True))
 
 
 @router.post("/routines/preview")
 def preview(body: Routine, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
-    check_private_sources(body.kind, body.workspace_id, user["id"])
+    storage = personal_storage(user)
+    check_private_sources(body.kind, storage, user["id"])
     if body.kind == "household_check":
         from .household import check_device
 
         check_device(user)
     with connection(user["id"]) as db:
-        validate_sources(db, body.source_ids, body.workspace_id)
+        validate_sources(db, body.source_ids, destination=storage)
         from .service_tasks import references
 
-        service_refs = references(db, body.service_ids, user, body.workspace_id)
+        service_refs = references(db, body.service_ids, user, storage)
     row = body.model_dump()
     now = datetime.now(timezone.utc)
     dates = []
@@ -187,7 +200,6 @@ def preview(body: Routine, user=Depends(current_user)):
         dates.append(now)
     return {
         "next_runs": dates,
-        "workspace_id": body.workspace_id,
         "kind": body.kind,
         "writes": False,
         "service_refs": service_refs,
@@ -259,8 +271,8 @@ def tick(now=None):
                 dispatch(db, r, now)
                 continue
             latest = db.execute(
-                "SELECT COALESCE(max(id),0) AS n FROM events WHERE workspace_id=%s AND kind=%s",
-                (r["workspace_id"], r["trigger"]),
+                "SELECT COALESCE(max(e.id),0) AS n FROM events e JOIN memberships m ON m.workspace_id=e.workspace_id AND m.user_id=%s WHERE e.kind=%s",
+                (r["user_id"], r["trigger"]),
             ).fetchone()["n"]
             if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
                 continue
@@ -294,13 +306,11 @@ def tick(now=None):
                 db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
 
 
-def validate_sources(db, identities, workspace):
-    for identity in identities:
-        if not db.execute(
-            "SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted",
-            (identity, workspace),
-        ).fetchone():
-            raise HTTPException(403, "Diese Quelle ist nicht im Projekt freigegeben.")
+def validate_sources(db, identities, *, destination=None):
+    from .context import sources
+    rows = sources(db, identities, destination=destination)
+    if any(row["kind"] != "note" for row in rows):
+        raise HTTPException(403, "Diese Quelle ist keine für Lumen freigegebene Notiz.")
 
 
 @router.get("/routines/{identity}/history")

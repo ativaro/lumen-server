@@ -1,18 +1,19 @@
 import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
-export type AppRoute = { page: string; space: string; jump: { id: string; kind: string } | null };
+export type AppRoute = { page: string; jump: { id: string; kind: string } | null };
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;
-  const app = query.get("app") || "home";
-  const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
+  const app = query.get("app") || "conversations";
+  const requested = app === "spaces" ? "projects" : app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
-  return { page, space: query.get("workspace") || "", jump: id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
+  const project = page === "projects" && app !== "spaces" ? query.get("project") || query.get("workspace") : null;
+  return { page, jump: project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
 }
 
 // Browser history holds navigation only, never conversation text or credentials.
-export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: () => boolean) {
+export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean) {
   const latest = useRef({ route, restore, canLeave }); latest.current = { route, restore, canLeave };
   const previous = useRef("");
   const restoring = useRef(false);
@@ -25,9 +26,10 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current === serialized) return;
     const url = new URL(location.href);
     url.searchParams.set("app", route.page);
-    if (route.space) url.searchParams.set("workspace", route.space);
-    else url.searchParams.delete("workspace");
+    url.searchParams.delete("workspace");
     url.searchParams.delete("file");
+    url.searchParams.delete("project");
+    if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);
     if (route.page !== "devices") url.searchParams.delete("device");
     if (!["tasks", "conversations"].includes(route.page)) url.searchParams.delete("task");
     url.searchParams.delete("memory");
@@ -38,14 +40,14 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current) history.pushState(state, "", url);
     else history.replaceState(state, "", url);
     previous.current = serialized;
-  }, [route.page, route.space, route.jump?.id, route.jump?.kind, enabled]);
+  }, [route.page, route.jump?.id, route.jump?.kind, enabled]);
   useEffect(() => {
     if (!enabled) return;
     const pop = (event: PopStateEvent) => {
       if (undo.current) { undo.current = false; return; }
       const next = event.state?.lumenRoute as AppRoute | undefined;
       if (!next) return;
-      if (!latest.current.canLeave()) {
+      if (!latest.current.canLeave(next)) {
         undo.current = true;
         history.go(position.current - event.state.position);
         return;

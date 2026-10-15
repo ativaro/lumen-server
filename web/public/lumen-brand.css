@@ -22,7 +22,7 @@
 }
 .server-apps button > .lumen-app-icon { width: 40px; height: 40px; margin-bottom: 6px; }
 .server-apps.catalog button > .lumen-app-icon { width: 48px; height: 48px; }
-/* Replace only web presentation; existing app bundles and mobile PNG assets remain compatible. */
+/* Compatibility for older open web clients. New builds load these SVGs directly. */
 .lumen-app-icon[src="/app-icons/lumen-backups.png"] { content: url("/app-icons/web/lumen-backups.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-companion.png"] { content: url("/app-icons/web/lumen-companion.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-desktop.png"] { content: url("/app-icons/web/lumen-desktop.svg"); }

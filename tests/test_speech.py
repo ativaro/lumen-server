@@ -31,7 +31,7 @@ def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):
         files={"file": ("sample.wav", wav(), "audio/wav")},
     ).json()
     body = dict(
-        workspace_id=str(u["workspace_id"]),
+
         prompt="Transcribe selected recording",
         kind="transcription",
         media_file=uploaded["id"],
@@ -42,7 +42,7 @@ def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):
     created = a.post("/api/tasks", json=body)
     assert created.status_code == 200, created.text
     assert a.post("/api/tasks", json=body).json()["id"] == created.json()["id"]
-    assert b.post("/api/tasks", json=body).status_code == 403
+    assert b.post("/api/tasks", json=body).status_code == 404
     assert (
         a.post("/api/tasks", json={**body, "kind": "assistant", "idempotency_key": str(uuid4())}).status_code
         == 400
@@ -71,13 +71,13 @@ def test_real_offline_transcription_worker(monkeypatch, tmp_path):
     shutil.copyfile(fixture / "small-q5_1.bin", speech.model_path())
     a, u = account()
     dictated = a.post(
-        "/api/speech/dictate?workspace=" + str(u["workspace_id"]),
+        "/api/speech/dictate",
         content=(fixture / "jfk.wav").read_bytes(),
         headers={"Content-Type": "audio/wav"},
     )
     assert dictated.status_code == 200, dictated.text
     assert "country" in dictated.json()["text"].lower() and "[00:" not in dictated.json()["text"]
-    assert a.get("/api/files?workspace=" + str(u["workspace_id"])).json() == []
+    assert a.get("/api/files").json() == []
     uploaded = a.post(
         "/api/files",
         data={"workspace": str(u["workspace_id"])},
@@ -86,7 +86,7 @@ def test_real_offline_transcription_worker(monkeypatch, tmp_path):
     response = a.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(u["workspace_id"]),
+
             prompt="Transcribe public test recording",
             kind="transcription",
             media_file=uploaded["id"],
@@ -113,10 +113,10 @@ def test_media_script_sources_and_model_context_are_explicit(monkeypatch, tmp_pa
     b, v = account()
     foreign = b.post(
         "/api/documents",
-        json={"workspace_id": str(v["workspace_id"]), "title": "Private", "body": "Never share"},
+        json={"title": "Private", "body": "Never share"},
     ).json()
     values = dict(
-        workspace_id=str(u["workspace_id"]),
+
         mode="radio",
         text="Selected public text",
         idempotency_key=str(uuid4()),
@@ -125,7 +125,7 @@ def test_media_script_sources_and_model_context_are_explicit(monkeypatch, tmp_pa
     task = a.post("/api/media/script", json=values)
     assert task.status_code == 200, task.text
     assert a.post("/api/media/script", json=values).json()["id"] == task.json()["id"]
-    assert b.get("/api/media/tasks", params={"workspace": str(u["workspace_id"])}).status_code == 403
+    assert b.get("/api/media/tasks").json() == []
     assert a.post("/api/media/script", json={**values, "minutes": 21}).status_code == 422
     prompts = []
     monkeypatch.setattr(
@@ -163,7 +163,7 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
     ).json()
     task = a.post(
         "/api/media/transcribe",
-        json={"workspace_id": str(u["workspace_id"]), "file_id": file["id"], "idempotency_key": str(uuid4())},
+        json={"file_id": file["id"], "idempotency_key": str(uuid4())},
     ).json()
     code = "import sys,hashlib; from server import speech,worker; speech.MODEL_SIZE=5; speech.MODEL_HASH=hashlib.sha256(b'model').hexdigest(); worker.execute(sys.argv[1])"
     parent = subprocess.Popen(
@@ -184,7 +184,10 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             stat = Path("/proc") / str(child) / "stat"
-            if not stat.exists() or stat.read_text().split()[2] == "Z":
+            try:
+                if stat.read_text().split()[2] == "Z":
+                    break
+            except FileNotFoundError:
                 break
             time.sleep(0.05)
         else:
@@ -206,7 +209,7 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
     note = a.post(
         "/api/documents",
         json={
-            "workspace_id": str(u["workspace_id"]),
+
             "title": "Chosen source",
             "body": "Private text",
             "ai_allowed": True,
@@ -215,7 +218,7 @@ def test_deleted_media_source_never_reaches_model(monkeypatch, tmp_path):
     task = a.post(
         "/api/media/script",
         json={
-            "workspace_id": str(u["workspace_id"]),
+
             "mode": "radio",
             "source_ids": [note["id"]],
             "idempotency_key": str(uuid4()),
@@ -265,11 +268,12 @@ def test_dictation_ephemeral_boundaries_and_revocation(monkeypatch, tmp_path):
     a, u = account()
     b, _ = account()
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    url = "/api/speech/dictate?workspace=" + str(u["workspace_id"])
+    url = "/api/speech/dictate"
     headers = {"Content-Type": "audio/wav"}
     assert a.post(url, content=wav(), headers=headers).status_code == 503
     monkeypatch.setattr(speech, "ready", lambda: True)
-    assert b.post(url, content=wav(), headers=headers).status_code == 403
+    assert b.post("/api/auth/logout").status_code == 200
+    assert b.post(url, content=wav(), headers=headers).status_code == 401
     assert a.post(url, content=wav()).status_code == 415
     seen = []
 
@@ -284,7 +288,7 @@ def test_dictation_ephemeral_boundaries_and_revocation(monkeypatch, tmp_path):
     response = a.post(url, content=wav(), headers=headers)
     assert response.status_code == 200 and response.json()["text"] == "你好 Lumen. Files und Vault."
     assert len(seen) == 1 and not seen[0].exists()
-    assert a.get("/api/files?workspace=" + str(u["workspace_id"])).json() == []
+    assert a.get("/api/files").json() == []
     assert a.post(url, content=b"x" * (16000 * 2 * 90 + 4097), headers=headers).status_code == 413
     assert len(seen) == 1
     with speech.recognition_slot():
@@ -337,5 +341,8 @@ def test_dictation_disconnect_stops_recognizer_and_removes_audio(monkeypatch, tm
 
     monkeypatch.setattr(speech, "recognize", recognize)
     with pytest.raises(HTTPException) as result:
-        asyncio.run(speech.dictate(request, u["workspace_id"], u))
+        asyncio.run(speech.dictate(request, u))
     assert result.value.status_code == 422 and len(seen) == 1 and not seen[0].exists()
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

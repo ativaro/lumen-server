@@ -11,8 +11,8 @@ type Suggestion = { routine_id: string; key: string; title: string; detail: stri
   revision: number; feedback: string; snoozed_until: string | null;
   evidence: { id: string; revision: number; quote: string }[] };
 
-export function ProjectWatch({ workspace, projectRevision, goal, notes, disabled, onDirty }: {
-  workspace: string; projectRevision: number; goal: string; notes: Note[]; disabled: boolean;
+export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled, onDirty }: {
+  projectId: string; projectRevision: number; goal: string; notes: Note[]; disabled: boolean;
   onDirty: (dirty: boolean) => void;
 }) {
   const [state, setState] = useState<WatchState | null>(null);
@@ -24,17 +24,17 @@ export function ProjectWatch({ workspace, projectRevision, goal, notes, disabled
   useEffect(() => { onDirty(dirty || busy); return () => onDirty(false); }, [dirty, busy, onDirty]);
   useEffect(() => {
     const controller = new AbortController();
-    api<WatchState>(`/projects/${workspace}/watch`, undefined, undefined, controller.signal).then(value => {
+    api<WatchState>(`/projects/${projectId}/watch`, undefined, undefined, controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setState(value); setSelected(value.routine?.source_ids || []); setDirty(false); setError("");
       if (value.routine) { setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
-  }, [workspace, reload]);
+  }, [projectId, reload]);
   async function save(enabled: boolean) {
     setBusy(true); setError("");
     try {
-      const routine = await api<Routine>(`/projects/${workspace}/watch`, {
+      const routine = await api<Routine>(`/projects/${projectId}/watch`, {
         revision: state?.routine?.revision || 0, project_revision: projectRevision, enabled,
         source_ids: selected, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
       }, "PUT");
@@ -79,8 +79,8 @@ export function ProjectWatch({ workspace, projectRevision, goal, notes, disabled
   </section>;
 }
 
-export function ProjectSuggestions({ workspace, openNote, configure }: {
-  workspace: string; openNote: (id: string) => void; configure?: () => void;
+export function ProjectSuggestions({ projectId, openNote, configure }: {
+  projectId: string; openNote: (id: string) => void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [loaded, setLoaded] = useState(false), [history, setHistory] = useState(false);
@@ -90,18 +90,18 @@ export function ProjectSuggestions({ workspace, openNote, configure }: {
     async function load() {
       if (running) return; running = true;
       try {
-        const result = await api<Suggestion[]>(`/projects/${workspace}/suggestions`, undefined, undefined, controller.signal);
+        const result = await api<Suggestion[]>(`/projects/${projectId}/suggestions`, undefined, undefined, controller.signal);
         if (!controller.signal.aborted) { setItems(result); setLoaded(true); }
       } catch (e) { if (!controller.signal.aborted) setError((e as Error).message); }
       finally { running = false; }
     }
     void load(); const timer = setInterval(load, 15000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [workspace, refresh]);
+  }, [projectId, refresh]);
   async function respond(item: Suggestion, feedback: string) {
     setBusy(true); setError("");
     try {
-      const result = await api<Partial<Suggestion>>(`/projects/${workspace}/suggestions/${item.routine_id}`, {
+      const result = await api<Partial<Suggestion>>(`/projects/${projectId}/suggestions/${item.routine_id}`, {
         key: item.key, revision: item.revision, feedback,
       });
       setItems(rows => rows.map(row => row.key === item.key ? {...row, ...result} : row));
@@ -111,7 +111,7 @@ export function ProjectSuggestions({ workspace, openNote, configure }: {
   const shown = items.filter(item => history || item.feedback === "open" && (!item.snoozed_until || Date.parse(item.snoozed_until) <= Date.now()));
   return <section className="project-suggestions panel" aria-label={tr("Lumen Heute")}>
     <div className="watch-heading"><h2>{tr("Lumen Heute")}</h2>{configure && <button className="text-button" onClick={configure}>{tr("Im Projekt einrichten")}</button>}</div>
-    <p className="muted">{tr("Belegte nächste Schritte für den gewählten Projektarbeitsraum.")}</p>
+    <p className="muted">{tr("Belegte nächste Schritte für dieses Projekt.")}</p>
     {error && <p role="alert" className="error">{error} <button onClick={() => { setError(""); setRefresh(v => v + 1); }}>{tr("Erneut laden")}</button></p>}
     <label className="watch-check"><input type="checkbox" checked={history} onChange={e => setHistory(e.target.checked)} />{tr("Zurückgestellte und bewertete Vorschläge zeigen")}</label>
     {!shown.length && <p role="status">{tr(loaded ? "Gerade liegt kein aktueller Vorschlag vor." : "Wird geladen …")}</p>}

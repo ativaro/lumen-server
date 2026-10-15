@@ -34,7 +34,7 @@ COPY requirements.lock requirements-hashed.txt ./
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt
 COPY deploy/fetch_engine.py /tmp/fetch_engine.py
 RUN python /tmp/fetch_engine.py && rm /tmp/fetch_engine.py
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models

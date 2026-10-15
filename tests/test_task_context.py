@@ -10,15 +10,15 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     workspace = str(user["workspace_id"])
     doc = a.post(
         "/api/documents",
-        json=dict(workspace_id=workspace, title="Source", body="Original 日本語", ai_allowed=True),
+        json=dict( title="Source", body="Original 日本語", ai_allowed=True),
     ).json()
     ref = dict(id=doc["id"], kind="note", revision=1, mode="reference")
     assert (
-        a.post("/api/context/preview", params={"workspace": workspace}, json=ref).json()["text"]
+        a.post("/api/context/preview", json=ref).json()["text"]
         == "Original 日本語"
     )
     assert (
-        b.post("/api/context/preview", params={"workspace": str(other["workspace_id"])}, json=ref).status_code
+        b.post("/api/context/preview", json=ref).status_code
         == 404
     )
 
@@ -26,7 +26,7 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
         return a.post(
             "/api/tasks",
             json=dict(
-                workspace_id=workspace,
+
                 prompt="Use selected context",
                 idempotency_key=str(uuid4()),
                 attachments=[attachment],
@@ -56,12 +56,10 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     assert "Original 日本語" in calls[0] and "Different" not in calls[0]
     file = a.post(
         "/api/files",
-        data={"workspace": workspace},
         files={"file": ("context.txt", b"text bytes", "text/plain")},
     ).json()
     preview = a.post(
         "/api/context/preview",
-        params={"workspace": workspace},
         json=dict(id=file["id"], kind="file", revision=1),
     )
     assert preview.status_code == 200 and preview.json()["text"] == "text bytes"
@@ -69,16 +67,14 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     assert (
         a.post(
             "/api/context/preview",
-            params={"workspace": workspace},
-            json=dict(id=file["id"], kind="file", revision=1),
+                json=dict(id=file["id"], kind="file", revision=1),
         ).status_code
         == 409
     )
     assert (
         a.post(
             "/api/context/preview",
-            params={"workspace": workspace},
-            json=dict(id="../../etc/passwd", kind="file", revision=1),
+                json=dict(id="../../etc/passwd", kind="file", revision=1),
         ).status_code
         == 422
     )
@@ -96,7 +92,6 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
     content = "Explicit context 日本語 — 120 CHF"
     file = owner.post(
         "/api/files",
-        data={"workspace": workspace},
         files={
             "file": ("selected.txt", content.encode(), "text/plain"),
         },
@@ -104,12 +99,12 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
     tasks = []
     for mode in ("reference", "copy"):
         ref = dict(id=file["id"], kind="file", revision=1, mode=mode)
-        preview = owner.post("/api/context/preview", params={"workspace": workspace}, json=ref).json()
+        preview = owner.post("/api/context/preview", json=ref).json()
         assert preview["text"] == content
         task = owner.post(
             "/api/tasks",
             json=dict(
-                workspace_id=workspace,
+
                 prompt="Use only this selected text",
                 target=device["id"],
                 attachments=[ref],

@@ -4,7 +4,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from .auth import current_user
-from .content import access
 from .db import connection
 from .photos import ELIGIBLE, PROJECTION, original
 
@@ -14,8 +13,7 @@ MISSING = "coalesce(p.metadata->>'comparison_version','')!='1'"
 
 
 @router.get("/comparisons")
-def status(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def status(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute(
             "SELECT count(*) AS total,count(*) FILTER(WHERE "
@@ -25,8 +23,7 @@ def status(workspace: UUID, user=Depends(current_user)):
             + " AND "
             + ATTEMPTED
             + ") AS attempted "
-            "FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE f.workspace_id=%s AND " + ELIGIBLE,
-            (workspace,),
+            "FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE " + ELIGIBLE,
         ).fetchone()
 
 
@@ -35,34 +32,31 @@ class Prepare(BaseModel):
 
 
 @router.post("/comparisons")
-def prepare(body: Prepare, workspace: UUID, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+def prepare(body: Prepare, user=Depends(current_user)):
+    from .jobs import NewTask, submit, public_task
 
-    access(user, workspace, True)
-    prefix = f"photo-compare-v1:{body.request_id}:{workspace}:"
+    prefix = f"photo-compare-v1:{body.request_id}:account:"
     with connection(user["id"]) as db:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(workspace),))
         replay = db.execute(
             "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key LIKE %s ORDER BY created,id",
             (user["id"], prefix + "%"),
         ).fetchall()
         if replay:
-            return replay
+            return [public_task(row) for row in replay]
         rows = db.execute(
-            "SELECT f.id,f.name FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE f.workspace_id=%s AND "
+            "SELECT f.id,f.workspace_id,f.name FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_role(f.workspace_id) IN ('manager','editor') AND "
             + ELIGIBLE
             + " AND "
             + MISSING
             + " AND NOT "
             + ATTEMPTED
             + " AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' AND t.state IN ('queued','running','paused','pause_requested')) ORDER BY f.created DESC,f.id DESC LIMIT 10",
-            (workspace,),
         ).fetchall()
         return [
-            submit(
+            public_task(submit(
                 NewTask(
-                    workspace_id=workspace,
+                    workspace_id=row["workspace_id"],
                     kind="photo_process",
                     media_file=row["id"],
                     prompt="Fotovergleich vorbereiten: " + row["name"],
@@ -70,7 +64,7 @@ def prepare(body: Prepare, workspace: UUID, user=Depends(current_user)):
                 ),
                 user,
                 transaction=db,
-            )
+            ))
             for row in rows
         ]
 
@@ -89,7 +83,7 @@ def similar(identity: UUID, user=Depends(current_user)):
         distance = "bit_count((CASE WHEN p.metadata->>'comparison_hash' ~ '^[01]{128}$' THEN (p.metadata->>'comparison_hash')::bit(128) END) # %s::bit(128))"
         rows = db.execute(
             PROJECTION.replace("SELECT f.id", "SELECT " + distance + " AS difference,f.id", 1)
-            + " WHERE f.workspace_id=%s AND "
+            + " WHERE "
             + ELIGIBLE
             + " AND f.id!=%s AND f.sha256!=%s"
             " AND p.metadata->>'comparison_version'='1' AND p.width::numeric/p.height BETWEEN %s AND %s AND "
@@ -97,7 +91,6 @@ def similar(identity: UUID, user=Depends(current_user)):
             + "<=10 ORDER BY difference,f.created DESC,f.id DESC LIMIT 31",
             (
                 value,
-                source["workspace_id"],
                 identity,
                 source["sha256"],
                 meta["width"] / meta["height"] * 0.9,

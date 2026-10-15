@@ -1,3 +1,4 @@
+from legacy_photo_fixtures import shared_library, revoke
 from uuid import uuid4
 
 from test_auth import account
@@ -8,19 +9,21 @@ def test_collections_preserve_originals_versions_and_workspace_boundaries(monkey
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, guest = account()
-    space = owner.post("/api/workspaces", json={"title": "Photos"}).json()["id"]
-    owner.post(f"/api/workspaces/{space}/members", json={"email": guest["email"], "role": "reader"})
+    space = shared_library(owner, guest)
     photo = upload(owner, space)
     foreign = upload(reader, guest["workspace_id"])
     response = owner.post("/api/photos/albums", params={"workspace": space}, json={"title": "Holiday"})
     assert response.status_code == 200, response.text
     album = response.json()
+    from server.db import connection
+    with connection() as db:
+        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')",(user["workspace_id"],guest["id"]))
     route = "/api/photos/albums/" + album["id"]
     assert owner.put(route + "/items", json={"files": [photo["id"]]}).status_code == 200
     assert owner.put(route + "/items", json={"files": [photo["id"]]}).status_code == 200
     assert owner.put(route + "/items", json={"files": [foreign["id"]]}).status_code == 404
     assert reader.put(route + "/items", json={"files": [photo["id"]]}).status_code == 403
-    assert reader.post("/api/photos/albums", params={"workspace": space}, json={"title": "No"}).status_code == 403
+    assert reader.post("/api/photos/albums", json={"title": "Personal album"}).status_code == 200
     owner.put(f"/api/files/{photo['id']}/favorite", json={"favorite": True})
     def feed(client=owner, **params):
         r = client.get("/api/photos", params={"workspace": space, **params})
@@ -75,6 +78,6 @@ def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeyp
     assert found.status_code == 200, found.text
     assert [f["id"] for f in found.json()["items"]] == [photo["id"]]
     assert owner.get("/api/photos", params={**params, "place": "invalid"}).status_code == 422
-    assert stranger.get("/api/photos/places", params=params).status_code == 403
+    assert stranger.get("/api/photos/places").json()["items"] == []
     assert stranger.get("/api/photos/places", params={"workspace": str(other["workspace_id"])}).json()["items"] == []
     assert owner.get("/api/photos/albums/" + str(uuid4())).status_code == 404

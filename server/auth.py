@@ -27,8 +27,10 @@ def current_user(request: Request):
     token = request.cookies.get("lumen_session", "")
     with connection() as db:
         row = db.execute(
-            """SELECT u.id,u.name,u.email,u.admin,s.csrf FROM sessions s
-            JOIN users u ON u.id=s.user_id WHERE s.token_hash=%s AND s.expires>now() AND u.active""",
+            """SELECT u.id,u.name,u.email,u.admin,s.csrf,s.device_id,d.kind AS device_kind,d.capabilities FROM sessions s
+            JOIN users u ON u.id=s.user_id LEFT JOIN devices d ON d.id=s.device_id
+            WHERE s.token_hash=%s AND s.expires>now() AND u.active
+            AND (s.device_id IS NULL OR NOT d.revoked)""",
             (digest(token),),
         ).fetchone()
     if not row:
@@ -37,6 +39,13 @@ def current_user(request: Request):
         request.headers.get("X-Lumen-CSRF", ""), row["csrf"]
     ):
         raise HTTPException(403, "Ungültige Sitzungsbestätigung. Bitte neu laden.")
+    if row['device_id']:
+        from .mobile_devices import authorize
+        row['admin'] = False
+        authorize(request, row)
+    else:
+        for key in ('device_id', 'device_kind', 'capabilities'):
+            row.pop(key)
     return row
 
 
@@ -119,6 +128,8 @@ def login(body: Login, request: Request, response: Response):
 @router.post("/auth/logout")
 def logout(request: Request, response: Response, user=Depends(current_user)):
     with connection() as db:
+        if user.get('device_id'):
+            db.execute('UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s', (user['device_id'], user['id']))
         db.execute(
             "DELETE FROM sessions WHERE token_hash=%s", (digest(request.cookies.get("lumen_session", "")),)
         )
@@ -129,10 +140,11 @@ def logout(request: Request, response: Response, user=Depends(current_user)):
 @router.get("/me")
 def me(user=Depends(current_user)):
     with connection(user["id"]) as db:
-        spaces = db.execute(
-            "SELECT w.*, lumen_role(w.id) AS role FROM workspaces w ORDER BY private DESC,title"
+        rows = db.execute(
+            "SELECT lumen_role(id) AS role FROM workspaces WHERE owner_id=%s AND private",
+            (user["id"],),
         ).fetchall()
-    return {"user": user, "workspaces": spaces}
+    return {"user": user, "can_create": len(rows) == 1 and rows[0]["role"] in ("manager", "editor")}
 
 
 @router.get("/people")

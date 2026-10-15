@@ -68,9 +68,8 @@ def listing(after: int = Query(0, ge=0), user=Depends(device_user)):
             (user["workspace_id"], after, user["workspace_id"]),
         ).fetchall()
     return dict(
-        protocol=1,
+        protocol=2,
         user_id=str(user["id"]),
-        workspace_id=str(user["workspace_id"]),
         items=rows[:100],
         cursor=rows[99]["cursor"] if len(rows) > 100 else latest,
         more=len(rows) > 100,

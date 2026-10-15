@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr, model_validator, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
 from .inbox import scoped, target
 from .service_access import service_cipher
@@ -21,7 +21,6 @@ router = APIRouter(prefix="/api/calendar")
 
 class Account(BaseModel):
     id: UUID
-    workspace_id: UUID
     title: str = Field(min_length=1, max_length=100)
     target_id: UUID
     path: str = Field(min_length=1, max_length=2000)
@@ -44,13 +43,13 @@ def owned(db, identity, user):
         "SELECT * FROM calendar_accounts WHERE id=%s AND user_id=%s AND NOT revoked FOR SHARE",
         (identity, user["id"]),
     ).fetchone()
-    if not row or ("device_id" in user and row["workspace_id"] != user["workspace_id"]):
+    if not row:
         raise HTTPException(404, "Kalenderkonto nicht gefunden.")
     return row
 
 
 def public(row):
-    return {k: row[k] for k in ("id", "workspace_id", "title", "target_id", "path")}
+    return {k: row[k] for k in ("id", "title", "target_id", "path")}
 
 
 def credentials(row):
@@ -67,7 +66,7 @@ def credentials(row):
 
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
+    workspace = personal_storage(user)
     destination = target(body.target_id, "caldav")
     try:
         path = dav.safe_path(body.path, destination)
@@ -77,13 +76,14 @@ def create(body: Account, user=Depends(current_user)):
         **body.model_dump(mode="json", exclude={"password", "store_credentials"}),
         "path": path,
         "user_id": str(user["id"]),
+        "workspace_id": str(workspace),
         "password": body.password.get_secret_value(),
     }
     with connection(user["id"]) as db:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
         if not db.execute(
             "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (body.workspace_id, user["id"]),
+            (workspace, user["id"]),
         ).fetchone():
             raise HTTPException(403, "Kalenderkonten gehören in deinen privaten Bereich.")
         existing = db.execute("SELECT * FROM calendar_accounts WHERE id=%s", (body.id,)).fetchone()
@@ -103,7 +103,7 @@ def create(body: Account, user=Depends(current_user)):
             (
                 body.id,
                 user["id"],
-                body.workspace_id,
+                workspace,
                 body.title,
                 body.target_id,
                 path,
@@ -114,15 +114,14 @@ def create(body: Account, user=Depends(current_user)):
 
 
 @router.get("/accounts")
-def accounts(workspace: UUID, user=Depends(current_user)):
-    scoped(user, workspace)
-    access(user, workspace)
+def accounts(user=Depends(current_user)):
+    scoped(user)
     with connection(user["id"]) as db:
         return [
             public(row)
             for row in db.execute(
-                "SELECT * FROM calendar_accounts WHERE user_id=%s AND workspace_id=%s AND NOT revoked ORDER BY created",
-                (user["id"], workspace),
+                "SELECT * FROM calendar_accounts WHERE user_id=%s AND NOT revoked ORDER BY created",
+                (user["id"],),
             ).fetchall()
         ]
 
@@ -250,9 +249,8 @@ def propose(body: Proposal, user=Depends(current_user)):
 
 
 @router.get("/proposals")
-def proposals(workspace: UUID, user=Depends(current_user)):
-    scoped(user, workspace)
-    access(user, workspace)
+def proposals(user=Depends(current_user)):
+    scoped(user)
     with connection(user["id"]) as db:
         db.execute(
             "UPDATE calendar_proposals SET state='uncertain' WHERE user_id=%s AND state='sending' AND started<now()-interval '2 minutes'",
@@ -261,8 +259,8 @@ def proposals(workspace: UUID, user=Depends(current_user)):
         return [
             public_proposal(row)
             for row in db.execute(
-                "SELECT * FROM calendar_proposals WHERE user_id=%s AND workspace_id=%s ORDER BY created DESC LIMIT 100",
-                (user["id"], workspace),
+                "SELECT * FROM calendar_proposals WHERE user_id=%s ORDER BY created DESC LIMIT 100",
+                (user["id"],),
             ).fetchall()
         ]
 

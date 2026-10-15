@@ -20,11 +20,13 @@ def test_bidirectional_projects_replay_and_grants(isolated_database):
     path = "/bridge/projects/" + identity
     assert client.post(path, json={"title": "Desktop project"}).status_code == 200
     assert client.post(path, json={"title": "Desktop project"}).status_code == 200
-    listed = client.get("/bridge/projects").json()
+    listed = client.get("/bridge/projects").json()["items"]
     assert len([p for p in listed if p["id"] == identity]) == 1
-    assert other.get("/api/projects/" + identity).status_code == 403
+    assert other.get("/api/projects/" + identity).status_code == 404
     # A project must not become another private account inbox used by device joins.
-    assert client.get("/bridge/me").json()["workspace_id"] == str(user["workspace_id"])
+    assert "workspace_id" not in client.get("/bridge/me").json()
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM workspaces WHERE owner_id=%s", (user["id"],)).fetchone()["n"] == 1
     root = client.get(path).json()["project"]
     change = dict(revision=root["revision"], title="Renamed", notes="Desktop notes")
     changed = client.post(path + "/items/" + identity, json=change)

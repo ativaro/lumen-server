@@ -1,3 +1,4 @@
+import pytest
 import json
 from test_auth import account
 from server.db import connection
@@ -19,7 +20,7 @@ def test_mount_provenance_read_only_and_path_boundaries(monkeypatch, tmp_path):
             {"one": {"path": str(one), "title": "NAS One"}, "two": {"path": str(two), "title": "NAS Two"}}
         ),
     )
-    body = dict(workspace_id=str(user["workspace_id"]), root_key="one")
+    body = dict(root_key="one")
     assert a.post("/api/sources", json=body).status_code == 403
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
@@ -38,3 +39,6 @@ def test_mount_provenance_read_only_and_path_boundaries(monkeypatch, tmp_path):
     assert a.delete("/api/sources/" + first).status_code == 200
     assert a.get("/api/sources/" + first + "/content", params={"path": "same.txt"}).status_code == 404
     assert (one / "same.txt").read_text() == "One"
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

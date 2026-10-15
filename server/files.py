@@ -12,11 +12,9 @@ from uuid import UUID, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.errors import UniqueViolation
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query, Request
-from fastapi.responses import StreamingResponse
-from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
-from .content import access, event
+from .content import access, event, personal_storage
 from .db import connection
 from .storage import Objects, target as storage_target
 
@@ -31,22 +29,39 @@ def storage():
 
 @router.get("/files")
 def files(
-    workspace: UUID,
     name: str | None = Query(None, max_length=200),
     user=Depends(current_user),
     trash: bool = False,
     folder: UUID | None = None,
+    destination: bool = False,
 ):
-    access(user, workspace)
+    workspace = upload_destination(user, folder) if destination else None
     with connection(user["id"]) as db:
-        return db.execute(
-            """SELECT f.*, EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family
+        rows = db.execute(
+            """SELECT f.*,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write, EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family
             AND v.user_id=%s) AS favorite FROM files f
-            WHERE workspace_id=%s AND purpose='user' AND current AND trashed=%s
+            WHERE (%s::uuid IS NULL OR workspace_id=%s) AND purpose='user' AND current AND trashed=%s
             AND (%s::text IS NULL OR name=%s)
             AND (%s::uuid IS NULL OR folder_id=%s)
+            AND (NOT %s OR folder_id IS NOT DISTINCT FROM %s::uuid)
             ORDER BY updated DESC LIMIT 1000""",
-            (user["id"], workspace, trash, name, name, folder, folder),
+            (user["id"], workspace, workspace, trash, name, name, folder, folder, destination, folder),
+        ).fetchall()
+
+    return [public_file(row) for row in rows]
+
+
+def search(user, query="", offset=0, *, destination=None):
+    """Search current user-file names without reading objects or exposing app data."""
+    pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    from .context import audience_storages
+    with connection(user["id"]) as db:
+        allowed = audience_storages(db, destination)
+        return db.execute(
+            """SELECT id,name,mime,size,version,folder_id,updated FROM files
+            WHERE current AND NOT trashed AND purpose='user' AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s))
+            AND name ILIKE %s ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
+            (allowed, allowed, pattern, offset),
         ).fetchall()
 
 
@@ -84,39 +99,93 @@ def check_folder(db, workspace, folder):
         raise HTTPException(404, "Ordner nicht gefunden.")
 
 
-@router.get("/file-folders")
-def folders(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def upload_destination(user, folder=None, replaces=None, legacy=None):
     with connection(user["id"]) as db:
-        return db.execute(
-            """SELECT d.*, (SELECT count(*) FROM files f WHERE f.folder_id=d.id
-            AND f.purpose='user' AND f.current AND NOT f.trashed) AS count FROM file_folders d
-            WHERE workspace_id=%s AND NOT trashed ORDER BY name""",
-            (workspace,),
-        ).fetchall()
+        scope = None
+        if replaces:
+            row = db.execute("SELECT workspace_id,folder_id FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed", (replaces,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Die zu ersetzende Datei ist nicht verfügbar.")
+            scope = row["workspace_id"]
+        if folder:
+            row = db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed", (folder,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Zielordner nicht gefunden.")
+            if scope is not None and row["workspace_id"] != scope:
+                raise HTTPException(409, "Die Datei und der Zielordner sind unterschiedlich freigegeben.")
+            scope = row["workspace_id"]
+    scope = scope or personal_storage(user)
+    if legacy is not None and legacy != scope:
+        raise HTTPException(409, "Die alte Übertragung benötigt einen ausdrücklich gewählten Zielordner. Sie wurde nicht umgeleitet.")
+    access(user, scope, True)
+    return scope
+
+
+def public_file(row):
+    return {key: value for key, value in row.items() if key != "workspace_id"}
+
+
+@router.get("/file-folders")
+def folders(user=Depends(current_user)):
+    return list_folders(user)
+
+
+def list_folders(user, *, destination=None):
+    from .context import audience_storages
+    with connection(user["id"]) as db:
+        allowed = audience_storages(db, destination)
+        rows = db.execute("""SELECT d.*,lumen_role(d.workspace_id) IN ('manager','editor') AS can_write,
+            (SELECT count(*) FROM files f WHERE f.folder_id=d.id AND f.purpose='user' AND f.current AND NOT f.trashed) AS count
+            FROM file_folders d WHERE NOT trashed AND (%s::uuid[] IS NULL OR d.workspace_id=ANY(%s)) ORDER BY name,id""", (allowed,allowed)).fetchall()
+    return [public_file(row) for row in rows]
+
+
+@router.get("/file-destinations")
+def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: UUID | None = None, library: UUID | None = None, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        scopes = set()
+        if library:
+            from .photo_library import library_record
+            scopes.add(library_record(db, library)["workspace_id"])
+        for identity in set(file):
+            row = db.execute("SELECT workspace_id FROM files WHERE id=%s AND purpose='user' AND current", (identity,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Datei nicht verfügbar.")
+            scopes.add(row["workspace_id"])
+        if folder:
+            row = db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed", (folder,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Ordner nicht verfügbar.")
+            scopes.add(row["workspace_id"])
+        if len(scopes) > 1:
+            return []
+        scope = next(iter(scopes), None)
+        rows = db.execute("""SELECT *,true AS can_write FROM file_folders WHERE NOT trashed
+            AND lumen_role(workspace_id) IN ('manager','editor') AND (%s::uuid IS NULL OR workspace_id=%s) ORDER BY name,id""", (scope, scope)).fetchall()
+    return [public_file(row) for row in rows]
 
 
 @router.post("/file-folders")
-def new_folder(body: "CreateFolder", workspace: UUID, user=Depends(current_user)):
+def new_folder(body: "CreateFolder", user=Depends(current_user)):
     from .drive_folders import create
-
-    return create(body, workspace, user)
+    target = upload_destination(user, folder=body.parent_id)
+    return public_file({**create(body, target, user), "can_write": True})
 
 
 @router.get("/files-storage")
-def usage(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def usage(user=Depends(current_user)):
+    workspace = None
     with connection(user["id"]) as db:
         row = db.execute(
             """SELECT coalesce(sum(size),0) AS used,
             coalesce(sum(size) FILTER(WHERE purpose='user'),0) AS files,
             coalesce(sum(size) FILTER(WHERE purpose!='user'),0) AS application
-            FROM files WHERE workspace_id=%s""",
-            (workspace,),
+            FROM files WHERE (%s::uuid IS NULL OR workspace_id=%s)""",
+            (workspace, workspace),
         ).fetchone()
         knowledge = db.execute(
-            "SELECT coalesce(sum(octet_length(body)),0) AS n FROM documents WHERE workspace_id=%s AND NOT deleted",
-            (workspace,),
+            "SELECT coalesce(sum(octet_length(body)),0) AS n FROM documents WHERE (%s::uuid IS NULL OR workspace_id=%s) AND NOT deleted",
+            (workspace, workspace),
         ).fetchone()["n"]
     with connection() as db:
         backups = db.execute(
@@ -129,10 +198,10 @@ def usage(workspace: UUID, user=Depends(current_user)):
     return {
         **row,
         "knowledge": knowledge,
-        "cache": cache_usage(user["id"], workspace),
+        "cache": cache_usage(user["id"], workspace) if workspace else None,
         "backups": backups,
         "backups_complete": not bool(legacy),
-        "limit": int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))),
+        "limit": 0 if workspace is None else int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))),
     }
 
 
@@ -192,7 +261,7 @@ def edit_file(identity: UUID, body: FileEdit, user=Depends(current_user)):
                 else "file.updated"
             )
             event(db, row["workspace_id"], kind, {"id": str(identity), "family": str(row["family"])})
-            return db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+            return public_file({**db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone(), "can_write": True})
     except UniqueViolation:
         raise HTTPException(409, "Im Zielordner existiert bereits eine Datei mit diesem Namen.") from None
 
@@ -220,8 +289,8 @@ def favorite(identity: UUID, body: Favorite, user=Depends(current_user)):
 
 @router.post("/files")
 async def upload(
+    request: Request,
     file: UploadFile,
-    workspace: UUID = Form(),
     replaces: UUID | None = Form(None),
     user=Depends(current_user),
     folder: UUID | None = Form(None),
@@ -230,11 +299,43 @@ async def upload(
     sha256: str | None = Form(None),
     photos: bool = Form(False),
 ):
-    return await accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos)
+    try:
+        from .sync_migration import legacy_form_scope
+        legacy = await legacy_form_scope(request, user)
+        receipt = None
+        if legacy and request_id and not folder and not replaces:
+            principal = user['id'] if user.get('device_kind') == 'mobile' else user.get('device_id', user['id'])
+            identity = uuid5(principal, str(legacy) + ':' + str(request_id))
+            with connection(user['id']) as db:
+                receipt = db.execute("SELECT workspace_id FROM files WHERE id=%s AND upload_fingerprint IS NOT NULL", (identity,)).fetchone()
+        workspace = receipt['workspace_id'] if receipt else upload_destination(user, folder, replaces, legacy)
+    except BaseException:
+        await file.close()
+        raise
+    return public_file({**await accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, legacy_root=legacy is not None and folder is None), "can_write": True})
 
 
 async def accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
-                        expected_revision=None, sha256=None, photos=False, *, staged=False):
+                        expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False):
+    if user.get('device_kind') == 'mobile' and isinstance(request_id, UUID):
+        with connection() as slot:
+            key = f'mobile-upload:{user["id"]}:{workspace}:{request_id}'
+            if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok', (key,)).fetchone()['ok']:
+                await file.close()
+                raise HTTPException(503, 'Diese Übertragung läuft bereits. Bitte erneut versuchen.')
+            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
+    if isinstance(request_id, UUID):
+        identity = uuid5(user.get('device_id',user['id']),str(workspace)+':'+str(request_id))
+        with connection() as slot:
+            if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) ok',('file-upload:'+str(identity),)).fetchone()['ok']:
+                await file.close()
+                raise HTTPException(409, 'Diese Dateiübertragung wird gerade verarbeitet. Erneut versuchen.')
+            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
+    return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
+
+
+async def _accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
+                         expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False):
     folder = folder if isinstance(folder, UUID) else None
     photos = photos is True
     access(user, workspace, True)
@@ -245,12 +346,16 @@ async def accept_upload(file, workspace, replaces, user, folder=None, request_id
         with connection(user["id"]) as db:
             folder = photo_destination(db, workspace, folder)
     identity = (
-        uuid5(user.get("device_id", user["id"]), str(workspace) + ":" + str(request_id))
+        uuid5(user['id'] if user.get('device_kind') == 'mobile' else user.get("device_id", user["id"]), str(workspace) + ":" + str(request_id))
         if isinstance(request_id, UUID)
         else uuid4()
     )
     expected_revision = expected_revision if isinstance(expected_revision, int) else None
     sha256 = sha256 if isinstance(sha256, str) else None
+    photo_area = photos
+    if user.get('device_kind') == 'mobile' and folder:
+        with connection(user['id']) as db:
+            photo_area = db.execute('SELECT lumen_photo_contains(%s,%s) AS yes', (workspace,folder)).fetchone()['yes']
     if not photos and folder and file.content_type in ("image/jpeg", "image/png"):
         with connection(user["id"]) as db:
             photos = db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (workspace, folder)).fetchone()["allowed"]
@@ -264,7 +369,7 @@ async def accept_upload(file, workspace, replaces, user, folder=None, request_id
             while chunk := await file.read(1024 * 1024):
                 count += len(chunk)
                 if count > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
-                    raise HTTPException(413, "Speicherlimit dieses Projekts erreicht.")
+                    raise HTTPException(413, "Speicherlimit erreicht.")
                 hasher.update(chunk)
                 if not staged:
                     out.write(chunk)
@@ -282,20 +387,32 @@ async def accept_upload(file, workspace, replaces, user, folder=None, request_id
                 ).encode()
             ).hexdigest()
             with connection(user["id"]) as db:
+                from .mobile_devices import lock as lock_mobile
+                lock_mobile(db, user, 'photos' if photo_area else 'drive')
                 if photos:
                     photo_destination(db, workspace, folder)
+                from .drive_binding_migration import validate_upload
+                validate_upload(db,user,identity,fingerprint)
                 old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
                 if old:
                     if old["upload_fingerprint"] != fingerprint:
                         raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
                     return old
                 check_quota(db, workspace, count)
+                if legacy_root:
+                    from .drive_binding_migration import validate_legacy_root
+                    validate_legacy_root(db,workspace)
             await run_in_threadpool(store.put, str(identity), out)
             uploaded = True
         with connection(user["id"]) as db:
+            from .mobile_devices import lock as lock_mobile
+            lock_mobile(db, user, 'photos' if photo_area else 'drive')
             if photos:
                 photo_destination(db, workspace, folder)
             check_quota(db, workspace, count)
+            if legacy_root:
+                from .drive_binding_migration import validate_legacy_root
+                validate_legacy_root(db,workspace)
             check_folder(db, workspace, folder)
             previous = db.execute(
                 "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
@@ -352,7 +469,7 @@ def check_quota(db, workspace, size):
         "SELECT COALESCE(sum(size),0) AS n FROM files WHERE workspace_id=%s", (workspace,)
     ).fetchone()["n"]
     if stored + size > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
-        raise HTTPException(413, "Speicherlimit dieses Projekts erreicht.")
+        raise HTTPException(413, "Speicherlimit erreicht.")
 
 
 def user_file(row):
@@ -364,7 +481,7 @@ def user_file(row):
 
 def file_record(identity, user):
     with connection(user["id"]) as db:
-        row = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+        row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE id=%s", (identity,)).fetchone()
         if row and row["purpose"] == "photo_locked":
             # Old Drive/preview IDs are opaque tombstones after a move into the locked folder.
             if not db.execute("SELECT 1 FROM photo_locked_assets WHERE id=%s", (identity,)).fetchone():
@@ -376,7 +493,15 @@ def file_record(identity, user):
 
 @router.get("/files/{identity}")
 def metadata(identity: UUID, user=Depends(current_user)):
-    return file_record(identity, user)
+    return public_file(file_record(identity, user))
+
+
+@router.get("/files/{identity}/access")
+def file_access(identity: UUID, user=Depends(current_user)):
+    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        return db.execute("""SELECT u.id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
+            WHERE m.workspace_id=%s ORDER BY u.name,u.id""", (row["workspace_id"],)).fetchall()
 
 
 @router.get("/files/{identity}/content")
@@ -487,11 +612,12 @@ def activity(identity: UUID, user=Depends(current_user)):
 def versions(identity: UUID, user=Depends(current_user)):
     row = file_record(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT * FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
+        rows = db.execute(
+            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
             (row["family"], row["workspace_id"]),
         ).fetchall()
 
+    return [public_file(row) for row in rows]
 
 @router.post("/files/{identity}/restore")
 async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):
@@ -508,7 +634,7 @@ async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):
     source = UploadFile(
         file=open_content(identity), filename=current["name"], headers=Headers({"content-type": row["mime"]})
     )
-    return await upload(source, row["workspace_id"], replaces, user, current["folder_id"])
+    return public_file({**await accept_upload(source, row["workspace_id"], replaces, user, current["folder_id"]), "can_write": True})
 
 
 def immutable_file(
@@ -569,14 +695,14 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
     from uuid import uuid5, NAMESPACE_URL
 
     row = file_record(identity, user)
-    access(user, row["workspace_id"], True)
     if row["purpose"] == "user":
-        return row
+        return public_file(row)
     copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
     with connection(user["id"]) as db:
         previous = db.execute("SELECT * FROM files WHERE id=%s", (copy_id,)).fetchone()
         if previous:
-            return previous
+            return public_file({**previous, "can_write": access(user, previous["workspace_id"]) in ("manager","editor")})
+    destination = personal_storage(user)
     with open_content(identity) as source:
         source.seek(0, 2)
         size = source.tell()
@@ -584,12 +710,12 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
         if size != row["size"] or hashlib.file_digest(source, "sha256").hexdigest() != row["sha256"]:
             raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
         try:
-            return immutable_file(
-                copy_id, row["workspace_id"], user, row["name"], source, row["mime"], saved_from=identity
-            )
+            return public_file({**immutable_file(
+                copy_id, destination, user, row["name"], source, row["mime"], saved_from=identity
+            ), "can_write": True})
         except UniqueViolation:
             original = Path(row["name"])
             name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
-            return immutable_file(
-                copy_id, row["workspace_id"], user, name, source, row["mime"], saved_from=identity
-            )
+            return public_file({**immutable_file(
+                copy_id, destination, user, name, source, row["mime"], saved_from=identity
+            ), "can_write": True})

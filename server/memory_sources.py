@@ -15,12 +15,12 @@ def record(db, task, rows):
                 task['id'], task['generation']))
 
 
-def validate(db, workspace, task_ids):
+def validate(db, task_ids, *, destination=None):
     from .context import sources
-    for task in db.execute('SELECT context_sources FROM tasks WHERE id=ANY(%s::uuid[]) AND workspace_id=%s',
-                           (task_ids, workspace)).fetchall():
+    for task in db.execute('SELECT context_sources FROM tasks WHERE id=ANY(%s::uuid[])',
+                           (task_ids,)).fetchall():
         refs = {row['id']: row['revision'] for row in task['context_sources']}
-        rows = sources(db, list(refs), workspace)
+        rows = sources(db, list(refs), destination=destination)
         if any(refs[str(row['id'])] != row['revision'] for row in rows):
             raise HTTPException(409, 'Eine Kontextquelle wurde geändert. Bitte eine neue Anfrage stellen.')
 
@@ -34,10 +34,11 @@ def listing(identity: UUID, user=Depends(current_user)):
     with connection(user['id']) as db:
         for call in db.execute('SELECT source_revisions FROM assistant_tool_calls WHERE task_id=%s', (identity,)).fetchall():
             for key, revision in call['source_revisions'].items():
-                refs.setdefault(key, set()).add(revision)
-        rows = db.execute("SELECT id,title,kind,revision,memory_meta FROM documents WHERE workspace_id=%s "
-                          "AND id=ANY(%s::uuid[]) AND NOT deleted AND ((kind='memory' AND confirmed) OR (kind='note' AND ai_allowed))",
-                          (task['workspace_id'], list(refs))).fetchall()
+                if ":" not in key:
+                    refs.setdefault(key, set()).add(revision)
+        rows = db.execute("SELECT id,title,kind,revision,memory_meta FROM documents WHERE "
+                          "id=ANY(%s::uuid[]) AND NOT deleted AND ((kind='memory' AND confirmed) OR (kind='note' AND ai_allowed))",
+                          (list(refs),)).fetchall()
         settings = load(db)
     items = [dict(id=str(row['id']), title=row['title'], kind=row['kind'], revision=row['revision'],
                   state='current' if refs[str(row['id'])] == {row['revision']} else 'changed')

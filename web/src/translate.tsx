@@ -1,17 +1,17 @@
 import { tr } from "./i18n";
 import { useEffect, useRef, useState } from "react";
 import { Languages, Copy } from "lucide-react";
-import { api, states, type Space, type Task } from "./api";
+import { api, states, type Task } from "./api";
 import { Answer } from "./conversations";
 import { PageTitle, Empty } from "./ui";
 
 export function Translate({
-  space,
+  canCreate,
   openTask,
   initialText = "",
   onDirty,
 }: {
-  space: Space;
+  canCreate: boolean;
   openTask?: (task: Task) => void;
   initialText?: string;
   onDirty?: (dirty: boolean) => void;
@@ -57,7 +57,7 @@ export function Translate({
     setError("");
     setBusy(true);
     setCopied(false);
-    const payload = { workspace_id: space.id, text, mode, language, style };
+    const payload = { text, mode, language, style };
     const serialized = JSON.stringify(payload);
     if (attempt.current.payload !== serialized)
       attempt.current = { payload: serialized, key: crypto.randomUUID() };
@@ -155,7 +155,7 @@ export function Translate({
           )}
           <button
             className="primary"
-            disabled={busy || space.role === "reader" || !text.trim()}
+            disabled={busy || !canCreate || !text.trim()}
           >
             {tr("Mit Lumen bearbeiten")}
           </button>

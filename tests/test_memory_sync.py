@@ -35,7 +35,8 @@ def test_replication_has_own_permission_and_never_inherits_ai_consent(isolated_d
     assert saved.json()["applied"] and not saved.json()["memory"]["confirmed"]
     assert legacy.get("/bridge/sync").json()["memories"] == []
     page = second.get("/bridge/memories").json()
-    assert page["user_id"] == str(user["id"]) and page["workspace_id"] == str(user["workspace_id"])
+    assert page["user_id"] == str(user["id"]) and page['protocol'] == 2
+    assert 'workspace_id' not in page
     assert [r["id"] for r in page["items"]] == [identity]
     assert second.get("/bridge/memories", params={"after": page["cursor"]}).json()["items"] == []
     assert first.get("/bridge/memories", params={"after": page["cursor"] + 10000}).status_code == 409

@@ -1193,10 +1193,10 @@ option {
 }
 .server-nav nav {
   display: flex;
-  gap: 15px;
+  gap: 8px;
 }
 .server-nav nav button {
-  padding: 10px 25px;
+  padding: 10px 18px;
   font-size: 14px;
   border: 1px solid transparent;
   border-radius: 30px;
@@ -1292,7 +1292,7 @@ option {
   content: "";
   position: absolute;
   z-index: -1;
-  inset: 0 -25px;
+  inset: 0;
   background:
     linear-gradient(90deg, #081f27 15%, #081f2730 58%, #081f27 99%),
     linear-gradient(0deg, #081f27, transparent 45%, #081f2750),
@@ -2051,9 +2051,6 @@ option {
   }
 }
 @media (max-width: 760px) {
-  .server-hero::before {
-    inset: 0 -16px;
-  }
   .server-nav nav {
     gap: 0;
   }
@@ -2076,7 +2073,7 @@ option {
     min-width: 0;
   }
 }
-@media (min-width: 761px) and (max-width: 900px) {
+@media (min-width: 761px) and (max-width: 1100px) {
   .server-nav {
     height: auto;
     grid-template-columns: 1fr auto;

@@ -10,20 +10,20 @@ from starlette.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from .devices import token_user, sync, task, send_task, complete, Result, cancel
-from .jobs import NewTask
+from .jobs import TaskRequest
 
 caller = ContextVar("paired_device")
 server = MCPServer(
     "Lumen Server",
     version="0.1.0",
-    instructions="Use this private Lumen workspace for durable tasks and confirmed memories. Never ask for credentials in tool arguments.",
+    instructions="Use your Lumen account for durable tasks and confirmed memories. Never ask for credentials in tool arguments.",
 )
 
 
 @server.tool()
 def lumen_server_status() -> dict:
-    """Show the paired device and private workspace."""
-    return jsonable_encoder(caller.get())
+    """Show the paired device and its current capabilities."""
+    return jsonable_encoder({key: value for key, value in caller.get().items() if key != "workspace_id"})
 
 
 @server.tool()
@@ -93,9 +93,8 @@ def lumen_server_submit(
         from .devices import require
 
         require(user, "services")
-    body = NewTask(
+    body = TaskRequest(
         service_ids=service_ids or [],
-        workspace_id=user["workspace_id"],
         prompt=prompt,
         idempotency_key=idempotency_key,
         kind=kind,
@@ -166,8 +165,7 @@ def lumen_server_routine_preview(
     return jsonable_encoder(
         preview(
             Routine(
-                workspace_id=user["workspace_id"],
-                name=name,
+                        name=name,
                 prompt=prompt,
                 kind=kind,
                 trigger=trigger,
@@ -210,8 +208,7 @@ def lumen_server_routine_edit(
         edit(
             UUID(routine_id),
             Revision(
-                workspace_id=user["workspace_id"],
-                revision=revision,
+                        revision=revision,
                 name=name,
                 prompt=prompt,
                 kind=kind,
@@ -238,7 +235,7 @@ def lumen_server_routine_history(routine_id: str) -> dict:
     user = caller.get()
     require(user, "tasks")
     identity = UUID(routine_id)
-    if not any(r["id"] == identity for r in routines(user["workspace_id"], user)):
+    if not any(r["id"] == identity for r in routines(user=user)):
         raise HTTPException(404, "Routine nicht gefunden.")
     return jsonable_encoder({"runs": history(identity, user), "findings": findings(identity, user)})
 
@@ -251,7 +248,7 @@ def lumen_server_routines() -> list:
 
     user = caller.get()
     require(user, "tasks")
-    return jsonable_encoder(routines(user["workspace_id"], user))
+    return jsonable_encoder(routines(user=user))
 
 
 @server.tool()
@@ -279,8 +276,7 @@ def lumen_server_routine_create(
     return jsonable_encoder(
         create(
             Routine(
-                workspace_id=user["workspace_id"],
-                name=name,
+                        name=name,
                 prompt=prompt,
                 kind=kind,
                 trigger=trigger,
@@ -305,7 +301,7 @@ def lumen_server_routine_enable(routine_id: str, revision: int, enabled: bool) -
 
     user = caller.get()
     require(user, "tasks")
-    if not any(str(r["id"]) == routine_id for r in routines(user["workspace_id"], user)):
+    if not any(str(r["id"]) == routine_id for r in routines(user=user)):
         raise HTTPException(404, "Routine nicht gefunden.")
     return enable(UUID(routine_id), Enabled(enabled=enabled, revision=revision), user)
 
@@ -356,19 +352,58 @@ class PairedMCP:
 
 
 @server.tool()
-def lumen_server_project() -> dict:
-    """Read notes, file references and tasks in the paired private project. Use submit to create its persistent tasks; no other workspace is implicitly shared."""
-    from .devices import require
-    from .projects import overview
+def lumen_server_projects(query: str = "", offset: int = 0) -> dict:
+    """Find accessible Lumen project collections. Metadata only; paginate with next_offset. No app context is changed."""
+    from .project_collections import paired, listing
+    if len(query) > 200 or not 0 <= offset <= 5000:
+        raise ValueError("Invalid project query or offset")
+    return jsonable_encoder(listing(query, offset, paired(caller.get())))
 
-    user = caller.get()
-    require(user, "tasks")
-    result = overview(user["workspace_id"], user)
-    # Preserve the paired-device contract; project drafts/material are only shared by explicit task starts.
-    result = {key: result[key] for key in ("workspace_id", "role", "notes", "files", "tasks")}
-    if "artifacts" not in user["capabilities"]:
-        result["files"] = []
-    return jsonable_encoder(result)
+
+@server.tool()
+def lumen_server_project(project_id: str, offset: int = 0) -> dict:
+    """Read a discovered project and its references without reading linked contents. Each source still requires its own device capability and access. Paginate with next_offset."""
+    from .project_collections import paired, read
+    if not 0 <= offset <= 5000:
+        raise ValueError("Invalid offset")
+    return jsonable_encoder(read(UUID(project_id), offset, paired(caller.get())))
+
+
+@server.tool()
+def lumen_server_project_create(title: str, idempotency_key: str, notes: str = "") -> dict:
+    """Create a requested project collection. Reuse the UUID idempotency_key on retries. Does not create a data scope, share originals or execute tasks."""
+    from .project_collections import paired, Create, create
+    return jsonable_encoder(create(Create(id=UUID(idempotency_key), title=title, notes=notes), paired(caller.get())))
+
+
+@server.tool()
+def lumen_server_project_update(project_id: str, revision: int, title: str, notes: str, archived: bool) -> dict:
+    """Update a requested project after reading its current revision. Preserve unrelated fields. Archiving never deletes linked originals."""
+    from .project_collections import paired, Edit, edit
+    return jsonable_encoder(edit(UUID(project_id), Edit(revision=revision, title=title, notes=notes, archived=archived), paired(caller.get())))
+
+
+@server.tool()
+def lumen_server_project_link(project_id: str, revision: int, kind: str, resource_id: str) -> dict:
+    """Link an existing file, note, conversation, task or project_task to a requested project. Read current IDs and revision first. No copying, content reading, sharing or execution."""
+    from .project_collections import paired, Link, change_link
+    return jsonable_encoder(change_link(UUID(project_id), Link(revision=revision, kind=kind, resource_id=UUID(resource_id)), paired(caller.get())))
+
+
+@server.tool()
+def lumen_server_project_unlink(project_id: str, revision: int, kind: str, resource_id: str) -> dict:
+    """Remove only the requested reference. Original content and links from other projects remain unchanged."""
+    from .project_collections import paired, Link, change_link
+    return jsonable_encoder(change_link(UUID(project_id), Link(revision=revision, kind=kind, resource_id=UUID(resource_id)), paired(caller.get()), remove=True))
+
+
+@server.tool()
+def lumen_server_project_resources(kind: str, query: str = "", offset: int = 0) -> dict:
+    """Find accessible file, note, conversation, task or project_task references by title. Metadata only, with next_offset pagination. Requires the source capability as well as projects."""
+    from .project_collections import paired, resources
+    if kind not in ("file", "note", "conversation", "task", "project_task") or len(query) > 200 or not 0 <= offset <= 5000:
+        raise ValueError("Invalid resource query")
+    return jsonable_encoder(resources(kind, query, offset, paired(caller.get())))
 
 
 @server.tool()
@@ -384,8 +419,7 @@ def lumen_server_translate(
     return jsonable_encoder(
         transform(
             TextRequest(
-                workspace_id=user["workspace_id"],
-                text=text,
+                        text=text,
                 idempotency_key=idempotency_key,
                 mode=mode,
                 language=language,
@@ -409,15 +443,13 @@ def lumen_desktop_open_app(app: str) -> dict:
 
 @server.tool()
 def lumen_reader_marks(file_id: str) -> list:
-    """Read saved PDF excerpts for a specific version in this paired private workspace."""
+    """Read saved PDF excerpts for a specific version accessible to your account."""
     from .devices import require
     from .reader import document, marks
 
     user = caller.get()
     require(user, "artifacts")
-    file = document(UUID(file_id), user)
-    if file["workspace_id"] != user["workspace_id"]:
-        raise HTTPException(404, "Datei nicht gefunden.")
+    document(UUID(file_id), user)
     return jsonable_encoder(marks(UUID(file_id), user))
 
 
@@ -429,7 +461,7 @@ def lumen_service_catalogue() -> list:
 
     user = caller.get()
     require(user, "services")
-    return jsonable_encoder(services(user["workspace_id"], user))
+    return jsonable_encoder(services(user=user))
 
 
 @server.tool()
@@ -451,7 +483,7 @@ def lumen_inbox_accounts() -> list:
     from .inbox import accounts
 
     user = caller.get()
-    return jsonable_encoder(accounts(user["workspace_id"], user))
+    return jsonable_encoder(accounts(user=user))
 
 
 @server.tool()
@@ -509,7 +541,7 @@ def lumen_calendar_accounts() -> list:
     from .calendar import accounts
 
     user = caller.get()
-    return jsonable_encoder(accounts(user["workspace_id"], user))
+    return jsonable_encoder(accounts(user=user))
 
 
 @server.tool()
@@ -568,13 +600,13 @@ def lumen_calendar_propose(
 
 @server.tool()
 def lumen_media_library() -> list:
-    """List explicitly uploaded recordings in your private workspace. Requires artifact access; does not activate a microphone."""
+    """List explicitly uploaded recordings in your account. Requires artifact access; does not activate a microphone."""
     from .devices import require
     from .media import library
 
     user = caller.get()
     require(user, "artifacts")
-    return jsonable_encoder(library(user["workspace_id"], user))
+    return jsonable_encoder(library(user=user))
 
 
 @server.tool()
@@ -589,8 +621,7 @@ def lumen_media_transcribe(file_id: str, request_id: str, language: str = "auto"
     return jsonable_encoder(
         transcribe(
             Transcription(
-                workspace_id=user["workspace_id"],
-                file_id=file_id,
+                        file_id=file_id,
                 language=language,
                 idempotency_key=request_id,
             ),
@@ -620,8 +651,7 @@ def lumen_media_script(
     return jsonable_encoder(
         script(
             Script(
-                workspace_id=user["workspace_id"],
-                mode=mode,
+                        mode=mode,
                 text=text,
                 source_ids=source_ids or [],
                 attachments=attachments or [],
@@ -636,7 +666,7 @@ def lumen_media_script(
 
 @server.tool()
 def lumen_household_entries(archived: bool = False, offset: int = 0) -> list:
-    """Read household devices/contracts/events in the paired private workspace. Requires household. Linked file IDs are references, never implicit permission to open local files."""
+    """Read household devices/contracts/events available to your account. Requires household. Linked file IDs are references, never implicit permission to open local files."""
     from .devices import require
     from .household import entries
 
@@ -644,7 +674,7 @@ def lumen_household_entries(archived: bool = False, offset: int = 0) -> list:
     require(user, "household")
     if not 0 <= offset <= 1000000:
         raise ValueError("Invalid offset")
-    return jsonable_encoder(entries(user["workspace_id"], user, archived, offset))
+    return jsonable_encoder(entries(user=user, archived=archived, offset=offset))
 
 
 @server.tool()
@@ -655,7 +685,7 @@ def lumen_household_save(entry: dict) -> dict:
 
     user = caller.get()
     require(user, "household")
-    body = Entry.model_validate({**entry, "workspace_id": user["workspace_id"]})
+    body = Entry.model_validate(entry)
     if body.file_ids:
         require(user, "artifacts")
     return jsonable_encoder(save(body.id, body, user))
@@ -672,7 +702,7 @@ def lumen_speak(request_id: str, text: str, language: str) -> dict:
     return jsonable_encoder(
         speak(
             Voice(
-                workspace_id=user["workspace_id"], text=text, language=language, idempotency_key=request_id
+                text=text, language=language, idempotency_key=request_id
             ),
             user,
         )
@@ -707,21 +737,23 @@ def lumen_desktop_request_status(request_id: str) -> dict:
 
 @server.tool()
 def lumen_server_tools() -> list:
-    """Discover server-native workspace tools allowed for this device. Read-only tools can be called with lumen_server_read; changes belong in a durable server task."""
+    """Discover server-native tools allowed for this device. Read-only tools can be called with lumen_server_read; changes belong in a durable server task."""
     from .assistant_tools import catalogue
+    from .content import personal_storage
     from .devices import require
 
     user = caller.get()
     require(user, "tasks")
     return catalogue(
-        dict(actor_id=user["id"], workspace_id=user["workspace_id"], tool_device_id=user["device_id"])
+        dict(actor_id=user["id"], workspace_id=personal_storage(user), tool_device_id=user["device_id"])
     )
 
 
 @server.tool()
 def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
-    """Call a read-only tool discovered via lumen_server_tools in the paired workspace. Never accepts a filesystem path, identity override or write action. Reading file content requires an explicit attachment through a task."""
+    """Call a read-only tool discovered via lumen_server_tools with the paired account. Never accepts a filesystem path, identity override or write action. Reading file content requires an explicit attachment through a task."""
     from .assistant_tools import TOOLS, invoke
+    from .content import personal_storage
     from .devices import require
     from uuid import uuid4
 
@@ -731,8 +763,8 @@ def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
     if not spec or spec["writes"]:
         raise HTTPException(403, "Änderungen benötigen einen Serverauftrag.")
     task = dict(
+        workspace_id=personal_storage(user),
         actor_id=user["id"],
-        workspace_id=user["workspace_id"],
         tool_device_id=user["device_id"],
         attachments=[],
     )

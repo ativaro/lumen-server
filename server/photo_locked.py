@@ -12,8 +12,8 @@ from psycopg.types.json import Jsonb
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
 from .db import connection
-from .files import check_quota, download, open_content, file_record
-from .content import access, event
+from .files import check_quota, download, open_content, file_record, public_file
+from .content import access, event, personal_storage
 from .photos import ELIGIBLE
 from .storage import Objects, target
 
@@ -81,7 +81,8 @@ def lock_record(db):
 @router.get("")
 def status(user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return db.execute("SELECT * FROM photo_locks").fetchone()
+        row = db.execute("SELECT * FROM photo_locks").fetchone()
+        return public_file(row) if row else None
 
 
 @router.post("")
@@ -90,11 +91,9 @@ def setup(body: Setup, user=Depends(current_user)):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("photo-lock:" + str(user["id"]),))
         if db.execute("SELECT 1 FROM photo_locks").fetchone():
             raise HTTPException(409, "Der gesperrte Ordner ist bereits eingerichtet. Bitte neu laden.")
-        workspace = db.execute("SELECT id FROM workspaces WHERE private AND owner_id=%s", (user["id"],)).fetchone()
-        if not workspace:
-            raise HTTPException(409, "Privates Projekt nicht verfügbar.")
-        return db.execute("""INSERT INTO photo_locks(id,user_id,workspace_id,recovery,passkey)
-          VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], workspace["id"], Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone()
+        workspace = personal_storage(user)
+        return public_file(db.execute("""INSERT INTO photo_locks(id,user_id,workspace_id,recovery,passkey)
+          VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], workspace, Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone())
 
 
 class NewPasskey(BaseModel):
@@ -108,7 +107,7 @@ def replace_passkey(body: NewPasskey, user=Depends(current_user)):
         row = db.execute("UPDATE photo_locks SET passkey=%s,revision=revision+1 WHERE revision=%s RETURNING *", (Jsonb(body.passkey.model_dump()), body.revision)).fetchone()
         if not row:
             raise HTTPException(409, "Der gesperrte Ordner wurde inzwischen geändert. Bitte neu laden.")
-        return row
+        return public_file(row)
 
 
 @router.get("/assets")

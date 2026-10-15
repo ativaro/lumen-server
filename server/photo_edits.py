@@ -33,10 +33,10 @@ class Edit(BaseModel):
 
 @router.post("/{identity}/variants")
 def create(identity: UUID, body: Edit, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+    from .jobs import NewTask, submit, get_task, public_task
 
     photo = original(identity, user)
-    return submit(
+    return public_task(get_task(submit(
         NewTask(
             workspace_id=photo["workspace_id"],
             kind="photo_edit",
@@ -46,7 +46,7 @@ def create(identity: UUID, body: Edit, user=Depends(current_user)):
             idempotency_key="photo-edit:" + str(body.request_id),
         ),
         user,
-    )
+    )["id"], user))
 
 
 @router.get("/{identity}/variants")
@@ -58,7 +58,7 @@ def listing(identity: UUID, user=Depends(current_user)):
             SELECT %s::uuid,0 UNION ALL
             SELECT v.file_id,d.depth+1 FROM photo_variants v JOIN descendants d ON v.source_id=d.id
             WHERE v.workspace_id=%s AND d.depth<16)
-            SELECT v.*,f.name,f.current,f.trashed FROM photo_variants v
+            SELECT v.file_id,v.source_id,v.task_id,v.recipe,v.created,f.name,f.current,f.trashed FROM photo_variants v
             JOIN descendants d ON d.id=v.file_id
             JOIN files f ON f.id=v.file_id WHERE v.workspace_id=%s
             AND """

@@ -1,13 +1,15 @@
 # Haushalt im Web
 
-Geräte, Verträge und eigene Ereignisse im ausdrücklich ausgewählten Arbeitsraum.
+Geräte, Verträge und eigene Ereignisse des Kontos, ohne Projekt- oder Bereichsauswahl.
 Strukturierte Felder: Titel, Anbieter, Referenz/Seriennummer, Beginn, Frist,
 Erinnerungsvorlauf, Notizen und ausgewählte unveränderliche Files-Versionen.
 Kein automatisches Einlesen privater Dateien oder Nachrichten. Ein Eintrag ist
 keine Kündigung, Zahlung oder Kalenderfreigabe.
 
-Bestehende Workspace-Rollen/RLS, Revisionsprüfung beim Bearbeiten/Archivieren,
-ID-basierte wiederholbare Anlage, maximal 500 aktive Einträge je Arbeitsraum.
+Bestehende Ressourcenrechte/RLS, Revisionsprüfung beim Bearbeiten/Archivieren,
+ID-basierte wiederholbare Anlage. Neue Einträge entstehen persönlich; vorhandene
+IDs behalten ihre historische ACL-Zuordnung. Das bestehende Limit von 500 aktiven
+Einträgen je interner Speicherbindung bleibt erhalten.
 Archivieren behält Belege und Daten. MCP liest und schreibt nur
 mit einer ausdrücklich freigegebenen separaten Haushalt-Fähigkeit; für neue
 Dateiverknüpfungen ist zusätzlich Artefaktrecht nötig. Keine direkte
@@ -23,3 +25,8 @@ Fristen gelten als Daten und benötigen keine Sprach-/Schlüsselworterkennung.
 Abnahme: UI/API/MCP durchgehend; Leser/Fremdnutzer, Gerätewiderruf, fremde Belege,
 konkurrierende Änderung, Datum und wiederholter Prüflauf, leeres Ergebnis, Archiv,
 DE/EN sowie 390/768/1440 px. Keine persönlichen Vertragsdaten für die Abnahme.
+
+Bei geteilten Gesprächsergebnissen werden nicht passende private Einträge und
+Belegmetadaten vor Pagination ausgeschlossen; ein privater Treffer blockiert
+nicht die gesamte zulässige Liste. Die Web-App bleibt kontoweit. Siehe
+[Account-Vertrag und technische Übergänge](account-resources.md).

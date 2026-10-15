@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, field_validator
 from pathlib import PurePosixPath
 from .devices import device_user, require
-from .content import access, event, note_path
+from .content import access, event, note_path, personal_storage, public_document
 from .db import connection
 from psycopg.types.json import Jsonb
 
@@ -50,40 +50,53 @@ class Change(BaseModel):
         return note_path(value)
 
 
-def authorized(user, write=False, workspace=None):
+def authorized(user, identity=None, write=False, legacy=None):
     require(user, "notes")
-    workspace = workspace or user["workspace_id"]
-    access(user, workspace, write)
-    return workspace
+    if identity is not None:
+        with connection(user["id"]) as db:
+            row = db.execute("SELECT workspace_id FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
+        if row:
+            target = row["workspace_id"]
+            if legacy is not None and legacy != target:
+                raise HTTPException(409, "Die Notiz hat eine andere bestehende Zielbindung.")
+            access(user, target, write)
+            return target
+    target = personal_storage(user)
+    if legacy is not None and legacy != target:
+        raise HTTPException(409, "Alte Notizbindung benötigt ein ausdrücklich gewähltes Ressourcenziel. Lokale Fassung bleibt erhalten.")
+    access(user, target, write)
+    return target
 
 
 @router.get("")
-def listing(after: UUID | None = None, workspace: UUID | None = None, user=Depends(device_user)):
-    workspace = authorized(user, workspace=workspace)
+def listing(request: Request, after: UUID | None = None, user=Depends(device_user)):
+    require(user, "notes")
+    from .sync_migration import reject_scope
+    reject_scope(request)
     with connection(user["id"]) as db:
         rows = db.execute(
-            "SELECT id,title,revision,deleted,note_path FROM documents WHERE workspace_id=%s AND kind='note' AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 101",
-            (workspace, after, after),
+            "SELECT id,title,revision,deleted,note_path,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 101",
+            (after, after),
         ).fetchall()
     return {"items": rows[:100], "next": str(rows[99]["id"]) if len(rows) > 100 else None}
 
 
 @router.get("/{identity}")
-def read(identity: UUID, workspace: UUID | None = None, user=Depends(device_user)):
-    workspace = authorized(user, workspace=workspace)
+def read(identity: UUID, request: Request, user=Depends(device_user)):
+    require(user, "notes")
+    from .sync_migration import reject_scope
+    reject_scope(request)
     with connection(user["id"]) as db:
-        row = db.execute(
-            "SELECT * FROM documents WHERE id=%s AND workspace_id=%s AND kind='note'",
-            (identity, workspace),
-        ).fetchone()
+        row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND kind='note'", (identity,)).fetchone()
     if not row:
-        raise HTTPException(404, "Notiz nicht gefunden.")
-    return row
+        raise HTTPException(404, "Notiz nicht gefunden oder nicht mehr freigegeben.")
+    return public_document(row)
 
 
 @router.post("/{identity}")
-def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Depends(device_user)):
-    workspace = authorized(user, True, workspace)
+def change(identity: UUID, body: Change, request: Request, user=Depends(device_user)):
+    from .sync_migration import legacy_query_scope
+    workspace = authorized(user, identity, True, legacy_query_scope(request, user, True))
     title, text = ("", "") if body.deleted else (body.title, body.body)
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
@@ -114,9 +127,9 @@ def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Dep
                 body.deleted,
                 path,
             ) and row["note_assets"] == assets:
-                return {"applied": True, "note": row}
+                return {"applied": True, "note": public_document(row)}
             if row["revision"] != body.revision:
-                return {"applied": False, "note": row}
+                return {"applied": False, "note": public_document(row)}
             row = db.execute(
                 "UPDATE documents SET title=%s,body=%s,deleted=%s,note_path=%s,note_assets=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",
                 (title, text, body.deleted, path, Jsonb(assets), identity),
@@ -129,7 +142,7 @@ def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Dep
                 (workspace,),
             ).fetchone()["n"]
             if count >= 5000:
-                raise HTTPException(413, "Maximal 5000 synchronisierte Notizen pro privatem Projekt.")
+                raise HTTPException(413, "Maximal 5000 synchronisierte Notizen an diesem Speicherziel.")
             row = db.execute(
                 "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,note_assets) VALUES(%s,%s,%s,'note',%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *",
                 (identity, workspace, user["id"], title, text, body.path, Jsonb(body.assets)),
@@ -142,17 +155,20 @@ def change(identity: UUID, body: Change, workspace: UUID | None = None, user=Dep
             "document.deleted" if body.deleted else "document.changed",
             {"id": str(identity), "kind": "note", "revision": row["revision"]},
         )
-        return {"applied": True, "note": row}
+        return {"applied": True, "note": public_document(row)}
 
 
 @router.post("/assets/{checksum}")
 async def upload_asset(
-    checksum: str, request: Request, workspace: UUID | None = None, user=Depends(device_user)
+    checksum: str, request: Request, note: UUID | None = None, user=Depends(device_user)
 ):
     import re
     from .files import immutable_file
 
-    workspace = authorized(user, True, workspace)
+    from .sync_migration import legacy_query_scope
+    if note is not None:
+        read(note, request, user)
+    workspace = authorized(user, note, True, legacy_query_scope(request, user, True))
     if not re.fullmatch("[0-9a-f]{64}", checksum):
         raise HTTPException(422, "Ungültige Prüfsumme.")
     content = bytearray()
@@ -173,11 +189,24 @@ async def upload_asset(
 
 
 @router.get("/assets/{checksum}")
-def download_asset(checksum: str, workspace: UUID | None = None, user=Depends(device_user)):
+def download_asset(checksum: str, request: Request, note: UUID | None = None, user=Depends(device_user)):
     import re
     from .files import download
 
-    workspace = authorized(user, workspace=workspace)
+    require(user, "notes")
+    from .sync_migration import reject_scope
+    reject_scope(request)
+    legacy = None
+    if note is not None:
+        with connection(user["id"]) as db:
+            existing = db.execute("SELECT workspace_id FROM documents WHERE id=%s AND kind='note' AND NOT deleted", (note,)).fetchone()
+        if not existing:
+            raise HTTPException(404, "Notizanhang nicht mehr freigegeben.")
+        legacy = existing["workspace_id"]
     if not re.fullmatch("[0-9a-f]{64}", checksum):
         raise HTTPException(422, "Ungültige Prüfsumme.")
-    return download(uuid5(workspace, "note-asset:" + checksum), False, user)
+    with connection(user["id"]) as db:
+        asset = db.execute("SELECT id FROM files WHERE purpose='note_asset' AND sha256=%s AND (%s::uuid IS NULL OR workspace_id=%s) ORDER BY id LIMIT 1", (checksum, legacy, legacy)).fetchone()
+    if not asset:
+        raise HTTPException(404, "Notizanhang nicht mehr freigegeben.")
+    return download(asset["id"], False, user)

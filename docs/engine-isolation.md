@@ -1,7 +1,16 @@
 # Engine-Kontexte
 
-Jeder Benutzer/Arbeitsraum startet OpenCode 1.18.34 mit eigenem HOME, Konfiguration,
-Cache, temporären Dateien und Basic-Auth-Schlüssel. Ein frischer, einthreadiger
+Quellvertrag vom 13.10.2026; keine Aussage über den Stand einer laufenden Installation.
+
+`server/engine.py` startet OpenCode 1.18.34 kontogebunden unter
+`engines/<user>/account`, mit eigenem HOME, Konfiguration, Cache, temporären Dateien
+und Basic-Auth-Schlüssel. Die Prozesskennung enthält Konto und Konfigurationshash;
+Einrichtungsproben und native Läufe sind getrennt. Jeder `respond`-Aufruf erzeugt
+eine neue Engine-Sitzung. Native Läufe verwenden zusätzlich ein eigenes Profil
+unter `native/<lauf-id>`, das beim Laufende entfernt wird. Es gibt keine globale
+Arbeitsbereichsauswahl. Alte Profilverzeichnisse bleiben bei der Umstellung erhalten.
+
+Ein frischer, einthreadiger
 Launcher aktiviert vor `exec` Landlock und libseccomp. Keine Fallback-Ausführung
 mit weitergehenden Rechten. Voraussetzung: x86_64/aarch64, Landlock ABI ≥ 6
 (Schnittstelle wird direkt geprüft, nicht aus der Kernel-Versionsnummer geraten) und libseccomp.so.2. Ältere Kernel können
@@ -15,11 +24,13 @@ denselben Grenzen. Andere Profile, Serverdateien, PostgreSQL-Zugangsdaten und
 fremde Prozessumgebungen bleiben unlesbar. Metadatenänderungen, Ptrace, SysV IPC
 und io_uring sind über seccomp gesperrt. Signale bleiben innerhalb des Engine-Prozesses und seiner Kinder. Standard- und Offline-Pfade sperren Unix-Sockets und Socketpaare über seccomp vollständig, einschließlich hochgesetzter Argumentbits; beim Start werden keine solchen Deskriptoren geerbt. Damit bleiben auch auf ABI 6–8 Unix-Dateisockets unerreichbar. ABI ≥9 vermittelt sie zusätzlich in Landlock.
 
-Der explizite [native Gedächtnispfad](native-memory.md) benötigt ABI ≥9 und erlaubt
-Unix-Socketpaare für OpenCodes interne Skill-Unterprozesse. Die Erzeugung normaler
-Unix-Sockets bleibt gesperrt. Landlock verhindert Zugriffe auf benannte Sockets
-außerhalb des eigenen Profils und abstrakte Sockets außerhalb der Sandbox,
-einschließlich Datagrammversand über verbundene Socketpaare und aus Kindprozessen.
+Der explizite [native Gedächtnispfad](native-memory.md) erlaubt bereits ab ABI ≥6
+ausschließlich verbundene `AF_UNIX/SOCK_STREAM`-Paare für OpenCodes interne
+Skill-Unterprozesse, optional mit CLOEXEC/NONBLOCK. Normale Unix-Sockets sowie
+Datagramm-/SEQPACKET-Paare bleiben gesperrt. Dies ersetzt die frühere breite
+Socketpaar-Freigabe, die ABI ≥9 benötigte. Die Zustands- und Gegenstellenprüfungen
+sind in `tests/test_native_pipes.py` dokumentiert; die historische Talos-Abnahme
+steht unter [Server-Lernen](memory/server-native-learning.md).
 
 TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53. Andere Engine-,
 API- und Datenbankports sind gesperrt. ABI ≥ 10 begrenzt zusätzlich UDP auf DNS.
@@ -27,11 +38,16 @@ Im nativen Gedächtnispfad ist zusätzlich ausschließlich der diesem Lauf zugew
 MCP-Port erreichbar; der Dienst prüft einen kurzlebigen, auftragsgebundenen Zugang.
 Dies ist keine Domain-Allowlist: HTTPS-Ziele bleiben erreichbar. Landlock verbirgt
 keine Dateimetadaten durch `stat`; daraus folgt keine Erlaubnis zum Lesen.
-KI-Werkzeuge bleiben zusätzlich standardmäßig gesperrt. Höchstens vier Prozesse
+OpenCodes Berechtigungen beginnen mit `* = deny`. Normale Aufträge können
+Lumen-Fachwerkzeuge über den serverseitigen Broker nutzen; `StructuredOutput`
+transportiert dabei validierte Entscheidungen und führt selbst keine externe
+Aktion aus. Im nativen Pfad sind der konkrete Lumen-Skill und der auftragsgebundene
+MCP-Katalog freigegeben. Beliebige Shell-/Dateisystemwerkzeuge bleiben gesperrt;
+Auftrags-, Geräte- und Quellenrechte werden im Server geprüft. Höchstens vier Prozesse
 je API-/Worker-Prozess; beim nächsten Zugriff werden zehn Minuten ungenutzte
 Instanzen beendet. Container begrenzen CPU, Speicher und PID-Anzahl.
 
-Prüfung: `pytest tests/test_sandbox.py` führt reale Kernel-Negativtests in einem
+Prüfwege: `pytest tests/test_sandbox.py tests/test_native_pipes.py` führt reale Kernel-Negativtests in einem
 Kindprozess durch. `python -m scripts.check_engine_isolation` startet zwei echte
 gepinnten Engines und prüft fremde Session-IDs und Authentifizierung. Kein echter
 Benutzerkontext, keine Provider-Anfrage. Live-Inferenz wird separat geprüft.
@@ -40,4 +56,4 @@ Quelle: [Linux Landlock UAPI](https://docs.kernel.org/userspace-api/landlock.htm
 libseccomp bleibt eine unveränderte Systembibliothek unter LGPL-2.1; deren Lizenz
 und Quellen werden durch das Debian-Basissystem bereitgestellt.
 
-Frische Ubuntu-26.04-VM (Kernel 7.0.0-34) meldete ABI 8: deshalb seccomp-Sperre für Unix-Sockets statt Voraussetzung einer nur auf dem Entwicklungsrechner vorhandenen neueren ABI. [libseccomp-Regelvergleich](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html).
+Historischer VM-Nachweis: Eine frische Ubuntu-26.04-VM (Kernel 7.0.0-34) meldete ABI 8. Dies ist keine erneute Abnahme des aktuellen Account-Kandidaten. [libseccomp-Regelvergleich](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html).

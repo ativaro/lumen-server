@@ -76,16 +76,18 @@ def decision_schema(catalogue, tools=()):
     return schema
 
 
-def references(db, identities, user, workspace):
+def references(db, identities, user, destination):
     from .service_access import owned, config
 
     result = []
     for identity in dict.fromkeys(identities):
         row = owned(db, identity, user)
-        if row["workspace_id"] != workspace or not config(row)["always_on"]:
+        from .context import ensure_audience
+        ensure_audience(db, [row["workspace_id"]], destination)
+        if not config(row)["always_on"]:
             raise HTTPException(
                 403,
-                "Serveraufträge benötigen ausdrücklich dauerhaft freigegebene Dienste im privaten Bereich.",
+                "Serveraufträge benötigen ausdrücklich dauerhaft freigegebene Dienste.",
             )
         result.append({"id": str(identity), "revision": row["revision"]})
     return result
@@ -134,7 +136,6 @@ def run(task, context, check, respond):
 
     user = {
         "id": task["actor_id"],
-        "workspace_id": task["workspace_id"],
         "task_id": task["id"],
         "generation": task["generation"],
     }

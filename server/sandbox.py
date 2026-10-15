@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import resource
+import socket
 import sys
 
 
@@ -47,8 +48,6 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
     if abi < 6:
         raise RuntimeError("Engine requires Landlock ABI 6 or newer")
     native_ipc = network and tool_port is not None
-    if native_ipc and abi < 9:
-        raise RuntimeError("Native skills require Landlock ABI 9 pathname socket isolation")
     fs = (1 << (17 if abi >= 9 else 16)) - 1
     rules = Rules(fs, 15 if abi >= 10 else 3, 3)
     fd = call(444, C.byref(rules), C.sizeof(rules), 0)
@@ -120,9 +119,9 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
         raise RuntimeError("Cannot create seccomp policy")
     try:
         # No inherited sockets (Popen closes descriptors). Deny AF_UNIX creation.
-        # Native Bun subprocess pipes need socketpair; ABI9 RESOLVE_UNIX and
-        # scoped abstract sockets prevent reconnecting pairs outside this root/domain.
-        # Legacy/offline execution keeps the complete socketpair ban (including ABI6–8).
+        # Only connected stream pairs may act as Bun pipes: unlike datagrams,
+        # they cannot disconnect/reconnect to another UNIX endpoint, even on ABI6.
+        # Legacy/offline execution keeps the complete socketpair ban.
         # Match the low 32 bits: the kernel truncates the domain argument to int.
         compare = ArgComparison(0, 7, 0xFFFFFFFF, 1)  # SCMP_CMP_MASKED_EQ, AF_UNIX
         number = seccomp.seccomp_syscall_resolve_name(b"socket")
@@ -141,6 +140,17 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
                 != 0
             ):
                 raise RuntimeError("Cannot restrict subprocess socket pairs")
+            # Require SOCK_STREAM after removing the two supported flag bits.
+            # libseccomp has masked equality, but no masked inequality.
+            for bit in range(32):
+                mask = 1 << bit
+                if mask & (socket.SOCK_CLOEXEC | socket.SOCK_NONBLOCK):
+                    continue
+                compare = ArgComparison(1, 7, mask, 0 if mask == socket.SOCK_STREAM else mask)
+                if seccomp.seccomp_rule_add_array(
+                    context, 0x50000 | errno.EPERM, number, 1, C.byref(compare)
+                ) != 0:
+                    raise RuntimeError("Cannot restrict subprocess pipe type")
         denied_network = () if network else ("socket", "connect", "bind", "listen", "accept", "accept4")
         denied_pairs = () if native_ipc else ("socketpair",)
         for name in (

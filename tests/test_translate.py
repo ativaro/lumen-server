@@ -1,3 +1,4 @@
+import pytest
 from uuid import uuid4
 from test_auth import account
 from server.worker import execute
@@ -11,7 +12,6 @@ def test_translation_modes_use_only_requested_text_and_persist_results(monkeypat
     owner.post(
         "/api/documents",
         json=dict(
-            workspace_id=workspace,
             title="Private memory",
             body="Unrelated personal information",
             kind="memory",
@@ -27,18 +27,18 @@ def test_translation_modes_use_only_requested_text_and_persist_results(monkeypat
     monkeypatch.setattr("server.worker.respond", respond)
     for mode in ("translate", "rewrite", "correct"):
         body = dict(
-            workspace_id=workspace,
             text="Original 日本語 العربية",
             mode=mode,
             language="Ελληνικά",
             style="formal",
             idempotency_key=str(uuid4()),
         )
-        assert other.post("/api/translate", json=body).status_code == 403
         response = owner.post("/api/translate", json=body)
         assert response.status_code == 200
         task = response.json()
         assert task["kind"] == "text_transform"
+        assert other.get("/api/tasks/" + task["id"]).status_code == 404
+        assert "workspace_id" not in task
         assert owner.post("/api/translate", json=body).json()["id"] == task["id"]
         execute(task["id"])
         result = owner.get("/api/tasks/" + task["id"]).json()
@@ -47,3 +47,6 @@ def test_translation_modes_use_only_requested_text_and_persist_results(monkeypat
         assert "Original 日本語 العربية" in calls[-1][0]["prompt"]
     assert owner.post("/api/translate", json={**body, "mode": "translate", "language": ""}).status_code == 422
     assert owner.post("/api/translate", json={**body, "text": "x" * 18001}).status_code == 422
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

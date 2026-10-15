@@ -7,14 +7,12 @@ import { recordAudio, pcmWav } from "./audio";
 import { locale, tr } from "./i18n";
 
 export function Dictation({
-  workspace,
   attachments,
   parent,
   disabled,
   onText,
   onBusy,
 }: {
-  workspace: string;
   attachments: Attachment[];
   parent?: string;
   disabled: boolean;
@@ -235,7 +233,7 @@ export function Dictation({
         const network = new AbortController();
         controller.current = network;
         const response = await fetch(
-          "/api/speech/dictate?workspace=" + encodeURIComponent(workspace),
+          "/api/speech/dictate",
           {
             method: "POST",
             headers: { "Content-Type": "audio/wav", "X-Lumen-CSRF": csrf },
@@ -263,7 +261,6 @@ export function Dictation({
         setAnswer("");
         setPhase("thinking");
         const responseTask = await task("/tasks", {
-          workspace_id: workspace,
           prompt: data.text.trim(),
           kind: "assistant",
           attachments: attachments.map(({ id, kind, revision, mode }) => ({
@@ -290,7 +287,6 @@ export function Dictation({
             ),
           );
         const audioTask = await task("/media/speak", {
-          workspace_id: workspace,
           text: spokenText,
           language,
         });

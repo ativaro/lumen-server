@@ -1,3 +1,4 @@
+import pytest
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 from fastapi.testclient import TestClient
@@ -17,7 +18,7 @@ def test_checkpoint_generation_fences_replay_pause_and_expiry(monkeypatch, tmp_p
     task = owner.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]), prompt="Synthetic handoff", idempotency_key=str(uuid4())
+            prompt="Synthetic handoff", idempotency_key=str(uuid4())
         ),
     ).json()
     path = "/api/tasks/" + task["id"]
@@ -111,7 +112,6 @@ def test_desktop_completion_artifact_and_revoked_device(monkeypatch, tmp_path):
     task = owner.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             prompt="Selected context",
             target=device["id"],
             idempotency_key=str(uuid4()),
@@ -127,3 +127,6 @@ def test_desktop_completion_artifact_and_revoked_device(monkeypatch, tmp_path):
     assert b"Native result" in owner.get("/api/files/" + finished["artifact_id"] + "/content").content
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["backup"]})
     assert native.get(bridge + "/handoff").status_code == 403
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

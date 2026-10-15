@@ -77,14 +77,8 @@ sind nicht Teil dieser Änderung.
 API und Worker benötigen dieselbe Migration/Implementierung; Web danach oder
 gemeinsam aktualisieren. Erst anschließend den nativen Connector ausliefern.
 Die Quellen des Connectors sind in `desktop/` und im passenden Desktop-Checkout
-`lumen-search-qml/files/` gespiegelt. Der Connector wurde nach erfolgreichem
-Serverrollout lokal installiert; beide Vorgängerdateien waren identisch mit der
-geprüften Ausgangsfassung und wurden gesichert.
+`lumen-search-qml/files/` gespiegelt. Der installierte Connector bleibt unverändert.
 Im Checkout vorhandene parallele Branding-/Settings-/Dashboard-Änderungen gehören
 nicht automatisch zu diesem Release. Vor Rollout einen isolierten Kandidaten
 aus dem freigegebenen Serverstand und diesem Feature erzeugen, auf Staging prüfen
 und die bestehende Sicherung vor produktiver Migration ausführen.
-
-Am 11.10.2026 auf Staging, Produktion und lokal ausgerollt. Der persönliche
-Wechsel von Example Org sowie die geprüfte Wiederherstellung eines behaltenen Backups
-nach Widerruf sind in `../tasks/example-org-production-switch.md` dokumentiert.

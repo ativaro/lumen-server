@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-export function MemorySearchStatus({ workspace }: { workspace: string }) {
+export function MemorySearchStatus() {
   const [mode, setMode] = useState("loading");
   const [canInstall, setCanInstall] = useState(false);
   const [installing, setInstalling] = useState(false);
@@ -13,7 +13,7 @@ export function MemorySearchStatus({ workspace }: { workspace: string }) {
       if (pending || document.hidden) return;
       pending = true;
       try {
-        const state = await api<{ mode: string; can_install: boolean }>("/memory/search-status?workspace=" + workspace);
+        const state = await api<{ mode: string; can_install: boolean }>("/memory/search-status");
         if (active) { setMode(state.mode); setCanInstall(state.can_install); }
       } catch {
         if (active) setMode("unknown");
@@ -24,7 +24,7 @@ export function MemorySearchStatus({ workspace }: { workspace: string }) {
     void load();
     const timer = setInterval(load, 5000);
     return () => { active = false; clearInterval(timer); };
-  }, [workspace]);
+  }, []);
   const labels: Record<string, string> = {
     loading: "Suchstatus wird geprüft …",
     not_installed: "Textsuche · Bedeutungsmodell noch nicht installiert",

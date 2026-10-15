@@ -13,10 +13,10 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Users,
   X,
 } from "lucide-react";
-import { api, states, type Profile, type Space, type Task } from "./api";
+import { api, states, type Task } from "./api";
+import type { Project } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { PhotoPicker, PhotoMaterial, type PhotoRef } from "./photo-material";
 import { Answer } from "./conversations";
@@ -61,37 +61,35 @@ const kinds: Record<Kind, string> = {
   automation: "Automation",
 };
 const terminal = ["open", "completed", "failed", "cancelled", "interrupted"];
-const tabs = { notes: "Notizen", material: "Material", task: "Aufgabe", results: "Ergebnisse", watch: "Mitdenken" };
-type Tab = keyof typeof tabs;
+type Editor = "edit" | "material" | "results" | "watch";
 
 export function Projects({
-  profile,
-  space,
-  select,
+  project,
   go,
   openTask,
-  reload,
+  openConversation,
   onDirty,
   openNote,
   openPhoto,
   initialId,
+  taskOnlyClose,
 }: {
-  profile: Profile;
-  space: Space;
-  select: (id: string) => void;
+  project: Project;
   go: (page: string) => void;
   openTask: (task: Task) => void;
-  reload: () => Promise<void>;
+  openConversation: (task: Task | null) => void;
   onDirty: (dirty: boolean) => void;
   openNote: (id: string) => void;
   openPhoto: (id: string) => void;
   initialId?: string;
+  taskOnlyClose?: () => void;
 }) {
   const [data, setData] = useState<Overview | null>(null);
   const [draft, setDraft] = useState<Item | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [closeRequested, setCloseRequested] = useState(false);
   const [watchDirty, setWatchDirty] = useState(false);
-  const [tab, setTab] = useState<Tab>(initialId ? "material" : "notes");
+  const [editor, setEditor] = useState<Editor | null>(initialId ? (taskOnlyClose ? "edit" : "material") : null);
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -107,7 +105,16 @@ export function Projects({
   } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const startKey = useRef<string | null>(null);
-  const readOnly = space.role === "reader";
+  async function openLinkedTask(task:Task, conversation=false) {
+    if (!leave() || busy) return;
+    setBusy(true);setError("");
+    try {
+      const full=await api<Task>("/tasks/"+task.id);
+      if(conversation)openConversation(full);else openTask(full);
+    } catch(e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  const readOnly = project.role === "reader";
   const items = data?.items || [];
   const isTask = !!draft && !["project", "initiative"].includes(draft.kind);
   const initiativeId = draft?.kind === "initiative" ? draft.id : isTask ? draft?.parent_id : null;
@@ -137,7 +144,7 @@ export function Projects({
       if (fetching) return;
       fetching = true;
       try {
-        const result = await api<Overview>("/projects/" + space.id, undefined, undefined, controller.signal);
+        const result = await api<Overview>("/projects/" + project.id, undefined, undefined, controller.signal);
         if (active) {
           setData(result);
           setDraft((current) => current || result.items.find(item => item.id === initialId) || result.project);
@@ -156,7 +163,7 @@ export function Projects({
       controller.abort();
       clearInterval(timer);
     };
-  }, [space.id, refreshKey]);
+  }, [project.id, refreshKey]);
   const hasDraft = dirty || watchDirty || busy || !!creation?.title.trim();
   useEffect(() => {
     onDirty(hasDraft);
@@ -173,21 +180,33 @@ export function Projects({
     };
   }, [hasDraft, onDirty]);
   useEffect(() => {
-    if (creation) dialog.current?.showModal();
-  }, [!!creation]);
+    if (creation || editor) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [!!creation, !!editor]);
 
   function leave() {
-    return !busy && (!(dirty || watchDirty) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+    return !busy && (!(dirty || watchDirty || !!creation?.title.trim()) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
   }
-  function choose(item: Item) {
+  function choose(item: Item, mode: Editor | null = ["project", "initiative"].includes(item.kind) ? null : "edit") {
     if (!leave()) return;
+    setCreation(null);
+    setEditor(mode);
     setDraft(item);
     setDirty(false);
     setError("");
     setNotice("");
     startKey.current = null;
-    if (["project", "initiative"].includes(item.kind) && tab === "task") setTab("notes");
-    if (item.kind !== "project" && tab === "watch") setTab("notes");
+  }
+  function closeEditor() {
+    if (busy) return;
+    if (dirty || watchDirty || creation?.title.trim()) { setCloseRequested(true); return; }
+    discardEditor();
+  }
+  function discardEditor() {
+    setCloseRequested(false);
+    setCreation(null); setEditor(null); setDirty(false); setWatchDirty(false);
+    if (saved) setDraft(saved);
+    taskOnlyClose?.();
   }
   function change(patch: Partial<Item>) {
     setDraft((current) => current && { ...current, ...patch });
@@ -196,11 +215,13 @@ export function Projects({
   }
   function newItem(kind: Kind) {
     if (!leave()) return;
+    setEditor(null);
+    setDirty(false);
     setCreation({
       id: crypto.randomUUID(),
       kind,
       title: "",
-      parent_id: kind === "initiative" ? space.id : initiativeId || "",
+      parent_id: kind === "initiative" ? project.id : initiativeId || "",
     });
     setError("");
   }
@@ -210,12 +231,8 @@ export function Projects({
     setBusy(true);
     setError("");
     try {
-      if (creation.kind === "project") {
-        const result = await api<Space>("/workspaces", { title: creation.title });
-        await reload();
-        select(result.id);
-      } else {
-        const result = await api<Item>(`/projects/${space.id}/items`, creation);
+      {
+        const result = await api<Item>(`/projects/${project.id}/items`, creation);
         setData(
           (current) =>
             current && {
@@ -225,10 +242,9 @@ export function Projects({
         );
         setDraft(result);
         setDirty(false);
-        setTab(result.kind === "initiative" ? "notes" : "task");
+        setEditor("edit");
         setRefreshKey((value) => value + 1);
       }
-      dialog.current?.close();
       setCreation(null);
       startKey.current = null;
     } catch (e) {
@@ -243,7 +259,7 @@ export function Projects({
     setError("");
     try {
       const result = await api<Item>(
-        `/projects/${space.id}/items/${draft.id}`,
+        `/projects/${project.id}/items/${draft.id}`,
         { ...draft, ...patch },
         "PUT",
       );
@@ -264,7 +280,7 @@ export function Projects({
     setError("");
     try {
       const result = await api<Item>(
-        `/projects/${space.id}/items/${draft.id}/archive`,
+        `/projects/${project.id}/items/${draft.id}/archive`,
         { revision: saved.revision, archived: !saved.archived },
         "PATCH",
       );
@@ -284,7 +300,7 @@ export function Projects({
     setError("");
     try {
       const automation = await api<AutomationState | null>(
-        `/projects/${space.id}/items/${draft.id}/automation`,
+        `/projects/${project.id}/items/${draft.id}/automation`,
         {
           revision: draft.revision,
           routine_revision: saved?.automation?.revision || 0,
@@ -312,12 +328,12 @@ export function Projects({
     setError("");
     startKey.current ||= crypto.randomUUID();
     try {
-      await api(`/projects/${space.id}/items/${draft.id}/runs`, {
+      await api(`/projects/${project.id}/items/${draft.id}/runs`, {
         revision: draft.revision,
         request_id: startKey.current,
       });
       startKey.current = null;
-      setTab("results");
+      setEditor("results");
       setRefreshKey((value) => value + 1);
     } catch (e) {
       setError((e as Error).message);
@@ -333,12 +349,8 @@ export function Projects({
 
   return (
     <div className="lp-page">
-      <PageTitle eyebrow={tr("VOM VORHABEN ZUM ERGEBNIS")} title={tr("Projekte")}>
-        <button className="secondary" onClick={() => newItem("project")} disabled={busy}>
-          <Plus size={17} />
-          {tr("Neues Projekt")}
-        </button>
-      </PageTitle>
+      {!taskOnlyClose && <>
+      <PageTitle eyebrow={tr("VOM VORHABEN ZUM ERGEBNIS")} title={project.title}/>
       <p className="lp-subtitle">{tr("Projekte, Vorhaben und ihre nächsten Schritte.")}</p>
       {((error && !creation) || loadError) && (
         <div role="alert" className="error">
@@ -361,156 +373,51 @@ export function Projects({
           <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
           {tr("Archiv anzeigen")}
         </label>
-        {!space.private && (
-          <button className="text-button" onClick={() => go("spaces")}>
-            <Users size={16} />
-            {tr("Mitglieder und Rechte")}
-          </button>
-        )}
       </div>
-      <div className="lp-workbench">
-        <nav className="lp-tree" aria-label={tr("Projekte und Vorhaben")}>
-          <header className="lp-column-heading">
-            <h2>{tr("Projekte")}</h2>
-            <span>{profile.workspaces.length}</span>
-          </header>
+      <div className="lp-project-context">
+        <label>{tr("Vorhaben")}<select value={initiativeId || ""} disabled={!data} onChange={event => { const item = items.find(item => item.id === event.target.value) || data?.project; if (item) choose(item); }}>
+          <option value="">{tr("Alle Vorhaben")}</option>
+          {items.filter(item => item.kind === "initiative" && (archived || !isArchived(item))).map(item => <option key={item.id} value={item.id}>{item.title}{item.archived ? " · " + tr("Archiviert") : ""}</option>)}
+        </select></label>
+        <button disabled={readOnly || busy || !data || !!data.project.archived} onClick={() => newItem("initiative")}><Plus size={17}/>{tr("Neues Vorhaben")}</button>
+        <button disabled={!data} onClick={() => { if (data) choose(initiative || data.project, "edit"); }}>{tr(initiative ? "Vorhaben bearbeiten" : "Projekt bearbeiten")}</button>
+        <button disabled={!data} onClick={() => { if (data) choose(data.project, "watch"); }}>{tr("Mitdenken")}</button>
+      </div>
+      <div className="lp-overview">
+        <section aria-label={tr("Material")}>
+          <header className="lp-column-heading"><h2>{tr("Material")}</h2><button disabled={readOnly || !data || busy} onClick={() => { if (data) choose(initiative || data.project, "material"); }}><Plus size={17}/>{tr("Hinzufügen")}</button></header>
           <div className="lp-scroll">
-            {profile.workspaces.map((project) => (
-              <div key={project.id}>
-                <button
-                  className={`lp-tree-row ${project.id === space.id && draft?.kind === "project" ? "selected" : ""}`}
-                  aria-current={project.id === space.id && draft?.kind === "project" ? "true" : undefined}
-                  onClick={() => {
-                    if (project.id === space.id && data) choose(data.project);
-                    else if (leave()) select(project.id);
-                  }}
-                >
-                  <Folder size={18} />
-                  <span>
-                    <strong>{project.title}</strong>
-                    <small>
-                      {project.private
-                        ? tr("Privater Bereich")
-                        : project.role === "reader"
-                          ? tr("Geteilt · Lesen")
-                          : tr("Projekt")}
-                    </small>
-                  </span>
-                </button>
-                {project.id === space.id &&
-                  items
-                    .filter(
-                      (item) =>
-                        item.kind === "initiative" &&
-                        (archived || !item.archived) &&
-                        (matches(item) ||
-                          items.some(
-                            (child) =>
-                              child.parent_id === item.id &&
-                              (archived || !isArchived(child)) &&
-                              matches(child),
-                          )),
-                    )
-                    .map((item) => (
-                      <button
-                        key={item.id}
-                        className={`lp-tree-row lp-initiative ${initiativeId === item.id ? "selected" : ""}`}
-                        aria-current={initiativeId === item.id ? "true" : undefined}
-                        onClick={() => choose(item)}
-                      >
-                        <GitBranch size={15} />
-                        <span>
-                          <strong>{item.title}</strong>
-                          {item.archived && <small>{tr("Archiviert")}</small>}
-                        </span>
-                        <small>
-                          {items.filter((child) => child.parent_id === item.id && !child.archived).length}
-                        </small>
-                      </button>
-                    ))}
-              </div>
-            ))}
+            {[data?.project, initiative].filter((item): item is Item => !!item).map(item => <div key={item.id}>
+              <h3>{item.title}</h3>
+              {item.notes && <p className="lp-notes">{item.notes}</p>}
+              {item.attachments.map((ref, index) => <button className="lp-resource" key={ref.id + index} onClick={() => choose(item, "material")}><FileText size={17}/><span><strong>{ref.title}</strong><small>{tr("Version")} {ref.revision}</small></span></button>)}
+              {!item.attachments.length && <p className="muted">{tr("Noch kein Material angeheftet.")}</p>}
+            </div>)}
+            {data && <button onClick={() => choose(initiative || data.project, "material")}>{tr("Material ansehen und bearbeiten")}</button>}
           </div>
-          <footer>
-            <button
-              className="text-button"
-              disabled={readOnly || busy || !data}
-              onClick={() => newItem("initiative")}
-            >
-              <Plus size={16} />
-              {tr("Neues Vorhaben")}
-            </button>
-          </footer>
-        </nav>
-        <section className="lp-task-list" aria-label={tr("Aufgaben")}>
-          <header className="lp-column-heading">
-            <div>
-              <h2>{tr("Aufgaben")}</h2>
-              <small>{initiative?.title || tr("Alle Vorhaben")}</small>
-            </div>
-            <button
-              className="lp-icon"
-              aria-label={tr("Neue Aufgabe")}
-              disabled={readOnly || busy || !initiative || initiative.archived}
-              onClick={() => newItem("manual")}
-            >
-              <Plus size={19} />
-            </button>
-          </header>
-          <div className="lp-scroll">
-            {!data ? (
-              <p role="status">
-                {loadError ? tr("Projekt konnte nicht geladen werden.") : tr("Wird geladen …")}
-              </p>
-            ) : shownTasks.length ? (
-              shownTasks.map((item) => (
-                <button
-                  key={item.id}
-                  className={`lp-task-row ${draft?.id === item.id ? "selected" : ""}`}
-                  aria-pressed={draft?.id === item.id}
-                  onClick={() => choose(item)}
-                >
-                  {item.state === "completed" ? (
-                    <CheckCircle2 size={19} className="lp-done" />
-                  ) : (
-                    <Circle size={19} />
-                  )}
-                  <span>
-                    <strong>{item.title}</strong>
-                    <small>
-                      {tr(kinds[item.kind])} ·{" "}
-                      {isArchived(item) ? tr("Archiviert") : tr(states[item.state || ""] || "Offen")}
-                    </small>
-                  </span>
-                  <ChevronRight size={15} />
-                </button>
-              ))
-            ) : (
-              <Empty
-                icon={ListTodo}
-                title={tr(search ? "Keine passenden Aufgaben" : "Noch keine Aufgaben")}
-                text={tr(
-                  search
-                    ? "Versuche einen anderen Suchbegriff."
-                    : initiative
-                      ? "Lege den nächsten Schritt in diesem Vorhaben an."
-                      : "Lege ein Vorhaben an und sammle darin die nächsten Schritte.",
-                )}
-              />
-            )}
-          </div>
-          <footer>
-            <button
-              className="text-button"
-              disabled={readOnly || busy || !initiative || initiative.archived}
-              onClick={() => newItem("manual")}
-            >
-              <Plus size={16} />
-              {tr("Neue Aufgabe")}
-            </button>
-          </footer>
         </section>
-        <section className="lp-detail" aria-label={tr("Projektdetails")}>
+        <section aria-label={tr("Aufgaben")}>
+          <header className="lp-column-heading"><h2>{tr("Aufgaben")}</h2><button disabled={readOnly || busy || !data || !!data.project.archived} onClick={() => newItem("manual")}><Plus size={17}/>{tr("Neue Aufgabe")}</button></header>
+          <div className="lp-scroll">
+            {shownTasks.map(item => <button key={item.id} className="lp-task-row" onClick={() => choose(item)}>
+              {item.state === "completed" ? <CheckCircle2 size={18}/> : <Circle size={18}/>}
+              <span><strong>{item.title}</strong><small>{tr(kinds[item.kind])} · {tr(isArchived(item) ? "Archiviert" : states[item.state || ""] || "Offen")}{item.automation?.enabled ? " · " + tr("Wiederholt sich") : ""}</small></span><ChevronRight size={15}/>
+            </button>)}
+            {!shownTasks.length && <p>{tr(data ? "Noch keine passenden Aufgaben." : "Wird geladen …")}</p>}
+          </div>
+          <footer><button disabled={!data} onClick={() => { if (data) choose(initiative || data.project, "results"); }}>{tr("Ergebnisse ansehen")}</button></footer>
+        </section>
+        <section aria-label={tr("Projektgespräche")}>
+          <header className="lp-column-heading"><h2>{tr("Gespräche")}</h2><button onClick={() => { if (leave()) openConversation(null); }}><Plus size={17}/>{tr("Neues Gespräch")}</button></header>
+          <div className="lp-scroll">{data?.tasks.filter(task => task.conversation_id).map(task => <button key={task.id} disabled={busy} onClick={() => void openLinkedTask(task,true)}>{task.title}</button>)}</div>
+        </section>
+      </div>
+      </>}
+      <dialog ref={dialog} className="lp-editor" aria-label={tr(creation ? "Eintrag anlegen" : editor === "material" ? "Material bearbeiten" : editor === "results" ? "Ergebnisse" : editor === "watch" ? "Mitdenken" : "Eintrag bearbeiten")}
+        onCancel={event => { event.preventDefault(); closeEditor(); }}>
+        <button className="lp-editor-close" aria-label={tr("Schließen")} disabled={busy} onClick={closeEditor}><X size={20}/></button>
+        {closeRequested && <div className="lp-conflict" role="alert"><p>{tr("Ungespeicherte Änderungen verwerfen?")}</p><button onClick={() => setCloseRequested(false)}>{tr("Weiter bearbeiten")}</button><button onClick={discardEditor}>{tr("Änderungen verwerfen")}</button></div>}
+        {!creation && <section className="lp-detail" aria-label={tr("Projektdetails")}>
           {!draft ? (
             <Empty
               icon={Folder}
@@ -546,36 +453,23 @@ export function Projects({
                   {isArchived(saved || draft) ? " · " + tr("Archiviert") : ""}
                 </small>
               </header>
-              <nav className="lp-tabs" aria-label={tr("Detailansichten")}>
-                {(Object.entries(tabs) as [Tab, string][])
-                  .filter(([key]) => (key !== "task" || isTask) && (key !== "watch" || draft.kind === "project"))
-                  .map(([key, label]) => (
-                    <button
-                      key={key}
-                      className={tab === key ? "active" : ""}
-                      aria-pressed={tab === key}
-                      onClick={() => { if (!watchDirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setTab(key); }}
-                    >
-                      {tr(label)}
-                    </button>
-                  ))}
-              </nav>
               <div className="lp-detail-body">
-                {tab === "watch" && data && <>
-                  <ProjectWatch workspace={space.id} projectRevision={data.project.revision}
+                {error && <p role="alert" className="error">{error}</p>}
+                {editor === "watch" && data && <>
+                  <ProjectWatch projectId={project.id} projectRevision={data.project.revision}
                     goal={data.project.goal} notes={data.notes} disabled={locked || busy || dirty}
                     onDirty={setWatchDirty} />
-                  <ProjectSuggestions workspace={space.id} openNote={id => { if (leave()) openNote(id); }} />
+                  <ProjectSuggestions projectId={project.id} openNote={id => { if (leave()) openNote(id); }} />
                 </>}
                 {saved && saved.revision > draft.revision && (
                   <div className="lp-conflict" role="status">
                     <p>{tr("Dieser Eintrag wurde geändert. Dein Entwurf bleibt erhalten.")}</p>
-                    <button className="text-button" onClick={() => choose(saved)}>
+                    <button className="text-button" onClick={() => choose(saved, editor)}>
                       {tr("Aktuelle Fassung laden")}
                     </button>
                   </div>
                 )}
-                {tab === "notes" && (
+                {editor === "edit" && (
                   <fieldset disabled={locked || busy} className="lp-fields">
                     {(
                       <label>
@@ -611,7 +505,7 @@ export function Projects({
                     )}
                   </fieldset>
                 )}
-                {tab === "material" && (
+                {editor === "material" && (
                   <div className="lp-material">
                     <h3>{tr("Material für diesen Eintrag")}</h3>
                     <p>
@@ -623,12 +517,11 @@ export function Projects({
                     <div className="lp-fields">
                       <fieldset disabled={locked || busy} className="lp-material-add lp-fields">
                         <ContextPicker
-                          workspace={space.id}
                           value={draft.attachments.filter((ref): ref is Attachment => ref.kind !== "photo")}
                           change={(attachments) => change({ attachments: [...attachments, ...draft.attachments.filter(ref => ref.kind === "photo")] })}
                         />
                         <span>{tr("Textkontext hinzufügen")}</span>
-                        <PhotoPicker workspace={space.id} disabled={draft.attachments.length >= 20} add={ref => change({ attachments: [...draft.attachments.filter(old => old.kind !== "photo" || old.id !== ref.id), ref] })}/>
+                        <PhotoPicker disabled={draft.attachments.length >= 20} add={ref => change({ attachments: [...draft.attachments.filter(old => old.kind !== "photo" || old.id !== ref.id), ref] })}/>
                       </fieldset>
                       {draft.attachments.map((ref, index) => (
                         <div className="lp-resource" key={ref.id + index}>
@@ -688,17 +581,9 @@ export function Projects({
                     )}
                   </div>
                 )}
-                {tab === "task" && isTask && (
+                {editor === "edit" && isTask && (
                   <div className="lp-task-settings">
                     <fieldset className="lp-fields" disabled={locked || busy}>
-                      <label>
-                        {tr("Titel")}
-                        <input
-                          value={draft.title}
-                          maxLength={160}
-                          onChange={(e) => change({ title: e.target.value })}
-                        />
-                      </label>
                       <label>
                         {tr("Gewünschtes Ergebnis")}
                         <textarea
@@ -746,9 +631,10 @@ export function Projects({
                         ) && <p>{tr("Noch keine weiteren Aufgaben.")}</p>}
                       </fieldset>
                     </fieldset>
-                    {draft.kind === "automation" && (
+                    {["automation", "research", "analysis"].includes(draft.kind) && (
                       <ProjectAutomation
-                        operation={draft.operation || "analysis"}
+                        operation={draft.kind === "research" ? "research" : draft.kind === "analysis" ? "analysis" : draft.operation || "analysis"}
+                        fixedOperation={draft.kind !== "automation"}
                         interval={draft.interval_minutes || 1440}
                         schedule={saved?.automation || null}
                         locked={locked}
@@ -791,19 +677,13 @@ export function Projects({
                         </small>
                       </>
                     )}
-                    {draft.kind !== "automation" && (
-                      <button className="text-button" onClick={() => go("routines")}>
-                        {tr("Wiederkehrende Abläufe in Lumen Routinen")}
-                        <ArrowUpRight size={15} />
-                      </button>
-                    )}
                   </div>
                 )}
-                {tab === "results" &&
+                {editor === "results" &&
                   (isTask ? (
                     <ProjectResults
                       key={draft.id}
-                      workspace={space.id}
+                      projectId={project.id}
                       item={draft.id}
                       refreshKey={refreshKey}
                       readOnly={readOnly}
@@ -825,9 +705,8 @@ export function Projects({
                           <button
                             key={task.id}
                             className="lp-task-row"
-                            onClick={() => {
-                              if (leave()) openTask(task);
-                            }}
+                            disabled={busy}
+                            onClick={() => void openLinkedTask(task)}
                           >
                             <FileText size={18} />
                             <span>
@@ -843,6 +722,11 @@ export function Projects({
                     </div>
                   ))}
               </div>
+              {isTask && <nav className="lp-editor-actions" aria-label={tr("Aufgabenaktionen")}>
+                <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("edit"); } }}>{tr("Aufgabe bearbeiten")}</button>
+                <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("material"); } }}>{tr("Material bearbeiten")}</button>
+                <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("results"); } }}>{tr("Ergebnisse")}</button>
+              </nav>}
               <footer className="lp-save">
                 <span role="status">
                   {dirty ? tr("Ungespeicherte Änderungen") : notice || tr("Alle Änderungen gespeichert")}
@@ -857,17 +741,7 @@ export function Projects({
               </footer>
             </>
           )}
-        </section>
-      </div>
-      <dialog
-        className="lp-create-dialog"
-        aria-labelledby="lp-create-title"
-        ref={dialog}
-        onCancel={(event) => {
-          if (busy) event.preventDefault();
-          else setCreation(null);
-        }}
-      >
+        </section>}
         {creation && (
           <form onSubmit={create}>
             <header>
@@ -880,17 +754,6 @@ export function Projects({
                       : "Neue Aufgabe",
                 )}
               </h2>
-              <button
-                type="button"
-                aria-label={tr("Schließen")}
-                disabled={busy}
-                onClick={() => {
-                  dialog.current?.close();
-                  setCreation(null);
-                }}
-              >
-                <X size={20} />
-              </button>
             </header>
             {error && (
               <p className="error" role="alert">
@@ -907,6 +770,13 @@ export function Projects({
                 onChange={(e) => setCreation({ ...creation, title: e.target.value })}
               />
             </label>
+            {!["project", "initiative"].includes(creation.kind) && <label>{tr("Vorhaben")}
+              <select required value={creation.parent_id} onChange={event => setCreation({ ...creation, parent_id: event.target.value })}>
+                <option value="">{tr("Vorhaben auswählen")}</option>
+                {items.filter(item => item.kind === "initiative" && !isArchived(item)).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}
+              </select>
+              {!items.some(item => item.kind === "initiative" && !isArchived(item)) && <button type="button" onClick={() => newItem("initiative")}>{tr("Zuerst ein Vorhaben anlegen")}</button>}
+            </label>}
             {!["project", "initiative"].includes(creation.kind) && (
               <label>
                 {tr("Aufgabentyp")}
@@ -922,7 +792,7 @@ export function Projects({
                 </select>
               </label>
             )}
-            <button className="primary" disabled={busy || !creation.title.trim()}>
+            <button className="primary" disabled={busy || !creation.title.trim() || !["project", "initiative"].includes(creation.kind) && !creation.parent_id}>
               {tr("Anlegen")}
             </button>
           </form>
@@ -933,14 +803,14 @@ export function Projects({
 }
 
 function ProjectResults({
-  workspace,
+  projectId,
   item,
   refreshKey,
   openTask,
   readOnly,
   changed,
 }: {
-  workspace: string;
+  projectId: string;
   item: string;
   refreshKey: number;
   openTask: (task: Task) => void;
@@ -955,7 +825,7 @@ function ProjectResults({
     let active = true;
     async function load() {
       try {
-        const result = await api<Run[]>(`/projects/${workspace}/items/${item}/runs`);
+        const result = await api<Run[]>(`/projects/${projectId}/items/${item}/runs`);
         if (active) {
           setRuns(result);
           setError("");
@@ -970,7 +840,7 @@ function ProjectResults({
       active = false;
       clearInterval(timer);
     };
-  }, [workspace, item, refreshKey]);
+  }, [projectId, item, refreshKey]);
   const run = runs?.find((row) => row.id === selected) || runs?.[0];
   return (
     <div className="lp-results">

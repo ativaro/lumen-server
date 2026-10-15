@@ -36,7 +36,6 @@ def test_explicit_service_task_reads_waits_and_resumes_after_exact_approval(monk
 
     monkeypatch.setattr(worker, "respond", respond)
     body = {
-        "workspace_id": str(user["workspace_id"]),
         "prompt": "Read and change the selected service",
         "service_ids": [service["id"]],
         "idempotency_key": str(uuid4()),
@@ -65,7 +64,6 @@ def test_cancel_revision_and_scope_reject_service_actions(monkeypatch, tmp_path)
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
     owner, user, service = setup_service(monkeypatch)
     body = {
-        "workspace_id": str(user["workspace_id"]),
         "prompt": "Change",
         "service_ids": [service["id"]],
         "idempotency_key": str(uuid4()),
@@ -113,7 +111,6 @@ def test_model_budget_and_rejected_write_are_hard_limits(monkeypatch, tmp_path):
     response = {"action": "call", "service_id": service["id"], "operation": "status"}
     monkeypatch.setattr(worker, "respond", lambda *a: json.dumps(response))
     body = {
-        "workspace_id": str(user["workspace_id"]),
         "prompt": "Bounded",
         "service_ids": [service["id"]],
         "idempotency_key": str(uuid4()),
@@ -137,7 +134,7 @@ def test_model_budget_and_rejected_write_are_hard_limits(monkeypatch, tmp_path):
 
 
 def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_database, monkeypatch, tmp_path):
-    from datetime import datetime, timezone
+    from datetime import datetime, timedelta, timezone
     from server.db import connection
     from server.routines import tick
 
@@ -151,7 +148,6 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
     )
     monkeypatch.setattr(worker, "respond", lambda *a: json.dumps(decisions.pop(0)))
     body = {
-        "workspace_id": str(user["workspace_id"]),
         "name": "Selected service routine",
         "kind": "assistant",
         "prompt": "Check only the selected status",
@@ -166,6 +162,7 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
         owner.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).status_code
         == 200
     )
+    scheduled_at = datetime.now(timezone.utc)
     for minutes in (2, 1, 3):
         decisions.extend(
             [
@@ -194,10 +191,10 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
         )
         with connection() as db:
             db.execute(
-                "UPDATE routines SET next_run=now()-(%s * interval '1 minute') WHERE id=%s",
-                (minutes, routine["id"]),
+                "UPDATE routines SET next_run=%s WHERE id=%s",
+                (scheduled_at - timedelta(minutes=minutes), routine["id"]),
             )
-        tick(datetime.now(timezone.utc))
+        tick(scheduled_at)
         with connection() as db:
             task = db.execute(
                 "SELECT * FROM tasks WHERE routine_id=%s ORDER BY created DESC LIMIT 1", (routine["id"],)

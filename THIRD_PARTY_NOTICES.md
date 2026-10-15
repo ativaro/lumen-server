@@ -319,3 +319,73 @@ packages are pinned in deploy/Dockerfile (engine 5.3.0-2, language data
 No OCR service or runtime language download is used.
 
 - qrcode-generator 2.0.4 — MIT; local QR rendering for mobile login. License: licenses/qrcode-generator/LICENSE.
+
+## Native Skill runtime: ripgrep
+
+The server image includes Debian bookworm ripgrep 13.0.0-4+b2 for OpenCode Skill loading.
+Its package copyright and complete license notices are installed at
+`/usr/share/doc/ripgrep/copyright`; upstream: https://github.com/BurntSushi/ripgrep.
+No first-run download or sandbox permission expansion is required.
+
+## Notes visual editor
+
+Tiptap / ProseMirror and their Markdown dependencies are bundled locally. Upstream: https://github.com/ueberdosis/tiptap and https://prosemirror.net/. Original license texts are retained under `licenses/web/`.
+
+| Package | Version | License |
+|---|---|---|
+| @floating-ui/core | 1.8.0 | MIT |
+| @floating-ui/dom | 1.8.0 | MIT |
+| @floating-ui/utils | 0.2.12 | MIT |
+| @tiptap/core | 3.32.0 | MIT |
+| @tiptap/extension-blockquote | 3.32.0 | MIT |
+| @tiptap/extension-bold | 3.32.0 | MIT |
+| @tiptap/extension-bubble-menu | 3.32.0 | MIT |
+| @tiptap/extension-bullet-list | 3.32.0 | MIT |
+| @tiptap/extension-code | 3.32.0 | MIT |
+| @tiptap/extension-code-block | 3.32.0 | MIT |
+| @tiptap/extension-document | 3.32.0 | MIT |
+| @tiptap/extension-dropcursor | 3.32.0 | MIT |
+| @tiptap/extension-floating-menu | 3.32.0 | MIT |
+| @tiptap/extension-gapcursor | 3.32.0 | MIT |
+| @tiptap/extension-hard-break | 3.32.0 | MIT |
+| @tiptap/extension-heading | 3.32.0 | MIT |
+| @tiptap/extension-horizontal-rule | 3.32.0 | MIT |
+| @tiptap/extension-italic | 3.32.0 | MIT |
+| @tiptap/extension-link | 3.32.0 | MIT |
+| @tiptap/extension-list | 3.32.0 | MIT |
+| @tiptap/extension-list-item | 3.32.0 | MIT |
+| @tiptap/extension-list-keymap | 3.32.0 | MIT |
+| @tiptap/extension-ordered-list | 3.32.0 | MIT |
+| @tiptap/extension-paragraph | 3.32.0 | MIT |
+| @tiptap/extension-strike | 3.32.0 | MIT |
+| @tiptap/extension-table | 3.32.0 | MIT |
+| @tiptap/extension-task-item | 3.32.0 | MIT |
+| @tiptap/extension-task-list | 3.32.0 | MIT |
+| @tiptap/extension-text | 3.32.0 | MIT |
+| @tiptap/extension-underline | 3.32.0 | MIT |
+| @tiptap/extensions | 3.32.0 | MIT |
+| @tiptap/markdown | 3.32.0 | MIT |
+| @tiptap/pm | 3.32.0 | MIT |
+| @tiptap/react | 3.32.0 | MIT |
+| @tiptap/starter-kit | 3.32.0 | MIT |
+| @types/use-sync-external-store | 0.0.6 | MIT |
+| fast-equals | 5.4.5 | MIT |
+| linkifyjs | 4.3.3 | MIT |
+| marked | 17.0.6 | MIT |
+| orderedmap | 2.1.1 | MIT |
+| prosemirror-changeset | 2.4.4 | MIT |
+| prosemirror-commands | 1.7.2 | MIT |
+| prosemirror-dropcursor | 1.8.4 | MIT |
+| prosemirror-gapcursor | 1.4.1 | MIT |
+| prosemirror-history | 1.5.1 | MIT |
+| prosemirror-inputrules | 1.5.1 | MIT |
+| prosemirror-keymap | 1.2.3 | MIT |
+| prosemirror-model | 1.25.12 | MIT |
+| prosemirror-schema-list | 1.5.1 | MIT |
+| prosemirror-state | 1.4.4 | MIT |
+| prosemirror-tables | 1.8.5 | MIT |
+| prosemirror-transform | 1.12.2 | MIT |
+| prosemirror-view | 1.42.6 | MIT |
+| rope-sequence | 1.3.4 | MIT |
+| use-sync-external-store | 1.7.0 | MIT |
+| w3c-keyname | 2.2.8 | MIT |

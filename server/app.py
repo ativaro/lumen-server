@@ -56,6 +56,7 @@ from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .projects import router as projects_router
+from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_watch import router as project_watch_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
@@ -191,6 +192,8 @@ app.include_router(sources_router)
 app.include_router(context_router)
 
 app.include_router(handoffs_router)
+app.include_router(project_collections_router)
+app.include_router(project_collections_bridge)
 app.include_router(projects_router)
 app.include_router(project_watch_router)
 app.include_router(translate_router)

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { KeyRound, Plus, LockKeyhole } from "lucide-react";
-import { api, Space } from "./api";
+import { api } from "./api";
 import { tr } from "./i18n";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Operation = { id: string; title: string; method: string; path: string };
@@ -35,11 +35,9 @@ const callStates: Record<string, string> = {
   declined: "Abgelehnt",
 };
 export function Services({
-  space,
   admin,
   action,
 }: {
-  space: Space;
   admin: boolean;
   action: Action;
 }) {
@@ -57,7 +55,7 @@ export function Services({
   ]);
   const refresh = async () => {
     const [s, c, o] = await Promise.all([
-      api("/services?workspace=" + space.id),
+      api("/services"),
       api("/services/calls"),
       api("/services/origins"),
     ]);
@@ -79,8 +77,7 @@ export function Services({
   };
   useEffect(() => {
     action(refresh);
-  }, [space.id]);
-  if (!space.private) return null;
+  }, []);
   return (
     <section className="panel form-panel service-panel">
       <div className="section-heading">
@@ -229,7 +226,6 @@ export function Services({
                 const prompt = String(new FormData(form).get("prompt"));
                 run(async () => {
                   await api("/tasks", {
-                    workspace_id: space.id,
                     prompt,
                     service_ids: [service.id],
                     idempotency_key: crypto.randomUUID(),
@@ -294,7 +290,6 @@ export function Services({
             const data = new FormData(f);
             const body = {
               id: crypto.randomUUID(),
-              workspace_id: space.id,
               title: data.get("title"),
               origin: data.get("origin"),
               auth,

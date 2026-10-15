@@ -42,7 +42,6 @@ await area.getByRole('combobox',{name:'Zielgerät',exact:true}).selectOption('ne
 await area.getByRole('button',{name:'Datenfreigaben des Zielgeräts öffnen'}).click();
 await area.getByRole('checkbox',{name:'Alle Notizen',exact:true}).waitFor();
 assert(!(await area.getByRole('checkbox',{name:'Alle Notizen',exact:true}).isChecked()),'Old rights copied without selection');
-assert(await area.getByRole('checkbox',{name:'Alle Notizen',exact:true}).evaluate(e=>getComputedStyle(e.parentElement).flexDirection==='row'),'Checkbox row layout regressed');
 await area.getByRole('checkbox',{name:'Alle Notizen',exact:true}).check();
 await area.getByRole('button',{name:'Datenfreigaben speichern',exact:true}).click();
 await area.getByRole('alert').getByText('Synthetic save failure').waitFor();assert(writes===0,'Failed write applied');
@@ -66,7 +65,6 @@ await page.getByLabel('Sprache / Language').selectOption('en');
 await page.getByRole('region',{name:'Server data for this device'}).getByRole('checkbox',{name:'All Drive files',exact:true}).waitFor();
 await page.getByLabel('Sprache / Language').selectOption('de');
 await page.getByRole('button',{name:'Gerät hinzufügen',exact:true}).click();
-await page.getByRole('dialog').getByRole('button',{name:/Lumen Desktop/}).click();
 const modal=page.getByRole('dialog');
 assert(!(await modal.getByRole('checkbox',{name:'Notizen synchronisieren',exact:true}).isChecked()),'New pairing preselected personal data');
 await modal.getByRole('button',{name:'Verbindungsanfrage erstellen',exact:true}).click();

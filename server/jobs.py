@@ -6,10 +6,10 @@ from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from typing import Annotated
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, event
+from .content import access, event, personal_storage
 from .db import connection
 from .context import ContextRef, prepare, sources
 from .persona import Choice
@@ -18,8 +18,8 @@ from .photo_recipe import Recipe
 router = APIRouter(prefix="/api")
 
 
-class NewTask(BaseModel):
-    workspace_id: UUID
+class TaskRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=20000)
     kind: Literal[
         "assistant",
@@ -51,6 +51,33 @@ class NewTask(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=128)
 
 
+class NewTask(TaskRequest):
+    # Legacy ACL binding for resolved internal jobs, never a public request field.
+    workspace_id: UUID
+
+
+def resolve_task(body: TaskRequest, user):
+    if isinstance(body, NewTask):
+        return body
+    if body.parent_id:
+        target = get_task(body.parent_id, user)["workspace_id"]
+    elif body.photo_import_id:
+        from .photo_import import manifest
+        with connection(user["id"]) as db:
+            target = manifest(db, body.photo_import_id, write=True)["workspace_id"]
+    elif body.media_file:
+        from .files import file_record
+        target = file_record(body.media_file, user)["workspace_id"]
+    else:
+        target = personal_storage(user)
+    access(user, target, True)
+    return NewTask(**body.model_dump(), workspace_id=target)
+
+
+def public_task(row):
+    return {key: value for key, value in row.items() if key not in ("workspace_id", "workspace_title")}
+
+
 def check_private_sources(kind, workspace_id, user_id):
     if kind == "backup_check":
         with connection(user_id) as db:
@@ -59,7 +86,7 @@ def check_private_sources(kind, workspace_id, user_id):
                 (workspace_id, user_id),
             ).fetchone()
         if not private:
-            raise HTTPException(403, "Sicherungsberichte sind nur im privaten Projekt verfügbar.")
+            raise HTTPException(403, "Sicherungsberichte sind nur für das eigene Konto verfügbar.")
 
 
 def check_limits(db, user_id, workspace_id):
@@ -86,7 +113,14 @@ def check_limits(db, user_id, workspace_id):
 
 
 def submit(body, user, *, transaction=None, snapshots=None):
+    body = resolve_task(body, user)
     access(user, body.workspace_id, True)
+    if user.get("device_kind") == "mobile":
+        from .mobile_devices import task_sources
+        if body.kind != "assistant" or body.target != "server" or body.service_ids or body.media_file:
+            raise HTTPException(403, "Dieser Auftrag ist für mobile Geräte nicht freigegeben.")
+        with connection(user["id"]) as scope_db:
+            task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})
     check_private_sources(body.kind, body.workspace_id, user["id"])
     if body.service_ids and (body.target != "server" or body.kind != "assistant"):
         raise HTTPException(400, "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.")
@@ -97,13 +131,13 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 (body.target, user["id"], body.workspace_id),
             ).fetchone()
         if not device:
-            raise HTTPException(403, "Zielgerät gehört nicht zu diesem privaten Bereich.")
+            raise HTTPException(403, "Zielgerät oder Auftrag gehört nicht zu deinem persönlichen Konto.")
     if body.kind == "household_check":
         from .household import check_device
 
         check_device(user)
         if body.context_ids or body.attachments or body.service_ids or body.target != "server":
-            raise HTTPException(400, "Fristenchecks verwenden nur Haushaltseinträge dieses Projekts.")
+            raise HTTPException(400, "Fristenchecks verwenden nur deine Haushaltseinträge.")
     if (
         body.kind in ("transcription", "speech", "radio_script", "meeting_summary")
         and body.target != "server"
@@ -201,7 +235,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
         if (
             body.kind != "assistant"
             or body.target != "server"
-            or body.model not in {m["id"] for m in models(body.workspace_id, user)}
+            or body.model not in {m["id"] for m in models(user=user)}
         ):
             raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
     request = body.model_dump(mode="json", exclude_none=True)
@@ -266,9 +300,9 @@ def submit(body, user, *, transaction=None, snapshots=None):
         if body.kind in ("radio_script", "meeting_summary"):
             from .routines import validate_sources
 
-            validate_sources(db, body.context_ids, body.workspace_id)
-        sources(db, body.context_ids, body.workspace_id)
-        attachments = prepare(db, body.attachments, body.workspace_id) if snapshots is None else snapshots
+            validate_sources(db, body.context_ids, destination=body.workspace_id)
+        sources(db, body.context_ids, destination=body.workspace_id)
+        attachments = prepare(db, body.attachments, destination=body.workspace_id) if snapshots is None else snapshots
         from .service_tasks import references
 
         services = references(db, body.service_ids, user, body.workspace_id)
@@ -318,40 +352,43 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
 
 @router.post("/tasks")
-def create_task(body: NewTask, user=Depends(current_user)):
-    return get_task(submit(body, user)["id"], user)
+def create_task(body: TaskRequest, user=Depends(current_user)):
+    return public_task(get_task(submit(body, user)["id"], user))
 
 
 TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     r.revision AS current_routine_revision,p.item_id AS project_item_id,
-    i.title AS project_item_title,i.kind AS project_kind,w.title AS workspace_title,
+    i.title AS project_item_title,i.kind AS project_kind,
+    lumen_role(t.workspace_id) IN ('manager','editor') AS can_write,
     root.title AS conversation_title
     FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id
     LEFT JOIN routines r ON r.id=t.routine_id
     LEFT JOIN project_runs p ON p.task_id=t.id
-    LEFT JOIN project_items i ON i.id=p.item_id
-    JOIN workspaces w ON w.id=t.workspace_id """
+    LEFT JOIN project_items i ON i.id=p.item_id """
 
 
 @router.get("/tasks")
 def tasks(
-    workspace: UUID,
     user=Depends(current_user),
     include_dismissed: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ):
-    access(user, workspace)
     with connection(user["id"]) as db:
-        return db.execute(
+        rows = db.execute(
             TASK_SELECT
-            + """WHERE t.workspace_id=%s AND (%s OR NOT t.dismissed)
+            + """WHERE (%s OR NOT t.dismissed)
             ORDER BY (t.state NOT IN ('completed','failed','cancelled','interrupted')) DESC,
             t.created DESC,t.id DESC LIMIT %s""",
-            (workspace, include_dismissed, limit),
+            (include_dismissed, limit),
         ).fetchall()
+    return [public_task(row) for row in rows]
 
 
 @router.get("/tasks/{identity}")
+def task_details(identity: UUID, user=Depends(current_user)):
+    return public_task(get_task(identity, user))
+
+
 def get_task(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = db.execute(TASK_SELECT + "WHERE t.id=%s", (identity,)).fetchone()
@@ -371,7 +408,7 @@ def cancel_task(identity: UUID, user=Depends(current_user)):
         ).fetchone()
         if changed:
             event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
-    return get_task(identity, user)
+    return public_task(get_task(identity, user))
 
 
 @router.post("/tasks/{identity}/dismiss")
@@ -386,19 +423,20 @@ def dismiss_task(identity: UUID, user=Depends(current_user)):
 
 
 @router.get("/conversations")
-def conversations(workspace: UUID, before: UUID | None = None, user=Depends(current_user)):
-    access(user, workspace)
+def conversations(before: UUID | None = None, user=Depends(current_user)):
     with connection(user["id"]) as db:
         rows = db.execute(
             """WITH latest AS (
           SELECT DISTINCT ON (conversation_id) * FROM tasks
-          WHERE workspace_id=%s AND kind='assistant' AND NOT dismissed
+          WHERE kind='assistant' AND NOT dismissed
           ORDER BY conversation_id,created DESC,id DESC
-        ) SELECT latest.id,root.title,latest.state,latest.created,latest.conversation_id FROM latest
+        ) SELECT latest.id,root.title,latest.state,latest.created,latest.conversation_id,
+          lumen_role(latest.workspace_id) IN ('manager','editor') AS can_write
+        FROM latest
         JOIN tasks root ON root.id=latest.conversation_id AND root.workspace_id=latest.workspace_id
-        WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s AND workspace_id=%s))
+        WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s))
         ORDER BY latest.created DESC,latest.id DESC LIMIT 6""",
-            (workspace, before, before, workspace),
+            (before, before),
         ).fetchall()
     return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
 
@@ -412,7 +450,7 @@ def latest_conversation(identity: UUID, user=Depends(current_user)):
         ).fetchone()
     if not row:
         raise HTTPException(404, "Gespräch nicht gefunden.")
-    return row
+    return public_task(row)
 
 
 def history(db, identity):

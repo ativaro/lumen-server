@@ -9,7 +9,6 @@ from server.worker import execute
 def routine():
     client, user = account()
     body = dict(
-        workspace_id=str(user["workspace_id"]),
         name="日本語 · Überprüfung",
         trigger="schedule",
         cron="30 2 * * *",
@@ -76,4 +75,5 @@ def test_preview_has_no_effect_and_edit_invalidates_old_revision(isolated_databa
     assert changed.status_code == 200 and changed.json()["revision"] == 3 and not changed.json()["enabled"]
     assert client.put("/api/routines/" + row["id"], json={**body, "revision": 2}).status_code == 409
     other, _ = account()
-    assert other.post("/api/routines/preview", json=body).status_code == 403
+    assert other.post("/api/routines/preview", json=body).status_code == 200
+    assert other.put("/api/routines/" + row["id"], json={**body, "revision": 3}).status_code == 404

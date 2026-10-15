@@ -3,7 +3,7 @@ from test_auth import account
 from server.files import storage
 
 
-def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(monkeypatch, tmp_path):
+def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()
     b, _ = account()
@@ -20,7 +20,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(monkeypa
         responses = list(pool.map(lambda text: upload(text, first["id"]), [b"second", b"competing"]))
     assert sorted(r.status_code for r in responses) in ([200, 409], [200, 503])
     # A busy target may reject before CAS; retry still cannot replace a stale head.
-    assert upload(b"retry", first["id"]).status_code == 409
+    assert upload(b"retry", first["id"]).status_code == 404
     current = next(r.json() for r in responses if r.status_code == 200)
     assert current["version"] == 2 and current["family"] == first["id"]
     assert a.get("/api/files/" + first["id"] + "/content").content == b"first"
@@ -44,13 +44,13 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(monkeypa
     assert len(list(storage().iterdir())) == 3
 
 
-def test_full_disk_and_cancelled_upload_leave_previous_file_intact(monkeypatch, tmp_path):
+def test_full_disk_and_cancelled_upload_leave_previous_file_intact(isolated_database, monkeypatch, tmp_path):
     import asyncio
     import errno
     import io
     from unittest.mock import AsyncMock
     from fastapi import UploadFile
-    from server.files import upload as save
+    from server.files import accept_upload as save
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()

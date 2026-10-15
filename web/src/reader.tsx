@@ -4,15 +4,16 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { ArrowLeft, BookOpen, Download, FileText, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty } from "./ui";
 import { viewKind, TEXT_LIMIT, type ViewFile } from "./file-view";
 import "./reader.css";
 const PDFReader = lazy(() => import("./pdf-reader"));
 
-export default function Reader({ space, initialId, back }: {
-  space: Space; initialId?: string; back: (id?: string) => void;
+export default function Reader({ canCreate, initialId, back, backLabel }: {
+  backLabel?: string;
+  canCreate: boolean; initialId?: string; back: (id?: string) => void;
 }) {
   const [files, setFiles] = useState<ViewFile[]>([]), [selected, setSelected] = useState(initialId ?? "");
   const [chosen, setChosen] = useState<ViewFile | null>(null), [content, setContent] = useState("");
@@ -22,10 +23,10 @@ export default function Reader({ space, initialId, back }: {
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
   useEffect(() => {
     const c = new AbortController();
-    api<ViewFile[]>("/files?workspace=" + space.id, undefined, undefined, c.signal)
+    api<ViewFile[]>("/files", undefined, undefined, c.signal)
       .then(setFiles).catch(e => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
-  }, [space.id]);
+  }, []);
   useEffect(() => {
     const c = new AbortController(); setChosen(null); setContent(""); setError(""); setZoom(1);
     if (!selected) { setLoading(false); return; }
@@ -33,7 +34,6 @@ export default function Reader({ space, initialId, back }: {
     (async () => {
       try {
         const file = await api<ViewFile>("/files/" + selected, undefined, undefined, c.signal);
-        if (file.workspace_id !== space.id) throw Error(tr("Die Datei gehört zu einem anderen Projekt."));
         if (c.signal.aborted) return;
         setChosen(file);
         if (["text", "markdown"].includes(viewKind(file))) {
@@ -51,16 +51,16 @@ export default function Reader({ space, initialId, back }: {
       finally { if (!c.signal.aborted) setLoading(false); }
     })();
     return () => c.abort();
-  }, [selected, space.id]);
+  }, [selected]);
   const options = chosen && !files.some(f => f.id === chosen.id) ? [chosen, ...files] : files;
   return <section className="lr-shell" aria-label="Lumen Reader">
-    <header className="lr-header"><button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{tr("Zurück zu Drive")}</button><div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
+    <header className="lr-header"><button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{backLabel || tr("Zurück zum Gespräch")}</button><div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
     <div className="lr-toolbar"><label>{tr("Datei")}<select aria-label={tr("Datei im Reader")} value={selected} onChange={e => setSelected(e.target.value)}><option value="">{tr("Datei auswählen")}</option>{options.map(f => <option key={f.id} value={f.id}>{f.name} · {tr("Version")} {f.version}</option>)}</select></label>{kind === "image" && <div className="lr-zoom"><button aria-label={tr("Verkleinern")} disabled={zoom <= 0.5} onClick={() => setZoom(z => z - 0.25)}><ZoomOut size={18}/></button><span>{Math.round(zoom * 100)}%</span><button aria-label={tr("Vergrößern")} disabled={zoom >= 3} onClick={() => setZoom(z => z + 0.25)}><ZoomIn size={18}/></button></div>}</div>
-    {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={space.role !== "reader"}/></div>}
+    {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={canCreate}/></div>}
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}
     {!selected && <Empty icon={BookOpen} title={tr("Deine Dateien in Ruhe ansehen")} text={tr("PDF, Bilder, Text, Markdown, Audio und Video direkt aus Lumen Drive öffnen.")}/>}
-    {chosen && !loading && !error && <ContextTranslation key={chosen.id} space={space} source={chosen.name}>
-      {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} space={space} initialId={chosen.id} embedded/></Suspense>}
+    {chosen && !loading && !error && <ContextTranslation key={chosen.id} canCreate={canCreate} source={chosen.name}>
+      {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} initialId={chosen.id} embedded/></Suspense>}
       {kind === "markdown" && <article className="lr-paper"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({alt}) => <span className="lr-image-note">[{tr("Bild")}: {alt}]</span>, a: ({href, children}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>{content || tr("Diese Datei ist leer.")}</ReactMarkdown></article>}
       {kind === "text" && <pre className="lr-text">{content || tr("Diese Datei ist leer.")}</pre>}
       {kind === "image" && <div className="lr-image"><img src={contentUrl + "?preview=true"} alt={chosen.name} style={{width:zoom > 1 ? `${zoom * 100}%` : undefined,maxWidth:zoom > 1 ? "none" : `${zoom * 100}%`}} onError={() => setError(tr("Dieses Bild konnte nicht dargestellt werden."))}/></div>}

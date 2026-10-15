@@ -1,4 +1,4 @@
-"""Read-only server/NAS mounts, explicitly attached by an administrator to a workspace."""
+"""Read-only server/NAS mounts, explicitly attached by an administrator to the administrator account."""
 
 import json
 import mimetypes
@@ -12,7 +12,7 @@ from starlette.background import BackgroundTask
 from urllib.parse import quote
 from pydantic import BaseModel, Field
 from .auth import current_user, admin_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
 
 router = APIRouter(prefix="/api")
@@ -29,30 +29,29 @@ def options(user=Depends(admin_user)):
 
 
 class Source(BaseModel):
-    workspace_id: UUID
     root_key: str = Field(min_length=1, max_length=80)
 
 
 @router.post("/sources")
 def attach(body: Source, user=Depends(admin_user)):
-    if access(user, body.workspace_id) != "manager":
-        raise HTTPException(403, "Nur für die Bereichsverwaltung.")
+    workspace = personal_storage(user)
+    if access(user, workspace) != "manager":
+        raise HTTPException(403, "Nur für die Kontoverwaltung.")
     configured = roots().get(body.root_key)
     if not configured:
         raise HTTPException(400, "Diese Quelle ist nicht vom Server freigegeben.")
     with connection(user["id"]) as db:
         return db.execute(
             "INSERT INTO sources(id,workspace_id,root_key,title) VALUES(%s,%s,%s,%s) ON CONFLICT(workspace_id,root_key) DO UPDATE SET title=excluded.title RETURNING id,title",
-            (uuid4(), body.workspace_id, body.root_key, configured.get("title", body.root_key)),
+            (uuid4(), workspace, body.root_key, configured.get("title", body.root_key)),
         ).fetchone()
 
 
 @router.get("/sources")
-def sources(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def sources(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT id,title FROM sources WHERE workspace_id=%s ORDER BY title", (workspace,)
+            "SELECT id,title FROM sources ORDER BY title"
         ).fetchall()
 
 

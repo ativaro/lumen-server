@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
-import { api, type Space } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { api, type Profile } from "./api";
 import { tr } from "./i18n";
 import "./photo-settings.css";
 
-export type PhotoLibrary = { enabled: boolean; folder_id: string | null; revision: number; available: boolean };
-export type PhotoFolder = { id: string; name: string; parent_id: string | null; trashed?: boolean };
+export type PhotoLibrary = { id: string | null; can_manage: boolean; enabled: boolean; folder_id: string | null; revision: number; available: boolean };
+export type PhotoLibraries = { libraries: PhotoLibrary[]; can_create: boolean; enabled: boolean; available: boolean };
+export type PhotoFolder = { id: string; name: string; parent_id: string | null; trashed?: boolean; can_write?: boolean };
 export function inPhotoLibrary(folder: string | null, folders: PhotoFolder[], library: PhotoLibrary | null): boolean {
   if (!library?.enabled || !library.available) return false;
   for (let depth = 0; folder && depth < 32; depth++) {
@@ -24,30 +25,59 @@ export function photoFolderPath(folder: PhotoFolder, folders: PhotoFolder[]): st
   return parts.join(" / ");
 }
 
-export default function PhotoSettings({ space, changed, onDirty }: { space: Space; changed?: () => void; onDirty?: (dirty: boolean) => void }) {
+export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: Profile; onDirty?: (dirty: boolean) => void; changed?: () => void }) {
+  const [data, setData] = useState<PhotoLibraries | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [drafts, setDrafts] = useState<Record<string, boolean>>({});
+  const dirty = useCallback((id: string, value: boolean) => {
+    setDrafts(old => old[id] === value ? old : { ...old, [id]: value });
+  }, []);
+  useEffect(() => { onDirty?.(Object.values(drafts).some(Boolean)); }, [drafts, onDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
+  useEffect(() => {
+    const controller = new AbortController(); setError("");
+    api<PhotoLibraries>("/photos/settings", undefined, undefined, controller.signal)
+      .then(value => { if (!controller.signal.aborted) setData(value); })
+      .catch(e => { if (!controller.signal.aborted) setError(e.message); });
+    return () => controller.abort();
+  }, [profile?.user.id, retry]);
+  if (error) return <><p role="alert">{error}</p><button onClick={() => setRetry(n => n + 1)}>{tr("Neu laden")}</button></>;
+  if (!data) return <p role="status">{tr("Wird geladen …")}</p>;
+  const targets = [...data.libraries];
+  if (data.can_create) targets.push({id:null,enabled:false,folder_id:null,revision:0,available:false,can_manage:true});
+  return <>{targets.map(row => <PhotoSettings key={row.id ?? "new"} library={row} onLibraryDirty={dirty} changed={changed}/>)}
+    {!targets.length && <p>{tr("Keine Fotobibliothek verfügbar.")}</p>}</>;
+}
+
+export default function PhotoSettings({ library, changed, onDirty, onLibraryDirty }: { library: PhotoLibrary; changed?: () => void; onDirty?: (dirty: boolean) => void; onLibraryDirty?: (id: string, dirty: boolean) => void }) {
   const [saved, setSaved] = useState<PhotoLibrary | null>(null), [folders, setFolders] = useState<PhotoFolder[]>([]);
   const [enabled, setEnabled] = useState(false), [folder, setFolder] = useState("");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
   const [reload, setReload] = useState(0);
-  const writable = space.role === "manager";
+  const writable = saved?.can_manage === true;
   const dirty = !!saved && (saved.enabled !== enabled || (saved.folder_id ?? "") !== folder);
-  useEffect(() => { onDirty?.(dirty); return () => onDirty?.(false); }, [dirty, onDirty]);
+  const key = library.id ?? "new";
+  useEffect(() => {
+    onDirty?.(dirty); onLibraryDirty?.(key, dirty);
+    return () => { onDirty?.(false); onLibraryDirty?.(key, false); };
+  }, [dirty, onDirty, onLibraryDirty, key]);
   useEffect(() => {
     const c = new AbortController(); setError("");
-    Promise.all([api<PhotoLibrary>(`/photos/settings?workspace=${space.id}`, undefined, undefined, c.signal), api<PhotoFolder[]>(`/file-folders?workspace=${space.id}`, undefined, undefined, c.signal)])
+    Promise.all([library.id ? api<PhotoLibrary>(`/photos/settings?library_id=${library.id}`, undefined, undefined, c.signal) : Promise.resolve(library), api<PhotoFolder[]>(library.id && library.can_manage ? "/file-destinations?library=" + library.id : "/file-folders", undefined, undefined, c.signal)])
       .then(([s, f]) => { if (!c.signal.aborted) { setSaved(s); setEnabled(s.enabled); setFolder(s.folder_id ?? ""); setFolders(f); } })
       .catch(e => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
-  }, [space.id, reload]);
+  }, [library.id, reload]);
   return <section className="panel form-panel photo-settings">
-    <h2>{tr("Photos-Verzeichnis")}</h2>
+    <h2>{tr("Photos-Verzeichnis")}{saved?.folder_id && folders.find(row => row.id === saved.folder_id) ? " · " + photoFolderPath(folders.find(row => row.id === saved.folder_id)!, folders) : ""}</h2>
     <p>{tr("Dieser Drive-Ordner und seine Unterordner bilden deine Fotobibliothek. Neue Fotos werden hier gespeichert. Bilder außerhalb öffnest du mit Lumen Reader.")}</p>
     <p className="muted">{tr("Der Photos-Speicher für Originale und Vorschauen wird unter Einstellungen → Speicher separat zugeordnet. Die Ordner bleiben in Drive sichtbar.")}</p>
     {!saved && !error && <p role="status">{tr("Wird geladen …")}</p>}
     {saved && <form onSubmit={async e => {
       e.preventDefault(); if (busy || !writable) return; setBusy(true); setError(""); setNotice("");
       try {
-        const s = await api<PhotoLibrary>(`/photos/settings?workspace=${space.id}`, { enabled, folder_id: folder || null, revision: saved.revision }, "PUT");
+        const s = await api<PhotoLibrary>("/photos/settings", { library_id: saved.id, enabled, folder_id: folder || null, revision: saved.revision }, "PUT");
         setSaved(s); setNotice(tr("Photos-Einstellungen gespeichert.")); changed?.();
       } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
     }}>
@@ -56,17 +86,17 @@ export default function PhotoSettings({ space, changed, onDirty }: { space: Spac
         <label>{tr("Verzeichnis in Lumen Drive")}<select required={enabled} value={folder} onChange={e => setFolder(e.target.value)}>
           <option value="">{tr("Verzeichnis auswählen")}</option>
           {folder && !folders.some(f => f.id === folder) && <option value={folder} disabled>{tr("Verzeichnis nicht verfügbar")}</option>}
-          {folders.map(f => <option key={f.id} value={f.id}>{photoFolderPath(f, folders)}</option>)}
+          {folders.filter(f => f.can_write || f.id === saved.folder_id).map(f => <option key={f.id} value={f.id}>{photoFolderPath(f, folders)}</option>)}
         </select></label>
         {!folders.length && <p>{tr("Erstelle zuerst einen Ordner in Lumen Drive.")}</p>}
         <p>{tr("Ein Wechsel verschiebt oder löscht keine Dateien. Alben und Bearbeitungen bleiben erhalten. Der gesperrte Ordner bleibt separat verschlüsselt.")}</p>
         {saved.enabled && !saved.available && <p role="alert">{tr("Das bisherige Photos-Verzeichnis ist nicht verfügbar. Bitte einen gültigen Ordner auswählen.")}</p>}
         {writable && <button className="primary" disabled={busy || !dirty || (enabled && !folder)}>{tr(busy ? "Wird gespeichert …" : "Speichern")}</button>}
       </fieldset>
-      {!writable && <p>{tr("Die Projektverwaltung legt das Photos-Verzeichnis fest.")}</p>}
+      {!writable && <p>{tr("Für dieses Photos-Verzeichnis fehlt dir die Berechtigung zum Ändern.")}</p>}
     </form>}
     {notice && <p role="status">{notice}</p>}
     {error && <p className="error" role="alert">{error}</p>}
-    {error && <button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button>}
+    {error && !dirty && <button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button>}
   </section>;
 }

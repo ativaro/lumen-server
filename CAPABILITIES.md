@@ -3,9 +3,9 @@
 | Capability | Current implementation |
 |---|---|
 | Web shell / responsive Home | Petrol dashboard matching approved design, top navigation, local fonts/artwork, real task/device/backup status and Linux host CPU/RAM; no demo data |
-| Multiuser | Private workspaces, explicit invitations/memberships, PostgreSQL RLS |
+| Multiuser | Personal accounts, explicit resource permissions and independent project memberships, PostgreSQL RLS |
 | Login | Passphrases, optional TOTP, recovery codes; passkeys/SSO pending |
-| Knowledge | Collections from synchronized folders, empty collections, revision-checked note moves and opt-in AI permission per note enforced across tasks, routines and handoffs. Markdown synchronization with native Wissen, conflict copies and tombstones; separate confirmed memories. See [Wissen](docs/wissen.md). |
+| Lumen Notes | Collections from synchronized folders, empty collections, revision-checked note moves and opt-in AI permission per note enforced across tasks, routines and handoffs. Markdown synchronization with native Lumen Notes, conflict copies and tombstones; separate confirmed memories. See [Notes](docs/wissen.md). |
 | Lumen Drive | Explicit versioned upload / restore / image preview / download / search; read-only administrator-approved server/NAS mounts with visible provenance |
 | Conversations | Five recent threads with pagination, bounded follow-up context and safe Markdown tables |
 | Persistent harness | PostgreSQL queue, separate worker, cancellation, recovery status, idempotent submission |
@@ -16,13 +16,13 @@
 | MCP | Actual Streamable HTTP SDK transport and device-bound tools; generalized OAuth pending |
 | Backup destination | Paired server selectable in native Vault wizard; real encrypted restic backup/check/restore and append-only repository; separate keys; one-hour read-only recovery grants to another paired desktop |
 | Vault synchronization | Explicit native publication/adoption of encrypted KDBX versions, default-off device permission, CAS conflicts retained, verified local restore and persistent displaced ciphertext. Manual whole-version selection or local conservative entry union with preserved conflict copies/history and new folder hierarchies; background ciphertext sync is opt-in. Browser personal/shared vaults add local decryption, conservative automatic merge on publish, role-based sharing and passkey unlock; see docs/vault-web.md. Existing native prerelease boundaries remain |
-| Assistant tools | 32 typed server-native app tools for new interactive conversations: scoped reads, reviewable note/memory/mail/calendar proposals, paused routines, project drafts, authorized device diagnostics/Wake-on-LAN and live Open-Meteo weather with place lookup, local data time and attribution. Durable receipts, current device capabilities and consent checks; no shell or arbitrary host/network access. [Tool contract](docs/assistant-tools.md) |
+| Assistant tools | Typed server-native app tools for new interactive conversations: scoped reads, reviewable note/memory/mail/calendar proposals, paused routines, project drafts, authorized device diagnostics/Wake-on-LAN and live Open-Meteo weather with place lookup, local data time and attribution. Durable receipts, current device capabilities and consent checks; no shell or arbitrary host/network access. [Tool contract](docs/assistant-tools.md) |
 | Delegated service access | Separate encrypted key volume, fixed approved HTTPS operations, session/always-on unlock, immutable browser write approval and explicit device MCP capability; bounded service-scoped task loop with write approval/resume and read-only routine sources; real model reads and human-approved writes over TLS, resume and secret redaction qualified with isolated Qwen3-4B fixture; model accuracy remains provider-dependent |
-| Projects / Translate | Workspace project overview and durable text translation, rewriting and correction through Web/API/MCP; PDF layout translation and other app ports remain open |
+| Projects / Translate | Independent project collections with explicit resource references, versioned planning, and durable text translation, rewriting and correction through Web/API/MCP; PDF layout translation and other app ports remain open |
 | Reader | PDF.js browser rendering, page/zoom controls and version-specific saved excerpts; original PDF unchanged; OCR/layout translation remain open |
 | Inbox | Private IMAP/SMTP accounts, bounded text reading and immutable browser-approved drafts; separate opt-in MCP permission. Selectable IMAP folders and explicit bounded attachment downloads; CalDAV discovery, bounded occurrence listing and immutable browser-approved event creation/editing available |
 | Meeting / Radio | Shared app, explicit browser recording/upload/playback, bounded offline CPU transcription, real-model meeting summaries and radio scripts; ephemeral dictation in the shared composer; optional local native WAV synthesis; opt-in conversational loop with silence detection, visible listening/thinking/speaking states, interrupt/end and preserved follow-up context |
-| Household | Workspace records, versioned receipt links, revisions/archive and explicit timezone-aware deadline routines; separate opt-in MCP permission |
+| Household | Account records with original resource ACLs, versioned receipt links, revisions/archive and explicit timezone-aware deadline routines; separate opt-in MCP permission |
 | Companion / System | Explicit native launch confirmation; consented one-time CPU/RAM/disk/network snapshot shown in Web/API/device-bound MCP. No process/window capture or implicit remote modification |
 | Language | German / English UI with draft-preserving switch; generated content follows the selected model and task |
 | Server recovery | Consistent encrypted Restic package and empty-destination restore, verified across two fresh VMs including native KDBX restore |
@@ -90,5 +90,5 @@ produktiver Vertrauensschlüssel sind noch offen.
 
 Opt-in notebook collection sync, paired project metadata sync and selective native
 Lumen Drive folders are implemented. Drive reuses `/api/files`, version families,
-workspace rights, storage budgets and opt-in encryption. No desktop execution,
+resource rights, storage budgets and opt-in encryption. No desktop execution,
 private local paths or credentials are replicated. See [scope and verification](docs/drive-sync.md).

@@ -8,9 +8,9 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
-from .files import download, file_record
+from .files import download, file_record, public_file
 
 router = APIRouter(prefix="/api/photos")
 CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png') AND lumen_photo_contains(f.workspace_id,f.folder_id)"
@@ -23,7 +23,7 @@ SERIES = """CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-]
  replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),
  p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END"""
 PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text"
-PROJECTION = """SELECT f.id,f.workspace_id,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
+PROJECTION = """SELECT f.id,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
  p.width,p.height,p.metadata,p.processed_at,
  (p.thumbnail_id IS NOT NULL) AS ready,
@@ -58,7 +58,6 @@ def original(identity, user, workspace=None):
 
 @router.get("")
 def library(
-    workspace: UUID,
     q: str = Query(default="", max_length=200),
     after: UUID | None = None,
     limit: int = Query(default=60, ge=1, le=100),
@@ -75,7 +74,7 @@ def library(
     place: str | None = Query(default=None, pattern=r"^-?\d{1,4}:-?\d{1,4}$"),
     user=Depends(current_user),
 ):
-    access(user, workspace)
+    workspace = None
     from .photo_categories import CATEGORIES
     if category is not None and category not in CATEGORIES:
         raise HTTPException(422, "Unbekanntes Motiv.")
@@ -85,12 +84,12 @@ def library(
         anchor = None
         if after:
             anchor = db.execute(
-                "SELECT created,id FROM files WHERE id=%s AND workspace_id=%s", (after, workspace)
+                "SELECT created,id FROM files WHERE id=%s AND (%s::uuid IS NULL OR workspace_id=%s)", (after, workspace, workspace)
             ).fetchone()
             if not anchor:
                 raise HTTPException(404, "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.")
         cursor = " AND (f.created,f.id)<(%s,%s)" if anchor else ""
-        args = [workspace, "%" + q + "%"]
+        args = [workspace, workspace, "%" + q + "%"]
         if anchor:
             args.extend([anchor["created"], anchor["id"]])
         filters = " AND f.trashed=%s"
@@ -125,7 +124,7 @@ def library(
             args.append(place)
         rows = db.execute(
             PROJECTION
-            + " WHERE f.workspace_id=%s AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE %s AND "
+            + " WHERE (%s::uuid IS NULL OR f.workspace_id=%s) AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE %s AND "
             + CATALOG
             + cursor
             + filters
@@ -153,16 +152,15 @@ def get_album(db, identity, workspace=None, write=False):
 
 
 @router.get("/collections")
-def collections(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def collections(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute("""SELECT count(*) FILTER(WHERE NOT f.trashed) AS library,
           count(*) FILTER(WHERE f.trashed) AS trash,
           count(*) FILTER(WHERE NOT f.trashed AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)) AS favorites
-          FROM files f WHERE f.workspace_id=%s AND """ + CATALOG, (workspace,)).fetchone()
+          FROM files f WHERE """ + CATALOG).fetchone()
 
 
-ALBUM_SUMMARY = """SELECT a.*,
+ALBUM_SUMMARY = """SELECT a.*,lumen_role(a.workspace_id) IN ('manager','editor') AS can_write,
  (SELECT count(*) FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
   WHERE m.album_id=a.id AND """ + ELIGIBLE + """) AS count,
  ARRAY(SELECT f.id FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
@@ -171,14 +169,14 @@ ALBUM_SUMMARY = """SELECT a.*,
 
 
 @router.get("/albums")
-def albums(workspace: UUID, after: UUID | None = None, user=Depends(current_user)):
-    access(user, workspace)
+def albums(after: UUID | None = None, user=Depends(current_user)):
+    workspace = None
     with connection(user["id"]) as db:
         anchor = get_album(db, after, workspace) if after else None
-        rows = db.execute(ALBUM_SUMMARY + " WHERE a.workspace_id=%s" +
+        rows = db.execute(ALBUM_SUMMARY + " WHERE (%s::uuid IS NULL OR a.workspace_id=%s)" +
             (" AND (a.created,a.id)<(%s,%s)" if anchor else "") + " ORDER BY a.created DESC,a.id DESC LIMIT 61",
-            (workspace, anchor["created"], anchor["id"]) if anchor else (workspace,)).fetchall()
-    return {"items": rows[:60], "next_cursor": str(rows[59]["id"]) if len(rows)>60 else None}
+            (workspace, workspace, anchor["created"], anchor["id"]) if anchor else (workspace, workspace)).fetchall()
+    return {"items": [public_file(row) for row in rows[:60]], "next_cursor": str(rows[59]["id"]) if len(rows)>60 else None}
 
 
 class AlbumName(BaseModel):
@@ -198,17 +196,17 @@ class AlbumEdit(AlbumName):
 
 
 @router.post("/albums")
-def new_album(workspace: UUID, body: AlbumName, user=Depends(current_user)):
-    access(user, workspace, True)
+def new_album(body: AlbumName, user=Depends(current_user)):
+    workspace = personal_storage(user)
     with connection(user["id"]) as db:
-        return db.execute("INSERT INTO photo_albums(id,workspace_id,title) VALUES(%s,%s,%s) RETURNING *", (uuid4(), workspace, body.title)).fetchone()
+        return public_file({**db.execute("INSERT INTO photo_albums(id,workspace_id,title) VALUES(%s,%s,%s) RETURNING *", (uuid4(), workspace, body.title)).fetchone(), "can_write": True})
 
 
 @router.get("/albums/{identity}")
 def album_detail(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         get_album(db, identity)
-        return db.execute(ALBUM_SUMMARY + " WHERE a.id=%s", (identity,)).fetchone()
+        return public_file(db.execute(ALBUM_SUMMARY + " WHERE a.id=%s", (identity,)).fetchone())
 
 
 @router.patch("/albums/{identity}")
@@ -217,7 +215,7 @@ def rename_album(identity: UUID, body: AlbumEdit, user=Depends(current_user)):
         row = get_album(db, identity, write=True)
         if row["revision"] != body.revision:
             raise HTTPException(409, "Das Album wurde inzwischen geändert. Bitte neu laden.")
-        return db.execute("UPDATE photo_albums SET title=%s,revision=revision+1 WHERE id=%s RETURNING *", (body.title, identity)).fetchone()
+        return public_file({**db.execute("UPDATE photo_albums SET title=%s,revision=revision+1 WHERE id=%s RETURNING *", (body.title, identity)).fetchone(), "can_write": True})
 
 
 @router.delete("/albums/{identity}")
@@ -238,9 +236,9 @@ class AlbumItems(BaseModel):
 @router.put("/albums/{identity}/items")
 def album_items(identity: UUID, body: AlbumItems, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        album = get_album(db, identity, write=True)
-        rows = db.execute("SELECT f.id,f.family FROM files f WHERE f.id=ANY(%s) AND f.workspace_id=%s AND " + ELIGIBLE + " FOR SHARE",
-            (body.files, album["workspace_id"])).fetchall()
+        get_album(db, identity, write=True)
+        rows = db.execute("SELECT f.id,f.family,f.workspace_id FROM files f WHERE f.id=ANY(%s) AND " + ELIGIBLE,
+            (body.files,)).fetchall()
         if len(rows) != len(set(body.files)):
             raise HTTPException(404, "Ein Foto ist nicht mehr verfügbar.")
         changed = 0
@@ -249,25 +247,24 @@ def album_items(identity: UUID, body: AlbumItems, user=Depends(current_user)):
                 changed += db.execute("DELETE FROM photo_album_items WHERE album_id=%s AND family=%s", (identity, row["family"])).rowcount
             else:
                 changed += db.execute("INSERT INTO photo_album_items(album_id,workspace_id,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                    (identity, album["workspace_id"], row["family"], row["id"])).rowcount
+                    (identity, row["workspace_id"], row["family"], row["id"])).rowcount
         if changed:
             db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (identity,))
     return {"updated": True}
 
 
 @router.get("/places")
-def places(workspace: UUID, after: str | None = Query(default=None, max_length=20), user=Depends(current_user)):
-    access(user, workspace)
+def places(after: str | None = Query(default=None, max_length=20), user=Depends(current_user)):
     with connection(user["id"]) as db:
         rows = db.execute("""WITH located AS (SELECT f.id, p.metadata, """ + PLACE + """ AS place
-            FROM files f JOIN photos p ON p.file_id=f.id WHERE f.workspace_id=%s AND """ + ELIGIBLE + """
+            FROM files f JOIN photos p ON p.file_id=f.id WHERE """ + ELIGIBLE + """
             AND jsonb_typeof(p.metadata->'latitude')='number' AND jsonb_typeof(p.metadata->'longitude')='number'
             AND (p.metadata->>'latitude')::numeric BETWEEN -90 AND 90
             AND (p.metadata->>'longitude')::numeric BETWEEN -180 AND 180)
             SELECT place AS id,count(*) AS count,avg((metadata->>'latitude')::float) AS latitude,
             avg((metadata->>'longitude')::float) AS longitude,(array_agg(id ORDER BY id))[1] AS cover_id
             FROM located WHERE (%s::text IS NULL OR place>%s) GROUP BY place ORDER BY place LIMIT 101""",
-            (workspace, after, after)).fetchall()
+            (after, after)).fetchall()
     from .photo_places import nearby
 
     return {"items": [{**row, "locality": nearby(row["latitude"], row["longitude"])} for row in rows[:100]], "next_cursor": rows[99]["id"] if len(rows)>100 else None}
@@ -289,11 +286,11 @@ class Process(BaseModel):
 
 @router.post("/{identity}/process")
 def start(identity: UUID, body: Process, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+    from .jobs import NewTask, submit, get_task, public_task
 
     photo = original(identity, user)
     access(user, photo["workspace_id"], True)
-    return submit(
+    return public_task(get_task(submit(
         NewTask(
             workspace_id=photo["workspace_id"],
             kind="photo_process",
@@ -302,7 +299,7 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
             idempotency_key="photo:" + str(body.request_id),
         ),
         user,
-    )
+    )["id"], user))
 
 
 @router.get("/{identity}/{kind}")

@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, event
+from .content import access, event, personal_storage
+from .context import ensure_audience
 from .db import connection
 from .jobs import get_task
 from .memory_sync import Metadata
@@ -26,13 +27,27 @@ class Proposal(BaseModel):
     related_notes: list[UUID] = Field(default_factory=list, max_length=8)
 
 
+def public(row):
+    return {key: value for key, value in row.items() if key != "workspace_id"}
+
+
+def write_destination(db, user, document_id):
+    if document_id is None:
+        return personal_storage(user)
+    row = db.execute("SELECT workspace_id FROM documents WHERE id=%s AND NOT deleted", (document_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Freigegebener Eintrag nicht gefunden.")
+    access(user, row["workspace_id"], True)
+    return row["workspace_id"]
+
+
 @router.get("/tasks/{identity}/proposals")
 def proposals(identity: UUID, user=Depends(current_user)):
     get_task(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
+        return [public(row) for row in db.execute(
             "SELECT *,expires<=now() AS expired FROM proposals WHERE task_id=%s ORDER BY created", (identity,)
-        ).fetchall()
+        ).fetchall()]
 
 
 @router.post("/tasks/{identity}/proposals")
@@ -42,7 +57,18 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        lock(db, task["workspace_id"])
+        storage = write_destination(db, user, body.document_id)
+        if body.document_id:
+            ensure_audience(db, [storage], task["workspace_id"])
+        audience_expanded = False
+        try:
+            ensure_audience(db, [task["workspace_id"]], storage)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+            audience_expanded = True
+        for boundary in sorted({str(storage), str(task["workspace_id"])}):
+            lock(db, boundary)
         db.execute("SELECT id FROM tasks WHERE id=%s FOR UPDATE", (identity,))
         if (
             db.execute("SELECT count(*) AS n FROM proposals WHERE task_id=%s", (identity,)).fetchone()["n"]
@@ -53,9 +79,8 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
             from .memory_lifecycle import fingerprint
 
             if db.execute(
-                "SELECT 1 FROM memory_forgotten WHERE workspace_id=%s AND digest=ANY(%s)",
+                "SELECT 1 FROM memory_forgotten WHERE digest=ANY(%s)",
                 (
-                    task["workspace_id"],
                     [fingerprint(t) for t in (body.title, body.body, body.memory_meta.evidence)],
                 ),
             ).fetchone():
@@ -63,8 +88,8 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
             if (
                 not body.document_id
                 and db.execute(
-                    "SELECT 1 FROM documents WHERE workspace_id=%s AND kind='memory' AND NOT deleted AND (lower(btrim(title))=lower(btrim(%s)) OR body=%s)",
-                    (task["workspace_id"], body.title, body.body),
+                    "SELECT 1 FROM documents WHERE kind='memory' AND NOT deleted AND (lower(btrim(title))=lower(btrim(%s)) OR body=%s)",
+                    (body.title, body.body),
                 ).fetchone()
             ):
                 raise HTTPException(409, "Erinnerung bereits vorhanden.")
@@ -73,8 +98,8 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
         before = {}
         if body.document_id:
             row = db.execute(
-                "SELECT title,body,revision,kind,source_task,ai_allowed,confirmed FROM documents WHERE id=%s AND workspace_id=%s AND NOT deleted AND kind IN ('note','memory')",
-                (body.document_id, task["workspace_id"]),
+                "SELECT title,body,revision,kind,source_task,ai_allowed,confirmed FROM documents WHERE id=%s AND NOT deleted AND kind IN ('note','memory')",
+                (body.document_id,),
             ).fetchone()
             if not row:
                 raise HTTPException(404, "Freigegebener Eintrag nicht gefunden.")
@@ -89,14 +114,16 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
                 before["source_task"] = str(before["source_task"])
         elif body.document_revision:
             raise HTTPException(400, "Eine neue Erinnerung hat noch keine Revision.")
-        if body.manual_review or body.related_notes or body.reason:
+        if body.manual_review or body.related_notes or body.reason or audience_expanded:
             targets = []
             for target in dict.fromkeys(body.related_notes):
-                item = db.execute("SELECT id,title,revision FROM documents WHERE id=%s AND workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted", (target, task["workspace_id"])).fetchone()
+                item = db.execute("SELECT id,workspace_id,title,revision FROM documents WHERE id=%s AND kind='note' AND ai_allowed AND NOT deleted", (target,)).fetchone()
                 if not item or target == body.document_id:
                     raise HTTPException(409, "Verknüpfungsziel fehlt oder ist nicht freigegeben.")
+                ensure_audience(db, [item["workspace_id"]], task["workspace_id"])
+                ensure_audience(db, [item["workspace_id"]], storage)
                 targets.append(dict(id=str(item["id"]), title=item["title"], revision=item["revision"]))
-            before["review"] = dict(reason=body.reason, manual=body.manual_review or bool(targets), targets=targets)
+            before["review"] = dict(reason=body.reason, manual=body.manual_review or bool(targets) or audience_expanded, targets=targets, audience_expanded=audience_expanded)
         row = db.execute(
             """INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,memory_meta,operation)
           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
@@ -115,7 +142,7 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
             ),
         ).fetchone()
         event(db, task["workspace_id"], "proposal.created", {"id": str(row["id"]), "task_id": str(identity)})
-    return row
+    return public(row)
 
 
 @router.post("/proposals/{identity}/approve")
@@ -127,10 +154,14 @@ def apply(identity, user, generation=None):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT workspace_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT workspace_id,document_id,state FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
-        lock(db, visible["workspace_id"])
+        if visible["state"] != "pending":
+            raise HTTPException(409, "Vorschlag ist bereits abgeschlossen.")
+        storage = write_destination(db, user, visible["document_id"])
+        for boundary in sorted({str(storage), str(visible["workspace_id"])}):
+            lock(db, boundary)
         proposal = db.execute(
             "SELECT *,expires>now() AS valid FROM proposals WHERE id=%s FOR UPDATE", (identity,)
         ).fetchone()
@@ -142,26 +173,42 @@ def apply(identity, user, generation=None):
         review = proposal["before"].get("review", {})
         if generation is not None and review.get("manual"):
             return None
+        try:
+            ensure_audience(db, [proposal["workspace_id"]], storage)
+        except HTTPException as error:
+            if error.status_code != 403 or generation is not None:
+                raise
+            if not review.get("audience_expanded"):
+                raise HTTPException(409, "Der Leserkreis der Zielnotiz hat sich geändert. Bitte einen neuen Vorschlag mit Veröffentlichungshinweis prüfen.") from None
         for target in review.get("targets", []):
-            if not db.execute("SELECT 1 FROM documents WHERE id=%s AND workspace_id=%s AND revision=%s AND kind='note' AND ai_allowed AND NOT deleted FOR SHARE", (target["id"], proposal["workspace_id"], target["revision"])).fetchone():
+            if not db.execute("SELECT 1 FROM documents WHERE id=%s AND revision=%s AND kind='note' AND ai_allowed AND NOT deleted FOR SHARE", (target["id"], target["revision"])).fetchone():
                 raise HTTPException(409, "Verknüpfungsziel geändert oder nicht mehr freigegeben. Bitte neu prüfen.")
+            from .context import sources
+            sources(db, [target["id"]], destination=storage)
         if generation is not None:
             from .service_tasks import guard
 
-            row = db.execute(
-                "SELECT collection,ai_override FROM documents WHERE id=%s AND kind='note' AND ai_allowed AND NOT deleted",
-                (proposal["document_id"],),
-            ).fetchone()
-            rule = (
-                db.execute(
-                    "SELECT edit_notes FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(%s,collection||'/')) ORDER BY length(collection) DESC LIMIT 1",
-                    (proposal["workspace_id"], row["collection"], row["collection"]),
+            if proposal["memory_meta"].get("automatic") and proposal["before"].get("kind", "memory") == "memory":
+                from .memory_preferences import load
+
+                settings = load(db)
+                if not all(settings[key] for key in ("enabled", "learn", "automatic")):
+                    return None
+            else:
+                row = db.execute(
+                    "SELECT collection,ai_override FROM documents WHERE id=%s AND kind='note' AND ai_allowed AND NOT deleted",
+                    (proposal["document_id"],),
                 ).fetchone()
-                if row
-                else None
-            )
-            if not rule or not rule["edit_notes"] or proposal["operation"] != "remember":
-                return None
+                rule = (
+                    db.execute(
+                        "SELECT edit_notes FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(%s,collection||'/')) ORDER BY length(collection) DESC LIMIT 1",
+                        (storage, row["collection"], row["collection"]),
+                    ).fetchone()
+                    if row
+                    else None
+                )
+                if not rule or not rule["edit_notes"] or proposal["operation"] != "remember":
+                    return None
             task = guard(db, proposal["task_id"], user, generation, ("completed",))
             if task.get("tool_device_id"):
                 from .devices import require
@@ -175,7 +222,7 @@ def apply(identity, user, generation=None):
             if db.execute(
                 "SELECT 1 FROM memory_forgotten WHERE workspace_id=%s AND digest=ANY(%s)",
                 (
-                    proposal["workspace_id"],
+                    storage,
                     [
                         fingerprint(t)
                         for t in (
@@ -190,7 +237,7 @@ def apply(identity, user, generation=None):
         if proposal["operation"] == "forget":
             old = db.execute(
                 "SELECT * FROM documents WHERE id=%s AND workspace_id=%s AND revision=%s AND kind='memory' AND confirmed AND NOT deleted FOR UPDATE",
-                (proposal["document_id"], proposal["workspace_id"], proposal["document_revision"]),
+                (proposal["document_id"], storage, proposal["document_revision"]),
             ).fetchone()
             if not old:
                 raise HTTPException(409, "Erinnerung inzwischen geändert oder nicht freigegeben.")
@@ -200,7 +247,7 @@ def apply(identity, user, generation=None):
             ).fetchone()
             from .memory_lifecycle import forget
 
-            forget(db, proposal["workspace_id"], old)
+            forget(db, storage, old)
         elif proposal["document_id"]:
             row = db.execute(
                 """UPDATE documents SET title=%s,body=%s,revision=revision+1,updated=now(),
@@ -216,7 +263,7 @@ def apply(identity, user, generation=None):
                     Jsonb(proposal["memory_meta"]),
                     Jsonb(proposal["memory_meta"]),
                     proposal["document_id"],
-                    proposal["workspace_id"],
+                    storage,
                     proposal["document_revision"],
                     proposal["before"].get("kind", "note"),
                     bool(proposal["memory_meta"].get("automatic")),
@@ -232,7 +279,7 @@ def apply(identity, user, generation=None):
                 VALUES(%s,%s,%s,'memory',%s,%s,true,%s,%s) RETURNING *""",
                 (
                     uuid4(),
-                    proposal["workspace_id"],
+                    storage,
                     user["id"],
                     proposal["title"],
                     proposal["body"],
@@ -246,11 +293,11 @@ def apply(identity, user, generation=None):
         )
         event(
             db,
-            proposal["workspace_id"],
+            storage,
             "document.deleted" if row["deleted"] else "document.changed",
             {"id": str(row["id"]), "kind": row["kind"], "revision": row["revision"]},
         )
-    return row
+    return public(row)
 
 
 @router.delete("/proposals/{identity}")
@@ -271,10 +318,12 @@ def undo(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT workspace_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT workspace_id,document_id FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
-        lock(db, visible["workspace_id"])
+        storage = write_destination(db, user, visible["document_id"])
+        for boundary in sorted({str(storage), str(visible["workspace_id"])}):
+            lock(db, boundary)
         access(user, visible["workspace_id"], True)
         proposal = db.execute("SELECT * FROM proposals WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if proposal["state"] != "applied" or proposal["before"].get("kind") != "note":
@@ -286,7 +335,7 @@ def undo(identity: UUID, user=Depends(current_user)):
                 proposal["before"]["title"],
                 proposal["before"]["body"],
                 proposal["document_id"],
-                proposal["workspace_id"],
+                storage,
                 proposal["document_revision"] + 1,
             ),
         ).fetchone()
@@ -295,11 +344,11 @@ def undo(identity: UUID, user=Depends(current_user)):
         db.execute("UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','undone','at',now())),state='undone' WHERE id=%s", (identity,))
         event(
             db,
-            proposal["workspace_id"],
+            storage,
             "document.changed",
             {"id": str(row["id"]), "kind": "note", "revision": row["revision"]},
         )
-    return row
+    return public(row)
 
 
 def finish(task):

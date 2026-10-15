@@ -4,19 +4,20 @@ import { api } from "./api";
 import { tr } from "./i18n";
 
 type Rule = { collection: string; allowed: boolean | null; edit_notes: boolean; revision: number };
-export function KnowledgePermissions({workspace, collection, disabled, changed}: {
-  workspace: string; collection: string; disabled: boolean; changed: () => void;
+export function KnowledgePermissions({documentId, collection, disabled, changed}: {
+  documentId?: string; collection: string; disabled: boolean; changed: () => void;
 }) {
+  const endpoint = "/knowledge-permissions" + (documentId ? "?document_id=" + encodeURIComponent(documentId) : "");
   const [rules, setRules] = useState<Rule[]>([]), [error, setError] = useState(""),
     [busy, setBusy] = useState(false), [ready, setReady] = useState(false);
   useEffect(() => {
     let active = true;
     setReady(false); setError("");
-    api<Rule[]>("/knowledge-permissions?workspace=" + workspace).then(rows => {
+    api<Rule[]>(endpoint).then(rows => {
       if (active) { setRules(rows); setReady(true); }
     }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [workspace, collection]);
+  }, [endpoint, collection]);
   const own = rules.find(r => r.collection === collection);
   const inherited = [...rules].filter(r => r.allowed !== null && collection.startsWith(r.collection + "/"))
     .sort((a,b) => b.collection.length-a.collection.length)[0];
@@ -29,9 +30,9 @@ export function KnowledgePermissions({workspace, collection, disabled, changed}:
           const allowed = e.target.value === "inherit" ? null : e.target.value === "true";
           setBusy(true); setError("");
           try {
-            await api("/knowledge-permissions?workspace=" + workspace,
+            await api(endpoint,
               {collection, allowed, edit_notes: false, revision: own?.revision || 0}, "PUT");
-            setRules(await api("/knowledge-permissions?workspace=" + workspace)); changed();
+            setRules(await api(endpoint)); changed();
           } catch (e) { setError((e as Error).message); }
           finally { setBusy(false); }
         }}>
@@ -44,9 +45,9 @@ export function KnowledgePermissions({workspace, collection, disabled, changed}:
       onChange={async e => {
         setBusy(true); setError("");
         try {
-          await api("/knowledge-permissions?workspace="+workspace,
+          await api(endpoint,
             {collection,allowed:true,edit_notes:e.target.checked,revision:own.revision},"PUT");
-          setRules(await api("/knowledge-permissions?workspace="+workspace)); changed();
+          setRules(await api(endpoint)); changed();
         } catch(e) {setError((e as Error).message);}
         finally {setBusy(false);}
       }}/>{tr("Notizänderungen automatisch übernehmen")}</label>}

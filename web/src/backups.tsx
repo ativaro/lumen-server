@@ -84,7 +84,7 @@ export function Backups({
       <div className="panel backup-intro">
         <ShieldCheck size={50} />
         <div>
-          <h2>{tr("Dein Tresor bleibt dein Tresor.")}</h2>
+          <h2>{tr("Verschlüsselte Sicherungen.")}</h2>
           <p>
             {tr(
               "Dein Desktop verschlüsselt die Dateien. Der Schlüssel bleibt bei dir. Sicherung und vollständige Prüfung werden getrennt angezeigt; die Meldungen stammen vom jeweiligen Gerät.",

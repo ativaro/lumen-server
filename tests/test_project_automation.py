@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from test_auth import account
-from test_projects import create, save
+from test_projects import create, save, collection
 from server.db import connection
 from server.routines import tick
 from server.worker import execute
@@ -24,7 +24,7 @@ def schedule(client, space, item, enabled=True, version=0, expected=200):
             "enabled": enabled,
         },
     )
-    assert response.status_code == expected, response.text
+    assert response.status_code in ((403, 404) if expected == 403 else (expected,)), response.text
     return response.json()
 
 
@@ -40,14 +40,14 @@ def due(identity):
 def test_automation_repeats_in_project_history_and_pauses_on_edits(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    space = str(user["workspace_id"])
+    space = collection(client)["id"]
     parent, item = setup(client, space)
     assert item["operation"] == "analysis"
     assert client.get(f"/api/projects/{space}").json()["items"][-1]["automation"] is None
     state = schedule(client, space, item)
     assert state["enabled"] and state["user_id"] == str(user["id"])
     assert datetime.fromisoformat(state["next_run"]) > datetime.now(timezone.utc) + timedelta(minutes=59)
-    assert client.get(f"/api/routines?workspace={space}").json() == []
+    assert client.get("/api/routines").json() == []
 
     def respond(task, context, check, progress):
         check()
@@ -76,14 +76,7 @@ def test_automation_repeats_in_project_history_and_pauses_on_edits(isolated_data
     assert (
         client.put(
             "/api/routines/" + str(routine["id"]),
-            json={
-                **{
-                    k: v
-                    for k, v in routine.items()
-                    if k not in ("id", "workspace_id", "user_id", "project_item_id", "next_run", "created")
-                },
-                "workspace_id": space,
-            },
+            json={key: routine[key] for key in ("revision", "name", "kind", "prompt", "trigger", "interval_minutes", "cron", "timezone", "quiet_start", "quiet_end", "source_ids")},
         ).status_code
         == 409
     )
@@ -110,14 +103,10 @@ def test_context_edits_archive_and_shared_permissions(isolated_database):
     client, user = account()
     reader, reader_user = account()
     editor, editor_user = account()
-    space = client.post("/api/workspaces", json={"title": "Shared automation"}).json()["id"]
-    for person, role in ((reader_user, "reader"), (editor_user, "editor")):
-        assert (
-            client.post(
-                f"/api/workspaces/{space}/members", json={"email": person["email"], "role": role}
-            ).status_code
-            == 200
-        )
+    space = collection(client, "Shared automation")["id"]
+    with connection() as db:
+        for person, role in ((reader_user, "reader"), (editor_user, "editor")):
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,%s)", (space, person["id"], role))
     parent, item = setup(client, space)
     state = schedule(client, space, item)
     schedule(reader, space, item, False, state["revision"], expected=403)
@@ -146,11 +135,11 @@ def test_context_edits_archive_and_shared_permissions(isolated_database):
 def test_sources_and_worker_failure_pause_automation(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    space = str(user["workspace_id"])
+    space = collection(client)["id"]
     parent, item = setup(client, space)
     note = client.post(
         "/api/documents",
-        json={"workspace_id": space, "title": "Source", "body": "First version", "ai_allowed": True},
+        json={"title": "Source", "body": "First version", "ai_allowed": True},
     ).json()
     ref = {"id": note["id"], "kind": "note", "revision": note["revision"], "mode": "reference"}
     item = save(client, space, item, attachments=[ref]).json()
@@ -177,7 +166,7 @@ def test_sources_and_worker_failure_pause_automation(isolated_database, monkeypa
 
 def test_scheduler_waits_for_dependencies_and_never_deadlocks_project_edit(isolated_database):
     client, user = account()
-    space = str(user["workspace_id"])
+    space = collection(client)["id"]
     parent, item = setup(client, space)
     prerequisite = create(client, space, parent["id"], "First step", "manual")
     item = save(client, space, item, depends=[prerequisite["id"]]).json()

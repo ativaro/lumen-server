@@ -1,5 +1,7 @@
 """Drive transport for paired desktops; existing Files operations remain authoritative."""
 
+import hashlib
+import json
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, Request
 from . import files, drive_folders
@@ -12,134 +14,126 @@ router = APIRouter(prefix="/bridge/drive")
 web_router = APIRouter(prefix="/api/drive")
 from .drive_uploads import router as uploads_router
 
+from .drive_binding_migration import router as migration_router
+router.include_router(migration_router)
 router.include_router(uploads_router)
 web_router.include_router(uploads_router)
 
 
-def authorized(user, workspace, write=False):
-    require(user, "drive")
-    return access(user, workspace, write)
-
-
-def inventory(workspace, user, after=None, limit=200):
-    access(user, workspace)
+def inventory(user, after=None, limit=200):
+    hide_photos = user.get('device_kind') == 'mobile' and 'photos' not in user['capabilities']
     with connection(user["id"]) as db:
-        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(workspace),))
+        stamp = account_stamp(db, user)
         cursor = db.execute(
-            "SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=%s", (workspace,)
+            "SELECT coalesce(max(id),0) n FROM events"
         ).fetchone()["n"]
         rows = db.execute(
-            """SELECT f.*, EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=%s) AS favorite
-            FROM files f WHERE workspace_id=%s AND purpose='user' AND current AND family>%s ORDER BY family LIMIT %s""",
-            (user["id"], workspace, after or UUID(int=0), limit + 1),
+            """SELECT f.*, lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,
+            EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=%s) AS favorite
+            FROM files f WHERE purpose='user' AND current AND family>%s
+            AND (NOT %s OR NOT lumen_photo_contains(f.workspace_id,f.folder_id)) ORDER BY family LIMIT %s""",
+            (user["id"], after or UUID(int=0), hide_photos, limit + 1),
         ).fetchall()
         folders = (
             db.execute(
-                "SELECT * FROM file_folders WHERE workspace_id=%s ORDER BY id", (workspace,)
+                "SELECT *, lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM file_folders WHERE (NOT %s OR NOT lumen_photo_contains(workspace_id,id)) ORDER BY id LIMIT 100001", (hide_photos,)
             ).fetchall()
             if after is None
             else []
         )
+    if len(folders) > 100000:
+        raise HTTPException(413, "Drive-Bestand zu groß für diesen Abgleich.")
     return dict(
-        items=rows[:limit],
-        folders=folders,
+        items=[files.public_file(r) for r in rows[:limit]],
+        folders=[files.public_file(r) for r in folders],
         next=str(rows[limit - 1]["family"]) if len(rows) > limit else None,
-        cursor=f"1:{workspace}:{cursor}",
+        cursor=f"3:{stamp}:{cursor}",
     )
 
 
+def account_stamp(db, user):
+    grants = db.execute("SELECT id,lumen_role(id) AS role FROM workspaces ORDER BY id").fetchall()
+    for grant in grants:
+        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(grant["id"]),))
+    return hashlib.sha256(json.dumps([str(user["id"]),
+        [(str(g["id"]), g["role"]) for g in grants], sorted(user.get("capabilities", []))]).encode()).hexdigest()
+
+
 @web_router.get("/inventory")
-def web_inventory(
-    workspace: UUID,
-    after: UUID | None = None,
-    limit: int = Query(200, ge=1, le=500),
-    user=Depends(current_user),
-):
-    return inventory(workspace, user, after, limit)
-
-
-@router.get("/spaces")
-def spaces(user=Depends(device_user)):
-    require(user, "drive")
-    with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT id,title,private,lumen_role(id) role FROM workspaces ORDER BY private DESC,created"
-        ).fetchall()
+def web_inventory(request: Request, after: UUID | None = None,
+                  limit: int = Query(200, ge=1, le=500), user=Depends(current_user)):
+    from .sync_migration import reject_scope
+    reject_scope(request)
+    return inventory(user, after, limit)
 
 
 @router.get("/inventory")
-def listing(
-    workspace: UUID,
-    after: UUID | None = None,
-    limit: int = Query(200, ge=1, le=500),
-    user=Depends(device_user),
-):
-    authorized(user, workspace)
-    return inventory(workspace, user, after, limit)
+def listing(request: Request, after: UUID | None = None,
+            limit: int = Query(200, ge=1, le=500), user=Depends(device_user)):
+    require(user, "drive")
+    from .sync_migration import reject_scope
+    reject_scope(request)
+    return inventory(user, after, limit)
+
+
+@router.get("/search")
+def search(query: str = Query("", max_length=200), offset: int = Query(0, ge=0, le=5000),
+           user=Depends(device_user)):
+    require(user, "drive")
+    return files.search(user, query, offset)
 
 
 @router.get("/changes")
-def changes(workspace: UUID, cursor: str = Query(max_length=100), user=Depends(device_user)):
-    authorized(user, workspace)
+def changes(request: Request, cursor: str = Query(max_length=150), user=Depends(device_user)):
+    require(user, "drive")
+    from .sync_migration import reject_scope
+    reject_scope(request)
     try:
-        version, space, value = cursor.split(":")
+        version, stamp, value = cursor.split(":")
         after = int(value)
-        if version != "1" or UUID(space) != workspace or after < 0:
+        if version != "3" or after < 0:
             raise ValueError()
     except ValueError:
         raise HTTPException(409, "Drive-Bestand erneut vollständig laden.") from None
+    hide_photos = user.get('device_kind') == 'mobile' and 'photos' not in user['capabilities']
     with connection(user["id"]) as db:
-        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(workspace),))
-        high = db.execute(
-            "SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=%s", (workspace,)
-        ).fetchone()["n"]
+        if stamp != account_stamp(db, user):
+            raise HTTPException(409, "Drive-Freigaben geändert. Bestand erneut vollständig laden.")
+        high = db.execute("SELECT coalesce(max(id),0) n FROM events").fetchone()["n"]
         if after > high:
             raise HTTPException(409, "Drive-Bestand erneut vollständig laden.")
-        events = db.execute(
-            "SELECT * FROM events WHERE workspace_id=%s AND id>%s ORDER BY id LIMIT 201", (workspace, after)
-        ).fetchall()
+        events = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 201", (after,)).fetchall()
         page = events[:200]
-        family = set()
-        folders = set()
+        family, folders = set(), set()
         for item in page:
+            payload = item["payload"]
             if item["kind"].startswith("file."):
-                payload = item["payload"]
                 key = payload.get("family")
                 if not key and payload.get("id"):
-                    record = db.execute(
-                        "SELECT family FROM files WHERE id=%s AND workspace_id=%s", (payload["id"], workspace)
-                    ).fetchone()
+                    record = db.execute("SELECT family FROM files WHERE id=%s", (payload["id"],)).fetchone()
                     key = record["family"] if record else None
                 if key:
                     family.add(UUID(str(key)))
             elif item["kind"].startswith("folder."):
-                folders.add(UUID(item["payload"]["id"]))
-        rows = db.execute(
-            "SELECT * FROM files WHERE workspace_id=%s AND purpose='user' AND current AND family=ANY(%s)",
-            (workspace, list(family)),
-        ).fetchall()
-        dirs = db.execute(
-            "SELECT * FROM file_folders WHERE workspace_id=%s AND id=ANY(%s)", (workspace, list(folders))
-        ).fetchall()
-    # Events and tombstones are retained; no expiration or permanent deletion is performed here.
-    return dict(
-        items=rows,
-        folders=dirs,
-        cursor=f"1:{workspace}:{page[-1]['id'] if page else high}",
-        more=len(events) > 200,
-    )
+                folders.add(UUID(payload["id"]))
+        rows = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE purpose='user' AND current AND family=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,folder_id))", (list(family), hide_photos)).fetchall()
+        dirs = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM file_folders WHERE id=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))", (list(folders), hide_photos)).fetchall()
+    return dict(items=[files.public_file(r) for r in rows], folders=[files.public_file(r) for r in dirs], cursor=f"3:{stamp}:{page[-1]['id'] if page else high}", more=len(events) > 200)
 
 
 @router.post("/folders")
-def create_folder(body: files.CreateFolder, workspace: UUID, user=Depends(device_user)):
-    authorized(user, workspace, True)
-    return drive_folders.create(body, workspace, user)
+def create_folder(request: Request, body: files.CreateFolder, user=Depends(device_user)):
+    require(user, "drive")
+    from .sync_migration import reject_scope
+    reject_scope(request)
+    target = files.upload_destination(user, folder=body.parent_id)
+    return files.public_file(drive_folders.create(body, target, user))
 
 
 @router.post("/folders/{identity}")
 def edit_folder(identity: UUID, body: drive_folders.EditFolder, user=Depends(device_user)):
     require(user, "drive")
-    return drive_folders.edit(identity, body, user)
+    return files.public_file(drive_folders.edit(identity, body, user))
 
 
 @router.post("/files/{identity}")
@@ -153,7 +147,7 @@ def edit_file(identity: UUID, body: files.FileEdit, user=Depends(device_user)):
         and row["revision"] > body.revision
         and all(row[k] == v for k, v in body.model_dump(exclude={"revision"}).items())
     ):
-        return row
+        return files.public_file(row)
     return files.edit_file(identity, body, user)
 
 
@@ -167,7 +161,7 @@ def download(identity: UUID, user=Depends(device_user), request: Request = None)
 @router.post("/upload")
 async def upload(
     file: UploadFile,
-    workspace: UUID = Form(),
+    request: Request,
     request_id: UUID = Form(),
     sha256: str = Form(min_length=64, max_length=64),
     replaces: UUID | None = Form(None),
@@ -175,7 +169,8 @@ async def upload(
     folder: UUID | None = Form(None),
     user=Depends(device_user),
 ):
-    authorized(user, workspace, True)
+    require(user, "drive")
     if replaces and revision is None:
+        await file.close()
         raise HTTPException(422, "Ausgangsrevision fehlt.")
-    return await files.upload(file, workspace, replaces, user, folder, request_id, revision, sha256)
+    return await files.upload(request, file, replaces, user, folder, request_id, revision, sha256, False)

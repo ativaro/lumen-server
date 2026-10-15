@@ -1,5 +1,5 @@
 import { tr } from "./i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   Plus,
   X,
@@ -7,7 +7,7 @@ import {
   Clock,
   Trash2,
 } from "lucide-react";
-import { api, states, Space } from "./api";
+import { api, states } from "./api";
 import { Empty, PageTitle } from "./ui";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 export { Documents } from "./knowledge";
@@ -15,14 +15,45 @@ export { Files } from "./files";
 export { Devices } from "./devices";
 export { Backups } from "./backups";
 export function Routines({
-  space,
+  canCreate,
   action,
   initialKind,
+  onDirty,
 }: {
-  space: Space;
+  canCreate: boolean;
   action: Action;
   initialKind?: string;
+  onDirty: (dirty: boolean) => void;
 }) {
+  const [editorOpen, setEditorOpen] = useState(Boolean(initialKind));
+  const [dirty, setDirty] = useState(false);
+  const editor = useRef<HTMLDialogElement>(null);
+  function closeEditor() {
+    if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    editor.current?.querySelector("form")?.reset();
+    setEditorOpen(false); setDirty(false); setEditing(null); setPreview([]);
+  }
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  useEffect(() => {
+    const dialog = editor.current;
+    if (editorOpen && dialog && !dialog.open) dialog.showModal();
+    else if (!editorOpen) dialog?.close();
+  }, [editorOpen]);
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+  const scheduleLabel = (routine: any) => {
+    if (routine.trigger === "document.changed") return tr("Bei einer geänderten Notiz");
+    if (routine.trigger === "file.created") return tr("Bei einer neuen Datei");
+    if (routine.trigger !== "schedule") return tr("Alle ") + routine.interval_minutes + tr(" Minuten");
+    const [minute, hour, day, month, weekday] = String(routine.cron).split(" ");
+    const days: Record<string, string> = { "*": "Täglich", "1-5": "Montag bis Freitag", "1": "Montags", "0": "Sonntags" };
+    if (/^\d+$/.test(minute) && /^\d+$/.test(hour) && day === "*" && month === "*" && days[weekday])
+      return tr(days[weekday]) + ", " + hour.padStart(2, "0") + ":" + minute.padStart(2, "0") + " · " + routine.timezone;
+    return tr("Erweiterter Zeitplan") + " · " + routine.cron + " · " + routine.timezone;
+  };
   const [preview, setPreview] = useState<string[]>([]);
   const [services, setServices] = useState<any[]>([]);
   const [editing, setEditing] = useState<any>(null),
@@ -36,43 +67,43 @@ export function Routines({
     schedule[3] === "*" &&
     ["*", "1-5", "1", "0"].includes(schedule[4]);
   const body = (form: HTMLFormElement) => {
-    const data = Object.fromEntries(new FormData(form));
-    const [hour, minute] = String(data.at).split(":").map(Number);
+    const { at, days, custom, ...data } = Object.fromEntries(new FormData(form));
+    const [hour, minute] = String(at).split(":").map(Number);
     return {
       ...data,
-      workspace_id: space.id,
       source_ids: new FormData(form).getAll("source_ids"),
       service_ids: new FormData(form).getAll("service_ids"),
       ...(editing ? { revision: editing.revision } : {}),
       interval_minutes: Number(data.interval_minutes),
       quiet_start: Number(data.quiet_start),
       quiet_end: Number(data.quiet_end),
-      cron: data.custom
+      cron: custom
         ? String(data.cron)
-        : `${minute} ${hour} * * ${data.days}`,
+        : `${minute} ${hour} * * ${days}`,
     };
   };
   const [rows, setRows] = useState<any[]>([]);
   const load = async () =>
-    setRows(await api("/routines?workspace=" + space.id));
+    setRows(await api("/routines"));
   useEffect(() => {
     action(async () => {
       await load();
-      setNotes(await api("/documents?workspace=" + space.id + "&ai_only=true"));
+      setNotes(await api("/documents?kind=note&ai_only=true"));
       setServices(
-        space.private
-          ? (await api("/services?workspace=" + space.id)).filter(
-              (s: any) => s.always_on,
-            )
-          : [],
+        (await api("/services")).filter((s: any) => s.always_on),
       );
     });
     setEditing(null);
     setHistory(null);
-  }, [space.id]);
+  }, []);
   return (
     <>
-      <PageTitle eyebrow={tr("LUMEN DENKT MIT")} title={tr("Deine Routinen")} />
+      <PageTitle eyebrow={tr("WIEDERKEHRENDE ARBEIT")} title={tr("Routinen")}>
+        <button className="primary" disabled={!canCreate} onClick={() => { setEditing(null); setPreview([]); setEditorOpen(true); }}><Plus size={17}/>{tr("Neue Routine")}</button>
+      </PageTitle>
+      <dialog ref={editor} className="routine-editor" aria-label={tr(editing ? "Routine anpassen" : "Routine anlegen")}
+        onCancel={event => { event.preventDefault(); closeEditor(); }}>
+      <div className="routine-editor-close"><button aria-label={tr("Schließen")} onClick={closeEditor}><X size={20}/></button></div>
       <section className="panel form-panel">
         <h2>
           {editing ? tr("Routine anpassen") : tr("Regelmäßig für dich da")}
@@ -85,6 +116,7 @@ export function Routines({
         <form
           key={editing?.id || "new"}
           className="form-grid"
+          onChange={() => setDirty(true)}
           onSubmit={(e) => {
             e.preventDefault();
             const f = e.currentTarget;
@@ -97,6 +129,7 @@ export function Routines({
               setEditing(null);
               setPreview([]);
               f.reset();
+              setDirty(false); setEditorOpen(false);
               await load();
             });
           }}
@@ -273,7 +306,7 @@ export function Routines({
               )}
             </p>
           )}
-          <button className="primary" disabled={space.role === "reader"}>
+          <button className="primary" disabled={!canCreate}>
             <Plus size={17} />
             {editing ? tr("Änderungen speichern") : tr("Routine anlegen")}
           </button>
@@ -295,8 +328,7 @@ export function Routines({
             <button
               type="button"
               onClick={() => {
-                setEditing(null);
-                setPreview([]);
+                closeEditor();
               }}
             >
               {tr("Bearbeiten abbrechen")}
@@ -311,7 +343,8 @@ export function Routines({
           )}
         </form>
       </section>
-      <section className="panel">
+      </dialog>
+      <section className="panel routine-list">
         {rows.length ? (
           rows.map((r) => (
             <div className="list-row" key={r.id}>
@@ -320,11 +353,7 @@ export function Routines({
                 <strong>{r.name}</strong>
                 <small>
                   {r.enabled ? tr("Aktiv") : tr("Pausiert")} ·{" "}
-                  {r.trigger === "schedule"
-                    ? r.cron
-                    : r.trigger === "interval"
-                      ? tr("Alle ") + r.interval_minutes + tr(" Minuten")
-                      : tr("Bei ") + r.trigger}
+                  {scheduleLabel(r)}
                 </small>
                 <small>
                   Server ·{" "}
@@ -335,12 +364,11 @@ export function Routines({
                 </small>
               </span>
               <button
+                disabled={!r.can_write}
                 onClick={() => {
                   setEditing(r);
                   setPreview([]);
-                  document
-                    .querySelector(".form-panel")
-                    ?.scrollIntoView({ behavior: "smooth" });
+                  setEditorOpen(true);
                 }}
               >
                 {tr("Bearbeiten")}
@@ -360,6 +388,7 @@ export function Routines({
               </button>
               <button
                 className="secondary"
+                disabled={!r.can_write}
                 onClick={() =>
                   action(async () => {
                     await api(
@@ -375,6 +404,7 @@ export function Routines({
               </button>
               <button
                 aria-label={tr("Routine löschen")}
+                disabled={!r.can_write}
                 onClick={() =>
                   action(async () => {
                     if (confirm(tr("Routine löschen?"))) {

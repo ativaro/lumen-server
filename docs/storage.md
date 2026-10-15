@@ -118,7 +118,7 @@ Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und 
 
 Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Das Files-Arbeitsraumlimit bleibt `LUMEN_WORKSPACE_QUOTA_BYTES` (10 GiB); dies ist ein logisches Limit, keine Anzeige der physischen Kapazität. Ein größeres Ziel erhöht es nicht automatisch.
 
-Drive-Uploads haben im neuen Transferkandidaten keine feste 64-MiB-Dateigrenze mehr. Speicherbudget, Arbeitsraumquota und freier Staging-/Temporärplatz bleiben verbindlich. Backup-Blöcke bleiben auf 128 MiB begrenzt. S3-Lesevorgänge verwenden begrenzte Range-Puffer; größere Uploads werden in S3-Multipart-Teile aufgeteilt. Drive benötigt lokalen Staging-Platz in Dateigröße. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
+Uploads bleiben auf 64 MiB pro Datei und 128 MiB pro Backup-Block begrenzt. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
 
 **Für Disaster Recovery gehören PostgreSQL einschließlich Objektkatalog, LUMEN_SECRET_KEY und alle verwendeten Speicherziele zusammen.** Externe NAS-Ordner/Buckets müssen separat gesichert werden. Das bestehende `deploy/recovery.py` kopiert die lokalen Docker-Volumes, nicht automatisch externe Speicherziele. Bei einem Restore müssen dieselben Ziele, Marker und Freigaben wieder verfügbar sein. Externe Objektdateien sind kein eigenständig lesbarer Restic-Dateisystemordner; der Server stellt sie anhand des Datenbankkatalogs bereit.
 
@@ -239,33 +239,3 @@ Provider blockiert nur die Hilfe, die manuelle Einrichtung bleibt verfügbar.
 
 Abnahme: `tests/test_storage_assistant.py`, `tests/test_engine_contract.py`,
 `scripts/check_storage_browser.cjs`; reale Modellprüfung separat im Releasebeleg.
-
-
-Installiert auf Talos Staging und Produktion am 12.10.2026. Echter Modellpfad
-und installierte HTTPS-Browseroberfläche bestanden; bestehende Ziele und
-Zuordnungen unverändert. Belege, Image-Identitäten und Rückweg:
-[tasks/storage-assistant.md](../tasks/storage-assistant.md).
-
-## Bestehende Speicher bearbeiten
-
-Auf jeder beschreibbaren Speicherkarte öffnet **Bearbeiten** einen gemeinsamen
-Dialog für Name, Budget, freie Reserve bei Laufwerken, zusätzliche Verschlüsselung
-und optionalen S3-Schlüsselwechsel. Der Server speichert die Einstellungen atomar;
-neue Schlüssel müssen zuerst die vorhandene Lese-/Schreibprüfung bestehen. Ohne
-Schlüsselwechsel bleiben verschlüsselte Zugangsdaten unangetastet. Die aktuellen
-Schlüssel werden niemals an den Browser zurückgegeben. Auch offline können Name
-und Grenzen bearbeitet werden, solange kein Schlüsselwechsel verlangt wird.
-
-Adresse, Bucket, Region, Präfix und Laufwerk werden zur Orientierung angezeigt.
-Der tatsächliche Ablageort bleibt unveränderlich, weil bestehende Dateien und
-Backups daran gebunden sind. Für einen anderen Ablageort ein neues Ziel einrichten;
-eine Umbenennung oder geänderte Standardzuordnung verschiebt keine Bestandsdaten.
-Historische REST-Ziele bleiben nur für Wiederherstellung verfügbar.
-
-API (nur Serveradministration): `GET /api/storage/targets/{id}` liefert ausschließlich
-freigegebene Verbindungsmetadaten. `PUT /api/storage/targets/{id}` übernimmt Name,
-Grenzen, Verschlüsselungswahl und optional `credentials` gemeinsam. Zusätzliche
-Felder (insbesondere Zielpfade/Adressen) werden abgewiesen. Bestehende einzelne
-Limits-/Encryption-/Credentials-Endpunkte bleiben für bisherige Aufrufer erhalten.
-Prüfung: `tests/test_storage_edit.py`, bestehende Safety-/Offline-Tests; Browserweg
-mit lokalen Testdaten inklusive Speichern, Abbrechen, DE/EN und 320–1440 px.

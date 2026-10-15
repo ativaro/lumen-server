@@ -11,7 +11,7 @@ from .device_lifecycle import owned
 router = APIRouter()
 Area = Literal[
     "projects", "notes", "drive", "vault_sync", "memory", "memory_sync",
-    "tasks", "artifacts", "preferences_sync", "inbox", "household", "services",
+    "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos",
 ]
 AREAS = get_args(Area)
 
@@ -39,6 +39,10 @@ def update(identity: UUID, body: DataAccess, user=Depends(current_user)):
         row = owned(db, identity, user["id"], lock=True)
         if row["revoked"]:
             raise HTTPException(409, "Ein getrenntes Gerät kann keine Datenfreigaben erhalten.")
+        if row['kind'] == 'mobile':
+            from .mobile_devices import AREAS as MOBILE_AREAS
+            if not set(body.areas) <= set(MOBILE_AREAS):
+                raise HTTPException(422, 'Dieser Bereich ist auf mobilen Geräten nicht verfügbar.')
         current = view(row)
         # An already-applied request is safe to retry after a lost response.
         if set(current["areas"]) == set(body.areas):

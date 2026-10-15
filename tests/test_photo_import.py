@@ -30,7 +30,7 @@ def source(monkeypatch, tmp_path):
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
     attached = client.post(
-        "/api/sources", json={"workspace_id": str(user["workspace_id"]), "root_key": "import-test"}
+        "/api/sources", json={"root_key": "import-test"}
     )
     attached.raise_for_status()
     return client, user, folder, attached.json()["id"]
@@ -38,7 +38,7 @@ def source(monkeypatch, tmp_path):
 
 def scan(source, **overrides):
     client, user, _, identity = source
-    body = {"workspace_id": str(user["workspace_id"]), "source_id": identity, **overrides}
+    body = {"source_id": identity, **overrides}
     response = client.post("/api/photos/imports", json=body)
     assert response.status_code == 200, response.text
     return response.json()
@@ -109,12 +109,12 @@ def test_scope_revocation_changed_input_and_traversal(source):
     for path in ("../", "/etc", "link.png"):
         assert client.post(
             "/api/photos/imports",
-            json={"workspace_id": str(user["workspace_id"]), "source_id": identity, "path": path},
+            json={"source_id": identity, "path": path},
         ).status_code in (400, 503)
     assert (
         other.post(
             "/api/photos/imports",
-            json={"workspace_id": str(other_user["workspace_id"]), "source_id": identity},
+            json={"source_id": identity},
         ).status_code
         == 404
     )
@@ -261,8 +261,8 @@ def test_library_change_blocks_import_and_outside_duplicates_are_not_reused(sour
     denied = client.post('/api/photos/imports/' + legacy['id'] + '/start', json={'request_id': str(uuid4())})
     assert denied.status_code == 409, denied.text
     pending = scan(source)
-    route = '/api/photos/settings?workspace=' + str(user['workspace_id'])
-    current = client.get(route).json()
-    client.put(route, json={**{k:current[k] for k in ('folder_id','revision')}, 'enabled': False}).raise_for_status()
+    route = '/api/photos/settings'
+    current = client.get(route).json()['libraries'][0]
+    client.put(route, json={**{k:current[k] for k in ('folder_id','revision')}, 'library_id':current['id'], 'enabled': False}).raise_for_status()
     denied = client.post('/api/photos/imports/' + pending['id'] + '/start', json={'request_id': str(uuid4())})
     assert denied.status_code == 409, denied.text

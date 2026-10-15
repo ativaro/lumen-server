@@ -1,140 +1,20 @@
 import { Invitation } from "./invitation";
 import { useEffect, useState } from "react";
-import { Plus, KeyRound, Copy } from "lucide-react";
-import { api, type Profile, type Space } from "./api";
+import { KeyRound } from "lucide-react";
+import { api } from "./api";
 import { tr } from "./i18n";
-import { PageTitle } from "./ui";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
-export function WorkspaceSettings({
-  profile,
-  space,
-  reload,
-  action,
-  spacesOnly,
-}: {
-  profile: Profile;
-  space: Space;
-  reload: () => Promise<void>;
-  action: Action;
-  spacesOnly: boolean;
-}) {
-  const [invite, setInvite] = useState(""),
-    [members, setMembers] = useState<any[]>([]);
-  useEffect(() => {
-    action(async () => {
-      setMembers(await api("/workspaces/" + space.id + "/members"));
-    });
-  }, [space.id, spacesOnly]);
-  return (
-    <>
-      {spacesOnly && (
-        <PageTitle
-          eyebrow={tr("GEMEINSAM WEITERDENKEN")}
-          title={tr("Projekte")}
-        />
-      )}
-      <section className="panel form-panel">
-        <h2>{space.title}</h2>
-        <p>
-          {space.private
-            ? tr(
-                "Dein privater Bereich ist ausschließlich für dich. Für Zusammenarbeit kannst du ein weiteres Projekt anlegen.",
-              )
-            : tr(
-                "Du bestimmst, wer in diesem Projekt lesen und mitarbeiten darf.",
-              )}
-        </p>
-        {members.map((m) => (
-          <div className="list-row" key={m.id}>
-            <span className="avatar">{m.name.slice(0, 1)}</span>
-            <span>
-              <strong>{m.name}</strong>
-              <small>{m.email}</small>
-            </span>
-            <span className="muted">{m.role}</span>
-          </div>
-        ))}
-        {!space.private && space.role === "manager" && (
-          <form
-            className="inline-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const data = Object.fromEntries(new FormData(e.currentTarget));
-              action(async () => {
-                await api("/workspaces/" + space.id + "/members", data);
-                setMembers(await api("/workspaces/" + space.id + "/members"));
-              });
-            }}
-          >
-            <input
-              name="email"
-              type="email"
-              required
-              placeholder={tr("E-Mail eines bestehenden Kontos")}
-              aria-label={tr("Mitglied E-Mail")}
-            />
-            <select name="role" aria-label={tr("Berechtigung")}>
-              <option value="reader">{tr("Lesen")}</option>
-              <option value="editor">{tr("Bearbeiten")}</option>
-              <option value="manager">{tr("Verwalten")}</option>
-            </select>
-            <button className="secondary">{tr("Hinzufügen")}</button>
-          </form>
-        )}
-      </section>
-      <section className="panel form-panel">
-        <h2>{tr("Neues Projekt")}</h2>
-        <form
-          className="inline-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = e.currentTarget;
-            const data = Object.fromEntries(new FormData(f));
-            action(async () => {
-              await api("/workspaces", data);
-              await reload();
-              f.reset();
-            });
-          }}
-        >
-          <input
-            name="title"
-            required
-            maxLength={80}
-            placeholder={tr("Zum Beispiel: Familie")}
-            aria-label={tr("Name des Projekts")}
-          />
-          <button className="secondary">
-            <Plus size={16} />
-            {tr("Anlegen")}
-          </button>
-        </form>
-      </section>
-      {profile.user.admin && !spacesOnly && (
-        <section className="panel form-panel">
-          <h2>{tr("Menschen einladen")}</h2>
-          <p>
-            {tr(
-              "Jede Person erhält ihren eigenen privaten Bereich. Einladungen gelten 48 Stunden und können einmal verwendet werden.",
-            )}
-          </p>
-          <button
-            className="secondary"
-            onClick={() =>
-              action(async () => {
-                const i = await api("/people/invitations", {});
-                setInvite(i.token);
-              })
-            }
-          >
-            <KeyRound size={16} />
-            {tr("Einladung erstellen")}
-          </button>
-          {invite && <Invitation key={invite} token={invite} action={action} />}
-        </section>
-      )}
-    </>
-  );
+export function AccountInvitations({ action }: { action: Action }) {
+  const [invite, setInvite] = useState("");
+  return <section className="panel form-panel">
+    <h2>{tr("Menschen einladen")}</h2>
+    <p>{tr("Jede Person erhält ein eigenes Konto. Einladungen gelten 48 Stunden und können einmal verwendet werden.")}</p>
+    <button className="secondary" onClick={() => action(async () => {
+      const invitation = await api<{ token: string }>("/people/invitations", {});
+      setInvite(invitation.token);
+    })}><KeyRound size={16} />{tr("Einladung erstellen")}</button>
+    {invite && <Invitation key={invite} token={invite} action={action} />}
+  </section>;
 }
 
 export function AccountSecurity({ action }: { action: Action }) {

@@ -34,7 +34,7 @@ import "./devices.css";
 
 type Device = {
   id: string;
-  kind?: "mobile";
+  kind?: "mobile" | "desktop";
   expires?: string;
   name: string;
   capabilities: string[];
@@ -134,12 +134,11 @@ export function Devices({
     rows[0];
   const id = device?.id;
   const load = useCallback(async () => {
-    const [d, m, mobile] = await Promise.all([
+    const [d, m] = await Promise.all([
       api<Device[]>("/devices?include_removed=true"),
       api<any[]>("/managed-devices"),
-      api<{ id: string; created: string; expires: string }[]>("/auth/mobile/sessions"),
     ]);
-    setRows([...d, ...mobile.map(s => ({ ...s, kind: "mobile" as const, name: "Lumen Mobile", capabilities: [], revoked: false, last_seen: null }))]);
+    setRows(d);
     setManaged(m);
     setLoaded(true);
   }, []);
@@ -319,7 +318,7 @@ export function Devices({
   }
   const status = (d: Device) =>
     tr(
-      d.kind === "mobile" ? "Angemeldet" : d.revoked
+      d.kind === "mobile" ? (d.revoked ? "Getrennt" : "Verbunden") : d.revoked
         ? "Getrennt / verwaist"
         : online(d)
           ? "Verbunden"
@@ -493,7 +492,7 @@ export function Devices({
             </div>
           </aside>
           <section className="dw-detail" aria-label={tr("Gerätedetails")}>
-            {device.kind === "mobile" ? <MobileDeviceDetails key={device.id} device={device} onChanged={load} /> : <>
+            {device.kind === "mobile" ? <><MobileDeviceDetails key={device.id} device={device} onChanged={load} /><DeviceData key={"data-" + device.id} device={device} devices={rows} onChanged={load} onChoose={setSelected} /></> : <>
             <div className="dw-device-hero">
               <div className="dw-device-icon">
                 <Monitor size={46} strokeWidth={1.3} />
@@ -788,7 +787,7 @@ export function Devices({
                 )}
               </div>
             )}
-            {tab === "Serverdaten" && <DeviceData key={device.id} device={device} devices={rows.filter(d => d.kind !== "mobile")} onChanged={load}
+            {tab === "Serverdaten" && <DeviceData key={device.id} device={device} devices={rows} onChanged={load}
               onChoose={next => { choose(next); setTab("Serverdaten"); }} />}
             {tab === "Verbindung" && (
               <div className="dw-connection">

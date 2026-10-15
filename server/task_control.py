@@ -9,7 +9,7 @@ from .auth import current_user
 from .content import access, event
 from .context import ContextRef, validate
 from .db import connection
-from .jobs import NewTask, get_task, history, submit
+from .jobs import NewTask, get_task, history, submit, public_task
 
 router = APIRouter(prefix="/api/tasks")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
@@ -29,7 +29,10 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
         if old["project_item_id"]:
             from .projects import locked_items
 
-            locked_items(db, old["workspace_id"])
+            project = db.execute("SELECT project_id FROM project_items WHERE id=%s", (old["project_item_id"],)).fetchone()
+            if not project:
+                raise HTTPException(404, "Projektaufgabe nicht mehr freigegeben.")
+            locked_items(db, project["project_id"])
         else:
             if old["actor_id"] != user["id"]:
                 raise HTTPException(403, "Nur eigene Aufträge können erneut ausgeführt werden.")
@@ -45,7 +48,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             (user["id"], identity, key, "project:" + str(body.request_id)),
         ).fetchone()
         if replay:
-            return replay
+            return public_task(replay)
         current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         allowed = current["state"] in TERMINAL or (
             current["state"] == "paused" and not current["routine_id"] and not old["project_item_id"]
@@ -65,7 +68,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             ).fetchone()
             result = start_run(
                 db,
-                old["workspace_id"],
+                project["project_id"],
                 old["project_item_id"],
                 StartItem(revision=item["revision"], request_id=body.request_id),
                 user,
@@ -98,7 +101,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                     raise HTTPException(409, "Ein Durchlauf dieser Automation ist bereits aktiv.")
             refs = routine["service_refs"] if routine else current["service_refs"]
             snapshots = [] if routine else current["attachments"]
-            validate(db, snapshots, current["workspace_id"])
+            validate(db, snapshots, destination=current["workspace_id"])
             from .service_tasks import references
 
             if references(db, [UUID(ref["id"]) for ref in refs], user, current["workspace_id"]) != refs:
@@ -140,7 +143,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             )
         db.execute("UPDATE tasks SET rerun_of=%s WHERE id=%s", (identity, result["id"]))
         event(db, old["workspace_id"], "task.rerun", {"id": str(result["id"]), "previous": str(identity)})
-    return get_task(result["id"], user)
+    return public_task(get_task(result["id"], user))
 
 
 class AutomationRevision(BaseModel):
@@ -167,7 +170,7 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
         for item in stopped:
             event(db, task["workspace_id"], "task.changed", {"id": str(item["id"]), "state": "cancelled"})
         event(db, task["workspace_id"], "routine.changed", {"id": str(row["id"])})
-    return get_task(identity, user)
+    return public_task(get_task(identity, user))
 
 
 @router.get("/{identity}/events")

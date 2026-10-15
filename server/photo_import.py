@@ -9,13 +9,13 @@ import time
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
-from .content import access, event
+from .content import event
 from .db import connection
-from .files import FolderName, check_quota
+from .files import FolderName, check_quota, upload_destination
 from .photos import get_album, ELIGIBLE
 from .photo_library import destination as library_destination
 from .sources import open_source
@@ -31,7 +31,7 @@ def stamp(info):
 
 
 class Scan(BaseModel):
-    workspace_id: UUID
+    model_config = ConfigDict(extra="forbid")
     source_id: UUID
     path: str = Field(default="", max_length=2048)
     recursive: bool = True
@@ -40,7 +40,7 @@ class Scan(BaseModel):
 
 
 def manifest(db, identity, write=False):
-    row = db.execute("SELECT * FROM photo_imports WHERE id=%s", (identity,)).fetchone()
+    row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=%s", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Import nicht gefunden.")
     if write and db.execute("SELECT lumen_role(%s) AS role", (row["workspace_id"],)).fetchone()[
@@ -52,7 +52,7 @@ def manifest(db, identity, write=False):
 
 def source_root(row, user):
     fd, source, info = open_source(row["source_id"], row["source_path"], user, True)
-    if source["workspace_id"] != row["workspace_id"] or (info.st_dev, info.st_ino) != (
+    if (info.st_dev, info.st_ino) != (
         row["source_device"],
         row["source_inode"],
     ):
@@ -63,12 +63,12 @@ def source_root(row, user):
 
 @router.post("")
 def scan(body: Scan, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
+    workspace = upload_destination(user, body.folder_id)
     destination = target(category="photos")
     with connection(user["id"]) as db:
-        body.folder_id = library_destination(db, body.workspace_id, body.folder_id)
+        body.folder_id = library_destination(db, workspace, body.folder_id)
         if body.album_id:
-            get_album(db, body.album_id, body.workspace_id, write=True)
+            get_album(db, body.album_id, write=True)
     fd, source, root_info = open_source(body.source_id, body.path, user, True)
     items, began = [], time.monotonic()
 
@@ -123,19 +123,20 @@ def scan(body: Scan, user=Depends(current_user)):
                     )
 
     try:
-        if source["workspace_id"] != body.workspace_id:
-            raise HTTPException(403, "Quelle gehört zu einem anderen Projekt.")
+        from .context import ensure_audience
+        with connection(user["id"]) as db:
+            ensure_audience(db, [source["workspace_id"]], workspace)
         walk(fd, body.path)
     finally:
         os.close(fd)
     identity = uuid4()
     with connection(user["id"]) as db:
-        check_quota(db, body.workspace_id, 0)
+        check_quota(db, workspace, 0)
         db.execute(
             "INSERT INTO photo_imports(id,workspace_id,source_id,source_path,source_device,source_inode,storage_target,folder_id,album_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 identity,
-                body.workspace_id,
+                workspace,
                 body.source_id,
                 body.path,
                 root_info.st_dev,
@@ -150,7 +151,7 @@ def scan(body: Scan, user=Depends(current_user)):
                 "INSERT INTO photo_import_items(import_id,workspace_id,position,path,size,stamp,mime,state,error) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     identity,
-                    body.workspace_id,
+                    workspace,
                     position,
                     item["path"],
                     item["size"],
@@ -164,12 +165,10 @@ def scan(body: Scan, user=Depends(current_user)):
 
 
 @router.get("")
-def listing(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def listing(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT id,source_path,created FROM photo_imports WHERE workspace_id=%s ORDER BY created DESC LIMIT 50",
-            (workspace,),
+            "SELECT id,source_path,created FROM photo_imports ORDER BY created DESC,id DESC LIMIT 50",
         ).fetchall()
 
 
@@ -199,7 +198,7 @@ def report(identity: UUID, after: int = Query(-1, ge=-1), user=Depends(current_u
             "SELECT name FROM storage_targets WHERE id=%s", (row["storage_target"],)
         ).fetchone()
     return {
-        **row,
+        **{key:value for key,value in row.items() if key != "workspace_id"},
         "storage_name": storage["name"],
         "summary": summary,
         "previews_pending": pending_previews,
@@ -215,11 +214,11 @@ class Start(BaseModel):
 
 @router.post("/{identity}/start")
 def start(identity: UUID, body: Start, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+    from .jobs import NewTask, submit, get_task, public_task
 
     with connection(user["id"]) as db:
         row = manifest(db, identity, True)
-    return submit(
+    return public_task(get_task(submit(
         NewTask(
             workspace_id=row["workspace_id"],
             kind="photo_import",
@@ -228,7 +227,7 @@ def start(identity: UUID, body: Start, user=Depends(current_user)):
             idempotency_key="photo-import:" + str(body.request_id),
         ),
         user,
-    )
+    )["id"], user))
 
 
 def validate(identity, workspace, user):
@@ -351,11 +350,13 @@ def copy_item(row, item, task, user, check):
                 raise RuntimeError("Auftrag abgebrochen.")
             check_quota(db, row["workspace_id"], 0)
             source_row = db.execute(
-                "SELECT id FROM sources WHERE id=%s AND workspace_id=%s FOR SHARE",
-                (row["source_id"], row["workspace_id"]),
+                "SELECT id,workspace_id FROM sources WHERE id=%s FOR SHARE",
+                (row["source_id"],),
             ).fetchone()
             if not source_row:
                 raise HTTPException(403, "Die Importquelle ist nicht mehr freigegeben.")
+            from .context import ensure_audience
+            ensure_audience(db, [source_row["workspace_id"]], row["workspace_id"])
             os.close(source_root(row, user))
             current = db.execute(
                 "SELECT state FROM photo_import_items WHERE import_id=%s AND position=%s FOR UPDATE",
@@ -365,7 +366,7 @@ def copy_item(row, item, task, user, check):
                 return
             library_destination(db, row["workspace_id"], row["folder_id"])
             if row["album_id"]:
-                get_album(db, row["album_id"], row["workspace_id"], write=True)
+                get_album(db, row["album_id"], write=True)
             old = db.execute(
                 "SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
                 (row["workspace_id"], digest.hexdigest()),

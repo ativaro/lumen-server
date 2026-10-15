@@ -11,7 +11,6 @@ def test_settings_are_private_revision_bound_and_gate_retrieval():
     doc = a.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             kind="memory",
             title="Sample",
             body="Synthetic memory",
@@ -24,10 +23,10 @@ def test_settings_are_private_revision_bound_and_gate_retrieval():
     assert a.put("/api/memory/preferences", json=initial).status_code == 409
     assert b.get("/api/memory/preferences").json()["revision"] == 0
     with connection(user["id"]) as db:
-        assert memories(db, user["workspace_id"], "", browse=True) == []
+        assert memories(db, "", browse=True) == []
     changed = a.put("/api/memory/preferences", json=dict(changed.json(), enabled=True)).json()
     with connection(user["id"]) as db:
-        assert [str(r["id"]) for r in memories(db, user["workspace_id"], "", browse=True)] == [doc["id"]]
+        assert [str(r["id"]) for r in memories(db, "", browse=True)] == [doc["id"]]
 
 
 def test_shared_learning_contract_is_identical_and_requires_exact_evidence():

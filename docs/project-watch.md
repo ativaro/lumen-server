@@ -11,7 +11,7 @@ Projektziel geprüft. Belegte Vorschläge erscheinen in Lumen Heute und im Proje
 3. Notizen und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
    ausdrücklich auch zukünftige Fassungen der Notizen und Änderungen am Projektplan.
 4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
-   Quellenbelege. Die Meldungszentrale öffnet Lumen Heute im richtigen Arbeitsraum.
+   Quellenbelege. Die Meldungszentrale öffnet Lumen Heute mit dem betroffenen Projekt.
 5. Erledigt, Nicht relevant und In einer Stunde speichern Feedback zum Vorschlag.
    Zurückgestellte und bewertete Vorschläge lassen sich anzeigen und wieder öffnen.
 
@@ -27,7 +27,9 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
   Warteschlange oder Modellinstanz. Rechte und Quellen werden direkt vor dem
   Modellaufruf und vor Veröffentlichung erneut geprüft.
 - `server/migrations/067_project_watch.sql`: additive Felder auf Routinen, Aufträgen
-  und Befunden. Eigentümer- und Arbeitsraumgrenzen verwenden die vorhandene RLS.
+  und Befunden. Migration 105 trennt die Projekt-ID vom technischen Speichercontainer.
+  Projektmitgliedschaft und Quellenrechte werden unabhängig mit RLS geprüft.
+  Kontoweite Originale wechseln durch eine Projektverknüpfung weder Besitzer noch Rechte.
 - `web/src/project-watch.tsx`: Lumen Heute und Projekte → Mitdenken, DE/EN.
 
 ## Grenzen

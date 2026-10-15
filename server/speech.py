@@ -109,7 +109,7 @@ def recording(identity, user, workspace):
         or row["mime"] not in ("audio/wav", "audio/x-wav", "audio/wave")
         or row["size"] > 32 * 1024**2
     ):
-        raise HTTPException(400, "Bitte eine WAV-Aufnahme mit höchstens 32 MB aus diesem Projekt wählen.")
+        raise HTTPException(400, "Bitte eine WAV-Aufnahme mit höchstens 32 MB wählen.")
     return row
 
 
@@ -243,16 +243,14 @@ def cleanup(identity):
 
 
 @router.post("/dictate")
-async def dictate(request: Request, workspace: UUID, user=Depends(current_user)):
-    """Short-lived audio on the API tmpfs, never a workspace file or model prompt."""
-    from .content import access
+async def dictate(request: Request, user=Depends(current_user)):
+    """Short-lived audio on the API tmpfs, never a stored file or model prompt."""
     from starlette.concurrency import run_in_threadpool
 
     def authorized():
         if cancelled.is_set():
             raise RuntimeError("Diktat abgebrochen.")
         current_user(request)  # Session expiry/logout and account revocation also stop inference.
-        access(user, workspace, True)
 
     cancelled = threading.Event()
     authorized()

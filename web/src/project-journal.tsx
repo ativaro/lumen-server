@@ -1,0 +1,62 @@
+import { ArrowUp, FileText, Link, MessageSquare, X } from "lucide-react";
+import { tr, locale } from "./i18n";
+import type { Project, ProjectReference, ResourceKind } from "./project-collections";
+
+export type JournalView = "journal" | "material" | "conversations" | "results" | "tasks";
+const labels: Record<ResourceKind,string> = {file:"Datei",note:"Notiz",conversation:"Gespräch",task:"Auftrag",project_task:"Geplante Aufgabe"};
+const tabs: [JournalView,string][] = [["journal","Projektjournal"],["material","Quellen"],["conversations","Gespräche"],["results","Analysen & Recherchen"],["tasks","Aufgaben"]];
+export const resultKinds = ["analysis","research","summary","photo_analyze"];
+export const assignable: Record<JournalView, ResourceKind[]> = {
+  journal: ["file","note","conversation","task","project_task"], material: ["file","note"],
+  conversations: ["conversation"], results: ["project_task","task"], tasks: ["task","project_task"],
+};
+const analysis = (r:ProjectReference) => r.available && ["task","project_task"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
+const stamp = (value?:string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}) : "";
+
+export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,pick,open,unlink,more}: {
+  project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
+  question:string;setQuestion:(value:string)=>void;ask:()=>void;edit:()=>void;
+  view:JournalView;setView:(value:JournalView)=>void;
+  pick:(kind?:ResourceKind)=>void;open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
+}) {
+  const available=links.filter(r=>r.available);
+  const tasks=available.filter(r=>["task","project_task"].includes(r.kind));
+  const pending=tasks.filter(r=>!r.resource?.done&&!r.resource?.archived&&!["done","succeeded","completed","cancelled","failed"].includes(r.resource?.state||""));
+  const shown=links.filter(r=>view==="journal" || view==="material"&&["file","note"].includes(r.kind) || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
+  function entry(ref:ProjectReference,timeline=false) {
+    const type=ref.resource?.kind==="research"?"Recherche":analysis(ref)?"Analyse":labels[ref.kind];
+    return <div className={timeline?"lpj-entry":"lpc-reference"} key={ref.kind+ref.resource_id}>
+      {timeline&&<time dateTime={ref.created}>{stamp(ref.created)}</time>}
+      <div className={timeline?"lpj-entry-body":"lpj-resource-body"}>
+        {timeline&&<small className="lpj-eyebrow">{tr(type)} · {tr("Zugeordnet")}</small>}
+        <button className="lp-resource" disabled={!ref.available||busy} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>
+        {editable&&<button className="lpj-unlink" disabled={busy} aria-label={tr("Zuordnung entfernen")} title={tr("Nur diese Zuordnung entfernen; Original behalten")} onClick={()=>unlink(ref)}><X size={14}/></button>}
+      </div>
+    </div>;
+  }
+  return <>
+    <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h2>{project.title}</h2></div>{project.role!=="reader"&&<button onClick={edit}>{tr("Bearbeiten")}</button>}</header>
+    {project.archived&&<p className="muted">{tr("Archiviert – Originalinhalte bleiben erhalten.")}</p>}
+    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
+    <div className="lpj-layout">
+      <section className="lpj-main" aria-label={tr("Projektverlauf")}>
+        {view==="journal"&&<div className="lpj-overview"><small className="lpj-eyebrow">{tr("PROJEKTSTAND")}{project.updated?" · "+stamp(project.updated):""}</small>
+          <h3>{tr(project.notes?"Was wir festgehalten haben":"Ein Ort für alles, was dazugehört.")}</h3>
+          <p className="lp-notes">{project.notes||tr("Füge Quellen, Gespräche und Aufgaben hinzu. Hier bleiben ihre Zusammenhänge sichtbar.")}</p>
+          <div className="lpj-counts"><span>{links.length}{hasMore?"+":""} {tr("zugeordnete Inhalte")}</span><span>{tasks.length} {tr("geladene Aufgaben")}</span><span>{available.filter(analysis).length} {tr("Analysen & Recherchen")}</span></div>
+        </div>}
+        <div className="lpj-section-heading"><h3>{tr(view==="journal"?"Zugeordnete Inhalte":tabs.find(([key])=>key===view)![1])}</h3>{editable&&<button disabled={busy} onClick={()=>pick(view==="material"?"file":view==="conversations"?"conversation":view==="results"?"project_task":view==="tasks"?"task":undefined)}><Link size={15}/>{tr("Inhalt zuordnen")}</button>}</div>
+        {view==="results"&&<p className="muted">{tr("Vorhandene Analysen und Recherchen bleiben mit ihren Aufgaben und Ergebnissen verbunden.")}</p>}
+        {shown.slice().sort((a,b)=>(b.created||"").localeCompare(a.created||"")).map(ref=>entry(ref,view==="journal"))}
+        {!shown.length&&<p className="muted">{tr("Noch nichts zugeordnet.")}</p>}
+        {hasMore&&<button disabled={busy} onClick={more}>{tr("Weitere Inhalte")}</button>}
+      </section>
+      <aside className="lpj-aside" aria-label={tr("Weiterdenken mit Lumen")}>
+        <h3>{tr("Weiterdenken mit Lumen")}</h3><p>{tr("Stelle Fragen zu deinen ausgewählten Projektquellen. Antworten öffnen sich als Gespräch mit Quellenbelegen.")}</p>
+        <form className="lpj-composer" onSubmit={e=>{e.preventDefault();ask();}}><label className="sr-only" htmlFor="project-question">{tr("Frage zum Projekt")}</label><textarea id="project-question" value={question} maxLength={12000} rows={4} onChange={e=>setQuestion(e.target.value)} placeholder={tr("Was möchtest du über dein Projekt wissen?")}/><button disabled={busy||!question.trim()} type="submit"><ArrowUp size={15}/>{tr("Quellen auswählen")}</button></form>
+        <div className="lpj-integrations"><h3>{tr("Aus Lumen hinzufügen")}</h3><p>{tr("Originale und ihre Freigaben bleiben erhalten.")}</p>{editable&&<>{assignable[view].includes("file")&&<button disabled={busy} onClick={()=>pick("file")}><FileText size={16}/>{tr("Lumen Drive · Dateien")}</button>}{assignable[view].includes("note")&&<button disabled={busy} onClick={()=>pick("note")}><FileText size={16}/>{tr("Lumen Notes · Notizen")}</button>}{assignable[view].includes("conversation")&&<button disabled={busy} onClick={()=>pick("conversation")}><MessageSquare size={16}/>{tr("Lumen · Gespräche")}</button>}</>}</div>
+        <div className="lpj-next"><h3>{tr("Offene Aufgaben")}</h3>{pending.slice(0,5).map(ref=><button className="lp-resource" disabled={busy} key={ref.kind+ref.resource_id} onClick={()=>open(ref)}>{ref.resource?.title}</button>)}{!pending.length&&<p>{tr(hasMore?"Weitere Inhalte laden, um zusätzliche Aufgaben zu sehen.":"Keine offenen Aufgaben in den zugeordneten Inhalten.")}</p>}<button onClick={()=>setView("tasks")}>{tr("Alle zugeordneten Aufgaben ansehen")}</button></div>
+      </aside>
+    </div>
+  </>;
+}

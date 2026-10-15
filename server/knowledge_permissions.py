@@ -4,7 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from .auth import current_user
-from .content import Collection, access, event
+from .content import Collection, access, event, personal_storage
 from .db import connection
 from .devices import device_user, require
 from .memory_lifecycle import lock
@@ -19,10 +19,19 @@ class Permission(Collection):
     revision: int = Field(ge=0)
 
 
+def target(db, user, document_id):
+    if document_id is None:
+        return personal_storage(user)
+    row = db.execute("SELECT workspace_id FROM documents WHERE id=%s AND kind='note' AND NOT deleted", (document_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Notiz nicht gefunden oder nicht mehr freigegeben.")
+    return row["workspace_id"]
+
+
 @router.get("")
-def listing(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def listing(document_id: UUID | None = None, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        workspace = target(db, user, document_id)
         return db.execute(
             "SELECT collection,allowed,edit_notes,revision,updated FROM knowledge_permissions WHERE workspace_id=%s ORDER BY collection",
             (workspace,),
@@ -30,16 +39,17 @@ def listing(workspace: UUID, user=Depends(current_user)):
 
 
 @router.put("")
-def save(body: Permission, workspace: UUID, user=Depends(current_user)):
-    access(user, workspace, True)
+def save(body: Permission, document_id: UUID | None = None, user=Depends(current_user)):
     if body.edit_notes and body.allowed is not True:
         raise HTTPException(422, "Automatische Änderungen benötigen eine ausdrückliche KI-Freigabe.")
     if user.get("task_id") or user.get("device_id"):
         raise HTTPException(403, "Freigaben nur in den persönlichen Einstellungen ändern.")
     with connection(user["id"]) as db:
+        workspace = target(db, user, document_id)
+        access(user, workspace, True)
         lock(db, workspace)
         if db.execute("SELECT lumen_role(%s) AS role", (workspace,)).fetchone()["role"] != "manager":
-            raise HTTPException(403, "Nur die Projektverwaltung darf Sammlungen freigeben.")
+            raise HTTPException(403, "Nur die Verwaltung dieser Inhalte darf Sammlungen freigeben.")
         old = db.execute(
             "SELECT revision FROM knowledge_permissions WHERE workspace_id=%s AND collection=%s",
             (workspace, body.collection),
@@ -72,16 +82,14 @@ def save(body: Permission, workspace: UUID, user=Depends(current_user)):
 
 @bridge.get("")
 def context(
-    workspace: UUID | None = None, q: str = Query(min_length=1, max_length=200), user=Depends(device_user)
+    q: str = Query(min_length=1, max_length=200), user=Depends(device_user)
 ):
     require(user, "notes")
     require(user, "memory")
-    workspace = workspace or user["workspace_id"]
-    access(user, workspace)
     from .memory_retrieval import notes
 
     with connection(user["id"]) as db:
-        rows = notes(db, workspace, q, limit=4)
+        rows = notes(db, q, limit=4)
         paths = {
             str(r["id"]): r["note_path"]
             for r in db.execute(
@@ -95,7 +103,6 @@ def context(
                 title=r["title"],
                 text=r.get("excerpt", r["body"])[:1800],
                 revision=r["revision"],
-                workspace=str(workspace),
             )
             for r in rows
         ]
@@ -111,15 +118,13 @@ class References(BaseModel):
 
 
 @bridge.post("/validate")
-def validate(body: References, workspace: UUID | None = None, user=Depends(device_user)):
+def validate(body: References, user=Depends(device_user)):
     require(user, "notes")
     require(user, "memory")
-    workspace = workspace or user["workspace_id"]
-    access(user, workspace)
     with connection(user["id"]) as db:
         rows = db.execute(
-            "SELECT id,revision FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND ai_allowed AND id=ANY(%s)",
-            (workspace, [n.id for n in body.notes]),
+            "SELECT id,revision FROM documents WHERE kind='note' AND NOT deleted AND ai_allowed AND id=ANY(%s)",
+            ([n.id for n in body.notes],),
         ).fetchall()
     return {
         "valid": sorted((str(r["id"]), r["revision"]) for r in rows)

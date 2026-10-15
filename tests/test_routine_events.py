@@ -12,7 +12,6 @@ def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, mo
     routine = a.post(
         "/api/routines",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             name="Burst",
             trigger="document.changed",
             quiet_start=0,
@@ -23,7 +22,7 @@ def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, mo
     for i in range(6):
         a.post(
             "/api/documents",
-            json=dict(workspace_id=str(user["workspace_id"]), title="Note " + str(i), body="content"),
+            json=dict(title="Note " + str(i), body="content"),
         )
 
     def due():
@@ -39,7 +38,7 @@ def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, mo
     execute(str(jobs[0]["id"]))
     b.post(
         "/api/documents",
-        json=dict(workspace_id=str(other["workspace_id"]), title="Foreign", body="unrelated"),
+        json=dict(title="Foreign", body="unrelated"),
     )
     due()
     with connection() as db:

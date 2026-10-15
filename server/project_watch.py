@@ -10,10 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
-from .content import access
+from .content import personal_storage
+from .project_collections import project as collection
 from .db import connection
 from .findings import Finding
-from .routines import Routine, validate_sources
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 router = APIRouter(prefix="/api/projects")
 
@@ -29,29 +30,31 @@ class Watch(BaseModel):
     quiet_end: int = Field(default=7, ge=0, le=23)
 
 
-def owned(db, workspace, lock=False):
+def owned(db, project_id, lock=False):
     return db.execute(
-        "SELECT * FROM routines WHERE workspace_id=%s AND watch_project" + (" FOR UPDATE" if lock else ""),
-        (workspace,),
+        "SELECT * FROM routines WHERE project_id=%s AND watch_project AND user_id=lumen_uid()" + (" FOR UPDATE" if lock else ""),
+        (project_id,),
     ).fetchone()
 
 
-def capture(db, workspace, source_ids):
+def capture(db, project_id, source_ids):
+    collection(db, project_id)
     rows = db.execute(
         "SELECT id,parent_id,kind,title,notes,goal,done,archived,depends,revision FROM project_items "
-        "WHERE workspace_id=%s ORDER BY id LIMIT 201",
-        (workspace,),
+        "WHERE project_id=%s ORDER BY id LIMIT 201",
+        (project_id,),
     ).fetchall()
-    project = next((r for r in rows if str(r["id"]) == str(workspace)), None)
+    project = next((r for r in rows if str(r["id"]) == str(project_id)), None)
     if not project or project["archived"] or not project["goal"].strip():
         raise RuntimeError("Bitte ein aktives Projekt mit gespeichertem Ziel wählen.")
     if len(rows) > 200:
         raise RuntimeError("Mitdenken unterstützt derzeit höchstens 200 Projekteinträge.")
-    validate_sources(db, source_ids, workspace)
     notes = db.execute(
-        "SELECT id,title,body,revision FROM documents WHERE workspace_id=%s AND id=ANY(%s::uuid[]) ORDER BY id",
-        (workspace, source_ids),
+        "SELECT id,title,body,revision FROM documents WHERE id=ANY(%s::uuid[]) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id",
+        (source_ids,),
     ).fetchall()
+    if len(notes) != len(set(str(x) for x in source_ids)):
+        raise RuntimeError("Eine beobachtete Notiz ist nicht mehr für Lumen freigegeben.")
     snapshot = dict(
         project=[dict(id=str(r["id"]), revision=r["revision"]) for r in rows],
         notes=[dict(id=str(r["id"]), revision=r["revision"]) for r in notes],
@@ -73,7 +76,10 @@ def capture(db, workspace, source_ids):
 
 
 def validate(db, task):
-    snapshot, context, notes = capture(db, task["workspace_id"], task["context_ids"])
+    routine = db.execute("SELECT project_id FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
+    if not routine or not routine["project_id"]:
+        raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
+    snapshot, context, notes = capture(db, routine["project_id"], task["context_ids"])
     if snapshot != task["watch_snapshot"]:
         raise RuntimeError(
             "Quellen oder Projekt wurden inzwischen geändert. Die nächste Prüfung verwendet die neue Fassung."
@@ -81,11 +87,11 @@ def validate(db, task):
     return context, notes
 
 
-@router.get("/{workspace}/watch")
-def configuration(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+@router.get("/{project_id}/watch")
+def configuration(project_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row = owned(db, workspace)
+        collection(db, project_id)
+        row = owned(db, project_id)
         latest = (
             db.execute(
                 "SELECT id,state,error,created FROM tasks WHERE routine_id=%s ORDER BY created DESC LIMIT 1",
@@ -94,76 +100,72 @@ def configuration(workspace: UUID, user=Depends(current_user)):
             if row
             else None
         )
-        return dict(routine=row, latest=latest)
+        return dict(routine={k: v for k, v in row.items() if k != "workspace_id"} if row else None, latest=latest)
 
 
-@router.put("/{workspace}/watch")
-def configure(workspace: UUID, body: Watch, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.put("/{project_id}/watch")
+def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
     try:
-        clock = Routine(
-            workspace_id=workspace,
-            name="Lumen Mitdenken",
-            timezone=body.timezone,
-            quiet_start=body.quiet_start,
-            quiet_end=body.quiet_end,
-        )
-    except ValueError:
+        ZoneInfo(body.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
         raise HTTPException(422, "Bitte eine gültige Zeitzone wählen.") from None
     with connection(user["id"]) as db:
+        collection(db, project_id, write=True)
         # One owner per watch; order is identical for configuration, dispatch and feedback.
         db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"watch:{user['id']}:{workspace}",)
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"watch:{user['id']}:{project_id}",)
         )
-        row = owned(db, workspace, lock=True)
+        row = owned(db, project_id, lock=True)
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Mitdenken wurde inzwischen geändert. Bitte neu laden.")
         if body.enabled:
             if not body.source_ids or len(set(body.source_ids)) != len(body.source_ids):
                 raise HTTPException(422, "Bitte 1–20 unterschiedliche Notizen wählen.")
             try:
-                snapshot, _, _ = capture(db, workspace, [str(x) for x in body.source_ids])
+                snapshot, _, _ = capture(db, project_id, [str(x) for x in body.source_ids])
             except RuntimeError as error:
                 raise HTTPException(409, str(error)) from None
             if (
-                next(r["revision"] for r in snapshot["project"] if r["id"] == str(workspace))
+                next(r["revision"] for r in snapshot["project"] if r["id"] == str(project_id))
                 != body.project_revision
             ):
                 raise HTTPException(409, "Das Projektziel wurde geändert. Bitte neu laden.")
         if not row:
             row = db.execute(
-                """INSERT INTO routines(id,user_id,workspace_id,name,kind,prompt,trigger,interval_minutes,
-                cron,timezone,watch_project) VALUES(%s,%s,%s,'Lumen Mitdenken','assistant',
+                """INSERT INTO routines(id,user_id,workspace_id,project_id,name,kind,prompt,trigger,interval_minutes,
+                cron,timezone,watch_project) VALUES(%s,%s,%s,%s,'Lumen Mitdenken','assistant',
                 'Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',%s,true)
                 RETURNING *""",
-                (uuid4(), user["id"], workspace, clock.timezone),
+                (uuid4(), user["id"], personal_storage(user), project_id, body.timezone),
             ).fetchone()
-        return db.execute(
+        saved = db.execute(
             """UPDATE routines SET enabled=%s,source_ids=%s,timezone=%s,quiet_start=%s,quiet_end=%s,
             revision=revision+1,next_run=now(),last_event=0,project_error='' WHERE id=%s RETURNING *""",
             (
                 body.enabled,
                 Jsonb([str(x) for x in body.source_ids]),
-                clock.timezone,
-                clock.quiet_start,
-                clock.quiet_end,
+                body.timezone,
+                body.quiet_start,
+                body.quiet_end,
                 row["id"],
             ),
         ).fetchone()
+        return {k: v for k, v in saved.items() if k != "workspace_id"}
 
 
 def dispatch(db, routine, now):
     latest = db.execute(
-        """SELECT COALESCE(max(id),0) AS n FROM events WHERE workspace_id=%s AND
-        (kind='project.changed' OR (kind='document.changed' AND payload->>'id'=ANY(%s::text[])))""",
-        (routine["workspace_id"], routine["source_ids"]),
+        """SELECT COALESCE(max(id),0) AS n FROM events WHERE
+        (project_id=%s AND kind='project.changed') OR (kind='document.changed' AND payload->>'id'=ANY(%s::text[]))""",
+        (routine["project_id"], routine["source_ids"]),
     ).fetchone()["n"]
     if latest <= routine["last_event"]:
         return
     try:
+        destination = personal_storage({"id": routine["user_id"]})
         # Scheduler's connection is privileged; read context under the real actor's RLS.
         with connection(routine["user_id"]) as scoped:
-            snapshot, _, _ = capture(scoped, routine["workspace_id"], routine["source_ids"])
+            snapshot, _, _ = capture(scoped, routine["project_id"], routine["source_ids"])
     except (RuntimeError, HTTPException):
         db.execute(
             "UPDATE routines SET enabled=false,revision=revision+1,project_error=%s WHERE id=%s",
@@ -182,7 +184,7 @@ def dispatch(db, routine, now):
         ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
         (
             task_id,
-            routine["workspace_id"],
+            destination,
             routine["user_id"],
             routine["prompt"],
             occurrence,
@@ -252,8 +254,13 @@ def parse(text, notes):
 
 
 def record(db, task, evaluation):
-    # Publication holds the same event lock as source/project mutations through commit.
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(task["workspace_id"]),))
+    # Lock each original source boundary as well as the independent project before publication.
+    routine = db.execute("SELECT project_id FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
+    if not routine:
+        raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(routine["project_id"]),))
+    for row in db.execute("SELECT DISTINCT workspace_id FROM documents WHERE id=ANY(%s::uuid[]) ORDER BY workspace_id", (task["context_ids"],)).fetchall():
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["workspace_id"]),))
     validate(db, task)
     old = {
         r["key"]: r
@@ -291,11 +298,11 @@ def record(db, task, evaluation):
     return changed
 
 
-@router.get("/{workspace}/suggestions")
-def suggestions(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+@router.get("/{project_id}/suggestions")
+def suggestions(project_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        routine = owned(db, workspace)
+        collection(db, project_id)
+        routine = owned(db, project_id)
         if not routine or not routine["enabled"]:
             return []
         rows = db.execute(
@@ -311,7 +318,7 @@ def suggestions(workspace: UUID, user=Depends(current_user)):
         except (RuntimeError, HTTPException):
             return []
         return [
-            {k: v for k, v in row.items() if k not in ("watch_snapshot", "context_ids", "routine_revision")}
+            {k: v for k, v in row.items() if k not in ("watch_snapshot", "context_ids", "routine_revision", "workspace_id")}
             for row in rows
         ]
 
@@ -323,14 +330,14 @@ class Feedback(BaseModel):
     feedback: Literal["open", "done", "dismissed", "later"]
 
 
-@router.post("/{workspace}/suggestions/{identity}")
-def feedback(workspace: UUID, identity: UUID, body: Feedback, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.post("/{project_id}/suggestions/{identity}")
+def feedback(project_id: UUID, identity: UUID, body: Feedback, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        routine = owned(db, workspace, lock=True)
+        collection(db, project_id, write=True)
+        routine = owned(db, project_id, lock=True)
         if not routine or routine["id"] != identity or not routine["enabled"]:
             raise HTTPException(404, "Vorschlag nicht verfügbar.")
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
         row = db.execute(
             """SELECT f.*,t.watch_snapshot,t.context_ids,t.routine_revision FROM routine_findings f
             JOIN tasks t ON t.id=f.task_id WHERE f.routine_id=%s AND f.key=%s AND f.active FOR UPDATE OF f""",

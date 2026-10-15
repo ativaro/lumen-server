@@ -67,6 +67,8 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
     assert owner.post('/api/photos/locked',json=config()).status_code==200
     route='/api/photos/locked/assets/'+str(uuid4())
     assert owner.put(route,content=b'LMPHOT01'+struct.pack('>IIQ',1,1,1)+bytes(19),headers={"Content-Type":"application/octet-stream"}).status_code==422
+    from test_photos import configure
+    configure(owner,user['workspace_id'])
     monkeypatch.setenv('LUMEN_WORKSPACE_QUOTA_BYTES','1')
     assert owner.put(route,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==413
     assert owner.get('/api/photos/locked/assets').json()['items']==[]
@@ -164,6 +166,7 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     task=start(owner,source).json()
     assert owner.post(route+'/move-in',json=body(source)).status_code==409
     with connection() as db:
+        task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
         publish(db, task, {'metadata':{'width':2,'height':2},'images':{'thumbnail':b'thumb','preview':b'preview'}})
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
         preview=db.execute('SELECT * FROM photos WHERE file_id=%s',(source['id'],)).fetchone()

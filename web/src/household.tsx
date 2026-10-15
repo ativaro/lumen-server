@@ -7,14 +7,14 @@ import {
   Plus,
   Save,
 } from "lucide-react";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 
 type FileRef = { id: string; name: string; version: number };
 type Entry = {
   id: string;
-  workspace_id: string;
+  can_write: boolean;
   kind: string;
   title: string;
   provider: string;
@@ -35,11 +35,11 @@ const kinds: Record<string, string> = {
 };
 
 export function Household({
-  space,
+  canCreate,
   onDirty,
   routines,
 }: {
-  space: Space;
+  canCreate: boolean;
   onDirty: (dirty: boolean) => void;
   routines: () => void;
 }) {
@@ -68,7 +68,7 @@ export function Household({
   }, [dirty, onDirty]);
   async function load(offset = 0) {
     const records = await api<Entry[]>(
-      `/household?workspace=${space.id}&archived=${archived}&offset=${offset}`,
+      `/household?archived=${archived}&offset=${offset}`,
     );
     setRows((old) =>
       offset
@@ -92,9 +92,9 @@ export function Household({
   useEffect(() => {
     void run(async () => {
       await load();
-      setFiles(await api("/files?workspace=" + space.id));
+      setFiles(await api("/files"));
     });
-  }, [space.id, archived]);
+  }, [archived]);
   function choose(value: Entry | null) {
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setEntry(value);
@@ -127,11 +127,12 @@ export function Household({
         <div className="inline-actions">
           <button
             className="primary"
-            disabled={busy || space.role === "reader"}
+            disabled={busy || !canCreate}
             onClick={() =>
               choose({
                 id: crypto.randomUUID(),
-                workspace_id: space.id,
+                can_write: true,
+
                 kind: "contract",
                 title: "",
                 provider: "",
@@ -150,7 +151,7 @@ export function Household({
             {tr("Neuer Eintrag")}
           </button>
           <button
-            disabled={busy || dirty || space.role === "reader"}
+            disabled={busy || dirty || !canCreate}
             onClick={routines}
           >
             <CalendarClock size={17} />
@@ -250,7 +251,7 @@ export function Household({
             >
               <fieldset
                 className="calendar-fields"
-                disabled={busy || space.role === "reader"}
+                disabled={busy || !entry.can_write}
               >
                 <div className="household-field-pair">
                   <label>

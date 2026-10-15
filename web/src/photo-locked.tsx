@@ -14,8 +14,8 @@ type Setup = { id: string; code: string; raw: Uint8Array };
 const path = "/photos/locked";
 const passkeyContext = (id: string, user: string) => `lumen.photos.passkey.v1:${location.origin}:${user}:${id}`;
 
-export default function LockedPhotos({ user, workspace, writable=false, incoming=[], moved, cancelIncoming }: {
-  user: string; workspace?: string; writable?: boolean; incoming?: Photo[]; moved?: (id:string)=>void; cancelIncoming?:()=>void;
+export default function LockedPhotos({ user, writable=false, incoming=[], moved, cancelIncoming }: {
+  user: string; writable?: boolean; incoming?: Photo[]; moved?: (id:string)=>void; cancelIncoming?:()=>void;
 }) {
   const [config,setConfig]=useState<Config | null | undefined>(undefined), [unlocked,setUnlocked]=useState(false);
   const [setup,setSetup]=useState<Setup | null>(null), [confirmation,setConfirmation]=useState(""), [recovery,setRecovery]=useState("");
@@ -150,7 +150,7 @@ export default function LockedPhotos({ user, workspace, writable=false, incoming
     return response.blob();
   }
   async function moveIn() {
-    if(!config||!key.current||!incoming.length)return;
+    if(!config||!key.current||!incoming.length||incoming.some(p=>!p.can_write))return;
     const currentKey=key.current, chosen=[...incoming];
     await run(async(signal,version)=>{
       let count=0;
@@ -181,7 +181,7 @@ export default function LockedPhotos({ user, workspace, writable=false, incoming
     });
   }
   async function moveOut(card:Card) {
-    if(!config||!key.current||!workspace||!writable)return;
+    if(!config||!key.current||!writable)return;
     const currentKey=key.current;
     await run(async(signal,version)=>{
       let output=restored.current.get(card.id);
@@ -189,7 +189,7 @@ export default function LockedPhotos({ user, workspace, writable=false, incoming
         const encrypted=await contentBlob(`/api${path}/assets/${card.id}/content`,signal);
         const plain=await decryptPhoto(currentKey,config.id,card.id,await encrypted.arrayBuffer(),signal);
         const checksum=await digest(plain.blob), form=new FormData();
-        form.set("workspace",workspace);form.set("photos","true");form.set("request_id",card.id);form.set("sha256",checksum);
+        form.set("photos","true");form.set("request_id",card.id);form.set("sha256",checksum);
         form.set("file",new File([plain.blob],returnName.trim(),{type:plain.meta.type,lastModified:plain.meta.modified}));
         signal.throwIfAborted();
         const file=await api<{id:string}>("/files",form,undefined,signal);
@@ -237,7 +237,7 @@ export default function LockedPhotos({ user, workspace, writable=false, incoming
       {returning&&<div className="photo-lock-panel" role="group" aria-label={tr("Zurück in Photos")}><strong>{returning.meta.name}</strong><label>{tr("Dateiname in Photos")}<input value={returnName} maxLength={200} disabled={busy||restored.current.has(returning.id)} onChange={e=>setReturnName(e.target.value)}/></label><p>{tr("Das Bild wird entschlüsselt im Photos-Verzeichnis dieses Projekts gespeichert und ist dort für dessen Mitglieder sichtbar. Die geschützte Fassung kommt in den geschützten Papierkorb.")}</p><button disabled={busy||!returnName.trim()} onClick={()=>void moveOut(returning)}>{tr("Jetzt zurück in Photos verschieben")}</button><button disabled={busy} onClick={()=>setReturning(null)}>{tr("Abbrechen")}</button></div>}
       {progress&&<p role="status">{progress}</p>}
       {!busy&&!cards.length&&<p>{tr(trash ? "Der geschützte Papierkorb ist leer." : "Noch keine geschützten Fotos.")}</p>}
-      <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button>{!trash&&workspace&&writable&&<button disabled={busy||!["image/jpeg","image/png"].includes(card.meta.type)} title={tr("Zurück ins eingestellte Photos-Verzeichnis (JPEG oder PNG)")} onClick={()=>{setReturning(card);setReturnName(card.meta.name);setError("");setNotice("");}}>{tr("Zurück in Photos")}</button>}<button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button></article>)}</div>
+      <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button>{!trash&&writable&&<button disabled={busy||!["image/jpeg","image/png"].includes(card.meta.type)} title={tr("Zurück ins eingestellte Photos-Verzeichnis (JPEG oder PNG)")} onClick={()=>{setReturning(card);setReturnName(card.meta.name);setError("");setNotice("");}}>{tr("Zurück in Photos")}</button>}<button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button></article>)}</div>
       <div className="photos-actions">{history.length>0&&<button disabled={busy} onClick={()=>{setCursor(history[history.length-1]);setHistory(v=>v.slice(0,-1));}}>{tr("Zurück")}</button>}{next&&<button disabled={busy} onClick={()=>{setHistory(v=>[...v,cursor]);setCursor(next);}}>{tr("Weitere Fotos")}</button>}</div>
     </>}
     {notice&&<p role="status">{notice}</p>}

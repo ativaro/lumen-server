@@ -1,68 +1,98 @@
 """Paired project clients use the same project operations as the web UI."""
 
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
-from . import projects, content, jobs, task_control
-from .content import Space, access
+from fastapi import APIRouter, Depends, HTTPException, Query
+from . import projects, project_collections as collections, jobs, task_control
+from pydantic import BaseModel, Field
 from .db import connection
 from .devices import device_user, require
 
 router = APIRouter(prefix="/bridge/projects")
 
 
-def authorized(user, workspace=None, write=False):
+class CreateProject(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+
+
+def authorized(user, project_id=None, write=False):
     require(user, "projects")
-    if workspace is not None:
-        return access(user, workspace, write)
+    if project_id is not None:
+        with connection(user["id"]) as db:
+            return collections.project(db, project_id, write)["role"]
 
 
 @router.get("")
-def listing(user=Depends(device_user)):
+def listing(offset: int = Query(0, ge=0, le=5000), user=Depends(device_user)):
     authorized(user)
     with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT w.id,w.title,w.private,w.owner_id=%s AS owned,lumen_role(w.id) AS role FROM workspaces w ORDER BY w.created,w.id",
-            (user["id"],),
+        rows = db.execute(
+            "SELECT id,title,owner_id=%s AS owned,lumen_collection_role(id) AS role FROM project_collections ORDER BY created,id LIMIT 101 OFFSET %s",
+            (user["id"], offset),
         ).fetchall()
+    return dict(items=rows[:100], next_offset=offset + 100 if len(rows) > 100 else None)
 
 
-@router.post("/{workspace}")
-def create(workspace: UUID, body: Space, user=Depends(device_user)):
+@router.post("/{project_id}")
+def create(project_id: UUID, body: CreateProject, user=Depends(device_user)):
     authorized(user)
-    with connection() as db:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(workspace),))
-        old = db.execute("SELECT * FROM workspaces WHERE id=%s", (workspace,)).fetchone()
-        if old:
-            if old["owner_id"] != user["id"] or old["private"]:
-                raise HTTPException(409, "Projektkennung ist nicht verfügbar.")
-            return {"id": old["id"], "title": old["title"], "role": "manager"}
-        # private=true denotes the SINGLE account inbox in existing pairing joins.
-        # A new project is unshared: only its owner receives membership.
-        db.execute(
-            "INSERT INTO workspaces(id,title,owner_id,private) VALUES(%s,%s,%s,false)",
-            (workspace, body.title, user["id"]),
-        )
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')", (workspace, user["id"]))
-    return {"id": workspace, "title": body.title, "role": "manager"}
+    return collections.create(collections.Create(id=project_id, title=body.title), user)
 
 
-@router.get("/{workspace}")
-def snapshot(workspace: UUID, user=Depends(device_user)):
-    role = authorized(user, workspace)
-    data = projects.overview(workspace, user)
-    return {"workspace_id": workspace, "role": role, "project": data["project"], "items": data["items"]}
+@router.get("/{project_id}")
+def snapshot(project_id: UUID, user=Depends(device_user)):
+    role = authorized(user, project_id)
+    data = projects.overview(project_id, user)
+    with connection(user['id']) as db:
+        collection = collections.project(db, project_id)
+        links = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s ORDER BY kind,resource_id', (project_id,)).fetchall()
+    return dict(project_id=project_id, role=role, project=data['project'], items=data['items'],
+                links=links, collection_revision=collection['revision'])
 
 
-@router.post("/{workspace}/items")
-def create_item(workspace: UUID, body: projects.CreateItem, user=Depends(device_user)):
-    authorized(user, workspace, True)
-    return projects.create_item(workspace, body, user)
+class Reference(BaseModel):
+    kind: collections.Kind
+    resource_id: UUID
 
 
-@router.post("/{workspace}/items/{identity}")
-def edit(workspace: UUID, identity: UUID, body: projects.EditItem, user=Depends(device_user)):
-    authorized(user, workspace, True)
-    data = snapshot(workspace, user)
+class References(BaseModel):
+    revision: int = Field(ge=1)
+    links: list[Reference] = Field(max_length=5000)
+
+
+@router.post('/{project_id}/links')
+def replace_links(project_id: UUID, body: References, user=Depends(device_user)):
+    authorized(user, project_id, True)
+    desired = {(r.kind, r.resource_id) for r in body.links}
+    with connection(user['id']) as db:
+        current = collections.project(db, project_id, True)
+        rows = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s', (project_id,)).fetchall()
+        before = {(r['kind'], r['resource_id']) for r in rows}
+        if desired == before:
+            return dict(revision=current['revision'], links=rows)
+        if current['revision'] != body.revision or current['archived']:
+            raise HTTPException(409, 'Projekt inzwischen geändert. Bitte erneut abgleichen.')
+        for kind, identity in desired - before:
+            collections.grant(user, kind)
+            if collections.resource(db, kind, identity) is None:
+                raise HTTPException(404, 'Projektquelle nicht verfügbar oder nicht mehr freigegeben.')
+        for kind, identity in before - desired:
+            db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s', (project_id, kind, identity))
+        for kind, identity in desired - before:
+            db.execute('INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s)', (project_id, kind, identity))
+        revision = db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING revision', (project_id,)).fetchone()['revision']
+    return dict(revision=revision, links=[dict(kind=k, resource_id=i) for k, i in sorted(desired)])
+
+
+@router.post("/{project_id}/items")
+def create_item(project_id: UUID, body: projects.CreateItem, user=Depends(device_user)):
+    authorized(user, project_id, True)
+    return projects.create_item(project_id, body, user)
+
+
+@router.post("/{project_id}/items/{identity}")
+def edit(project_id: UUID, identity: UUID, body: projects.EditItem, user=Depends(device_user)):
+    authorized(user, project_id, True)
+    data = snapshot(project_id, user)
     row = next((r for r in [data["project"], *data["items"]] if r["id"] == identity), None)
     if row and row["revision"] > body.revision:
         expected = body.model_dump(mode="json", exclude={"revision"})
@@ -74,25 +104,25 @@ def edit(workspace: UUID, identity: UUID, body: projects.EditItem, user=Depends(
         ]
         if current == expected:
             return row
-    return projects.edit_item(workspace, identity, body, user)
+    return projects.edit_item(project_id, identity, body, user)
 
 
-@router.post("/{workspace}/items/{identity}/archive")
-def archive(workspace: UUID, identity: UUID, body: projects.ArchiveItem, user=Depends(device_user)):
-    authorized(user, workspace, True)
-    data = snapshot(workspace, user)
+@router.post("/{project_id}/items/{identity}/archive")
+def archive(project_id: UUID, identity: UUID, body: projects.ArchiveItem, user=Depends(device_user)):
+    authorized(user, project_id, True)
+    data = snapshot(project_id, user)
     row = next((r for r in [data["project"], *data["items"]] if r["id"] == identity), None)
     if row and row["archived"] == body.archived:
         return row
-    return projects.archive_item(workspace, identity, body, user)
+    return projects.archive_item(project_id, identity, body, user)
 
 
-@router.get("/{workspace}/activity")
-def activity(workspace: UUID, user=Depends(device_user)):
-    """Native workspaces see existing results, with separate content capabilities."""
-    authorized(user, workspace)
+@router.get("/{project_id}/activity")
+def activity(project_id: UUID, user=Depends(device_user)):
+    """Project results retain separate content capabilities."""
+    authorized(user, project_id)
     require(user, "tasks")
-    data = projects.overview(workspace, user)
+    data = projects.overview(project_id, user)
     # Project material references already exist in items. Content stays behind its grant.
     for capability, key in (("notes", "notes"), ("drive", "files")):
         if capability not in user["capabilities"]:
@@ -102,45 +132,49 @@ def activity(workspace: UUID, user=Depends(device_user)):
             data[key] = [
                 {k: row[k] for k in ("id", "title", "name", "revision") if k in row} for row in data[key]
             ]
-    data["members"] = content.members(workspace, user)
+    with connection(user["id"]) as db:
+        data["members"] = db.execute("SELECT u.id,u.name,u.email,m.role FROM project_collection_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=%s ORDER BY u.name,u.id", (project_id,)).fetchall()
     return data
 
 
-@router.get("/{workspace}/items/{identity}/runs")
-def runs(workspace: UUID, identity: UUID, user=Depends(device_user)):
-    authorized(user, workspace)
+@router.get("/{project_id}/items/{identity}/runs")
+def runs(project_id: UUID, identity: UUID, user=Depends(device_user)):
+    authorized(user, project_id)
     require(user, "tasks")
-    return projects.item_runs(workspace, identity, user)
+    return projects.item_runs(project_id, identity, user)
 
 
-@router.post("/{workspace}/items/{identity}/runs")
-def start(workspace: UUID, identity: UUID, body: projects.StartItem, user=Depends(device_user)):
-    authorized(user, workspace, True)
+@router.post("/{project_id}/items/{identity}/runs")
+def start(project_id: UUID, identity: UUID, body: projects.StartItem, user=Depends(device_user)):
+    authorized(user, project_id, True)
     require(user, "tasks")
-    return projects.start_item(workspace, identity, body, user)
+    return projects.start_item(project_id, identity, body, user)
 
 
-@router.post("/{workspace}/items/{identity}/automation")
-def automation(workspace: UUID, identity: UUID, body: projects.AutomationConfig, user=Depends(device_user)):
-    authorized(user, workspace, True)
+@router.post("/{project_id}/items/{identity}/automation")
+def automation(project_id: UUID, identity: UUID, body: projects.AutomationConfig, user=Depends(device_user)):
+    authorized(user, project_id, True)
     require(user, "tasks")
-    return projects.configure_automation(workspace, identity, body, user)
+    return projects.configure_automation(project_id, identity, body, user)
 
 
-def task_in(workspace, identity, user):
-    authorized(user, workspace, True)
+def task_in(project_id, identity, user):
+    authorized(user, project_id, True)
     require(user, "tasks")
-    if jobs.get_task(identity, user)["workspace_id"] != workspace:
+    jobs.get_task(identity, user)
+    with connection(user["id"]) as db:
+        belongs = db.execute("SELECT 1 FROM project_runs WHERE project_id=%s AND task_id=%s UNION ALL SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='task' AND resource_id=%s", (project_id, identity, project_id, identity)).fetchone()
+    if not belongs:
         raise HTTPException(404, "Auftrag gehört nicht zu diesem Projekt.")
 
 
-@router.post("/{workspace}/tasks/{identity}/cancel")
-def cancel(workspace: UUID, identity: UUID, user=Depends(device_user)):
-    task_in(workspace, identity, user)
+@router.post("/{project_id}/tasks/{identity}/cancel")
+def cancel(project_id: UUID, identity: UUID, user=Depends(device_user)):
+    task_in(project_id, identity, user)
     return jobs.cancel_task(identity, user)
 
 
-@router.post("/{workspace}/tasks/{identity}/rerun")
-def rerun(workspace: UUID, identity: UUID, body: task_control.Rerun, user=Depends(device_user)):
-    task_in(workspace, identity, user)
+@router.post("/{project_id}/tasks/{identity}/rerun")
+def rerun(project_id: UUID, identity: UUID, body: task_control.Rerun, user=Depends(device_user)):
+    task_in(project_id, identity, user)
     return task_control.rerun(identity, body, user)

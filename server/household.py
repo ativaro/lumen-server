@@ -1,4 +1,4 @@
-"""Workspace-owned household records and explicit deadline checks; no implicit actions."""
+"""Account household records and explicit deadline checks; no implicit actions."""
 
 from datetime import date, datetime, time, timezone
 from typing import Literal
@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
-from .content import access, event
+from .content import access, event, personal_storage
 from .db import connection
 
 router = APIRouter(prefix="/api/household")
@@ -22,7 +22,6 @@ def check_device(user):
 
 class Entry(BaseModel):
     id: UUID
-    workspace_id: UUID
     kind: Literal["device", "contract", "event"] = "contract"
     title: str = Field(min_length=1, max_length=160)
     provider: str = Field(default="", max_length=160)
@@ -45,21 +44,30 @@ class Entry(BaseModel):
 
 @router.get("")
 def entries(
-    workspace: UUID,
     user=Depends(current_user),
     archived: bool = False,
     offset: int = Query(default=0, ge=0, le=1000000),
 ):
-    check_device(user)
-    access(user, workspace)
-    with connection(user["id"]) as db:
-        return db.execute(
-            """SELECT h.*,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'version',f.version))
-            FROM files f WHERE f.workspace_id=h.workspace_id AND f.id=ANY(h.file_ids)),'[]'::jsonb) linked_files
-            FROM household h WHERE workspace_id=%s AND archived=%s ORDER BY due NULLS LAST,title,id LIMIT 500 OFFSET %s""",
-            (workspace, archived, offset),
-        ).fetchall()
+    return list_entries(user, archived, offset)
 
+
+def list_entries(user, archived=False, offset=0, *, destination=None):
+    from .context import audience_storages
+
+    check_device(user)
+    with connection(user["id"]) as db:
+        allowed = audience_storages(db, destination)
+        rows = db.execute(
+            """SELECT h.*,lumen_role(h.workspace_id) IN ('manager','editor') AS can_write,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'version',f.version))
+            FROM files f WHERE f.id=ANY(h.file_ids) AND (%(allowed)s::uuid[] IS NULL OR f.workspace_id=ANY(%(allowed)s::uuid[]))),'[]'::jsonb) linked_files
+            FROM household h WHERE archived=%(archived)s AND (%(allowed)s::uuid[] IS NULL OR h.workspace_id=ANY(%(allowed)s::uuid[]))
+            ORDER BY due NULLS LAST,title,id LIMIT 500 OFFSET %(offset)s""",
+            dict(archived=archived, offset=offset, allowed=allowed),
+        ).fetchall()
+    if destination is not None:
+        for row in rows:
+            row["file_ids"] = [item["id"] for item in row["linked_files"]]
+    return [{k: v for k, v in row.items() if k != "workspace_id"} for row in rows]
 
 @router.put("/{identity}")
 def save(identity: UUID, body: Entry, user=Depends(current_user)):
@@ -70,17 +78,20 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
         from .devices import require
 
         require(user, "artifacts")
-    access(user, body.workspace_id, True)
     values = body.model_dump()
     with connection(user["id"]) as db:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(body.workspace_id),))
-        found = db.execute("SELECT * FROM household WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        found = db.execute("SELECT * FROM household WHERE id=%s", (identity,)).fetchone()
+        workspace = found["workspace_id"] if found else personal_storage(user)
+        access(user, workspace, True)
+        values["workspace_id"] = workspace
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
         if found:
-            if found["workspace_id"] != body.workspace_id:
-                raise HTTPException(403, "Dieser Eintrag gehört zu einem anderen Bereich.")
+            found = db.execute("SELECT * FROM household WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+            if not found:
+                raise HTTPException(404, "Eintrag nicht mehr zum Bearbeiten freigegeben.")
             # A lost successful response may be retried with the identical previous revision.
             if all(found[key] == value for key, value in values.items() if key != "revision"):
-                return found
+                return {**{k: v for k, v in found.items() if k != "workspace_id"}, "can_write": True}
             if found["revision"] != body.revision:
                 raise HTTPException(409, "Dieser Eintrag wurde inzwischen geändert. Bitte neu laden.")
         elif body.revision:
@@ -89,16 +100,16 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
             raise HTTPException(400, "Belege nur einmal auswählen.")
         if body.file_ids:
             count = db.execute(
-                "SELECT count(*) n FROM files WHERE workspace_id=%s AND id=ANY(%s::uuid[])",
-                (body.workspace_id, body.file_ids),
+                "SELECT count(*) n FROM files WHERE id=ANY(%s::uuid[])",
+                (body.file_ids,),
             ).fetchone()["n"]
             if count != len(body.file_ids):
-                raise HTTPException(403, "Ein Beleg ist nicht in diesem Projekt freigegeben.")
+                raise HTTPException(403, "Ein Beleg ist nicht für dein Konto freigegeben.")
         if not body.archived and (not found or found["archived"]):
             if (
                 db.execute(
                     "SELECT count(*) n FROM household WHERE workspace_id=%s AND NOT archived",
-                    (body.workspace_id,),
+                    (workspace,),
                 ).fetchone()["n"]
                 >= 500
             ):
@@ -121,8 +132,8 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
-        event(db, body.workspace_id, "household.changed", {"id": str(identity)})
-        return row
+        event(db, workspace, "household.changed", {"id": str(identity)})
+        return {**{k: v for k, v in row.items() if k != "workspace_id"}, "can_write": True}
 
 
 def deadlines(task, now=None):
@@ -135,10 +146,13 @@ def deadlines(task, now=None):
         ).fetchone()
         zone = ZoneInfo(routine["timezone"] if routine else "UTC")
         today = now.astimezone(zone).date()
+        from .context import audience_storages
+        allowed = audience_storages(db, task["workspace_id"])
         rows = db.execute(
-            """SELECT id,title,due FROM household WHERE workspace_id=%s AND NOT archived
-            AND due IS NOT NULL AND due - remind_days <= %s ORDER BY due,id LIMIT 500""",
-            (task["workspace_id"], today),
+            """SELECT id,title,due FROM household WHERE NOT archived
+            AND workspace_id=ANY(%s::uuid[]) AND due IS NOT NULL AND due - remind_days <= %s
+            ORDER BY due,id LIMIT 500""",
+            (allowed, today),
         ).fetchall()
     summary = "\n".join(f"{r['due'].isoformat()} · {r['title']}" for r in rows)
     # Trusted DB records are bounded at 500; the model's ten-finding schema stays unchanged.

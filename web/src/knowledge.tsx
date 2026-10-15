@@ -1,7 +1,11 @@
+import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
+import { NoteEditor } from "./note-editor";
+import { noteSummary } from "./note-rich-document";
+import { NoteTagsEditor } from "./note-tags-editor";
 import { tr, locale } from "./i18n";
 import "./knowledge.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Plus,
   BookOpen,
@@ -13,7 +17,7 @@ import {
   Unlock,
   Ellipsis,
 } from "lucide-react";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { Empty, PageTitle } from "./ui";
 import { MemorySearchStatus } from "./memory-search";
 import { KnowledgePermissions } from "./knowledge-permissions";
@@ -21,10 +25,12 @@ import { MemoryPreferences } from "./memory-preferences";
 import { MemoryReview } from "./memory-review";
 const memoryCategories: Record<string, string> = {profile: "Über dich", correction: "Korrekturen", solution: "Lösungswege", preference: "Vorlieben", fact: "Fakten", decision: "Entscheidungen"};
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
-type Doc = {
+export type Doc = {
   id: string;
+  can_write: boolean;
   title: string;
   body: string;
+  tags?: string[];
   revision: number;
   confirmed: boolean;
   source_task?: string | null;
@@ -36,25 +42,25 @@ type Doc = {
   updated: string;
 };
 export function Documents({
-  space,
   action,
   onDirty,
   initial,
   mode = "note",
 }: {
+  canCreate: boolean;
   mode?: "note" | "memory";
-  space: Space;
   action: Action;
   onDirty: (dirty: boolean) => void;
   initial: { id: string; kind: string } | null;
 }) {
   const kind = mode;
+  const [account, setAccount] = useState<{can_create: boolean} | null>(null);
   const [docs, setDocs] = useState<Doc[]>([]),
     [doc, setDoc] = useState<Doc | null>(null),
     [dirty, setDirty] = useState(false),
     [q, setQ] = useState(""),
     [collection, setCollection] = useState<string | null>(null),
-    [collections, setCollections] = useState<{ name: string; count: number }[]>(
+    [collections, setCollections] = useState<{ name: string; count: number; can_write?: boolean }[]>(
       [],
     ),
     [creatingCollection, setCreatingCollection] = useState(false),
@@ -63,11 +69,18 @@ export function Documents({
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false),
     [more, setMore] = useState(false);
-  const readOnly = space.role === "reader";
+  const summaries = useMemo(() => new Map(docs.map(item => [item.id, noteSummary(item.body)])), [docs]);
+  const readOnly = doc?.can_write !== true;
+  const canCreate = account?.can_create === true;
+  const collectionDoc = doc?.collection === collection ? doc : null;
+  const canEditCollection = collectionDoc?.can_write === true || collections.find(row => row.name === collection)?.can_write === true;
+  const collectionTarget = collectionDoc ? "?document_id=" + collectionDoc.id : "";
+  const selectedNote = useRef(doc);
+  selectedNote.current = doc;
   const editing = useRef(false);
   editing.current = dirty || busy;
 
-  const query = new URLSearchParams({ workspace: space.id, kind, q });
+  const query = new URLSearchParams({ kind, q });
   if (kind === "note" && collection !== null)
     query.set("collection", collection);
   if (kind === "memory" && collection !== null) query.set("memory_category", collection);
@@ -79,15 +92,19 @@ export function Documents({
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setDocs([]);
+    setMore(false);
     action(async () => {
       try {
-        const [items, folders] = await Promise.all([
+        const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<{ name: string; count: number }[]>(
-            "/note-collections?workspace=" + space.id,
+          api<{ name: string; count: number; can_write?: boolean }[]>(
+            "/note-collections",
           ),
+          api<{can_create: boolean}>("/me"),
         ]);
         if (active) {
+          setAccount(profile);
           setDocs(items);
           setDoc((current) => current ?? items[0] ?? null);
           setCollections(folders);
@@ -100,21 +117,29 @@ export function Documents({
     return () => {
       active = false;
     };
-  }, [space.id, kind, collection, q, refresh]);
+  }, [kind, collection, q, refresh]);
   useEffect(() => {
     let active = true, pending = false;
     const poll = async () => {
       if (pending || editing.current || document.hidden) return;
       pending = true;
       try {
-        const [items, folders] = await Promise.all([
+        const [items, folders, profile] = await Promise.all([
           api<Doc[]>("/documents?" + query),
-          api<{name: string; count: number}[]>("/note-collections?workspace=" + space.id),
+          api<{name: string; count: number; can_write?: boolean}[]>("/note-collections"),
+          api<{can_create: boolean}>("/me"),
         ]);
-        if (!active || editing.current) return;
+        const selected = selectedNote.current;
+        let current = selected ? items.find(item => item.id === selected.id) : items[0];
+        if (selected && !current) {
+          try { current = await api<Doc>("/documents/" + selected.id); }
+          catch (error) { if (![403,404].includes((error as {status?:number}).status ?? 0)) throw error; }
+        }
+        if (!active || editing.current || selectedNote.current?.id !== selected?.id) return;
+        setAccount(profile);
         setDocs(items);
         setCollections(folders);
-        setDoc(current => current ? items.find(item => item.id === current.id) ?? current : items[0] ?? null);
+        setDoc(current ?? null);
       } catch {
         // Keep the visible content and draft; normal user actions report errors.
       } finally { pending = false; }
@@ -122,13 +147,13 @@ export function Documents({
     const timer = setInterval(poll, 5000);
     window.addEventListener("focus", poll);
     return () => { active = false; clearInterval(timer); window.removeEventListener("focus", poll); };
-  }, [space.id, kind, collection, q]);
+  }, [kind, collection, q]);
   useEffect(() => {
     let active = true;
     action(async () => {
       if (initial?.id) {
         const d = await api("/documents/" + initial.id);
-        if (active && d.kind === kind && d.workspace_id === space.id) setDoc(d);
+        if (active && d.kind === kind) setDoc(d);
       }
     });
     setDoc(null);
@@ -139,7 +164,7 @@ export function Documents({
     return () => {
       active = false;
     };
-  }, [space.id, kind]);
+  }, [kind]);
   function choose(next: Doc | null) {
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setDoc(next);
@@ -183,11 +208,11 @@ export function Documents({
         eyebrow={tr("GEDANKEN, DIE BLEIBEN")}
         title={tr(kind === "memory" ? "Lumen Gedächtnis" : "Lumen Notes")}
       />
-      {kind === "memory" && <><MemoryPreferences /><details className="card"><summary>{tr("Suche und Leistung")}</summary><MemorySearchStatus workspace={space.id} /></details></>}
-      {kind === "memory" && space.private && space.role === "manager" && <MemoryReview key={space.id}
+      {kind === "memory" && <><MemoryPreferences /><details className="card"><summary>{tr("Suche und Leistung")}</summary><MemorySearchStatus /></details></>}
+      {kind === "memory" && canCreate && <MemoryReview
         disabled={dirty || busy} changed={() => { setDoc(null); void load(); }} />}
-          {kind === "note" && collection && <KnowledgePermissions key={space.id + collection}
-            workspace={space.id} collection={collection} disabled={space.role !== "manager" || busy || dirty}
+          {kind === "note" && collection && canEditCollection && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
+            documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty}
             changed={() => { setDoc(null); load(); }} />}
       <div className="knowledge-workspace">
         <nav
@@ -200,7 +225,7 @@ export function Documents({
           <h2 className="knowledge-caption">
             {kind === "note" ? tr("Sammlungen") : tr("Gedächtnis")}
           </h2>
-          {kind === "note" && !readOnly && (
+          {kind === "note" && canCreate && (
             <button
               className="knowledge-new-collection"
               aria-expanded={creatingCollection}
@@ -211,7 +236,7 @@ export function Documents({
               {tr("Neue Sammlung")}
             </button>
           )}
-          {kind === "note" && creatingCollection && !readOnly && (
+          {kind === "note" && creatingCollection && canCreate && (
             <form
               className="knowledge-collection-form"
               onSubmit={(e) => {
@@ -223,7 +248,7 @@ export function Documents({
                   )
                     return;
                   const folder = await api(
-                    "/note-collections?workspace=" + space.id,
+                    "/note-collections",
                     { collection: newCollection.trim() },
                   );
                   setCollection(folder.name);
@@ -303,22 +328,22 @@ export function Documents({
               </>
             )}
           </div>
-          {kind === "note" && collection && !readOnly && (
+          {kind === "note" && collection && canEditCollection && (
             <button className="secondary" disabled={busy || dirty} onClick={() => {
               const target = prompt(tr("Neuer Name oder Pfad der Sammlung"), collection);
               if (!target || target === collection) return;
               mutate(async () => {
-                const renamed = await api("/note-collections?workspace=" + space.id,
+                const renamed = await api("/note-collections" + collectionTarget,
                   { collection, target }, "PATCH");
                 setDoc(null);
                 setCollection(renamed.name);
                 await load();
               });
-            }}>{tr("Sammlung umbenennen oder verschieben")}</button>
+            }}>{tr("Sammlung dieser Notiz umbenennen oder verschieben")}</button>
           )}
           {kind === "note" &&
             collection &&
-            !readOnly &&
+            canEditCollection &&
             collections.some((c) => c.name === collection && c.count === 0) && (
               <button
                 className="knowledge-remove-collection"
@@ -326,7 +351,7 @@ export function Documents({
                 onClick={() =>
                   mutate(async () => {
                     await api(
-                      "/note-collections?workspace=" + space.id,
+                      "/note-collections" + collectionTarget,
                       { collection },
                       "DELETE",
                     );
@@ -346,12 +371,14 @@ export function Documents({
         >
           <input
             aria-label={tr(kind === "memory" ? "Erinnerungen finden" : "Notizen finden")}
-            placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Notizen finden …")}
+            placeholder={tr(kind === "memory" ? "Erinnerungen finden …" : "Text oder #tags suchen …")}
+            aria-describedby={kind === "note" ? "note-tag-search-hint" : undefined}
             value={q}
             disabled={busy}
             maxLength={200}
             onChange={(e) => setQ(e.target.value)}
           />
+          {kind === "note" && <small id="note-tag-search-hint" className="muted">{tr("Mehrere #tags müssen alle passen. Untertags werden mitgefunden.")}</small>}
           <div className="knowledge-list-heading">
             <h2>
               {collection === null
@@ -362,7 +389,7 @@ export function Documents({
               aria-label={
                 kind === "note" ? tr("Neue Notiz") : tr("Neue Erinnerung")
               }
-              disabled={readOnly || busy}
+              disabled={!canCreate || busy}
               onClick={() =>
                 mutate(async () => {
                   if (
@@ -371,7 +398,6 @@ export function Documents({
                   )
                     return;
                   const created = await api("/documents", {
-                    workspace_id: space.id,
                     kind,
                     memory_kind: kind === "memory" && collection && ["fact","preference","decision","solution"].includes(collection) ? collection : undefined,
                     collection: kind === "note" ? collection || "" : undefined,
@@ -391,6 +417,7 @@ export function Documents({
               {tr("Neu")}
             </button>
           </div>
+          {kind === "note" && <NoteCapture disabled={!canCreate || busy || dirty} collection={collection ?? ""} created={next => { setDoc(next); setDirty(false); setCollection(next.collection ?? null); setQ(""); setRefresh(value => value+1); }}/>}
           <div className="knowledge-note-list" aria-busy={loading}>
             {loading && (
               <p role="status" className="muted">
@@ -410,7 +437,8 @@ export function Documents({
               >
                 <span>
                   <strong>{d.title}</strong>
-                  <small>{d.body.slice(0, 75) || tr("Noch ohne Inhalt")}</small>
+                  <small>{(summaries.get(d.id) ?? "").slice(0, 75) || tr("Noch ohne Inhalt")}</small>
+                  {kind === "note" && !!d.tags?.length && <small className="note-tags" aria-label={tr("Tags")}>{d.tags.map(tag => "#" + tag).join(" · ")}</small>}
                   <small>
                     {kind === "memory" ? (d.confirmed ? tr("Für Lumen freigegeben") : tr("Noch nicht für Lumen freigegeben")) :
                       d.collection || tr("Eigene Notiz")}
@@ -465,9 +493,7 @@ export function Documents({
                 {shared ? <Unlock size={15} /> : <LockKeyhole size={15} />}
                 {shared
                   ? tr("Für Lumen freigegeben")
-                  : space.private
-                    ? tr("Nur für mich")
-                    : tr("Für Lumen gesperrt")}
+                  : tr("Für Lumen gesperrt")}
               </button>}
               {kind === "note" && <select aria-label={tr("KI-Freigabe dieser Notiz")}
                 disabled={readOnly || busy} value={doc.ai_override === null ? "inherit" : String(doc.ai_override)}
@@ -478,7 +504,7 @@ export function Documents({
               </select>}
               <details
                 className="knowledge-more"
-                key={doc.id}
+                key={"actions:" + doc.id}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.currentTarget.open = false;
@@ -559,20 +585,19 @@ export function Documents({
                 setDirty(true);
               }}
             />
+            {kind === "note" && <NoteTagsEditor key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
             <p className="knowledge-timestamp muted">
               {tr("Geändert: ")}
               <time dateTime={doc.updated}>
                 {new Date(doc.updated).toLocaleString(locale())}
               </time>
             </p>
-            {!dirty && <NoteConnections key={doc.id} id={doc.id} revision={doc.revision}/>}
-            <textarea
-              aria-label={tr("Notiztext")}
-              placeholder={tr("Hier beginnt dein Gedanke …")}
+            {!dirty && <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>}
+            <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
               readOnly={readOnly || busy}
-              onChange={(e) => {
-                setDoc({ ...doc, body: e.target.value });
+              onChange={(body) => {
+                setDoc({ ...doc, body });
                 setDirty(true);
               }}
             />

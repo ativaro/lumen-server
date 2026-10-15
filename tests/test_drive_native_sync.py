@@ -1,4 +1,5 @@
 import io
+from uuid import uuid4
 import os
 import sys
 from pathlib import Path
@@ -60,16 +61,18 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
     b.mkdir()
     (a / "Docs").mkdir()
     (a / "Docs" / "hello.txt").write_text("Desktop")
-    workspace = str(user["workspace_id"])
-    root = sync.configure(a, workspace)
+    remote_root = str(uuid4())
+    made = client.post("/bridge/drive/folders", json={"id": remote_root, "name": "Synced"})
+    assert made.status_code == 200, made.text
+    root = sync.configure(a, remote_root)
     sync.synchronize(root["id"])
     assert sync.read()["roots"][0]["status"] == "Synchronisiert"
     # Separate desktop state, same paired account for this adapter probe.
     monkeypatch.setattr(sync, "HOME", tmp_path / "state-b")
-    second = sync.configure(b, workspace)
+    second = sync.configure(b, remote_root)
     sync.synchronize(second["id"])
     assert (b / "Docs" / "hello.txt").read_text() == "Desktop"
-    page = client.get("/bridge/drive/inventory", params={"workspace": workspace}).json()
+    page = client.get("/bridge/drive/inventory").json()
     assert len(page["items"]) == 1
     (b / "Docs" / "hello.txt").write_text("Offline B")
     monkeypatch.setattr(sync, "HOME", tmp_path / "state")
@@ -97,17 +100,17 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
     sync.synchronize(second["id"])
     assert not (b / "Renamed").exists()
     # Restore a deleted folder and file in the browser, then download again.
-    remote_folder = owner.get("/api/drive/inventory", params={"workspace": workspace}).json()["folders"][0]
+    remote_folder = next(r for r in owner.get("/api/drive/inventory").json()["folders"] if r["id"] != remote_root)
     assert (
         owner.patch(
             "/api/file-folders/" + remote_folder["id"],
             json=dict(
-                name=remote_folder["name"], parent_id=None, revision=remote_folder["revision"], trashed=False
+                name=remote_folder["name"], parent_id=remote_root, revision=remote_folder["revision"], trashed=False
             ),
         ).status_code
         == 200
     )
-    old = owner.get("/api/drive/inventory", params={"workspace": workspace}).json()["items"][0]
+    old = owner.get("/api/drive/inventory").json()["items"][0]
     assert (
         owner.patch(
             "/api/files/" + old["id"],
@@ -134,7 +137,7 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
         sync.synchronize(second["id"])
     (b / "Renamed" / "hello.txt").write_text("After lost reply")
     sync.synchronize(second["id"])
-    files = client.get("/bridge/drive/inventory", params={"workspace": workspace}).json()["items"]
+    files = client.get("/bridge/drive/inventory").json()["items"]
     assert len(files) == 1
     assert client.get("/bridge/drive/files/" + files[0]["id"] + "/content").content == b"After lost reply"
     # Local edits during a download must not be overwritten.
@@ -166,10 +169,10 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
     c = tmp_path / "c"
     c.mkdir()
     monkeypatch.setattr(sync, "HOME", tmp_path / "state-c")
-    third = sync.configure(c, workspace, remote_folder["id"])
+    third = sync.configure(c, remote_folder["id"])
     sync.synchronize(third["id"])
     assert (c / "hello.txt").read_text() == "Next server change"
-    moved = client.get("/bridge/drive/inventory", params={"workspace": workspace}).json()["items"][0]
+    moved = client.get("/bridge/drive/inventory").json()["items"][0]
     assert (
         owner.patch(
             "/api/files/" + moved["id"],
@@ -186,5 +189,5 @@ def test_native_drive_roundtrip_conflicts_rename_delete_and_missing_mount(
     b.mkdir()
     with pytest.raises(ValueError, match="ersetzt"):
         sync.synchronize(second["id"])
-    remote = client.get("/bridge/drive/inventory", params={"workspace": workspace}).json()
+    remote = client.get("/bridge/drive/inventory").json()
     assert len(remote["items"]) == 1 and not remote["items"][0]["trashed"]

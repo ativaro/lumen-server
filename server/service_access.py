@@ -17,10 +17,10 @@ from typing import Literal
 from urllib.parse import quote, urlsplit, unquote
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
 from .identity import verify
 
@@ -51,8 +51,8 @@ class Operation(BaseModel):
 
 
 class Service(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: UUID
-    workspace_id: UUID
     revision: int = Field(default=0, ge=0)
     title: str = Field(min_length=1, max_length=100)
     origin: str = Field(max_length=300)
@@ -196,7 +196,7 @@ def unlocked(row, cfg):
 def metadata(row):
     cfg = config(row)
     return {
-        **{key: row[key] for key in ("id", "workspace_id", "title", "origin", "revision", "revoked")},
+        **{key: row[key] for key in ("id", "title", "origin", "revision", "revoked")},
         "always_on": cfg["always_on"],
         "unlocked": unlocked(row, cfg) and not row["revoked"],
         "operations": cfg["operations"],
@@ -214,9 +214,10 @@ def owned(db, identity, user):
         from .service_tasks import guard
 
         task = guard(db, user["task_id"], user, user["generation"], ("running", "waiting_approval"))
+        from .context import ensure_audience
+        ensure_audience(db, [row["workspace_id"]], task["workspace_id"])
         if (
             {"id": str(row["id"]), "revision": row["revision"]} not in task["service_refs"]
-            or row["workspace_id"] != task["workspace_id"]
             or not config(row)["always_on"]
         ):
             raise HTTPException(403, "Dieser Dienst ist für den Auftrag nicht freigegeben.")
@@ -224,43 +225,37 @@ def owned(db, identity, user):
         from .devices import require
 
         require(user, "services")
-        if row["workspace_id"] != user["workspace_id"]:
-            raise HTTPException(404, "Dienstzugang nicht gefunden.")
     return row
 
 
 @router.get("")
-def services(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def services(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return [
             metadata(row)
             for row in db.execute(
-                "SELECT * FROM service_access WHERE user_id=%s AND workspace_id=%s AND NOT revoked ORDER BY created",
-                (user["id"], workspace),
+                "SELECT * FROM service_access WHERE user_id=%s AND NOT revoked ORDER BY created",
+                (user["id"],),
             ).fetchall()
         ]
 
 
 @router.post("")
 def save(body: Service, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
     origin(body.origin)
     if len({op.id for op in body.operations}) != len(body.operations):
         raise HTTPException(400, "Operationsnamen müssen eindeutig sein.")
     with connection(user["id"]) as db:
-        workspace = db.execute(
-            "SELECT private,owner_id FROM workspaces WHERE id=%s", (body.workspace_id,)
-        ).fetchone()
-        if not workspace or not workspace["private"] or workspace["owner_id"] != user["id"]:
-            raise HTTPException(403, "Dienstzugänge gehören in deinen privaten Bereich.")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(user["id"]),))
         old = db.execute("SELECT * FROM service_access WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
+        storage = old["workspace_id"] if old else personal_storage(user)
+        access(user, storage, True)
         if (old and old["revision"] != body.revision) or (not old and body.revision):
             raise HTTPException(409, "Dienstzugang inzwischen geändert.")
         value = body.model_dump(mode="json", exclude={"token_id", "token_secret"})
         value.update(
             user_id=str(user["id"]),
+            workspace_id=str(storage),
             revision=body.revision + 1,
             token_id=body.token_id.get_secret_value(),
             token_secret=body.token_secret.get_secret_value(),
@@ -290,7 +285,7 @@ def save(body: Service, user=Depends(current_user)):
         encrypted = service_cipher().encrypt(json.dumps(value).encode()).decode()
         row = db.execute(
             "INSERT INTO service_access(id,user_id,workspace_id,title,origin,config_cipher,revision) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false RETURNING *",
-            (body.id, user["id"], body.workspace_id, body.title, body.origin, encrypted, value["revision"]),
+            (body.id, user["id"], storage, body.title, body.origin, encrypted, value["revision"]),
         ).fetchone()
     with _unlock_lock:
         for key in list(_unlocked):

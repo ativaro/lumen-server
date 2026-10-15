@@ -61,7 +61,6 @@ def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch,
     memory = owner.post(
         "/api/documents",
         json={
-            "workspace_id": str(user["workspace_id"]),
             "kind": "memory",
             "title": "My memory",
             "body": "Private fact",
@@ -91,7 +90,6 @@ def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(
         task = owner.post(
             "/api/tasks",
             json={
-                "workspace_id": str(workspace),
                 "prompt": "Report",
                 "kind": "summary",
                 "idempotency_key": str(uuid4()),
@@ -104,7 +102,7 @@ def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(
     checksum = hashlib.sha256(content).hexdigest()
     asset = file("Notizanhang-" + checksum, uuid5(workspace, "note-asset:" + checksum), content)
     note = owner.post(
-        "/api/documents", json={"workspace_id": str(workspace), "title": "Note", "kind": "note"}
+        "/api/documents", json={"title": "Note", "kind": "note"}
     ).json()
     with connection() as db:
         db.execute(

@@ -1,9 +1,62 @@
 # Lumen Drive und Desktopabgleich
 
-Stand 7. Oktober 2026. Die Server-Dateiapp heißt Lumen Drive; der native Dateimanager
+Vertragsstand 13. Oktober 2026; bisherige Laufzeitnachweise sind unten datiert. Die Server-Dateiapp heißt Lumen Drive; der native Dateimanager
 bleibt Lumen Files. Bestehende Dateirouten und IDs bleiben unverändert. Der Ausbau
 steht in `tasks/plan.md` §11 und `tasks/todo.md` S-00–S-14. Nicht abgehakte Pakete
 sind noch nicht ausgeliefert.
+
+## Aktueller Vertrag und Umstellung vorhandener Bindungen
+
+Drive zeigt im verbundenen Konto anhand der bestehenden Ressourcenfreigaben an,
+welche Dateien zugänglich sind. Es gibt keinen auswählbaren Arbeitsraum und keine
+`/spaces`-API. Alte Bereichsfilter werden mit 410 abgewiesen. Cursor v3 sind an
+Konto, Rollen und Gerätefähigkeiten gebunden; Änderungen verlangen eine neue
+Bestandsaufnahme. Schreiben leitet sein Ziel aus konkretem Ordner/Original ab.
+Neue Root-Inhalte gehören zur persönlichen Ablage. Historische interne ACL-IDs
+bleiben zur Erhaltung der Rechte und Upload-Quittungen gespeichert.
+
+Alte Bindungen ohne konkreten Ordner bleiben mit **Umstellung erforderlich**
+pausiert. Lumen Files → Drive → Synchronisation → **Ordner zuordnen …** bietet
+neuen Ordner, leeren bestehenden Ordner oder ausdrückliche Übernahme der Zuordnung
+eines anderen Geräts. Vorschau nennt Originale und Uploadkennungen. Erst die
+Bestätigung ordnet Servermetadaten und lokale Bindung um. IDs, Freigaben, Inhalte,
+lokaler Pfad und Uploadkennungen bleiben erhalten. Neue unabhängige Bindungen sind
+auch während einer pausierten Altbindung möglich; Entfernen/Fortsetzen der alten
+Bindung ersetzt keine Migration.
+
+`/bridge/drive/migrations/preview` prüft Konto/Gerät, Original-IDs, aktuelle
+Revisionen, Queue-Fingerprint und ursprüngliche ACL. `POST /{uuid}` bindet die
+gezeigte Vorschau an einen dauerhaften Receipt (Migration 108). `GET /{uuid}` löst
+verlorene Antworten auf; `DELETE /{uuid}` bestätigt entweder den Abbruch oder die
+schon abgeschlossene Operation. Ein Abbruch-Receipt sperrt verspätetes Apply.
+Angefangene Uploads werden mit unverändertem Originalbody abgeschlossen. Nur noch
+nicht gestartete Uploads erhalten nach Bestätigung dieselbe Request-ID mit dem
+konkreten Ordner; verspätete alte Bodies werden schon beim Begin und beim
+Multipart-Upload abgewiesen. Nach bestätigter Umstellung kann ein alter Root-Body
+mit gespeicherter Bereichsassertion keine neue Session oder Datei mehr anlegen.
+Bestehende Originalreceipts bleiben wiederholbar; normale Konto-Rootuploads ohne
+Altbereichsassertion funktionieren weiter. Ein auf den Lock wartender Neustart
+wird erst nach dem Lock geprüft. Multipart prüft zusätzlich vor dem finalen Insert,
+falls der Move während der Byteübertragung erfolgte.
+Ein zweites Gerät übernimmt denselben bestehenden Ordner. Bereits dort liegende
+Originale bleiben einschließlich ihrer Revision unverändert. Hat es vor der
+ersten Umstellung zusätzliche Originale im Root fertig hochgeladen, zeigt die
+Vorschau getrennt, was unverändert bleibt und was noch ins Ziel verschoben wird.
+Nur diese ausdrücklich gezeigten ursprünglichen Rootdateien/-ordner werden bei
+Bestätigung verschoben. Auch diese Übernahme wartet auf offene Rootuploads anderer
+Geräte; unbekannte Zielinhalte sowie Datei-/Ordnernamenskollisionen bleiben Konflikte.
+Ein alter Ersatz-Upload darf ausschließlich eine
+nachweisbare reine Ordnerrevision aus einem Receipt übernehmen; Inhaltsänderungen
+bleiben Konflikte.
+
+Die lokale Originalbindung liegt unter `lumen-drive/migrations/<uuid>.json` im
+Datenverzeichnis; Staging-Dateien bleiben zusätzlich als Hardlinks unter
+`.lumen-drive/migrations/<uuid>/` erhalten. Das Journal wird vor dem Serveraufruf
+synchron geschrieben. Neustart oder verlorene Antwort wiederholen dieselbe
+Migration. Ein bestätigter Servercommit wird lokal abgeschlossen, auch wenn danach
+„sicher abbrechen“ gewählt wird. Persönliche Dateien werden nicht automatisch
+verbunden. Dies ist der getestete Quellenvertrag; der gemeinsame Staging- und
+Produktionsrollout wird gesondert abgenommen.
 
 ## Geprüfte Quellen (S-00)
 
@@ -14,13 +67,12 @@ Module und ist nicht die Quelle für diesen Ausbau. `wissen_sync.py`,
 `wissen_data.py`, `projects_data.py`, `lumen_connect.py`, `lumen_connect_gui.py`
 stimmen SHA-256-genau mit `~/.local/share/lumen/files` überein.
 
-Projektzuordnung: native Library `workbench/records` enthält Projekte; native
-`project_items` enthalten Vorhaben/Aufgaben mit `parent`, `kind`, `notes`, `goal`,
-`depends`, `resources`, `status`, `updated`. Auf dem Server ist ein Projekt ein
-Arbeitsraum, `project_items` verwenden `parent_id`, `attachments`, `done`, Revision
-und eigene Ausführungsverläufe. Lokale Pfade und Ausführungen sind keine übertragbaren
-Ressourcen. Zu ergänzen: dauerhafte ID-Zuordnung, explizite Serverbindung, Revisions-
-und Offlineabgleich. Lokale Ausführungen dürfen nicht dupliziert werden.
+Projektzuordnung: native Projekte und serverseitige Projekt-Collections besitzen
+stabile IDs, Materialien, Gespräche und Aufgaben. `/bridge/projects` paginiert die
+zugänglichen Projekte; `/links` gleicht Materialverweise mit CAS und idempotenter
+Wiederholung ab. Ein Projekt wählt keinen globalen Datenkontext. Lokale Pfade und
+Ausführungen sind keine übertragbaren Ressourcen; Serverausführungen werden nicht
+als neue lokale Läufe angelegt.
 
 Wissen besitzt bereits UUID-/Revisionsabgleich und Anhang-Opt-in. Geprüft mit zwei
 isolierten installierten CLI-Profilen gegen HTTPS: Offlinekonflikte, Wiederholung,
@@ -29,7 +81,7 @@ werden bisher nicht übertragen und sind ein gesonderter Ausbaupunkt.
 
 Der damalige Ausgangsstand von Drive besaß eine Ordnerebene, Uploadlimit 64 MB und Listenlimit 1000.
 Ein vollständiger Ordnersync ist damit noch nicht vorhanden. Die spätere Nutzung
-wird pro Konto/Bereich/Ordner aktiviert; weder Installation noch Tests aktivieren
+wird für einen konkreten Ordner im verbundenen Konto aktiviert; weder Installation noch Tests aktivieren
 persönliche Inhalte. Zusatzverschlüsselung bleibt Opt-in; Sync ist kein Backup.
 
 ## Wiederholbare Prüfung
@@ -69,14 +121,14 @@ separat protokolliert. Persönliche Daten bleiben bis zur Aktivierung unverbunde
   Events. Events/Marker werden nicht automatisch entfernt. Ungültige Cursor
   erzwingen beim Client eine neue Aufnahme, fehlende bekannte Objekte werden
   niemals als stillschweigende Löschung interpretiert.
-- **Wiederholung:** Uploadkennungen sind an Gerät/Konto und Arbeitsraum gebunden,
+- **Wiederholung:** Uploadkennungen sind an Gerät/Konto und den ursprünglichen internen ACL-Speicher gebunden,
   einschließlich unveränderlichem Anfragefingerabdruck. Gleiche Anfrage liefert
   dieselbe Version; anderer Inhalt oder veraltete Revision wird abgewiesen.
 - **Desktop:** Lumen Files → **Lumen Drive** zeigt Drive in der normalen Listen-/Kachelansicht von Lumen Files.
-  Serverbereich wählen, Ordner durchsuchen, hoch-/herunterladen oder **Offline
+  Alle freigegebenen Dateien und Ordner durchsuchen, hoch-/herunterladen oder **Offline
   verfügbar** wählen. Standardvorschlag ist `~/Lumen Drive`. Ein lokaler Ordner
   lässt sich über **Mit Lumen Drive synchronisieren …** verbinden. Vorschau nennt
-  Server, Bereich und lokale Ablage; die Aktivierung erfolgt einmal ausdrücklich.
+  Server, konkreten Ordner und lokale Ablage; die Aktivierung erfolgt einmal ausdrücklich.
 - **Hintergrund:** Der vorhandene Connector startet isolierte, begrenzte Helfer
   für Projekte und Drive höchstens einmal pro Minute. Drive merkt sich Fehler
   mit wachsender Wiederholpause. Nicht jede Geräteabfrage startet einen Vollscan;
@@ -95,7 +147,7 @@ separat protokolliert. Persönliche Daten bleiben bis zur Aktivierung unverbunde
 
 - Ein verbundenes Serverkonto pro Connector-Profil, ein bestehendes Notizbuch
   pro Wissen-Bindung; keine zusätzliche Kontenverwaltung oder zweite Sync-Engine.
-- Keine feste 64-MiB-Dateigrenze im neuen Transferkandidaten; Arbeitsraumquota, Speicherbudget und freier Platz gelten weiterhin. 10.000 lokale Einträge pro verbundener Wurzel und 32
+- Keine feste 64-MiB-Dateigrenze im neuen Transferkandidaten; Speicherquota, Speicherbudget und freier Platz gelten weiterhin. 10.000 lokale Einträge pro verbundener Wurzel und 32
   Ordnerebenen. Aktive KDBX-
   Dateien gehören zum Tresorabgleich; Symlinks und verschachtelte Mounts werden
   nicht verfolgt. Überlappende bekannte App-/Sync-Wurzeln werden abgewiesen.
@@ -154,7 +206,7 @@ und ein erzeugtes Backup noch keinen vollständigen Wiederherstellungstest.
 Korrektur `23a0d72`: API-Standardkopplungen erlauben Drive; Migration 065 ergänzt
 es einmalig bei bestehenden aktiven Desktopkopplungen. Begrenzte Geräte ohne
 Desktopfähigkeit und widerrufene Verbindungen bleiben unverändert. Späteres
-Abwählen von Drive bleibt wirksam; Arbeitsraumrollen werden weiterhin geprüft.
+Abwählen von Drive bleibt wirksam; bestehende Ressourcenrollen werden weiterhin geprüft.
 Die Webkopplung hatte Drive bereits in ihrer Standardauswahl, die API-Vorgabe
 und ältere Bestandskopplungen dagegen nicht.
 
@@ -163,8 +215,8 @@ Suche, Kopieren/Einfügen, Drag-and-drop, neuen Ordnern, Umbenennen und Papierko
 Der gesonderte Dialog bleibt für Synchronisation/Offline-Einrichtung erhalten,
 mit vorausgewähltem Serverordner. Öffnen lädt eine lokale Kopie; automatisches
 Zurückschreiben externer Bearbeitungen benötigt weiterhin eine bewusste Offline-
-Ordnerbindung. Bereiche bleiben getrennt; Verschieben geht innerhalb desselben
-Bereichs, bereichsübergreifend bewusst herunterladen/hochladen.
+Ordnerbindung. Verschieben erhält die vorhandene ACL-/Speicherzuordnung; eine
+Verschiebung in einen Ordner mit anderen Freigaben wird abgewiesen.
 
 10 Serverprüfungen (Drive/Rechte/Pairing), 16 native Files-/Drive-Prüfungen und
 installierter HTTPS-Rundweg samt rekursivem nativen Ordnerupload/-download

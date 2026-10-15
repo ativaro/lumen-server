@@ -3,16 +3,66 @@ import secrets
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from .auth import current_user, limit, session_response
+from .auth import current_user, limit, session_response, Login, login
 from .db import connection
 from .identity import digest
 
 router = APIRouter(prefix="/api/auth/mobile")
 
 
+@router.post('/password')
+def password_login(body: Login, request: Request, response: Response):
+    from .mobile_devices import bind
+    result = login(body, request, response)
+    try:
+        with connection() as db:
+            row = db.execute('SELECT user_id FROM sessions WHERE csrf=%s', (result['csrf'],)).fetchone()
+            result['revoke_token'] = bind(db, row['user_id'], result['csrf'])
+    except HTTPException:
+        with connection() as db:
+            db.execute('DELETE FROM sessions WHERE csrf=%s', (result['csrf'],))
+        raise
+    return result
+
+
 class Claim(BaseModel):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
     verifier: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class Revocation(BaseModel):
+    token: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+
+
+@router.post('/revocation')
+def revocation(user=Depends(current_user)):
+    if user.get('device_kind') != 'mobile':
+        raise HTTPException(403, 'Eine mobile Geräteverbindung wird benötigt.')
+    token = secrets.token_urlsafe(32)
+    with connection() as db:
+        db.execute('UPDATE sessions SET revoke_hash=%s WHERE user_id=%s AND csrf=%s AND device_id=%s', (digest(token),user['id'],user['csrf'],user['device_id']))
+    return {'revoke_token':token}
+
+
+@router.post('/revoke')
+def revoke_receipt(body: Revocation, request: Request):
+    limit(request, 'mobile-revoke')
+    with connection() as db:
+        row = db.execute('SELECT device_id FROM sessions WHERE revoke_hash=%s FOR UPDATE', (digest(body.token),)).fetchone()
+        if row:
+            db.execute('UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s', (row['device_id'],))
+            db.execute('DELETE FROM sessions WHERE device_id=%s', (row['device_id'],))
+    return {'ok':True}
+
+
+@router.post('/enrol')
+def enrol(user=Depends(current_user)):
+    from .mobile_devices import bind
+    with connection() as db:
+        row = db.execute('SELECT device_id FROM sessions WHERE csrf=%s AND user_id=%s FOR UPDATE', (user['csrf'],user['id'])).fetchone()
+        if not row or row['device_id']:
+            raise HTTPException(409, 'Diese Anmeldung ist bereits einem Gerät zugeordnet.')
+        return {'revoke_token':bind(db, user['id'], user['csrf'])}
 
 
 @router.post("")
@@ -65,9 +115,8 @@ def exchange(body: Claim, response: Response):
             response.status_code = 202
             return {"pending": True}
         result = session_response(db, row["user_id"], response)
-        # session_response creates one session; identify it through its unique CSRF value.
-        db.execute("UPDATE sessions SET mobile_id=%s WHERE user_id=%s AND csrf=%s",
-                   (row["id"], row["user_id"], result["csrf"]))
+        from .mobile_devices import bind
+        result['revoke_token'] = bind(db, row['user_id'], result['csrf'], row['id'])
         db.execute("UPDATE mobile_logins SET consumed=true WHERE id=%s", (row["id"],))
         return result
 
@@ -92,6 +141,7 @@ def sessions(user=Depends(current_user)):
 @router.delete("/sessions/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection() as db:
+        db.execute("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (identity, user['id']))
         db.execute("DELETE FROM sessions WHERE user_id=%s AND mobile_id=%s", (user["id"], identity))
     return {"ok": True}
 
@@ -120,5 +170,6 @@ def cancel(identity: UUID, request: Request, user=Depends(current_user)):
         row = db.execute("DELETE FROM mobile_logins WHERE id=%s AND user_id=%s AND parent_hash=%s RETURNING id",
                          (identity, user["id"], digest(request.cookies["lumen_session"]))).fetchone()
         if row:
+            db.execute("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (identity, user['id']))
             db.execute("DELETE FROM sessions WHERE mobile_id=%s AND user_id=%s", (identity, user["id"]))
     return {"ok": True}

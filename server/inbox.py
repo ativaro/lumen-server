@@ -13,7 +13,7 @@ from pathlib import PurePosixPath
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
-from .content import access
+from .content import access, personal_storage
 from .db import connection
 from .service_access import service_cipher, resolve
 from . import mail_transport
@@ -86,7 +86,6 @@ def email_address(value):
 
 class Account(BaseModel):
     id: UUID
-    workspace_id: UUID
     title: str = Field(min_length=1, max_length=100)
     address: str = Field(max_length=254)
     username: str = Field(min_length=1, max_length=300)
@@ -103,13 +102,11 @@ class Account(BaseModel):
         return self
 
 
-def scoped(user, workspace=None):
+def scoped(user):
     if "device_id" in user:
         from .devices import require
 
         require(user, "inbox")
-        if workspace is not None and workspace != user["workspace_id"]:
-            raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     with connection() as db:
         if not db.execute("SELECT 1 FROM users WHERE id=%s AND active", (user["id"],)).fetchone():
             raise HTTPException(403, "Dieses Konto ist nicht aktiv.")
@@ -121,13 +118,13 @@ def owned(db, identity, user):
         "SELECT * FROM mail_accounts WHERE id=%s AND user_id=%s AND NOT revoked FOR SHARE",
         (identity, user["id"]),
     ).fetchone()
-    if not row or ("device_id" in user and row["workspace_id"] != user["workspace_id"]):
+    if not row:
         raise HTTPException(404, "Mailkonto nicht gefunden.")
     return row
 
 
 def public(row):
-    return {key: row[key] for key in ("id", "title", "address", "workspace_id", "imap_target", "smtp_target")}
+    return {key: row[key] for key in ("id", "title", "address", "imap_target", "smtp_target")}
 
 
 def credentials(row):
@@ -147,12 +144,13 @@ def credentials(row):
 
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
-    access(user, body.workspace_id, True)
+    workspace = personal_storage(user)
     target(body.imap_target, "imap")
     target(body.smtp_target, "smtp")
     cfg = {
         **body.model_dump(mode="json", exclude={"password", "store_credentials"}),
         "user_id": str(user["id"]),
+        "workspace_id": str(workspace),
         "password": body.password.get_secret_value(),
     }
     encrypted = service_cipher().encrypt(json.dumps(cfg).encode()).decode()
@@ -160,7 +158,7 @@ def create(body: Account, user=Depends(current_user)):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
         if not db.execute(
             "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (body.workspace_id, user["id"]),
+            (workspace, user["id"]),
         ).fetchone():
             raise HTTPException(403, "Mailkonten gehören in deinen privaten Bereich.")
         existing = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (body.id,)).fetchone()
@@ -180,7 +178,7 @@ def create(body: Account, user=Depends(current_user)):
             (
                 body.id,
                 user["id"],
-                body.workspace_id,
+                workspace,
                 body.title,
                 body.address,
                 encrypted,
@@ -192,15 +190,14 @@ def create(body: Account, user=Depends(current_user)):
 
 
 @router.get("/accounts")
-def accounts(workspace: UUID, user=Depends(current_user)):
-    scoped(user, workspace)
-    access(user, workspace)
+def accounts(user=Depends(current_user)):
+    scoped(user)
     with connection(user["id"]) as db:
         return [
             public(row)
             for row in db.execute(
-                "SELECT * FROM mail_accounts WHERE user_id=%s AND workspace_id=%s AND NOT revoked ORDER BY created",
-                (user["id"], workspace),
+                "SELECT * FROM mail_accounts WHERE user_id=%s AND NOT revoked ORDER BY created",
+                (user["id"],),
             ).fetchall()
         ]
 
@@ -322,7 +319,7 @@ def draft(body: Draft, user=Depends(current_user)):
         if existing:
             if any(existing[k] != getattr(body, k) for k in ("account_id", "recipients", "subject", "body")):
                 raise HTTPException(409, "Diese Entwurfs-ID wurde bereits anders verwendet.")
-            return existing
+            return {k: v for k, v in existing.items() if k != "workspace_id"}
         if (
             db.execute(
                 "SELECT count(*) AS n FROM mail_drafts WHERE user_id=%s AND created>now()-interval '1 day'",
@@ -331,7 +328,7 @@ def draft(body: Draft, user=Depends(current_user)):
             >= 100
         ):
             raise HTTPException(429, "Maximal 100 Entwürfe pro Tag.")
-        return db.execute(
+        created = db.execute(
             "INSERT INTO mail_drafts(id,user_id,workspace_id,account_id,recipients,subject,body) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
@@ -343,21 +340,24 @@ def draft(body: Draft, user=Depends(current_user)):
                 body.body,
             ),
         ).fetchone()
+        return {k: v for k, v in created.items() if k != "workspace_id"}
 
 
 @router.get("/drafts")
-def drafts(workspace: UUID, user=Depends(current_user)):
-    scoped(user, workspace)
-    access(user, workspace)
+def drafts(user=Depends(current_user)):
+    scoped(user)
     with connection(user["id"]) as db:
         db.execute(
             "UPDATE mail_drafts SET state='uncertain' WHERE user_id=%s AND state='sending' AND started<now()-interval '2 minutes'",
             (user["id"],),
         )
-        return db.execute(
-            "SELECT * FROM mail_drafts WHERE user_id=%s AND workspace_id=%s ORDER BY created DESC LIMIT 100",
-            (user["id"], workspace),
+        rows = db.execute(
+            "SELECT * FROM mail_drafts WHERE user_id=%s ORDER BY created DESC LIMIT 100",
+            (user["id"],),
         ).fetchall()
+
+
+    return [{k: v for k, v in row.items() if k != "workspace_id"} for row in rows]
 
 
 @router.post("/drafts/{identity}/decline")

@@ -1,11 +1,5 @@
 # Lernen und Freigaben
 
-**Stand 13.10.2026:** Der nachstehende bisherige Lernweg bleibt auf Talos installiert.
-Der neue native Skill-/MCP-Weg ist in Quellen und lokalen Kandidaten geprüft;
-[Umsetzungsstatus](notes-system-status.md) und [Talos-Grenze](talos-compatibility.md)
-trennen beide Stände. Die neue Oberfläche heißt Lumen Notes; Gedächtnis ist separat
-über die Assistent-Einstellungen erreichbar.
-
 Desktop und Server verwenden denselben `memory_learning.py`-Vertrag. Das konfigurierte
 Sprachmodell entscheidet semantisch in der Sprache der Unterhaltung. Der Speicher
 prüft höchstens drei Vorschläge, exakte Belege aus der Nutzernachricht, Größen,

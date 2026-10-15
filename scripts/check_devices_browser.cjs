@@ -21,8 +21,7 @@ await page.route('**/api/**',async route=>{
  if(p==='/api/security')data={totp:false};
  if(p==='/api/health')data={worker:true};
  if(p==='/api/devices')data=devices;
- if(p==='/api/devices/mini'&&method==='DELETE'){devices.find(d=>d.id==='mini').revoked=true;data={ok:true};}
- if(p==='/api/devices/mini/disconnection'){data={...devices.find(d=>d.id==='mini'),backup:{state:'undecided',kind:'s3',objects:3,bytes:1024,active_recoveries:0}};}
+ if(p==='/api/devices/mini'&&method==='DELETE'){assert(url.searchParams.get('remove')==='true','Removal only revoked access');devices.splice(devices.findIndex(d=>d.id==='mini'),1);data={ok:true};}
  if(p==='/api/managed-devices')data=devices.slice(0,2).map(d=>({...d,owned:true,operations:d.id==='work'?['services','update-check','update-apply','restart-watch','restart-jobs']:['services','update-check']}));
  if(p==='/api/desktop-actions')data=history.filter(a=>!url.searchParams.get('device_id')||a.device_id===url.searchParams.get('device_id')||a.wake_target===url.searchParams.get('device_id'));
  if(p==='/api/desktop-actions/failed-attempt/dismiss'){if(deleteFails){deleteFails=false;return route.fulfill({status:503,json:{detail:'Synthetic deletion failure'}})}history.splice(history.findIndex(a=>a.id==='failed-attempt'),1);data={ok:true};}
@@ -147,7 +146,6 @@ await page.getByRole('button',{name:'Gerät aufwecken',exact:true}).click();
 await page.getByText('Wecksignal gesendet. Auf Verbindung des Geräts warten.',{exact:true}).waitFor();
 assert(await page.getByRole('button',{name:'Studio-PC Nicht erreichbar',exact:true}).count()===1,'WOL falsely marked connected');
 await page.getByRole('button',{name:'Gerät hinzufügen',exact:true}).click();
-await page.getByRole('dialog').getByRole('button',{name:/Lumen Desktop/}).click();
 await page.getByRole('textbox',{name:'Gerätename',exact:true}).fill('Neuer Desktop');
 await page.getByRole('button',{name:'Verbindungsanfrage erstellen',exact:true}).click();
 await page.getByRole('link',{name:'In Lumen Desktop öffnen',exact:true}).waitFor();
@@ -195,15 +193,15 @@ await page.getByRole('button',{name:'Close',exact:true}).click();
 await page.getByLabel('Sprache / Language').selectOption('de');
 await page.getByRole('button',{name:'Mini-PC Wartet auf erste Verbindung',exact:true}).click();
 await page.getByRole('button',{name:'Verbindung',exact:true}).click();
-await page.getByRole('button',{name:'Verbindung trennen',exact:true}).click();
-await page.getByRole('dialog').getByRole('button',{name:'Abbrechen',exact:true}).click();
-assert(!devices.find(d=>d.id==='mini').revoked,'Cancelled disconnect revoked access');
-await page.getByRole('button',{name:'Verbindung trennen',exact:true}).click();
-await page.getByRole('dialog').getByRole('button',{name:'Trennen und Daten behalten',exact:true}).click();
-await page.getByRole('heading',{name:'Getrennt / verwaist',exact:true}).waitFor();
+await page.evaluate(()=>{window.confirm=()=>false});
+await page.getByRole('button',{name:'Gerät entfernen',exact:true}).click();
+assert(devices.some(d=>d.id==='mini'),'Cancelled removal deleted device');
+await page.evaluate(()=>{window.confirm=()=>true});
+await page.getByRole('button',{name:'Gerät entfernen',exact:true}).click();
+await page.getByRole('button',{name:'Mini-PC Wartet auf erste Verbindung',exact:true}).waitFor({state:'detached'});
 await page.reload();
-await page.getByRole('heading',{name:'Mini-PC',exact:true}).waitFor();
-assert(await page.getByRole('button',{name:/Mini-PC/}).count()===1,'Orphan disappeared');
+await page.getByRole('heading',{name:'Arbeitsplatz',exact:true}).waitFor();
+assert(await page.getByRole('button',{name:/Mini-PC/}).count()===0,'Removed device returned');
 assert(browserErrors.length===0,'Browser errors: '+browserErrors.join('; '));
 return 'PASS: all device action panels, pending/running/completed/failed/expired, update versions, snapshot metrics, real service 0/1/2/3 progress, health/expected idle, close/reopen, connection removal/cancel/reload, failed-attempt removal/error/reload, detail selection, read-only actions, lost-response receipt reuse, WOL status, pairing/cancellation, fleet access, DE/EN and responsive 390/768/1440.';
 

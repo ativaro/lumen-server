@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, Plus, RefreshCw, ShieldCheck } from "lucide-react";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { Empty } from "./ui";
 
@@ -47,10 +47,10 @@ function localInput(value: string) {
 }
 
 export function CalendarView({
-  space,
+  canCreate,
   onDirty,
 }: {
-  space: Space;
+  canCreate: boolean;
   onDirty: (value: boolean) => void;
 }) {
   const [accounts, setAccounts] = useState<Account[]>([]),
@@ -101,8 +101,8 @@ export function CalendarView({
   }
   async function refresh() {
     const [a, p, t] = await Promise.all([
-      api("/calendar/accounts?workspace=" + space.id),
-      api("/calendar/proposals?workspace=" + space.id),
+      api("/calendar/accounts"),
+      api("/calendar/proposals"),
       api("/inbox/targets"),
     ]);
     setAccounts(a);
@@ -117,7 +117,7 @@ export function CalendarView({
   }
   useEffect(() => {
     void run(refresh);
-  }, [space.id]);
+  }, []);
   useEffect(() => {
     setCollections([]);
     setCollection("");
@@ -574,7 +574,7 @@ export function CalendarView({
                 await api("/calendar/accounts", {
                   ...values,
                   id: crypto.randomUUID(),
-                  workspace_id: space.id,
+
                   store_credentials: true,
                 });
                 form.reset();

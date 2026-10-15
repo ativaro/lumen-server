@@ -48,7 +48,7 @@ def test_native_notebooks_and_web_collections(isolated_database, tmp_path, monke
     sync.sync(b)
     assert (b.root / "Desktop Empty").is_dir()
     assert b.scan()["notes"][0]["note_id"] == a.read(original["path"])["note_id"]
-    route = "/api/note-collections?workspace=" + str(user["workspace_id"])
+    route = "/api/note-collections"
     owner.post(route, json={"collection": "Web Empty"})
     response = owner.patch(route, json=dict(collection="Desktop Empty", target="Renamed"))
     assert response.status_code == 200, response.text
@@ -65,7 +65,7 @@ def test_native_notebooks_and_web_collections(isolated_database, tmp_path, monke
     web = owner.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]), title="Web new", body="Reverse", collection="From web"
+            title="Web new", body="Reverse", collection="From web"
         ),
     ).json()
     sync.sync(a)

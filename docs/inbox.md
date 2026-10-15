@@ -1,6 +1,6 @@
 # Inbox: private Mailkonten
 
-Vertrag: eigene Konten im privaten Arbeitsraum; IMAP ausschließlich lesend,
+Vertrag: Mailkonten gehören ausschließlich zum angemeldeten Benutzerkonto; IMAP ausschließlich lesend,
 SMTP nur nach Freigabe eines unveränderlichen Entwurfs im Browser. Das Modell kann
 Entwürfe vorschlagen, nicht senden. Keine automatische Übernahme von Mails als
 Gedächtnis. Geräte brauchen eine zusätzliche, standardmäßig deaktivierte Inbox-

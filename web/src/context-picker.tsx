@@ -10,11 +10,9 @@ export type Attachment = {
   title: string;
 };
 export function ContextPicker({
-  workspace,
   value,
   change,
 }: {
-  workspace: string;
   value: Attachment[];
   change: (value: Attachment[]) => void;
 }) {
@@ -33,8 +31,8 @@ export function ContextPicker({
     setBusy(true);
     try {
       const [notes, files] = await Promise.all([
-        api("/documents?workspace=" + workspace + "&ai_only=true"),
-        api("/files?workspace=" + workspace),
+        api("/documents?kind=note&ai_only=true"),
+        api("/files"),
       ]);
       setRows([
         ...notes.map((n: any) => ({
@@ -120,7 +118,7 @@ export function ContextPicker({
               setError("");
               try {
                 setSelected(
-                  await api("/context/preview?workspace=" + workspace, {
+                  await api("/context/preview", {
                     ...row,
                     mode,
                   }),

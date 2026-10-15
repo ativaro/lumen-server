@@ -2,10 +2,11 @@ from typing import Annotated, Literal
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
+from . import note_tags
 
 router = APIRouter(prefix="/api")
 
@@ -16,6 +17,16 @@ def access(user, workspace, write=False):
     if not role or (write and role == "reader"):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     return role
+
+
+def personal_storage(user):
+    # Legacy storage boundary only; projects never select this account destination.
+    with connection(user["id"]) as db:
+        rows = db.execute("SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)).fetchall()
+    if len(rows) != 1:
+        raise HTTPException(409, "Der persönliche Speicher ist nicht eindeutig zugeordnet.")
+    access(user, rows[0]["id"], True)
+    return rows[0]["id"]
 
 
 def event(db, workspace, kind, payload):
@@ -29,84 +40,17 @@ def event(db, workspace, kind, payload):
     )
 
 
-class Space(BaseModel):
-    title: str = Field(min_length=1, max_length=80)
+def public_document(row):
+    return {key: value for key, value in row.items() if key != "workspace_id"}
 
 
-class Member(BaseModel):
-    email: str = Field(min_length=3, max_length=254)
-    role: Literal["manager", "editor", "reader"]
-
-
-@router.post("/workspaces")
-def create_space(body: Space, user=Depends(current_user)):
-    identity = uuid4()
-    with connection() as db:
-        db.execute(
-            "INSERT INTO workspaces(id,title,owner_id,private) VALUES (%s,%s,%s,false)",
-            (identity, body.title, user["id"]),
-        )
-        db.execute("INSERT INTO memberships VALUES (%s,%s,'manager')", (identity, user["id"]))
-    return {"id": identity, "title": body.title, "private": False, "role": "manager"}
-
-
-@router.get("/workspaces/{workspace}/members")
-def members(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
-    with connection() as db:
-        return db.execute(
-            "SELECT u.id,u.name,u.email,m.role FROM memberships m JOIN users u ON u.id=m.user_id WHERE workspace_id=%s",
-            (workspace,),
-        ).fetchall()
-
-
-@router.post("/workspaces/{workspace}/members")
-def add_member(workspace: UUID, body: Member, user=Depends(current_user)):
-    if access(user, workspace) != "manager":
-        raise HTTPException(403, "Nur für die Bereichsverwaltung.")
-    with connection() as db:
-        space = db.execute("SELECT * FROM workspaces WHERE id=%s FOR UPDATE", (workspace,)).fetchone()
-        membership = db.execute(
-            "SELECT role FROM memberships WHERE workspace_id=%s AND user_id=%s FOR UPDATE",
-            (workspace, user["id"]),
-        ).fetchone()
-        if not membership or membership["role"] != "manager":
-            raise HTTPException(403, "Berechtigung inzwischen entzogen.")
-        if space["private"]:
-            raise HTTPException(400, "Private Bereiche können nicht geteilt werden.")
-        target = db.execute(
-            "SELECT id FROM users WHERE email=%s AND active", (body.email.lower(),)
-        ).fetchone()
-        if not target:
-            raise HTTPException(404, "Konto nicht gefunden. Zuerst zur Installation einladen.")
-        if target["id"] == space["owner_id"] and body.role != "manager":
-            raise HTTPException(400, "Die Bereichsverwaltung bleibt erhalten.")
-        db.execute(
-            "INSERT INTO memberships VALUES (%s,%s,%s) ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role",
-            (workspace, target["id"], body.role),
-        )
-    return {"ok": True}
-
-
-@router.delete("/workspaces/{workspace}/members/{person}")
-def remove_member(workspace: UUID, person: UUID, user=Depends(current_user)):
-    if access(user, workspace) != "manager":
-        raise HTTPException(403, "Nur für die Bereichsverwaltung.")
-    with connection() as db:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
-        space = db.execute("SELECT * FROM workspaces WHERE id=%s FOR UPDATE", (workspace,)).fetchone()
-        membership = db.execute(
-            "SELECT role FROM memberships WHERE workspace_id=%s AND user_id=%s FOR UPDATE",
-            (workspace, user["id"]),
-        ).fetchone()
-        if not membership or membership["role"] != "manager":
-            raise HTTPException(403, "Berechtigung inzwischen entzogen.")
-        if person == space["owner_id"]:
-            raise HTTPException(400, "Der Eigentümer muss im Bereich bleiben.")
-        db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (workspace, person))
-        from .memory_retrieval import revoke
-        revoke(workspace, person)
-    return {"ok": True}
+def document_view(row, user):
+    if "can_write" not in row:
+        with connection(user["id"]) as db:
+            row = {**row, "can_write": db.execute(
+                "SELECT lumen_role(%s) IN ('manager','editor') AS allowed", (row["workspace_id"],)
+            ).fetchone()["allowed"] is True}
+    return note_tags.annotated(row)
 
 
 def note_path(value):
@@ -145,23 +89,38 @@ class Collection(NoteOptions):
     collection: str = Field(min_length=1, max_length=512)
 
 
-@router.get("/note-collections")
-def collections(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def collection_storage(user, name, document_id=None):
+    if document_id is not None:
+        row = get_document(document_id, user)
+        if row["kind"] != "note" or not (row["collection"] == name or row["collection"].startswith(name + "/")):
+            raise HTTPException(409, "Diese Notiz gehört nicht zu dieser Sammlung.")
+        return row["workspace_id"]
     with connection(user["id"]) as db:
-        return db.execute(
-            """SELECT name,count(d.id) AS count FROM
-            (SELECT name FROM note_collections WHERE workspace_id=%s
-             UNION SELECT collection FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted
-             UNION SELECT collection FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL) c
-            LEFT JOIN documents d ON d.workspace_id=%s AND d.kind='note' AND NOT d.deleted AND d.collection=c.name
-            GROUP BY name ORDER BY name""",
-            (workspace, workspace, workspace, workspace),
-        ).fetchall()
+        rows = db.execute("""SELECT workspace_id FROM note_collections WHERE name=%s
+            UNION SELECT workspace_id FROM documents WHERE kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s))
+            UNION SELECT workspace_id FROM knowledge_permissions WHERE collection=%s AND allowed IS NOT NULL""",
+            (name, name, name + "/", name)).fetchall()
+    if len(rows) != 1:
+        raise HTTPException(409, "Bitte zuerst eine Notiz dieser Sammlung auswählen; die Zuordnung ist nicht eindeutig.")
+    return rows[0]["workspace_id"]
+
+
+@router.get("/note-collections")
+def collections(user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        return db.execute("""WITH c AS (
+            SELECT workspace_id,name FROM note_collections
+            UNION SELECT workspace_id,collection FROM documents WHERE kind='note' AND NOT deleted
+            UNION SELECT workspace_id,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
+            SELECT c.name,count(d.id) AS count,
+            count(DISTINCT c.workspace_id)=1 AND bool_and(lumen_role(c.workspace_id) IN ('manager','editor')) AS can_write
+            FROM c LEFT JOIN documents d ON d.workspace_id=c.workspace_id AND d.collection=c.name AND d.kind='note' AND NOT d.deleted
+            GROUP BY c.name ORDER BY c.name""").fetchall()
 
 
 @router.post("/note-collections")
-def create_collection(body: Collection, workspace: UUID, user=Depends(current_user)):
+def create_collection(body: Collection, user=Depends(current_user)):
+    workspace = personal_storage(user)
     access(user, workspace, True)
     with connection(user["id"]) as db:
         from .note_collections_sync import lock
@@ -174,7 +133,8 @@ def create_collection(body: Collection, workspace: UUID, user=Depends(current_us
 
 
 @router.delete("/note-collections")
-def delete_collection(body: Collection, workspace: UUID, user=Depends(current_user)):
+def delete_collection(body: Collection, document_id: UUID | None = None, user=Depends(current_user)):
+    workspace = collection_storage(user, body.collection, document_id)
     access(user, workspace, True)
     with connection(user["id"]) as db:
         from .note_collections_sync import lock
@@ -209,16 +169,43 @@ def assigned_path(db, workspace, identity, collection, previous=None):
     return path
 
 
-class Document(NoteOptions):
+class NoteTagDraft(BaseModel):
+    body: str = Field(max_length=200000)
+    tag: str = Field(default="", max_length=200)
+    action: Literal["list", "add", "remove"]
+
+
+@router.post("/note-drafts/tags")
+def transform_note_tags(body: NoteTagDraft, user=Depends(current_user)):
+    from . import note_drafts
+    if user.get("device_kind") == "mobile":
+        from .mobile_devices import area
+        area(user, "notes")
+    try:
+        text = body.body if body.action == "list" else note_drafts.add_tag(body.body, body.tag) if body.action == "add" else note_drafts.rename_tag(body.body, body.tag, "", descendants=False)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    if len(text) > 200000:
+        raise HTTPException(422, "Die Notiz ist zu groß.")
+    return {"body": text, "tags": note_tags.tags(text)}
+
+
+class DocumentRequest(NoteOptions):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID | None = None
     memory_kind: Literal["fact", "preference", "decision", "solution"] = "fact"
-    workspace_id: UUID
     kind: Literal["note", "memory", "project"] = "note"
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=200000)
     confirmed: bool = False
 
 
+class Document(DocumentRequest):
+    workspace_id: UUID
+
+
 class Edit(NoteOptions):
+    operation_id: UUID | None = None
     memory_kind: Literal["fact", "preference", "decision", "solution"] | None = None
     revision: int = Field(ge=1)
     title: str = Field(min_length=1, max_length=200)
@@ -228,7 +215,6 @@ class Edit(NoteOptions):
 
 @router.get("/documents")
 def documents(
-    workspace: UUID,
     kind: Literal["note", "memory", "project"] = "note",
     q: str = Query("", max_length=200),
     user=Depends(current_user),
@@ -237,20 +223,43 @@ def documents(
     memory_category: Literal["fact", "preference", "decision", "solution", "profile", "correction"] | None = None,
     offset: Annotated[int, Query(ge=0, le=5000)] = 0,
 ):
-    access(user, workspace)
+    q, selected_tags = note_tags.search_terms(q) if kind == 'note' else (q, [])
     with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT * FROM documents WHERE workspace_id=%s AND kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
-            (workspace, kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, memory_category, memory_category, memory_category, memory_category, offset),
+        if selected_tags:
+            with db.cursor(name='tag_search') as cursor:
+                cursor.itersize = 25
+                cursor.execute(
+                    "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) ORDER BY updated DESC,id",
+                    ('%' + q + '%', '%' + q + '%', collection, collection, ai_only),
+                )
+                return [public_document(row) for row in note_tags.page(cursor, selected_tags, offset)]
+        rows = db.execute(
+            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
+            (kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, memory_category, memory_category, memory_category, memory_category, offset),
         ).fetchall()
+        return [public_document(note_tags.annotated(row)) for row in rows]
 
 
 @router.post("/documents")
-def create_document(body: Document, user=Depends(current_user)):
+def create_document(body: DocumentRequest, user=Depends(current_user)):
+    internal = Document(**body.model_dump(exclude_unset=True), workspace_id=personal_storage(user))
+    return public_document(store_document(internal, user))
+
+
+def store_document(body: Document, user):
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import area
+        area(user, {'note':'notes', 'memory':'memory_sync', 'project':'projects'}[body.kind])
     access(user, body.workspace_id, True)
     if body.kind == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_mobile
+        lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[body.kind])
+        from .note_receipts import begin, finish
+        replay = begin(db, user, body)
+        if replay is not None:
+            return document_view(replay, user)
         from .memory_lifecycle import lock
         lock(db, body.workspace_id)
         identity = uuid4()
@@ -280,16 +289,21 @@ def create_document(body: Document, user=Depends(current_user)):
             "document.changed",
             {"id": str(row["id"]), "kind": body.kind, "revision": 1},
         )
-    return row
+        finish(db, user, body, row)
+    return document_view(row, user)
 
 
 @router.get("/documents/{identity}")
+def document_details(identity: UUID, user=Depends(current_user)):
+    return public_document(get_document(identity, user))
+
+
 def get_document(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row = db.execute("SELECT * FROM documents WHERE id=%s AND NOT deleted", (identity,)).fetchone()
+        row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND NOT deleted", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Eintrag nicht gefunden.")
-    return row
+    return document_view(row, user)
 
 
 @router.patch("/documents/{identity}")
@@ -299,6 +313,12 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
     if old["kind"] == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_mobile
+        lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[old['kind']])
+        from .note_receipts import begin, finish
+        replay = begin(db, user, body, identity)
+        if replay is not None:
+            return public_document(document_view(replay, user))
         from .memory_lifecycle import lock
         lock(db, old["workspace_id"])
         path = (
@@ -327,7 +347,8 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
             "document.changed",
             {"id": str(identity), "kind": row["kind"], "revision": row["revision"]},
         )
-    return row
+        finish(db, user, body, row, identity)
+    return public_document(document_view(row, user))
 
 
 @router.delete("/documents/{identity}")
@@ -335,6 +356,8 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
     old = get_document(identity, user)
     access(user, old["workspace_id"], True)
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_mobile
+        lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[old['kind']])
         if old["kind"]=="memory":
             from .memory_lifecycle import lock,forget
             lock(db,old["workspace_id"])
@@ -344,7 +367,8 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
         ).fetchone()
         if not row:
             raise HTTPException(409, "Inzwischen geändert.")
-        if old["kind"]=="memory":forget(db,old["workspace_id"],old)
+        if old["kind"] == "memory":
+            forget(db, old["workspace_id"], old)
         event(
             db,
             row["workspace_id"],
@@ -355,22 +379,22 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
 
 
 @router.get("/events")
-def events(workspace: UUID, after: int = Query(0, ge=0), user=Depends(current_user)):
-    access(user, workspace)
+def events(after: int = Query(0, ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT * FROM events WHERE workspace_id=%s AND id>%s ORDER BY id LIMIT 200", (workspace, after)
-        ).fetchall()
+        # All authorized writers finish before the account cursor advances.
+        for row in db.execute("SELECT id FROM workspaces ORDER BY id").fetchall():
+            db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["id"]),))
+        rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
+    return [{key: value for key, value in row.items() if key != "workspace_id"} for row in rows]
 
 
 @router.get("/search")
-def search(workspace: UUID, q: str = Query(min_length=2, max_length=200), user=Depends(current_user)):
-    access(user, workspace)
+def search(q: str = Query(min_length=2, max_length=200), user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute(
-            """SELECT id,title,kind FROM documents WHERE workspace_id=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s)
-          UNION ALL SELECT id,name AS title,'file' AS kind FROM files WHERE workspace_id=%s AND purpose='user' AND current AND NOT trashed AND name ILIKE %s LIMIT 8""",
-            (workspace, "%" + q + "%", "%" + q + "%", workspace, "%" + q + "%"),
+            """SELECT id,title,kind FROM documents WHERE NOT deleted AND (title ILIKE %s OR body ILIKE %s)
+          UNION ALL SELECT id,name AS title,'file' AS kind FROM files WHERE purpose='user' AND current AND NOT trashed AND name ILIKE %s LIMIT 8""",
+            ("%" + q + "%", "%" + q + "%", "%" + q + "%"),
         ).fetchall()
 
 
@@ -402,7 +426,8 @@ class RenameCollection(Collection):
 
 
 @router.patch("/note-collections")
-def rename_collection(body: RenameCollection, workspace: UUID, user=Depends(current_user)):
+def rename_collection(body: RenameCollection, document_id: UUID | None = None, user=Depends(current_user)):
+    workspace = collection_storage(user, body.collection, document_id)
     access(user, workspace, True)
     source, target = body.collection, body.target
     if source == target:
@@ -447,3 +472,7 @@ def rename_collection(body: RenameCollection, workspace: UUID, user=Depends(curr
             )
         event(db, workspace, "collection.renamed", {"from": source, "to": target})
     return {"name": target}
+
+
+from .note_capture import register as register_note_capture  # noqa: E402 - requires the document types above
+register_note_capture(router)

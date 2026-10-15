@@ -22,7 +22,6 @@ def setup_service(monkeypatch, always=False):
     owner, user = account()
     config = {
         "id": str(uuid4()),
-        "workspace_id": str(user["workspace_id"]),
         "title": "Synthetic service",
         "origin": "https://service.test",
         "token_secret": SECRET,
@@ -41,7 +40,7 @@ def setup_service(monkeypatch, always=False):
 def test_owner_revision_unlock_redaction_and_single_write(monkeypatch):
     owner, user, config = setup_service(monkeypatch)
     other, _ = account()
-    assert other.get("/api/services", params={"workspace": config["workspace_id"]}).status_code == 403
+    assert other.get("/api/services").json() == []
     sent = []
 
     def send(cfg, op, body):
@@ -90,7 +89,7 @@ def test_owner_revision_unlock_redaction_and_single_write(monkeypatch):
 def test_restart_opt_in_device_scope_and_uncertain_write(monkeypatch):
     owner, user, config = setup_service(monkeypatch, always=True)
     broker._unlocked.clear()
-    assert owner.get("/api/services", params={"workspace": config["workspace_id"]}).json()[0]["unlocked"]
+    assert owner.get("/api/services").json()[0]["unlocked"]
     device = owner.post("/api/devices", json={"name": "Services disabled", "capabilities": []}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     assert "services" not in native.get("/bridge/me").json()["capabilities"]
@@ -275,9 +274,9 @@ def test_separate_key_restore_and_encrypted_owner_binding(monkeypatch):
     key = path.read_bytes()
     assert path.stat().st_mode & 0o777 == 0o600
     path.unlink()
-    assert owner.get("/api/services", params={"workspace": service["workspace_id"]}).status_code == 423
+    assert owner.get("/api/services").status_code == 423
     path.write_bytes(key)
-    assert owner.get("/api/services", params={"workspace": service["workspace_id"]}).status_code == 200
+    assert owner.get("/api/services").status_code == 200
     with connection() as db:
         db.execute("UPDATE service_access SET origin='https://other.test' WHERE id=%s", (service["id"],))
-    assert owner.get("/api/services", params={"workspace": service["workspace_id"]}).status_code == 409
+    assert owner.get("/api/services").status_code == 409

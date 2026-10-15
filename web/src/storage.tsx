@@ -255,7 +255,7 @@ const size = (n: number) =>
       : n < 1024 ** 3
         ? (n / 1024 ** 2).toFixed(1) + " MiB"
         : (n / 1024 ** 3).toFixed(1) + " GiB";
-export function StorageUsage({ workspace }: { workspace: string }) {
+export function StorageUsage() {
   const [usage, setUsage] = useState<Usage | null>(null),
     [error, setError] = useState("");
   useEffect(() => {
@@ -263,7 +263,7 @@ export function StorageUsage({ workspace }: { workspace: string }) {
     setUsage(null);
     setError("");
     api<Usage>(
-      "/files-storage?workspace=" + workspace,
+      "/files-storage",
       undefined,
       undefined,
       c.signal,
@@ -275,13 +275,13 @@ export function StorageUsage({ workspace }: { workspace: string }) {
         if (!c.signal.aborted) setError(e.message);
       });
     return () => c.abort();
-  }, [workspace]);
+  }, []);
   return (
     <section className="panel form-panel">
       <h2>{tr("Speicherbelegung")}</h2>
       <p>
         {tr(
-          "Dateien und Anwendungsdaten dieses Projekts bleiben getrennt. Cache und Sicherungen gehören zu deinem Konto.",
+          "Dateien und Anwendungsdaten werden getrennt erfasst. Angezeigt werden nur Daten, auf die du Zugriff hast.",
         )}
       </p>
       {error && <p role="alert">{error}</p>}
@@ -304,7 +304,7 @@ export function StorageUsage({ workspace }: { workspace: string }) {
                 ? tr("Nicht ermittelbar")
                 : size(usage.cache)}
             </dd>
-            <small>{tr("Dein Engine-Cache in diesem Projekt")}</small>
+            <small>{tr("Dein Engine-Cache")}</small>
           </div>
           <div>
             <dt>{tr("Backups")}</dt>

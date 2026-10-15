@@ -18,44 +18,39 @@ def lock(db, workspace):
 
 
 @router.get("")
-def overview(workspace: UUID, user=Depends(current_user)):
+def overview(user=Depends(current_user)):
     from .photo_analysis import ready, VERSION
 
-    access(user, workspace)
     with connection(user["id"]) as db:
         counts = db.execute(
             """SELECT count(*) AS total, count(a.file_id) AS analyzed
             FROM files f LEFT JOIN photo_analysis a ON a.file_id=f.id
-            WHERE f.workspace_id=%s AND """
+            WHERE """
             + ELIGIBLE,
-            (workspace,),
         ).fetchone()
         pending = db.execute(
-            """SELECT f.id FROM files f WHERE f.workspace_id=%s AND """
+            """SELECT f.id FROM files f WHERE lumen_role(f.workspace_id) IN ('manager','editor') AND """
             + ELIGIBLE
             + """
             AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
             AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_analyze' AND t.state IN ('queued','running'))
             ORDER BY f.created DESC,f.id DESC LIMIT 10""",
-            (workspace,),
         ).fetchall()
         tasks = db.execute(
             """SELECT t.id,t.state,t.error,t.media_file FROM tasks t JOIN files f ON f.id=t.media_file
-            WHERE t.workspace_id=%s AND t.kind='photo_analyze' AND """
+            WHERE t.kind='photo_analyze' AND """
             + ELIGIBLE
             + """
             ORDER BY t.created DESC,t.id DESC LIMIT 10""",
-            (workspace,),
         ).fetchall()
         categories = db.execute(
             """SELECT c->>'category' AS key,count(*) AS count,
             (array_agg(f.id ORDER BY f.created DESC,f.id DESC))[1] AS cover_id
             FROM photo_analysis a JOIN files f ON f.id=a.file_id
             CROSS JOIN LATERAL jsonb_array_elements(a.categories) c
-            WHERE f.workspace_id=%s AND """
+            WHERE """
             + ELIGIBLE
             + " GROUP BY c->>'category'",
-            (workspace,),
         ).fetchall()
     by_key = {row["key"]: row for row in categories}
     return {
@@ -78,10 +73,10 @@ def overview(workspace: UUID, user=Depends(current_user)):
 
 @router.post("/analyze/{identity}")
 def analyze(identity: UUID, body: Process, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+    from .jobs import NewTask, submit, get_task, public_task
 
     photo = original(identity, user)
-    return submit(
+    return public_task(get_task(submit(
         NewTask(
             workspace_id=photo["workspace_id"],
             kind="photo_analyze",
@@ -90,23 +85,24 @@ def analyze(identity: UUID, body: Process, user=Depends(current_user)):
             idempotency_key="photo-analyze:" + str(body.request_id),
         ),
         user,
-    )
+    )["id"], user))
 
 
 @router.get("/people")
-def people(workspace: UUID, after: UUID | None = None, user=Depends(current_user)):
-    access(user, workspace)
+def people(after: UUID | None = None, merge_from: UUID | None = None, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        origin = person(db, merge_from) if merge_from else None
         rows = db.execute(
-            """SELECT p.id,p.name,p.revision,count(DISTINCT f.id) AS count,
+            """SELECT p.id,p.name,p.revision,lumen_role(p.workspace_id) IN ('manager','editor') AS can_write,count(DISTINCT f.id) AS count,
             (array_agg(f.id ORDER BY f.created DESC,f.id DESC,x.id))[1] AS cover_id,
             (array_agg(to_jsonb(x.box) ORDER BY f.created DESC,f.id DESC,x.id))[1] AS box
             FROM photo_people p JOIN photo_faces x ON x.person_id=p.id
-            JOIN files f ON f.id=x.file_id WHERE p.workspace_id=%s AND NOT x.hidden AND """
+            JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND """
             + ELIGIBLE
+            + (" AND p.workspace_id=%s" if origin else "")
             + (" AND p.id>%s" if after else "")
             + " GROUP BY p.id ORDER BY p.id LIMIT 61",
-            (workspace, after) if after else (workspace,),
+            ([origin["workspace_id"]] if origin else []) + ([after] if after else []),
         ).fetchall()
     return {"items": rows[:60], "next_cursor": rows[59]["id"] if len(rows) > 60 else None}
 

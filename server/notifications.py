@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
 from .auth import current_user
 from .db import connection
+from .content import personal_storage
 from .devices import device_user, require
 
 router = APIRouter()
@@ -27,22 +28,19 @@ def remind(body, user):
             422, "Bitte einen zukünftigen Zeitpunkt mit Zeitzone innerhalb eines Jahres wählen."
         )
     with connection(user["id"]) as db:
-        workspace = db.execute(
-            "SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)
-        ).fetchone()
-        if not workspace:
-            raise HTTPException(404, "Privates Projekt fehlt.")
+        storage = personal_storage(user)
         existing = db.execute(
             "SELECT * FROM notifications WHERE user_id=%s AND reminder_key=%s",
             (user["id"], body.idempotency_key),
         ).fetchone()
         if existing:
-            return existing
-        return db.execute(
+            return {k: v for k, v in existing.items() if k != "workspace_id"}
+        created = db.execute(
             """INSERT INTO notifications(user_id,workspace_id,title,snoozed_until,reminder_key)
             VALUES (%s,%s,%s,%s,%s) ON CONFLICT(user_id,reminder_key) DO UPDATE SET reminder_key=EXCLUDED.reminder_key RETURNING *""",
-            (user["id"], workspace["id"], body.title, body.due, body.idempotency_key),
+            (user["id"], storage, body.title, body.due, body.idempotency_key),
         ).fetchone()
+        return {k: v for k, v in created.items() if k != "workspace_id"}
 
 
 @router.post("/api/notifications/reminders")
@@ -68,7 +66,7 @@ def page(user, after, descending=False):
         # Pages are rescanned: future reminders cannot block ready higher IDs,
         # and read/archive changes below a device's delivery cursor are still seen.
         rows = db.execute(
-            """SELECT id,workspace_id,task_id,left(title,300) AS title,
+            """SELECT id,task_id,left(title,300) AS title,
             left(body,2000) AS body,created,read,archived,snoozed_until,state_revision,attention
             FROM notifications WHERE user_id=%s AND id"""
             + ("<" if descending else ">")
@@ -125,17 +123,18 @@ def update(identity, body, user):
         if not row:
             raise HTTPException(404, "Meldung nicht gefunden.")
         if all(row[key] == value for key, value in fields.items()):
-            return row  # Retry after a lost response is harmless.
+            return {k: v for k, v in row.items() if k != "workspace_id"}  # Retry after a lost response is harmless.
         if row["state_revision"] != body.revision:
             raise HTTPException(
                 409, "Der Meldungszustand wurde auf einem anderen Gerät geändert. Bitte erneut wählen."
             )
-        return db.execute(
+        updated = db.execute(
             "UPDATE notifications SET "
             + ",".join(key + "=%s" for key in fields)
             + " WHERE id=%s RETURNING *",
             (*fields.values(), identity),
         ).fetchone()
+        return {k: v for k, v in updated.items() if k != "workspace_id"}
 
 
 @router.post("/api/notifications/{identity}")

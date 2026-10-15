@@ -43,10 +43,10 @@ def test_review_is_explicit_atomic_private_and_preserves_learning():
     assert approved["confirmed"] and approved["memory_meta"] == first["memory_meta"]
     assert owner.get("/api/memory/review").json()["pending"] == 0
     with connection(user["id"]) as db:
-        assert len(memories(db, user["workspace_id"], "", browse=True)) == 2
+        assert len(memories(db, "", browse=True)) == 2
     assert consent(owner, [approved], False).status_code == 200
     with connection(user["id"]) as db:
-        assert len(memories(db, user["workspace_id"], "", browse=True)) == 1
+        assert len(memories(db, "", browse=True)) == 1
 
 
 def test_permission_only_edit_preserves_automatic_but_text_edit_protects_manual():
@@ -90,7 +90,7 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     from fastapi.testclient import TestClient
     from server.app import app
     from server.memory_learner import learn
-    from test_memory_learner import completed
+    from test_memory_learner import completed, submit
 
     source = Path(os.getenv("LUMEN_DESKTOP_FILES", str(Path(__file__).resolve().parents[2] / "lumen-search-qml/files")))
     if not (source / "memory_sync.py").is_file():
@@ -128,12 +128,12 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     settings = owner.get("/api/memory/preferences").json()
     owner.put("/api/memory/preferences", json=dict(settings, enabled=True, learn=True, automatic=True)).raise_for_status()
     with connection(user["id"]) as db:
-        assert memories(db, user["workspace_id"], "", browse=True) == []
+        assert memories(db, "", browse=True) == []
     consent(owner, [entry]).raise_for_status()
     with connection(user["id"]) as db:
-        assert str(memories(db, user["workspace_id"], "", browse=True)[0]["id"]) == entry["id"]
+        assert str(memories(db, "", browse=True)[0]["id"]) == entry["id"]
     corrected = dict(item, path=entry["id"], text="詳しく答える。", evidence="詳しく", correction=True)
-    monkeypatch.setattr("server.engine.respond", lambda *args: json.dumps(dict(memories=[corrected])))
+    monkeypatch.setattr("server.engine.respond", lambda task, *args: submit(task, [corrected]))
     learn(completed(owner, user, "詳しく"))
     current = owner.get("/api/documents/" + entry["id"]).json()
     assert current["body"] == corrected["text"] and current["memory_meta"]["correction"]
@@ -149,5 +149,5 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     memory.forget(copied["path"], copied["hash"])
     sync.synchronize(store)
     with connection(user["id"]) as db:
-        assert memories(db, user["workspace_id"], "", browse=True) == []
+        assert memories(db, "", browse=True) == []
     assert owner.get("/api/memory/review").json()["items"] == []

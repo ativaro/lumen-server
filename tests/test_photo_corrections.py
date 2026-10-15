@@ -1,3 +1,4 @@
+from legacy_photo_fixtures import shared_library, revoke
 from test_auth import account
 from test_photos import upload, png
 from test_photo_discover import result, run
@@ -55,7 +56,6 @@ def test_hidden_faces_leave_people_search_and_matching_but_can_be_restored(monke
     assert len(owner.get('/api/photos/discover/people', params=params).json()['items']) == 2
     # A reader can view shared captions but cannot write them or hide detections.
     reader, person = account()
-    workspace = owner.post('/api/workspaces', json={'title': 'Shared'}).json()['id']
-    owner.post('/api/workspaces/' + workspace + '/members', json={'email': person['email'], 'role': 'reader'}).raise_for_status()
+    workspace = shared_library(owner, person)
     shared = upload(owner, workspace)
     assert reader.put('/api/photos/' + shared['id'] + '/labels', json={'caption': '', 'rating': 0, 'revision': 0}).status_code == 403

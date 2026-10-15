@@ -15,6 +15,8 @@ FIELDS = "id,parent,current,sha256,size,created"
 
 
 def locked(db, user):
+    from .mobile_devices import lock as lock_mobile
+    lock_mobile(db, user, "vault_sync")
     if "device_id" in user:
         require(user, "vault_sync")
     # serialize one personal vault per user; split by vault ID if multi-vault is added.

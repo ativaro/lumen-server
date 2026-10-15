@@ -7,11 +7,11 @@ from server.app import app
 def test_collection_consent_inheritance_revocation_and_sync():
     owner, user = account()
     space = str(user["workspace_id"])
-    route = "/api/knowledge-permissions?workspace=" + space
+    route = "/api/knowledge-permissions"
 
     def note(folder="Work", **extra):
         response = owner.post(
-            "/api/documents", json=dict(workspace_id=space, title="Context", collection=folder, **extra)
+            "/api/documents", json=dict(title="Context", collection=folder, **extra)
         )
         assert response.status_code == 200, response.text
         return response.json()
@@ -51,13 +51,14 @@ def test_permission_is_account_scoped_and_prepared_proposal_is_rechecked():
     owner, user = account()
     stranger, _ = account()
     space = str(user["workspace_id"])
-    route = "/api/knowledge-permissions?workspace=" + space
+    route = "/api/knowledge-permissions"
     body = dict(collection="Work", allowed=True, revision=0)
-    assert stranger.put(route, json=body).status_code == 403
+    assert stranger.get(route).json() == []
     assert owner.put(route, json=body).status_code == 200
     doc = owner.post(
-        "/api/documents", json=dict(workspace_id=space, title="Original", collection="Work")
+        "/api/documents", json=dict(title="Original", collection="Work")
     ).json()
+    assert stranger.put(route + "?document_id=" + doc["id"], json=body).status_code == 404
     change = proposal(owner, user, doc)
     assert owner.put(route, json=dict(body, allowed=False, revision=1)).status_code == 200
     assert owner.post("/api/proposals/" + change["id"] + "/approve", json={}).status_code == 409
@@ -70,7 +71,7 @@ def test_undo_preserves_later_edits_and_is_not_repeatable():
     owner, user = account()
     doc = owner.post(
         "/api/documents",
-        json=dict(workspace_id=str(user["workspace_id"]), title="Original", body="Keep", ai_allowed=True),
+        json=dict(title="Original", body="Keep", ai_allowed=True),
     ).json()
     change = proposal(owner, user, doc)
     url = "/api/proposals/" + change["id"]
@@ -93,7 +94,7 @@ def test_paired_context_needs_both_capabilities_and_fresh_grant():
     space = str(user["workspace_id"])
     doc = owner.post(
         "/api/documents",
-        json=dict(workspace_id=space, title="Galaxy", body="Galaxy context", ai_allowed=True),
+        json=dict(title="Galaxy", body="Galaxy context", ai_allowed=True),
     ).json()
     clients = []
     for caps in (["notes"], ["notes", "memory"]):
@@ -120,15 +121,15 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
 
     owner, user = account()
     space = str(user["workspace_id"])
-    route = "/api/knowledge-permissions?workspace=" + space
+    route = "/api/knowledge-permissions"
     owner.put(
         route, json=dict(collection="Work", allowed=True, edit_notes=True, revision=0)
     ).raise_for_status()
     doc = owner.post(
-        "/api/documents", json=dict(workspace_id=space, title="Original", body="Keep", collection="Work")
+        "/api/documents", json=dict(title="Original", body="Keep", collection="Work")
     ).json()
     task = owner.post(
-        "/api/tasks", json=dict(workspace_id=space, prompt="Update my note", idempotency_key=str(uuid4()))
+        "/api/tasks", json=dict(prompt="Update my note", idempotency_key=str(uuid4()))
     ).json()
     with connection() as db:
         task = db.execute(
@@ -192,16 +193,16 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
     owner, user = account()
     space = str(user["workspace_id"])
     owner.put(
-        "/api/knowledge-permissions?workspace=" + space,
+        "/api/knowledge-permissions",
         json=dict(collection="Work", allowed=True, edit_notes=True, revision=0),
     ).raise_for_status()
     doc = owner.post(
         "/api/documents",
-        json=dict(workspace_id=space, title="Travel", body="Take the train", collection="Work"),
+        json=dict(title="Travel", body="Take the train", collection="Work"),
     ).json()
     job = owner.post(
         "/api/tasks",
-        json=dict(workspace_id=space, prompt="Update my travel note", idempotency_key=str(uuid4())),
+        json=dict(prompt="Update my travel note", idempotency_key=str(uuid4())),
     ).json()
     decisions = iter(
         [

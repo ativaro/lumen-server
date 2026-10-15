@@ -27,9 +27,9 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
     assert other.get(route).status_code == 404
     assert (
         other.post(
-            "/api/photos/comparisons", params={"workspace": workspace}, json={"request_id": str(uuid4())}
-        ).status_code
-        == 403
+            "/api/photos/comparisons", json={"request_id": str(uuid4())}
+        ).json()
+        == []
     )
     assert client.get("/api/photos/comparisons", params={"workspace": workspace}).json()["missing"] == 12
     body = {"request_id": str(uuid4())}
@@ -46,7 +46,7 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
     assert client.get("/api/photos/comparisons", params={"workspace": workspace}).json()["missing"] == 2
     result = client.get(route).json()
     assert result["prepared"] and result["comparable"] and len(result["items"]) == 9, result
-    assert all(p["difference"] == 0 and p["workspace_id"] == workspace for p in result["items"])
+    assert all(p["difference"] == 0 and "workspace_id" not in p for p in result["items"])
     with connection() as db:
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (result["items"][0]["id"],))
         db.execute("UPDATE files SET current=false WHERE id=%s", (result["items"][1]["id"],))

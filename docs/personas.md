@@ -67,35 +67,6 @@ Eigene Stilmerkmale haben Vorrang. Standard bleibt Lotse; kein Konto wird umgest
 Desktop und Server verwenden denselben zusätzlichen Charaktertext ausschließlich
 bei Auswahl von `kate`; die bisherigen fünf Vorlagen behalten ihren Prompt.
 
-## Installiert und geprüft am 12. Oktober 2026
-
-Kate ist auf dem Desktop sowie auf Talos Staging und Produktion installiert.
-Die alte lokale Docker-Instanz wurde bei dieser Erweiterung nicht umgestellt.
-Desktop-Hauptprogramm, Suche und Files laden die neue Vorlage nach dem nächsten
-Prozessstart. Bereits geöffnete Gespräche wurden nicht unterbrochen.
-
-- 7 native Tests, 12 Server-/Engine-Tests und der Web-Build bestanden.
-- Browser: Auswählen/Speichern/Neuladen, Vorschau, persönliche Namen, Konflikte,
-  Folgefragen, neues Gespräch, DE/EN und 320/768/1024/1440 Pixel geprüft.
-- Installierte native Einstellungsseite mit temporären Einstellungen geprüft.
-  Desktop-/Server-Prompts stimmen überein; die fünf bisherigen Prompts sind unverändert.
-- Staging und Produktion: echte HTTPS-Profile und Gesprächsauswahl,
-  Revisionsprüfung, Migration 098, erhaltene Nutzerprofile und ausgelieferte
-  Asset-Hashes geprüft. Installierter Engine-Pfad mit kontrollierter Modellantwort
-  und unveränderten Werkzeugrechten geprüft; keine Bewertung echter Modellantworten.
-  Temporäre Testkonten und ihre Daten wurden wieder entfernt.
-- Vor Migration: verschlüsselte PostgreSQL-Sicherungen auf dem unabhängigen
-  Recovery-Laufwerk, vollständiges Rücklesen und Restore-Inhaltsverzeichnis geprüft.
-
-API/Worker: `b13b5f561232aa69d7b10e5f72a1a2ab95de86a5b5d2e603691af2a7ccea956e`.
-Web: `775dbdf044f8e960ed4e07fb7769014787f43781c6aa2d70d4405d21a17348ea`.
-Die Images ergänzen den vorher installierten Stand; das Halo-Design bleibt erhalten.
-Quellen, Prüfungen, Backups und Rückweg liegen unter
-`~/.local/state/lumen-cluster/releases/20261012-kate-persona/`.
-Beim Rückweg Migration 098 beibehalten, solange Kate-Auswahlen vorhanden sind;
-ältere Programme verwenden für diese Profile ihren bisherigen Ersatzstil.
-Kein Git-Commit oder Git-Push; private Container-Images wurden veröffentlicht.
-
 ## Lokal installiert am 6. Oktober 2026
 
 Laufzeitstand `a14b493`, aus unveränderlichem Git-Export gebaut:

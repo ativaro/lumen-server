@@ -1,6 +1,8 @@
 """Durable, bounded Drive chunks; Files remains responsible for the final version."""
 
 import errno
+import hashlib
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,7 +10,7 @@ import shutil
 from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from psycopg.types.json import Jsonb
 from starlette.datastructures import Headers
 
@@ -36,11 +38,11 @@ def check_device(user):
 
 
 def principal(user):
-    return user.get("device_id", user["id"])
+    return user["id"] if user.get("device_kind") == "mobile" else user.get("device_id", user["id"])
 
 
 class Upload(BaseModel):
-    workspace: UUID
+    model_config = ConfigDict(extra="allow")
     name: str = Field(min_length=1, max_length=200)
     size: int = Field(ge=0, le=2**63 - 1)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -135,7 +137,8 @@ def session(key, user):
 @router.post("/{request_id}")
 def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
     check_device(user)
-    access(user, body.workspace, True)
+    from .sync_migration import legacy_model_scope
+    legacy = legacy_model_scope(body, user)
     reconcile()
     try:
         files.FolderName(name=body.name)
@@ -143,26 +146,43 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         raise HTTPException(422, "Ungültiger Dateiname.") from None
     if body.replaces and body.revision is None:
         raise HTTPException(422, "Ausgangsrevision fehlt.")
-    key = identity(user, body.workspace, request_id)
     metadata = dict(body.model_dump(mode="json"), request_id=str(request_id))
     with connection() as db:
-        if not db.execute(
-            "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)
-        ).fetchone()["locked"]:
-            raise HTTPException(409, "Übertragung wird gerade verarbeitet. Bitte kurz warten.")
-        old = db.execute("SELECT * FROM drive_uploads WHERE id=%s", (key,)).fetchone()
-        if old:
-            if old["metadata"] != metadata or old["user_id"] != user["id"]:
+        # One intent cannot be redirected after an uncertain response or folder change.
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,1))", (f"drive-request:{principal(user)}:{request_id}",))
+        previous = db.execute("SELECT * FROM drive_uploads WHERE user_id=%s AND device_id=%s AND metadata->>'request_id'=%s AND (%s::uuid IS NULL OR workspace_id=%s) LIMIT 2", (user["id"], principal(user), str(request_id), legacy, legacy)).fetchall()
+        if previous:
+            if len(previous) != 1 or previous[0]["metadata"] != metadata:
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
-            return result(old)
+            access(user, previous[0]["workspace_id"], True)
+            return result(previous[0])
+        destination = files.upload_destination(user, body.folder, body.replaces, legacy)
+        key = identity(user, destination, request_id)
+        from .drive_binding_migration import validate_upload
+        fingerprint = hashlib.sha256(json.dumps([str(destination),body.name,str(body.folder),str(body.replaces),body.revision,body.sha256]).encode()).hexdigest()
+        validate_upload(db,user,key,fingerprint)
+        if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)).fetchone()["locked"]:
+            raise HTTPException(409, "Übertragung wird gerade verarbeitet. Bitte kurz warten.")
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(destination),))
         with connection(user["id"]) as visible:
-            files.check_folder(visible, body.workspace, body.folder)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(body.workspace),))
+            if legacy is not None and body.folder is None:
+                from .drive_binding_migration import validate_legacy_root
+                validate_legacy_root(visible,destination)
+            files.check_folder(visible, destination, body.folder)
+            if body.replaces:
+                previous = visible.execute(
+                    "SELECT revision,folder_id,workspace_id FROM files WHERE id=%s AND current AND NOT trashed AND purpose='user'",
+                    (body.replaces,),
+                ).fetchone()
+                if not previous or (previous['revision'], previous['folder_id'], previous['workspace_id']) != (
+                    body.revision, body.folder, destination
+                ):
+                    raise HTTPException(409, 'Die zu ersetzende Datei wurde inzwischen geändert. Originalübertragung und Zuordnung zuerst prüfen.')
         pending = db.execute(
             "SELECT coalesce(sum(size),0) n FROM drive_uploads WHERE workspace_id=%s AND NOT completed",
-            (body.workspace,),
+            (destination,),
         ).fetchone()["n"]
-        files.check_quota(db, body.workspace, pending + body.size)
+        files.check_quota(db, destination, pending + body.size)
         count = db.execute(
             "SELECT count(*) n FROM drive_uploads WHERE device_id=%s AND NOT completed", (principal(user),)
         ).fetchone()["n"]
@@ -170,7 +190,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
             raise HTTPException(409, "Bitte zuerst laufende Übertragungen abschließen oder abbrechen.")
         row = db.execute(
             "INSERT INTO drive_uploads(id,user_id,device_id,workspace_id,size,metadata) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
-            (key, user["id"], principal(user), body.workspace, body.size, Jsonb(metadata)),
+            (key, user["id"], principal(user), destination, body.size, Jsonb(metadata)),
         ).fetchone()
     return result(row)
 
@@ -226,7 +246,7 @@ async def finish(key: UUID, user=Depends(upload_user)):
     with session(key, user) as (db, row):
         if row["completed"]:
             discard(key)
-            return files.file_record(key, user)
+            return files.metadata(key, user)
         if row["received"] != row["size"]:
             raise HTTPException(409, "Übertragung noch unvollständig.")
         meta = row["metadata"]
@@ -235,7 +255,7 @@ async def finish(key: UUID, user=Depends(upload_user)):
         upload = UploadFile(
             os.fdopen(fd, "rb"), filename=meta["name"], headers=Headers({"content-type": meta["mime"]})
         )
-        saved = await files.accept_upload(
+        await files.accept_upload(
             upload,
             row["workspace_id"],
             UUID(meta["replaces"]) if meta["replaces"] else None,
@@ -248,13 +268,15 @@ async def finish(key: UUID, user=Depends(upload_user)):
         )
         db.execute("UPDATE drive_uploads SET completed=true,updated=now() WHERE id=%s", (key,))
     discard(key)
-    return saved
+    return files.metadata(key, user)
 
 
 @router.delete("/{key}")
-def cancel(key: UUID, workspace: UUID | None = None, user=Depends(upload_user)):
-    if workspace is not None:
-        key = identity(user, workspace, key)
+def cancel(key: UUID, request: Request, user=Depends(upload_user)):
+    from .sync_migration import legacy_query_scope
+    legacy = legacy_query_scope(request, user, True)
+    if legacy is not None:
+        key = identity(user, legacy, key)
     with session(key, user) as (db, row):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))

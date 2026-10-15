@@ -41,7 +41,7 @@ def models(user=Depends(device_user)):
 
     require(user, "tasks")
     cfg = load_config(user["id"])
-    return {"selected": cfg.get("model", ""), "items": catalogue(user["workspace_id"], user)}
+    return {"selected": cfg.get("model", ""), "items": catalogue(user=user)}
 
 
 @router.get("/tasks/{identity}/approvals")

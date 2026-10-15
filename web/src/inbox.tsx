@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { CalendarView } from "./calendar";
 import { ContextTranslation } from "./context-translation";
-import { api, type Space } from "./api";
+import { api } from "./api";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
 
@@ -52,11 +52,11 @@ const status: Record<string, string> = {
 };
 
 export function Inbox({
-  space,
+  canCreate,
   admin,
   onDirty,
 }: {
-  space: Space;
+  canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
 }) {
@@ -99,9 +99,9 @@ export function Inbox({
   }, [dirty, onDirty]);
   async function refresh() {
     const [a, t, d] = await Promise.all([
-      api("/inbox/accounts?workspace=" + space.id),
+      api("/inbox/accounts"),
       api("/inbox/targets"),
-      api("/inbox/drafts?workspace=" + space.id),
+      api("/inbox/drafts"),
     ]);
     setAccounts(a);
     setTargets(t);
@@ -126,8 +126,8 @@ export function Inbox({
     }
   }
   useEffect(() => {
-    if (space.private) void run(refresh);
-  }, [space.id]);
+    void run(refresh);
+  }, []);
   useEffect(() => {
     setFolder("INBOX");
     setFolders([]);
@@ -154,14 +154,6 @@ export function Inbox({
       setMessage(null);
     });
   }
-  if (!space.private)
-    return (
-      <Empty
-        title={tr("Deine Post bleibt privat.")}
-        text={tr("Wechsle für Inbox in dein privates Projekt.")}
-        icon={Mail}
-      />
-    );
   return (
     <>
       <PageTitle
@@ -224,7 +216,7 @@ export function Inbox({
       )}
       {busy && <p role="status">{tr("Verbindung wird geprüft …")}</p>}
       {view === "calendar" && (
-        <CalendarView space={space} onDirty={setCalendarDirty} />
+        <CalendarView canCreate={canCreate} onDirty={setCalendarDirty} />
       )}
       {view === "mail" && (
         <div className="inbox-columns">
@@ -328,7 +320,7 @@ export function Inbox({
                 <p>{message.sender}</p>
                 <small>{message.sent}</small>
                 <hr />
-                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} space={space} source={message.subject}>
+                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} canCreate={canCreate} source={message.subject}>
                   <div className="inbox-body">{message.body}</div>
                 </ContextTranslation>
                 {message.truncated && (
@@ -652,7 +644,7 @@ export function Inbox({
                   await api("/inbox/accounts", {
                     ...values,
                     id: crypto.randomUUID(),
-                    workspace_id: space.id,
+
                     store_credentials: true,
                   });
                   form.reset();

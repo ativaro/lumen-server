@@ -8,7 +8,6 @@ def proposal(owner, user, document=None):
     task = owner.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             prompt="Test",
             kind="summary",
             idempotency_key=str(uuid4()),
@@ -28,7 +27,7 @@ def test_exact_note_revision_and_double_approval():
     doc = a.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]), title="Original", body="Original body", ai_allowed=True
+            title="Original", body="Original body", ai_allowed=True
         ),
     ).json()
     change = proposal(a, user, doc)
@@ -63,6 +62,6 @@ def test_memory_requires_user_approval_and_expired_revoked_changes_fail():
             assert result.json()["kind"] == "memory" and result.json()["confirmed"]
             assert result.json()["source_task"] == change["task_id"]
     assert (
-        len(a.get("/api/documents", params={"workspace": str(user["workspace_id"]), "kind": "memory"}).json())
+        len(a.get("/api/documents", params={"kind": "memory"}).json())
         == 1
     )

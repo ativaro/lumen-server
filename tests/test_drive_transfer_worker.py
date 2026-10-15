@@ -5,12 +5,14 @@ import io
 import os
 from pathlib import Path
 import sys
+import pytest
 
 from test_auth import account
 from test_project_sync import paired
 
 
-def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, monkeypatch):
+@pytest.mark.parametrize("kio_refresh", [False, True])
+def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, monkeypatch, kio_refresh):
     source = Path(os.environ["LUMEN_DESKTOP_SOURCE"])
     monkeypatch.syspath_prepend(str(source))
     sys.path.append(os.environ["LUMEN_NATIVE_SITE"])
@@ -58,15 +60,33 @@ def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, 
     store = Store(tmp_path / "desktop")
     file = tmp_path / "large.bin"
     file.write_bytes(b"0123456789abcdef" * (1024**2 * 5))
-    workspace = str(user["workspace_id"])
-    import pytest
+    if kio_refresh:
+        import drive_local as local
+        signature, read_text = local.signature, Path.read_text
+        inode, device = file.stat().st_ino, file.stat().st_dev
+        counter = [0]
 
+        def refreshed_signature(info):
+            result = signature(info)
+            if info.st_dev == device and info.st_ino == inode:
+                counter[0] += 1
+                result[-1] += counter[0]
+            return result
+
+        def mountinfo(path, *args, **kwargs):
+            if str(path) == "/proc/self/mountinfo":
+                return f"1 0 {os.major(device)}:{os.minor(device)} / /test rw - fuse.kio-fuse kio-fuse rw\n"
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(local, "signature", refreshed_signature)
+        monkeypatch.setattr(Path, "read_text", mountinfo)
+    workspace = str(user["workspace_id"])
     ticket = transfers.create(
         store,
         "drive-upload",
         [str(file)],
-        "lumen-drive://" + workspace,
-        drive=dict(scope=sync.scope(config), space=workspace, folder=None, previous={}),
+        "lumen-drive:///",
+        drive=dict(scope=sync.scope(config), folder=None, previous={}),
     )
     with pytest.raises(OSError):
         transfers.execute(store, ticket["id"])
@@ -74,7 +94,7 @@ def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, 
     transfers.execute(Store(store.directory), ticket["id"])
     writes = [url for method, url, _ in calls if method == "PUT"]
     assert writes and writes[0].endswith("offset=8388608")
-    rows = client.get("/bridge/drive/inventory", params={"workspace": workspace}).json()["items"]
+    rows = client.get("/bridge/drive/inventory").json()["items"]
     assert len(rows) == 1
     row = rows[0]
     assert row["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
@@ -111,3 +131,31 @@ def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, 
     transfers.execute(store, download["id"])
     transfers.cleanup(store, completed)
     assert (target / file.name).exists()
+
+    # Even with synthetic ctime, same-size changed bytes must never be published.
+    changed = transfers.create(
+        store, "drive-upload", [str(file)], "lumen-drive:///",
+        drive=dict(scope=sync.scope(config), folder=None, previous={}),
+    )
+    real_upload = transport.upload
+
+    def stop_after_plan(*args, **kwargs):
+        raise RuntimeError("planned")
+
+    monkeypatch.setattr(transport, "upload", stop_after_plan)
+    with pytest.raises(RuntimeError, match="planned"):
+        transfers.execute(store, changed["id"])
+    monkeypatch.setattr(transport, "upload", real_upload)
+    stamp = file.stat()
+    with file.open("r+b") as stream:
+        stream.write(b"changed!")
+    os.utime(file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    if kio_refresh:
+        from httpx2 import HTTPStatusError
+        with pytest.raises(HTTPStatusError) as rejected:
+            transfers.execute(store, changed["id"])
+        assert rejected.value.response.status_code == 409
+    else:
+        with pytest.raises(ValueError, match="Quelldatei"):
+            transfers.execute(store, changed["id"])
+    assert len(client.get("/bridge/drive/inventory").json()["items"]) == 1

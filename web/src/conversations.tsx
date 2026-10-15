@@ -36,8 +36,7 @@ export function ConversationHistory({ task }: { task: Task }) {
     </>
   );
 }
-export function RecentConversations({ workspace, open, selectedId, selectedConversationId }: {
-  workspace: string;
+export function RecentConversations({ open, selectedId, selectedConversationId }: {
   open: (task: Task) => void;
   selectedId?: string;
   selectedConversationId?: string;
@@ -50,7 +49,7 @@ export function RecentConversations({ workspace, open, selectedId, selectedConve
   const request = useRef<AbortController | null>(null);
   useEffect(() => {
     return () => request.current?.abort();
-  }, [workspace]);
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     let loading = false;
@@ -61,8 +60,8 @@ export function RecentConversations({ workspace, open, selectedId, selectedConve
         const loaded: Task[] = [];
         let cursor: string | null = null;
         for (let page = 0; page < pages; page++) {
-          const r: { items: Task[]; next: string | null } = await api("/conversations?workspace=" + encodeURIComponent(workspace) +
-            (cursor ? "&before=" + encodeURIComponent(cursor) : ""), undefined, undefined, controller.signal);
+          const r: { items: Task[]; next: string | null } = await api("/conversations" +
+            (cursor ? "?before=" + encodeURIComponent(cursor) : ""), undefined, undefined, controller.signal);
           loaded.push(...r.items.filter((t: Task) => !loaded.some(o => o.conversation_id === t.conversation_id)));
           cursor = r.next;
           if (!cursor) break;
@@ -74,7 +73,7 @@ export function RecentConversations({ workspace, open, selectedId, selectedConve
     load();
     const timer = setInterval(load, 4000);
     return () => { controller.abort(); clearInterval(timer); };
-  }, [workspace, pages, selectedId]);
+  }, [pages, selectedId]);
   return <section className="recent-conversations" aria-label={tr("Letzte Gespräche")} aria-busy={busy}>
     <h3>{tr("Letzte Gespräche")}</h3>
     {!rows.length && !error && <p className="muted" role="status">{tr(busy ? "Gespräche werden geladen …" : "Deine Gespräche erscheinen hier.")}</p>}

@@ -10,9 +10,9 @@ from test_auth import account
 def setup():
     owner,user=account()
     def note(title):
-        r=owner.post('/api/documents',json=dict(workspace_id=str(user['workspace_id']),title=title,body='Evidence 日本語',ai_allowed=True));r.raise_for_status();return r.json()
+        r=owner.post('/api/documents',json=dict(title=title,body='Evidence 日本語',ai_allowed=True));r.raise_for_status();return r.json()
     a,b=note('Source'),note('Target')
-    task=owner.post('/api/tasks',json=dict(workspace_id=str(user['workspace_id']),prompt='Find relations',idempotency_key=str(uuid4()))).json()
+    task=owner.post('/api/tasks',json=dict(prompt='Find relations',idempotency_key=str(uuid4()))).json()
     task={**task,'id':UUID(task['id']),'actor_id':user['id'],'workspace_id':user['workspace_id']}
     return owner,user,a,b,task
 
@@ -37,7 +37,7 @@ def test_preview_manual_apply_connection_resolution_and_undo(isolated_database):
 def test_connection_targets_rechecked_and_workspace_scoped(isolated_database,change):
     owner,user,a,b,task=setup()
     if change=='foreign':
-        other,who=account();foreign=other.post('/api/documents',json=dict(workspace_id=str(who['workspace_id']),title='Private',body='Hidden',ai_allowed=True)).json()
+        other,who=account();foreign=other.post('/api/documents',json=dict(title='Private',body='Hidden',ai_allowed=True)).json()
         with pytest.raises(HTTPException):preview(task,a,foreign)
         return
     p=preview(task,a,b)

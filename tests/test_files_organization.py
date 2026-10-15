@@ -1,5 +1,5 @@
 from test_auth import account
-from server.db import connection
+from legacy_photo_fixtures import shared_library
 
 
 def test_organize_files_preserves_versions_and_isolates_access(monkeypatch, tmp_path):
@@ -7,9 +7,7 @@ def test_organize_files_preserves_versions_and_isolates_access(monkeypatch, tmp_
     owner, u = account()
     reader, r = account()
     stranger, other = account()
-    space = owner.post("/api/workspaces", json={"title": "Files check"}).json()["id"]
-    with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (space, r["id"]))
+    space = shared_library(owner, r, personal=True)
     folder = owner.post("/api/file-folders", params={"workspace": space}, json={"name": "Studio"}).json()
     foreign = stranger.post(
         "/api/file-folders", params={"workspace": str(other["workspace_id"])}, json={"name": "Private"}
@@ -64,6 +62,6 @@ def test_organize_files_preserves_versions_and_isolates_access(monkeypatch, tmp_
     assert owner.get("/api/files/" + trashed["id"] + "/activity").json()
     assert stranger.get("/api/files/" + trashed["id"] + "/activity").status_code == 404
     assert owner.get("/api/files-storage", params={"workspace": space}).json()["used"] == 21
-    assert stranger.get("/api/file-folders", params={"workspace": space}).status_code == 403
+    assert [row['id'] for row in stranger.get("/api/file-folders").json()] == [foreign['id']]
     assert upload(folder=foreign["id"]).status_code == 404
     assert edit(replacement, name="../bad").status_code == 422

@@ -10,7 +10,7 @@ from .content import access, event
 from .context import validate, text, sources
 from .db import connection
 from .devices import device_user, require
-from .jobs import get_task, check_limits
+from .jobs import get_task, check_limits, public_task
 
 router = APIRouter()
 
@@ -40,7 +40,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
         if existing:
             if existing["request_hash"] != digest:
                 raise HTTPException(409, "Diese Übergabe-ID wurde anders verwendet.")
-            return existing
+            return {k: v for k, v in existing.items() if k != "workspace_id"}
         check_limits(db, user["id"], task["workspace_id"])
         if task["revision"] != body.revision or task["state"] not in ("completed", "paused", "interrupted"):
             raise HTTPException(
@@ -63,7 +63,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
             (task["workspace_id"], user["id"]),
         ).fetchone()
         if not private:
-            raise HTTPException(403, "Geräteübergaben sind nur im privaten Bereich möglich.")
+            raise HTTPException(403, "Geräteübergaben sind nur für eigene persönliche Aufträge möglich.")
         if body.target != "server":
             try:
                 device = UUID(body.target)
@@ -82,8 +82,8 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
                 raise HTTPException(403, "Dateikontext erfordert die Freigabe für Artefakte.")
             if not permitted:
                 raise HTTPException(403, "Zielgerät ist nicht freigegeben.")
-        validate(db, task["attachments"], task["workspace_id"])
-        sources(db, task["context_ids"], task["workspace_id"])
+        validate(db, task["attachments"], destination=task["workspace_id"])
+        sources(db, task["context_ids"], destination=task["workspace_id"])
         generation = task["generation"] + 1
         row = db.execute(
             "INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
@@ -116,7 +116,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
                 (identity,),
             )
         event(db, task["workspace_id"], "task.handoff", {"id": str(identity), "generation": generation})
-        return row
+        return {k: v for k, v in row.items() if k != "workspace_id"}
 
 
 @router.get("/api/tasks/{identity}/handoffs")
@@ -139,7 +139,7 @@ def pause(identity: UUID, user=Depends(current_user)):
             (identity,),
         )
         event(db, task["workspace_id"], "task.changed", {"id": str(identity)})
-    return get_task(identity, user)
+    return public_task(get_task(identity, user))
 
 
 class Generation(BaseModel):
@@ -181,10 +181,10 @@ def claim(identity: UUID, body: Generation, user=Depends(device_user)):
             or task["state"] != "waiting_device"
         ):
             raise HTTPException(409, "Diese Übergabe wurde bereits übernommen oder geändert.")
-        validate(db, task["attachments"], task["workspace_id"])
-        context = text(db, task["attachments"], task["workspace_id"])
+        validate(db, task["attachments"], destination=task["workspace_id"])
+        context = text(db, task["attachments"], destination=task["workspace_id"])
         # Legacy explicit note selection remains explicit, never expand to all notes.
-        for note in sources(db, task["context_ids"], task["workspace_id"]):
+        for note in sources(db, task["context_ids"], destination=task["workspace_id"]):
             context += "\n\n" + note["title"] + "\n" + note["body"]
         if len(context) > 60000:
             raise HTTPException(413, "Der freigegebene Kontext überschreitet 60.000 Zeichen.")
@@ -211,8 +211,8 @@ def renew(identity: UUID, body: Generation, user=Depends(device_user)):
             or task["state"] != "device_running"
         ):
             raise HTTPException(409, "Die Ausführungszuständigkeit ist nicht mehr gültig.")
-        validate(db, task["attachments"], task["workspace_id"])
-        sources(db, task["context_ids"], task["workspace_id"])
+        validate(db, task["attachments"], destination=task["workspace_id"])
+        sources(db, task["context_ids"], destination=task["workspace_id"])
         row = db.execute(
             "UPDATE tasks SET lease_until=now()+interval '60 seconds' WHERE id=%s AND lease_until>now() RETURNING id",
             (identity,),

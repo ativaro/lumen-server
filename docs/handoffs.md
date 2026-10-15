@@ -1,6 +1,6 @@
 # Bestätigte Übergabe
 
-Im privaten Arbeitsraum lassen sich eigenständige Gesprächsaufträge nach Abschluss,
+Im persönlichen Konto lassen sich eigenständige Gesprächsaufträge nach Abschluss,
 Unterbrechung oder bestätigtem Anhalten an einen anderen Ausführungsort übergeben.
 Die Webansicht zeigt Zielgerät, ausdrücklich bestätigten Zwischenstand und die
 vorherigen Ergebnisdateien. Ein neuer Folgeauftrag besitzt weiterhin seine eigene ID.

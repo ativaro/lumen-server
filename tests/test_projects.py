@@ -3,6 +3,12 @@ from uuid import uuid4
 from server.db import connection
 
 
+def collection(client, title="Independent project"):
+    response = client.post("/api/project-collections", json={"id": str(uuid4()), "title": title})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def create(client, space, parent, title, kind="initiative"):
     response = client.post(
         f"/api/projects/{space}/items",
@@ -21,50 +27,45 @@ def save(client, space, item, **changes):
     return client.put(f"/api/projects/{space}/items/{item['id']}", json={**item, **changes})
 
 
-def test_project_reuses_workspace_boundary_and_real_content(monkeypatch, tmp_path):
+def test_project_references_real_content_without_storage_scope(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, _ = account()
-    space = owner.post("/api/workspaces", json={"title": "Research"}).json()
+    space = collection(owner, "Research")
     identity = space["id"]
     note = owner.post(
-        "/api/documents", json={"workspace_id": identity, "title": "Goal", "body": "Synthetic project"}
+        "/api/documents", json={"title": "Goal", "body": "Synthetic project"}
     ).json()
     file = owner.post(
         "/api/files",
-        data={"workspace": identity},
         files={"file": ("plan.txt", b"Explicit source", "text/plain")},
     ).json()
+    for revision, kind, source in [(1, "note", note), (2, "file", file)]:
+        assert owner.post(f"/api/project-collections/{identity}/links", json={"revision": revision, "kind": kind, "resource_id": source["id"]}).status_code == 200
     response = owner.get("/api/projects/" + identity)
     assert response.status_code == 200
     project = response.json()
     assert [n["id"] for n in project["notes"]] == [note["id"]]
     assert [f["id"] for f in project["files"]] == [file["id"]]
-    assert other.get("/api/projects/" + identity).status_code == 403
-    assert owner.get("/api/projects/" + str(user["workspace_id"])).json()["notes"] == []
+    assert other.get("/api/projects/" + identity).status_code == 404
+    assert owner.get("/api/projects/" + str(user["workspace_id"])).status_code == 404
 
 
 def test_project_hierarchy_permissions_conflicts_and_archive():
     owner, user = account()
     reader, person = account()
     stranger, _ = account()
-    space = str(user["workspace_id"])
-    # Shared project so membership management remains the existing authority.
-    space = owner.post("/api/workspaces", json={"title": "Synthetic project"}).json()["id"]
-    assert (
-        owner.post(
-            f"/api/workspaces/{space}/members", json={"email": person["email"], "role": "reader"}
-        ).status_code
-        == 200
-    )
+    space = collection(owner)["id"]
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (space, person["id"]))
     root = owner.get(f"/api/projects/{space}").json()["project"]
     assert root["revision"] == 0
     assert save(owner, space, root, notes="Project notes").status_code == 200
     assert save(owner, space, root, notes="Stale tab").status_code == 409
     initiative = create(owner, space, space, "First initiative")
     task = create(owner, space, initiative["id"], "Manual task", "manual")
-    assert save(reader, space, task, notes="Denied").status_code == 403
-    assert stranger.get(f"/api/projects/{space}").status_code == 403
+    assert save(reader, space, task, notes="Denied").status_code in (403, 404)
+    assert stranger.get(f"/api/projects/{space}").status_code == 404
     assert reader.get(f"/api/projects/{space}").json()["items"][1]["id"] == task["id"]
     payload = {"id": str(uuid4()), "parent_id": task["id"], "kind": "manual", "title": "Nested task"}
     assert owner.post(f"/api/projects/{space}/items", json=payload).status_code == 400
@@ -100,7 +101,7 @@ def test_project_hierarchy_permissions_conflicts_and_archive():
 def test_project_dependencies_runs_context_and_replay(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    space = str(user["workspace_id"])
+    space = collection(owner)["id"]
     initiative = create(owner, space, space, "Plan")
     first = create(owner, space, initiative["id"], "Prepare", "manual")
     second = create(owner, space, initiative["id"], "Analyse", "analysis")
@@ -114,7 +115,6 @@ def test_project_dependencies_runs_context_and_replay(monkeypatch, tmp_path):
     note = owner.post(
         "/api/documents",
         json={
-            "workspace_id": space,
             "title": "Source",
             "body": "Explicit synthetic material",
             "ai_allowed": True,
@@ -158,7 +158,7 @@ def test_project_run_rolls_back_with_association_failure(monkeypatch):
     from server import projects
 
     owner, user = account()
-    space = str(user["workspace_id"])
+    space = collection(owner)["id"]
     parent = create(owner, space, space, "Atomic")
     item = create(owner, space, parent["id"], "Research", "research")
     item = save(owner, space, item, goal="Synthetic goal").json()
@@ -176,10 +176,10 @@ def test_project_run_rolls_back_with_association_failure(monkeypatch):
         json={"revision": item["revision"], "request_id": str(uuid4())},
     )
     assert response.status_code == 503
-    assert owner.get(f"/api/tasks?workspace={space}").json() == []
+    assert owner.get("/api/tasks").json() == []
     with connection() as db:
         assert (
-            db.execute("SELECT count(*) AS n FROM project_runs WHERE workspace_id=%s", (space,)).fetchone()[
+            db.execute("SELECT count(*) AS n FROM project_runs WHERE project_id=%s", (space,)).fetchone()[
                 "n"
             ]
             == 0
@@ -191,15 +191,17 @@ def test_project_drafts_are_not_implicitly_shared_with_paired_mcp():
     from server.mcp import caller, lumen_server_project
 
     owner, user = account()
-    space = str(user["workspace_id"])
+    space = collection(owner)["id"]
     root = owner.get(f"/api/projects/{space}").json()["project"]
     assert save(owner, space, root, notes="UNSHARED_PROJECT_DRAFT").status_code == 200
     create(owner, space, space, "UNSHARED_INITIATIVE")
     device = owner.post("/api/devices", json={"name": "Limited projects", "capabilities": ["tasks"]}).json()
     marker = caller.set(token_user(device["token"]))
     try:
-        result = lumen_server_project()
-        assert set(result) == {"workspace_id", "role", "notes", "files", "tasks"}
-        assert "UNSHARED" not in str(result)
+        import pytest
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as denied:
+            lumen_server_project(space)
+        assert denied.value.status_code == 403
     finally:
         caller.reset(marker)

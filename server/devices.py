@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .identity import digest
-from .jobs import NewTask, submit, get_task, cancel_task, conversations, task_history
+from .jobs import TaskRequest, public_task, submit, get_task, cancel_task, conversations, task_history
 from .device_lifecycle import BackupDisposition
 from .device_data import router as data_router
 
@@ -33,6 +33,7 @@ Capability = Literal[
     "notes",
     "projects",
     "drive",
+    "photos",
     "vault_sync",
     "wake",
     "manage",
@@ -55,8 +56,9 @@ class Device(Permissions):
 @router.get("/devices")
 def devices(user=Depends(current_user), include_removed: bool = False):
     with connection() as db:
+        db.execute("UPDATE devices d SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=%s AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())", (user['id'],))
         return db.execute(
-            """SELECT d.id,d.name,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
+            """SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
             (SELECT a.result FROM desktop_actions a WHERE a.device_id=d.id AND a.user_id=d.user_id
              AND a.app='system_snapshot' AND a.state='completed' ORDER BY a.updated DESC LIMIT 1) AS snapshot,
             CASE WHEN backup_state='running' AND backup_seen<now()-interval '15 minutes' THEN 'interrupted' ELSE backup_state END AS backup_state
@@ -123,6 +125,11 @@ def backup_disposition(identity: UUID, body: BackupDisposition, user=Depends(cur
 @router.put("/devices/{identity}/permissions")
 def permissions(identity: UUID, body: Permissions, user=Depends(current_user)):
     with connection() as db:
+        kind = db.execute('SELECT kind FROM devices WHERE id=%s AND user_id=%s FOR UPDATE', (identity, user['id'])).fetchone()
+        if kind and kind['kind'] == 'mobile':
+            from .mobile_devices import AREAS
+            if not set(body.capabilities) <= set(AREAS):
+                raise HTTPException(422, 'Mobile Geräte erhalten nur mobile Datenbereiche.')
         row = db.execute(
             "UPDATE devices SET capabilities=%s,permissions_revision=permissions_revision+1 WHERE id=%s AND user_id=%s AND NOT revoked RETURNING id,capabilities,protocol",
             (body.capabilities, identity, user["id"]),
@@ -136,7 +143,7 @@ def require(user, capability):
     # Recheck at every tool call; a long-lived transport does not retain revoked rights.
     with connection() as db:
         valid = db.execute(
-            "SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=%s AND d.user_id=%s AND NOT d.revoked AND u.active AND %s=ANY(d.capabilities)",
+            "SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id WHERE d.id=%s AND d.user_id=%s AND NOT d.revoked AND u.active AND %s=ANY(d.capabilities) AND (d.kind!='mobile' OR EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now()))",
             (user["device_id"], user["id"], capability),
         ).fetchone()
     if not valid:
@@ -195,7 +202,8 @@ def disconnect_self(request: Request):
 
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
-    return {**user, "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
+    from .auth import me
+    return {**{k:v for k,v in user.items() if k != "workspace_id"}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
 @bridge.get("/sync")
@@ -241,28 +249,34 @@ def sync(user=Depends(device_user), after: UUID | None = None, memory_version: s
         "memory_version": version,
         "capabilities": user["capabilities"],
         "tasks": tasks,
-        "notifications": notifications,
+        "notifications": [{k:v for k,v in row.items() if k != "workspace_id"} for row in notifications],
         "notification_protocol": 1,
         "user_id": str(user['id']),
     }
 
 
+class PairedTaskRequest(TaskRequest):
+    model_config = ConfigDict(extra="allow")
+
+
 @bridge.post("/tasks")
-def send_task(body: NewTask, user=Depends(device_user)):
+def send_task(body: PairedTaskRequest, user=Depends(device_user)):
     require(user, "tasks")
-    if body.workspace_id != user["workspace_id"] or body.target != "server":
-        raise HTTPException(403, "Geräte können Aufträge nur in ihren privaten Serverbereich senden.")
+    if body.target != "server":
+        raise HTTPException(403, "Geräte können hier nur Serveraufträge senden.")
+    from .sync_migration import legacy_task
+    body = legacy_task(body, user)
     if any(ref.mode == "copy" for ref in body.attachments):
         raise HTTPException(403, "Kontextkopien bitte in der Web-Vorschau ausdrücklich bestätigen.")
     if any(ref.kind == "file" for ref in body.attachments):
         require(user, "artifacts")
-    return submit(body, user)
+    return public_task(submit(body, user))
 
 
 @bridge.get("/conversations")
 def device_conversations(before: UUID | None = None, user=Depends(device_user)):
     require(user, "tasks")
-    return conversations(user["workspace_id"], before, user)
+    return conversations(before=before, user=user)
 
 
 @bridge.get("/task-receipts/{key}")
@@ -271,19 +285,17 @@ def task_receipt(key: UUID, user=Depends(device_user)):
     require(user, "tasks")
     with connection(user["id"]) as db:
         row = db.execute(
-            "SELECT * FROM tasks WHERE actor_id=%s AND workspace_id=%s AND idempotency_key=%s",
-            (user["id"], user["workspace_id"], str(key)),
+            "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
+            (user["id"], str(key)),
         ).fetchone()
-    return row
+    return public_task(row) if row else None
 
 
 @bridge.get("/tasks/{identity}")
 def task(identity: UUID, user=Depends(device_user)):
     require(user, "tasks")
     row = get_task(identity, user)
-    if row["workspace_id"] != user["workspace_id"]:
-        raise HTTPException(404, "Auftrag nicht gefunden.")
-    return row
+    return public_task(row)
 
 
 @bridge.get("/tasks/{identity}/history")
@@ -304,8 +316,8 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
     require(user, "tasks")
     with connection(user["id"]) as db:
         previous = db.execute(
-            "SELECT * FROM tasks WHERE id=%s AND workspace_id=%s AND actor_id=%s AND target=%s FOR UPDATE",
-            (identity, user["workspace_id"], user["id"], str(user["device_id"])),
+            "SELECT * FROM tasks WHERE id=%s AND actor_id=%s AND target=%s FOR UPDATE",
+            (identity, user["id"], str(user["device_id"])),
         ).fetchone()
         if (
             previous
@@ -318,14 +330,13 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
         from .context import validate, sources
 
         if previous:
-            validate(db, previous["attachments"], previous["workspace_id"])
-            sources(db, previous["context_ids"], previous["workspace_id"])
+            validate(db, previous["attachments"], destination=previous["workspace_id"])
+            sources(db, previous["context_ids"], destination=previous["workspace_id"])
         row = db.execute(
-            "UPDATE tasks SET result=%s,state='completed',revision=revision+1,updated=now() WHERE id=%s AND workspace_id=%s AND actor_id=%s AND target=%s AND (state='device_running' AND lease_until>now() OR state='waiting_device' AND generation=1) AND expires>now() AND revision=%s AND generation=%s RETURNING id",
+            "UPDATE tasks SET result=%s,state='completed',revision=revision+1,updated=now() WHERE id=%s AND actor_id=%s AND target=%s AND (state='device_running' AND lease_until>now() OR state='waiting_device' AND generation=1) AND expires>now() AND revision=%s AND generation=%s RETURNING id",
             (
                 body.result,
                 identity,
-                user["workspace_id"],
                 user["id"],
                 str(user["device_id"]),
                 body.revision,
@@ -339,7 +350,7 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
 
         artifact = result_artifact(db, previous, body.result)
         db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, identity))
-        event(db, user["workspace_id"], "task.completed", {"id": str(identity)})
+        event(db, previous["workspace_id"], "task.completed", {"id": str(identity)})
     return {"ok": True}
 
 
@@ -384,7 +395,7 @@ def artifact(identity: UUID, user=Depends(device_user)):
 
     require(user, "artifacts")
     row = file_record(identity, user)
-    if row["workspace_id"] != user["workspace_id"]:
+    if row["purpose"] != "task_result":
         raise HTTPException(404, "Datei nicht gefunden.")
     return download(identity, False, user)
 
@@ -557,12 +568,3 @@ def delete_group(identity: UUID, user=Depends(current_user)):
     with connection() as db:
         db.execute("DELETE FROM device_groups WHERE id=%s AND user_id=%s", (identity, user["id"]))
     return {"ok": True}
-
-
-@bridge.get("/note-workspaces")
-def note_workspaces(user=Depends(device_user)):
-    require(user, "notes")
-    with connection(user["id"]) as db:
-        return db.execute(
-            "SELECT id,title,private,lumen_role(id) AS role FROM workspaces WHERE lumen_role(id) IN ('manager','editor') ORDER BY private DESC,title"
-        ).fetchall()

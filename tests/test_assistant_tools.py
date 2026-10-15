@@ -19,7 +19,6 @@ def test_notes_exclude_blocked_and_other_workspaces():
         r = c.post(
             "/api/documents",
             json=dict(
-                workspace_id=str(u["workspace_id"]),
                 kind="note",
                 title="Test",
                 body="Bounded note",
@@ -67,13 +66,12 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
     note = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]), title="Travel", body="Take the train", ai_allowed=True
+            title="Travel", body="Take the train", ai_allowed=True
         ),
     ).json()
     task = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             prompt="Read my travel note and propose remembering my preference",
             idempotency_key=str(uuid4()),
         ),
@@ -104,7 +102,7 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
     proposals = client.get("/api/tasks/" + task["id"] + "/proposals").json()
     assert len(proposals) == 1 and proposals[0]["state"] == "pending"
     assert (
-        client.get("/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")).json()
+        client.get("/api/documents", params=dict(kind="memory")).json()
         == []
     )
     calls = client.get("/api/tasks/" + task["id"] + "/tools").json()
@@ -133,7 +131,6 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     note = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             title="Shared",
             body="Do not disclose after revocation",
             ai_allowed=True,
@@ -141,7 +138,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     ).json()
     job = client.post(
         "/api/tasks",
-        json=dict(workspace_id=str(user["workspace_id"]), prompt="Read", idempotency_key=str(uuid4())),
+        json=dict(prompt="Read", idempotency_key=str(uuid4())),
     ).json()
     count = 0
 
@@ -177,16 +174,13 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_workspace():
         uuid4(),
     )
     assert routine["enabled"] is False
-    project = tools.invoke(task, "lumen_project_read", {}, uuid4())
-    entry = tools.invoke(
-        task,
-        "lumen_project_create_item",
-        dict(parent_id=project["project_id"], kind="initiative", title="A requested initiative"),
-        uuid4(),
-    )
-    assert entry["kind"] == "initiative" and entry["done"] is False
-    space = client.post("/api/workspaces", json={"title": "Shared"}).json()
-    task["workspace_id"] = UUID(space["id"])
+    project = tools.invoke(task, "lumen_project_create", {"title": "A requested project"}, uuid4())
+    entry = tools.invoke(task, "lumen_project_read", {"project_id": project["id"]}, uuid4())
+    assert entry["project"]["title"] == "A requested project" and entry["links"] == []
+    from test_account_assistant_context import legacy_content
+    _, reader = account()
+    storage, _ = legacy_content(user, reader)
+    task["workspace_id"] = storage
     names = {item["name"] for item in tools.catalogue(task)}
     assert "lumen_backups_status" not in names and "lumen_inbox_draft" not in names
     with pytest.raises(HTTPException):
@@ -205,7 +199,7 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
     job = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]), prompt="Remember this", idempotency_key=str(uuid4())
+            prompt="Remember this", idempotency_key=str(uuid4())
         ),
     ).json()
     decision = dict(
@@ -254,7 +248,6 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     note = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             title="Revocable",
             body="Private value",
             ai_allowed=True,
@@ -263,7 +256,6 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     first = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             prompt="Read the note",
             idempotency_key=str(uuid4()),
         ),
@@ -280,7 +272,6 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     followup = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             parent_id=first["id"],
             prompt="Repeat that",
             idempotency_key=str(uuid4()),

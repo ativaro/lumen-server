@@ -36,6 +36,9 @@ def execute(task_id, generation=1):
     source_task_ids = [str(task["id"])]
 
     def check():
+        from .mobile_devices import task_sources
+        with connection(task["actor_id"]) as scope_db:
+            task_sources(scope_db, task)
         with connection() as db:
             valid = db.execute(
                 """UPDATE tasks t SET lease_until=now()+interval '60 seconds' FROM users u,memberships m
@@ -48,13 +51,13 @@ def execute(task_id, generation=1):
         from .context import validate, sources
 
         with connection(task["actor_id"]) as db:
-            validate(db, task["attachments"], task["workspace_id"])
-            sources(db, task["context_ids"], task["workspace_id"])
+            validate(db, task["attachments"], destination=task["workspace_id"])
+            sources(db, task["context_ids"], destination=task["workspace_id"])
             from .assistant_tools import validate_reads
 
             validate_reads(db, task, source_task_ids)
             from .memory_sources import validate as validate_context
-            validate_context(db, task['workspace_id'], source_task_ids)
+            validate_context(db, source_task_ids, destination=task['workspace_id'])
             if task.get("watch_snapshot"):
                 from .project_watch import validate as validate_watch
 
@@ -62,7 +65,7 @@ def execute(task_id, generation=1):
             if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
                 from .routines import validate_sources
 
-                validate_sources(db, task["context_ids"], task["workspace_id"])
+                validate_sources(db, task["context_ids"], destination=task["workspace_id"])
         if not valid or valid["state"] != "running":
             raise RuntimeError("Auftrag abgebrochen oder Berechtigung entzogen.")
 
@@ -83,16 +86,22 @@ def execute(task_id, generation=1):
         with connection(task["actor_id"]) as db:
             from .context import sources
 
-            rows = sources(db, task["context_ids"], task["workspace_id"])
+            rows = sources(db, task["context_ids"], destination=task["workspace_id"])
             if task["kind"] == "summary" and not task["context_ids"]:
+                from .context import audience_storages
+                allowed = audience_storages(db, task["workspace_id"])
                 rows = db.execute(
-                    "SELECT id,title,body FROM documents WHERE workspace_id=%s AND kind='note' AND ai_allowed AND NOT deleted ORDER BY updated DESC LIMIT 30",
-                    (task["workspace_id"],),
+                    "SELECT id FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted AND workspace_id=ANY(%s::uuid[]) ORDER BY updated DESC LIMIT 30",
+                    (allowed,),
                 ).fetchall()
+                rows = sources(db, [row["id"] for row in rows], destination=task["workspace_id"])
             if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native:
                 from .memory_retrieval import memories, notes
-                recalled = memories(db, task["workspace_id"], task["prompt"], limit=6)
-                recalled += notes(db, task["workspace_id"], task["prompt"], limit=4)
+                from .mobile_devices import task_scope
+                scopes = task_scope(task)
+                recalled = memories(db, task["prompt"], limit=6, destination=task["workspace_id"]) if scopes is None or "memory" in scopes else []
+                if scopes is None or "notes" in scopes:
+                    recalled += notes(db, task["prompt"], limit=4, destination=task["workspace_id"])
                 known = {row['id'] for row in rows}
                 rows += [dict(row, excerpt=row.get('excerpt', row['body'])[:1900]) for row in recalled if row['id'] not in known]
 
@@ -102,7 +111,7 @@ def execute(task_id, generation=1):
             source_task_ids.extend(str(row["id"]) for row in previous)
             from .context import text as attachment_text
 
-            attachments = attachment_text(db, task["attachments"], task["workspace_id"])
+            attachments = attachment_text(db, task["attachments"], destination=task["workspace_id"])
         context = ''
         delivered = []
         for row in rows:
@@ -150,7 +159,7 @@ def execute(task_id, generation=1):
             photo_result = process(task, check, progress)
             result = (
                 "Fotovorschau erstellt. [In Lumen Fotos öffnen]"
-                f"(?app=photos&workspace={task['workspace_id']}&photo={task['media_file']})"
+                f"(?app=photos&photo={task['media_file']})"
             )
         elif task["kind"] == "photo_ocr":
             from .photo_jobs import process
@@ -162,7 +171,7 @@ def execute(task_id, generation=1):
 
             edit_result = process(task, check, progress)
             result = ("Bildvariante erstellt. Das Original bleibt erhalten. [In Lumen Fotos öffnen]"
-                      f"(?app=photos&workspace={task['workspace_id']}&photo={output_id(task)})")
+                      f"(?app=photos&photo={output_id(task)})")
         elif task["kind"] == "photo_analyze":
             with connection(task["actor_id"]) as db:
                 has_preview = db.execute("SELECT 1 FROM photos WHERE file_id=%s", (task["media_file"],)).fetchone()
@@ -172,7 +181,7 @@ def execute(task_id, generation=1):
             from .photo_analysis import process
             analysis_result = process(task, check, progress)
             result = ("Personen und Motive analysiert. [In Lumen Fotos öffnen]"
-                      f"(?app=photos&workspace={task['workspace_id']}&photo={task['media_file']})")
+                      f"(?app=photos&photo={task['media_file']})")
         elif task["kind"] == "transcription":
             from .speech import transcribe
 
@@ -304,7 +313,11 @@ def execute(task_id, generation=1):
             try:finish_proposals(task)
             except Exception:logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
             from .memory_learner import learn
-            try:learn(task)
+            try:
+                from .mobile_devices import task_scope
+                scopes = task_scope(task)
+                if scopes is None or 'memory' in scopes:
+                    learn(task)
             except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
     except WaitingForService:
         with connection(task["actor_id"]) as db:

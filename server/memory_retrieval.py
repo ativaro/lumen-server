@@ -6,7 +6,6 @@ from pathlib import Path
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from .auth import current_user, admin_user
-from .content import access
 from .memory_core import Entry, search
 from .memory_local import availability, invalidate, retrieve, RAM_MIB, MODEL_BYTES
 
@@ -20,24 +19,26 @@ def home():
     ).resolve()
 
 
-def cache(workspace, user):
+def cache(user):
     return (
-        Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "memory-index" / str(workspace) / str(user)
+        Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "memory-index" / "accounts" / str(user)
     )
 
 
 def revoke(workspace, user=None):
+    root = cache("")
     if user is not None:
-        invalidate(cache(workspace, user))
+        invalidate(cache(user))
+        invalidate(root.parent / str(workspace) / str(user))
     else:
-        for directory in cache(workspace, "").glob("*"):
+        # Existing ACL events invalidate account caches as well as legacy per-scope caches.
+        for directory in [*root.glob("*"), *(root.parent / str(workspace)).glob("*")]:
             if directory.is_dir():
                 invalidate(directory)
 
 
 @router.get("/memory/search-status")
-def search_status(workspace: UUID, user=Depends(current_user)):
-    access(user, workspace)
+def search_status(user=Depends(current_user)):
     import sqlite3
     from contextlib import closing
 
@@ -45,7 +46,7 @@ def search_status(workspace: UUID, user=Depends(current_user)):
     ready = total = 0
     if mode == "ready":
         try:
-            for path in cache(workspace, user["id"]).glob("*.sqlite3"):
+            for path in cache(user["id"]).glob("*.sqlite3"):
                 with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
                     done, count = db.execute(
                         "SELECT coalesce(sum(complete),0),count(*) FROM records"
@@ -54,7 +55,7 @@ def search_status(workspace: UUID, user=Depends(current_user)):
                 total += count
             if total:
                 mode = "hybrid" if ready == total else "indexing"
-            status_file = cache(workspace, user["id"]) / "status.json"
+            status_file = cache(user["id"]) / "status.json"
             if status_file.is_file():
                 reason = json.loads(status_file.read_text()).get("reason")
                 if reason in ("unavailable", "capacity", "busy"):
@@ -89,15 +90,15 @@ def search_setup(user=Depends(admin_user)):
     return dict(ready=availability(home()))
 
 
-def memories(db, workspace, query, *, limit=30, offset=0, browse=False):
-    return documents(db, workspace, query, kind='memory', limit=limit, offset=offset, browse=browse)
+def memories(db, query, *, limit=30, offset=0, browse=False, destination=None):
+    return documents(db, query, kind='memory', limit=limit, offset=offset, browse=browse, destination=destination)
 
 
-def notes(db, workspace, query, *, limit=50, offset=0, browse=False):
-    return documents(db, workspace, query, kind='note', limit=limit, offset=offset, browse=browse)
+def notes(db, query, *, limit=50, offset=0, browse=False, destination=None):
+    return documents(db, query, kind='note', limit=limit, offset=offset, browse=browse, destination=destination)
 
 
-def documents(db, workspace, query, *, kind, limit, offset=0, browse=False):
+def documents(db, query, *, kind, limit, offset=0, browse=False, destination=None):
     if kind not in ('memory', 'note'):
         raise ValueError('Invalid retrieval kind')
     from .memory_preferences import load
@@ -105,20 +106,26 @@ def documents(db, workspace, query, *, kind, limit, offset=0, browse=False):
     settings = load(db)
     if kind == "memory" and not settings["enabled"]:
         return []
-    # Reuse the workspace event lock so an old snapshot cannot refill a revoked cache.
-    db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(workspace),))
-    # RLS and workspace filtering happen before text enters the shared ranker.
+    user = db.execute("SELECT current_setting('lumen.user_id',true) AS id").fetchone()["id"]
+    if not user:
+        raise HTTPException(403, "Die Suche benötigt ein angemeldetes Konto.")
+    # Match ACL event locks so a revoked snapshot cannot refill an account cache.
+    for row in db.execute("SELECT workspace_id FROM memberships WHERE user_id=%s ORDER BY workspace_id", (user,)).fetchall():
+        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["workspace_id"]),))
     permission = 'confirmed' if kind == 'memory' else 'ai_allowed'
+    from .context import audience_storages
+    allowed = audience_storages(db, destination)
     rows = db.execute(
-        'SELECT id,title,body,revision,updated,memory_meta,collection FROM documents WHERE workspace_id=%s '
-        f'AND kind=%s AND {permission} AND NOT deleted ORDER BY id LIMIT 5001',
-        (workspace, kind),
+        'SELECT id,workspace_id,title,body,revision,updated,memory_meta,collection FROM documents '
+        f'WHERE kind=%s AND {permission} AND NOT deleted '
+        'AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s::uuid[])) ORDER BY id LIMIT 5001',
+        (kind, allowed, allowed),
     ).fetchall()
     if len(rows) > 5000:
         raise HTTPException(413, "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.")
     if kind == "memory" and not settings["solutions"]:
         rows = [r for r in rows if r["memory_meta"].get("kind") != "solution"]
-    boundary = str(workspace)
+    boundary = str(user)
     entries = [
         Entry(
             str(row["id"]),
@@ -135,20 +142,22 @@ def documents(db, workspace, query, *, kind, limit, offset=0, browse=False):
     semantic = None
     snippets = {}
     if query.strip():
-        user = db.execute("SELECT current_setting('lumen.user_id',true) AS id").fetchone()["id"]
-        if user:
-            result = retrieve(entries, query, boundary=boundary, home=home(), cache=cache(workspace, user), project=kind)
-            semantic = result["scores"] or None
-            snippets = result.get("excerpts", {})
+        result = retrieve(entries, query, boundary=boundary, home=home(), cache=cache(user), project=kind)
+        semantic = result["scores"] or None
+        snippets = result.get("excerpts", {})
     matches = search(entries, query, boundary=boundary, limit=5000, browse=browse, semantic=semantic)
     # Recheck current RLS, confirmation and revision after the model worker returns.
     fresh = db.execute(
-        'SELECT id,title,body,revision,collection,updated FROM documents WHERE workspace_id=%s AND kind=%s '
+        'SELECT id,workspace_id,title,body,revision,collection,updated FROM documents WHERE kind=%s '
         f'AND {permission} AND NOT deleted AND id=ANY(%s)',
-        (workspace, kind, [UUID(e.id) for e in matches[offset : offset + limit]]),
+        (kind, [UUID(e.id) for e in matches[offset : offset + limit]]),
     ).fetchall()
     if kind == "memory" and load(db) != settings:
         return []
+    if destination is not None:
+        from .context import ensure_audience
+        ensure_audience(db, [row["workspace_id"] for row in fresh], destination)
+    fresh = [{key: value for key, value in row.items() if key != "workspace_id"} for row in fresh]
     sources = {str(row["id"]): row for row in fresh}
     result = []
     for entry in matches[offset : offset + limit]:

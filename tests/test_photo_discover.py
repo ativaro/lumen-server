@@ -1,3 +1,4 @@
+from legacy_photo_fixtures import shared_library, revoke
 from uuid import uuid4
 from copy import deepcopy
 import pytest
@@ -48,7 +49,7 @@ def test_discover_filters_corrections_retry_and_cross_workspace(setup, monkeypat
     persons = owner.get("/api/photos/discover/people", params=params).json()["items"]
     assert len(persons) == 1 and persons[0]["count"] == 2
     person = persons[0]
-    assert stranger.get("/api/photos/discover", params=params).status_code == 403
+    assert stranger.get("/api/photos/discover").json()["total"] == 1
     assert (
         stranger.patch(
             "/api/photos/discover/people/" + person["id"],
@@ -123,10 +124,7 @@ def test_discover_filters_corrections_retry_and_cross_workspace(setup, monkeypat
 def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeypatch):
     owner, user = account()
     reader, person = account()
-    workspace = owner.post("/api/workspaces", json={"title": "Discover tests"}).json()["id"]
-    owner.post(
-        "/api/workspaces/" + workspace + "/members", json={"email": person["email"], "role": "reader"}
-    ).raise_for_status()
+    workspace = shared_library(owner, person)
     a = upload(owner, workspace)
     b = upload(owner, workspace, "B.png")
     run(owner, a)
@@ -150,8 +148,8 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
     owner.post("/api/photos/discover/people/" + x["id"] + "/merge", json=body).raise_for_status()
     people = owner.get("/api/photos/discover/people", params={"workspace": workspace}).json()["items"]
     assert len(people) == 1 and people[0]["count"] == 2
-    owner.delete("/api/workspaces/" + workspace + "/members/" + str(person["id"])).raise_for_status()
-    assert reader.get("/api/photos/discover/people", params={"workspace": workspace}).status_code == 403
+    revoke(workspace, person)
+    assert reader.get("/api/photos/discover/people").json()["items"] == []
 
 
 def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeypatch):

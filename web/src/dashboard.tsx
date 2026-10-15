@@ -22,14 +22,13 @@ import {
   Bell,
 } from "lucide-react";
 import { api } from "./api";
-import { ProjectSuggestions } from "./project-watch";
 import { AppIcon } from "./app-icon";
 
 const appIcons: Record<string, string> = {
   photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
-  reader: "reader", "desktop-system": "system", spaces: "workbench", routines: "backups",
+  reader: "reader", "desktop-system": "system", routines: "backups", backups: "backups",
 };
 
 const apps = [
@@ -51,6 +50,12 @@ const apps = [
     name: "Vault",
     icon: LockKeyhole,
     text: "Passwörter und Geheimnisse.",
+  },
+  {
+    id: "backups",
+    name: "Sicherungen",
+    icon: ShieldCheck,
+    text: "Sicherungsstände und Wiederherstellung deiner Geräte prüfen.",
   },
   {
     id: "inbox",
@@ -80,7 +85,7 @@ export function AppCatalog({
           ? [
               {
                 id: "media",
-                name: "Meeting & Radio",
+                name: "Audio Studio",
                 icon: Headphones,
                 text: tr("Aufnahmen, Transkripte und Hörskripte."),
               },
@@ -95,12 +100,6 @@ export function AppCatalog({
                 name: tr("Routinen"),
                 icon: Clock,
                 text: tr("Zeitpläne und proaktive Aufträge."),
-              },
-              {
-                id: "spaces",
-                name: tr("Projekte"),
-                icon: GitBranch,
-                text: tr("Gemeinsam an einem Ort."),
               },
             ]
           : []),
@@ -164,14 +163,12 @@ function Heading({
 }
 
 export function Dashboard({
-  workspace,
   openNote,
   connected,
   workerReady,
   go,
   children,
 }: {
-  workspace: string;
   openNote: (id: string) => void;
   connected: boolean;
   workerReady: boolean;
@@ -277,7 +274,6 @@ export function Dashboard({
           {tr("Ein hellerer Morgen.")}
         </p>
       </section>
-      <ProjectSuggestions key={workspace} workspace={workspace} openNote={openNote} configure={() => go("projects")} />
       <div className="dashboard-grid">
         <div className="dashboard-left">
           <section className="panel apps-panel">

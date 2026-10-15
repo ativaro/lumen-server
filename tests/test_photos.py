@@ -1,3 +1,4 @@
+from legacy_photo_fixtures import shared_library, revoke
 import struct
 import zlib
 from uuid import uuid4
@@ -23,21 +24,25 @@ def configure(client, workspace):
     from server.db import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
-    route = "/api/photos/settings?workspace=" + str(workspace)
-    current = client.get(route).json()
-    if not current["enabled"]:
-        folder = client.post("/api/file-folders", params={"workspace": str(workspace)}, json={"name": "Photos"}).json()["id"]
-        response = client.put(route, json={"enabled": True, "folder_id": folder, "revision": current["revision"]})
-        assert response.status_code == 200, response.text
-        current = response.json()
-    return current["folder_id"]
+    with connection() as db:
+        current = db.execute("SELECT * FROM photo_libraries WHERE workspace_id=%s", (workspace,)).fetchone()
+        if current and current['enabled']:
+            return str(current['folder_id'])
+        # Historical ACL fixtures are seeded directly; no product scope-creation API.
+        folder = uuid4()
+        db.execute("INSERT INTO file_folders(id,workspace_id,name) VALUES(%s,%s,'Photos')", (folder,workspace))
+    response = client.put('/api/photos/settings', json={'library_id':str(current['id']) if current else None,
+        'enabled':True,'folder_id':str(folder),'revision':current['revision'] if current else 0})
+    assert response.status_code == 200, response.text
+    return response.json()['folder_id']
+
 
 
 def upload(client, workspace, name="Lake.png", data=None, **fields):
     folder = configure(client, workspace)
     response = client.post(
         "/api/files",
-        data={"workspace": str(workspace), "folder": folder, **fields},
+        data={"folder": folder, **fields},
         files={"file": (name, png() if data is None else data, "image/png")},
     )
     assert response.status_code == 200, response.text
@@ -65,7 +70,7 @@ def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_p
     assert {f["id"] for f in body["items"] + second["items"]} == {f["id"] for f in photos}
     assert second["next_cursor"] is None
     assert owner.get("/api/photos/" + hidden["id"]).status_code == 404
-    assert stranger.get("/api/photos", params={"workspace": str(user["workspace_id"])}).status_code == 403
+    assert {p["id"] for p in stranger.get("/api/photos").json()["items"]} == {hidden["id"]}
     assert (
         owner.get(
             "/api/photos", params={"workspace": str(user["workspace_id"]), "after": hidden["id"]}
@@ -270,10 +275,7 @@ def test_photos_reject_readers_and_revalidate_original_before_publication(monkey
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     reader, person = account()
-    workspace = owner.post("/api/workspaces", json={"title": "Photo collaboration"}).json()["id"]
-    owner.post(
-        "/api/workspaces/" + workspace + "/members", json={"email": person["email"], "role": "reader"}
-    ).raise_for_status()
+    workspace = shared_library(owner, person)
     photo = upload(owner, workspace)
     assert reader.get("/api/photos/" + photo["id"]).status_code == 200
     assert start(reader, photo).status_code == 403

@@ -1,3 +1,4 @@
+import pytest
 from datetime import datetime, timezone, timedelta
 from fastapi.testclient import TestClient
 from server.app import app
@@ -15,6 +16,7 @@ def test_reminder_is_timezone_bound_durable_and_idempotent():
     }
     first = client.post("/api/notifications/reminders", json=body)
     assert first.status_code == 200
+    assert "workspace_id" not in first.json()
     assert client.post("/api/notifications/reminders", json=body).json()["id"] == first.json()["id"]
     assert client.get("/api/notifications").json()["unread"] == 0
     assert (
@@ -159,3 +161,6 @@ def test_mcp_and_assistant_snooze_preserve_revision_privacy_and_retry_semantics(
         assert revoked.value.status_code == 403
     finally:
         mcp.caller.reset(marker)
+
+
+pytestmark = pytest.mark.usefixtures("isolated_database")

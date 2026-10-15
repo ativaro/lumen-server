@@ -1,4 +1,4 @@
-"""Projects reuse workspaces, their membership boundary and existing app resources."""
+"""Project planning belongs to collections; resources retain their own permissions."""
 
 from typing import Literal
 from uuid import UUID
@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, documents, event
+from .content import personal_storage
 from .context import ContextRef, prepare
 from .db import connection
-from .files import files
-from .jobs import NewTask, submit, tasks
+from .jobs import NewTask, submit, public_task
+from .project_collections import project as collection, changed, linked_resources, resource, grant
 
 router = APIRouter(prefix="/api/projects")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
@@ -37,12 +37,12 @@ class PhotoRef(BaseModel):
     mode: Literal["reference"] = "reference"
 
 
-def photo_material(db, ref, workspace):
-    # Project membership never grants access to another workspace's photos.
+def photo_material(db, ref, project_id=None):
+    # Resource RLS remains authoritative, independently of project membership.
     row = db.execute(
-        "SELECT name,version FROM files WHERE id=%s AND workspace_id=%s "
+        "SELECT name,version FROM files WHERE id=%s "
         "AND purpose='user' AND current AND NOT trashed AND mime IN ('image/jpeg','image/png')",
-        (ref["id"], workspace),
+        (ref["id"],),
     ).fetchone()
     if not row:
         raise HTTPException(
@@ -85,23 +85,23 @@ class StartItem(BaseModel):
     request_id: UUID
 
 
-def locked_items(db, workspace):
+def locked_items(db, project_id):
     # serialize changes per project; split locks if large shared projects need it.
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(workspace),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
     return {
         r["id"]: r
-        for r in db.execute("SELECT * FROM project_items WHERE workspace_id=%s", (workspace,)).fetchall()
+        for r in db.execute("SELECT * FROM project_items WHERE project_id=%s", (project_id,)).fetchall()
     }
 
 
-def root(db, workspace, items):
-    if workspace not in items:
-        items[workspace] = db.execute(
-            """INSERT INTO project_items(id,workspace_id,kind,title,revision)
-            SELECT id,id,'project',title,0 FROM workspaces WHERE id=%s RETURNING *""",
-            (workspace,),
+def root(db, project_id, items):
+    if project_id not in items:
+        items[project_id] = db.execute(
+            """INSERT INTO project_items(id,project_id,kind,title,notes,archived,revision)
+            SELECT id,id,'project',title,notes,archived,0 FROM project_collections WHERE id=%s RETURNING *""",
+            (project_id,),
         ).fetchone()
-    return items[workspace]
+    return items[project_id]
 
 
 def item_in(items, identity):
@@ -114,7 +114,7 @@ def item_in(items, identity):
 def active(item, items):
     if (
         item["archived"]
-        or items.get(item["workspace_id"], {}).get("archived")
+        or items.get(item["project_id"], {}).get("archived")
         or (item["parent_id"] and items[item["parent_id"]]["archived"])
     ):
         raise HTTPException(409, "Eintrag oder Vorhaben ist archiviert.")
@@ -127,14 +127,12 @@ def revision(item, value):
         )
 
 
-def latest_runs(db, workspace):
+def latest_runs(db, project_id):
     return {
         r["item_id"]: r
         for r in db.execute(
-            """SELECT DISTINCT ON (r.item_id) r.item_id,t.id,t.state
-        FROM project_runs r JOIN tasks t ON t.id=r.task_id
-        WHERE r.workspace_id=%s ORDER BY r.item_id,t.created DESC,t.id DESC""",
-            (workspace,),
+            "SELECT * FROM lumen_project_run_states(%s)",
+            (project_id,),
         ).fetchall()
     }
 
@@ -157,60 +155,57 @@ def check_dependencies(item, items, runs):
             raise HTTPException(409, "Zuerst die abhängigen Aufgaben erledigen.")
 
 
-@router.get("/{workspace}")
-def overview(workspace: UUID, user=Depends(current_user)):
-    role = access(user, workspace)
+@router.get("/{project_id}")
+def overview(project_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        info = collection(db, project_id)
         items = db.execute(
-            "SELECT * FROM project_items WHERE workspace_id=%s ORDER BY created,id", (workspace,)
+            "SELECT * FROM project_items WHERE project_id=%s ORDER BY created,id", (project_id,)
         ).fetchall()
         project = next((item for item in items if item["kind"] == "project"), None)
         if not project:
-            project = dict(
-                id=workspace,
-                workspace_id=workspace,
-                parent_id=None,
-                kind="project",
-                title=db.execute("SELECT title FROM workspaces WHERE id=%s", (workspace,)).fetchone()[
-                    "title"
-                ],
-                notes="",
-                goal="",
-                attachments=[],
-                depends=[],
-                done=False,
-                archived=False,
-                revision=0,
-            )
-        runs = latest_runs(db, workspace)
+            project = dict(id=project_id, project_id=project_id, parent_id=None, kind="project",
+                           title=info["title"], notes=info["notes"], goal="", attachments=[],
+                           depends=[], done=False, archived=info["archived"], revision=0)
+
+        runs = latest_runs(db, project_id)
         automations = {
             r["project_item_id"]: r
             for r in db.execute(
-                "SELECT project_item_id,enabled,next_run,revision,user_id,project_error FROM routines WHERE workspace_id=%s AND project_item_id IS NOT NULL",
-                (workspace,),
+                "SELECT project_item_id,enabled,next_run,revision,user_id,project_error FROM routines WHERE project_id=%s AND project_item_id IS NOT NULL",
+                (project_id,),
             ).fetchall()
         }
         for item in items:
-            if item["kind"] == "automation":
+            if item["kind"] in ("automation", "analysis", "research"):
                 item["automation"] = automations.get(item["id"])
             item["state"] = "completed" if item["done"] else runs.get(item["id"], {}).get("state", "open")
+            visible = []
+            for ref in item["attachments"]:
+                kind = "file" if ref["kind"] == "photo" else ref["kind"]
+                try:
+                    grant(user, kind)
+                    source = resource(db, kind, ref["id"])
+                except HTTPException:
+                    source = None
+                visible.append({**ref, "title": source["title"] if source else "Inhalt nicht mehr verfügbar", "available": source is not None})
+            item["attachments"] = visible
+        resources = linked_resources(db, project_id, user)
     return {
-        "workspace_id": workspace,
-        "role": role,
-        "notes": documents(workspace, kind="note", q="", user=user),
-        "files": files(workspace, name=None, user=user),
-        "tasks": tasks(workspace, user),
+        "project_id": project_id,
+        "role": info["role"],
+        **resources,
         "project": project,
         "items": [item for item in items if item["kind"] != "project"],
     }
 
 
-@router.post("/{workspace}/items")
-def create_item(workspace: UUID, body: CreateItem, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.post("/{project_id}/items")
+def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        items = locked_items(db, workspace)
-        root(db, workspace, items)
+        collection(db, project_id, write=True)
+        items = locked_items(db, project_id)
+        root(db, project_id, items)
         if body.id in items:
             saved = items[body.id]
             if all(saved[k] == v for k, v in body.model_dump().items()):
@@ -223,27 +218,30 @@ def create_item(workspace: UUID, body: CreateItem, user=Depends(current_user)):
         if parent["kind"] != ("project" if body.kind == "initiative" else "initiative"):
             raise HTTPException(400, "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.")
         row = db.execute(
-            """INSERT INTO project_items(id,workspace_id,parent_id,kind,title)
+            """INSERT INTO project_items(id,project_id,parent_id,kind,title)
             VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *""",
-            (body.id, workspace, body.parent_id, body.kind, body.title),
+            (body.id, project_id, body.parent_id, body.kind, body.title),
         ).fetchone()
         if not row:
             raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
-        event(db, workspace, "project.changed", {"id": str(body.id)})
+        if body.kind != "initiative":
+            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'project_task',%s)", (project_id, body.id))
+            db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s", (project_id,))
+        changed(db, project_id, {"id": str(body.id)})
         return row
 
 
-@router.put("/{workspace}/items/{identity}")
-def edit_item(workspace: UUID, identity: UUID, body: EditItem, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.put("/{project_id}/items/{identity}")
+def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        items = locked_items(db, workspace)
-        if identity == workspace:
-            root(db, workspace, items)
+        collection(db, project_id, write=True)
+        items = locked_items(db, project_id)
+        if identity == project_id:
+            root(db, project_id, items)
         item = item_in(items, identity)
         revision(item, body.revision)
         active(item, items)
-        runs = latest_runs(db, workspace)
+        runs = latest_runs(db, project_id)
         idle(identity, runs)
         if item["kind"] in ("project", "initiative") and (body.depends or body.done):
             raise HTTPException(400, "Nur Aufgaben haben Abhängigkeiten und einen Erledigt-Status.")
@@ -272,18 +270,16 @@ def edit_item(workspace: UUID, identity: UUID, body: EditItem, user=Depends(curr
         attachments = item["attachments"]
         if refs != old_refs:
             text_refs = [ref for ref in body.attachments if ref.kind != "photo"]
-            prepared = iter(prepare(db, text_refs, workspace))
+            prepared = iter(prepare(db, text_refs))
             attachments = [
-                photo_material(db, ref, workspace)
+                photo_material(db, ref, project_id)
                 if ref["kind"] == "photo"
                 else next(prepared)
                 for ref in refs
             ]
             attachments = [{k: v for k, v in ref.items() if k != "text"} for ref in attachments]
         if item["kind"] == "project":
-            if len(body.title) > 80:
-                raise HTTPException(422, "Projektname ist auf 80 Zeichen begrenzt.")
-            db.execute("UPDATE workspaces SET title=%s WHERE id=%s", (body.title, workspace))
+            db.execute("UPDATE project_collections SET title=%s,notes=%s,revision=revision+1,updated=now() WHERE id=%s", (body.title, body.notes, project_id))
         row = db.execute(
             """UPDATE project_items SET title=%s,notes=%s,goal=%s,attachments=%s,depends=%s,
             done=%s,operation=%s,interval_minutes=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
@@ -301,66 +297,70 @@ def edit_item(workspace: UUID, identity: UUID, body: EditItem, user=Depends(curr
         ).fetchone()
         from .project_automation import pause_related
 
-        pause_related(db, workspace, identity)
-        event(db, workspace, "project.changed", {"id": str(identity)})
+        pause_related(db, project_id, identity)
+        changed(db, project_id, {"id": str(identity)})
         return row
 
 
-@router.patch("/{workspace}/items/{identity}/archive")
-def archive_item(workspace: UUID, identity: UUID, body: ArchiveItem, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.patch("/{project_id}/items/{identity}/archive")
+def archive_item(project_id: UUID, identity: UUID, body: ArchiveItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        items = locked_items(db, workspace)
-        if identity == workspace:
-            root(db, workspace, items)
+        collection(db, project_id, write=True)
+        items = locked_items(db, project_id)
+        if identity == project_id:
+            root(db, project_id, items)
         item = item_in(items, identity)
         revision(item, body.revision)
         if not body.archived and item["parent_id"] and items[item["parent_id"]]["archived"]:
             raise HTTPException(409, "Zuerst das Vorhaben wiederherstellen.")
-        runs = latest_runs(db, workspace)
+        runs = latest_runs(db, project_id)
         for child in items.values():
-            if identity == workspace or child["id"] == identity or child["parent_id"] == identity:
+            if identity == project_id or child["id"] == identity or child["parent_id"] == identity:
                 idle(child["id"], runs)
         row = db.execute(
             "UPDATE project_items SET archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",
             (body.archived, identity),
         ).fetchone()
+        if identity == project_id:
+            db.execute("UPDATE project_collections SET archived=%s,revision=revision+1,updated=now() WHERE id=%s", (body.archived, project_id))
         from .project_automation import pause_related
 
-        pause_related(db, workspace, identity)
-        event(db, workspace, "project.changed", {"id": str(identity)})
+        pause_related(db, project_id, identity)
+        changed(db, project_id, {"id": str(identity)})
         return row
 
 
-@router.get("/{workspace}/items/{identity}/runs")
-def item_runs(workspace: UUID, identity: UUID, user=Depends(current_user)):
-    access(user, workspace)
+@router.get("/{project_id}/items/{identity}/runs")
+def item_runs(project_id: UUID, identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        collection(db, project_id)
         if not db.execute(
-            "SELECT 1 FROM project_items WHERE id=%s AND workspace_id=%s", (identity, workspace)
+            "SELECT 1 FROM project_items WHERE id=%s AND project_id=%s", (identity, project_id)
         ).fetchone():
             raise HTTPException(404, "Projekteintrag nicht gefunden.")
-        return db.execute(
-            """SELECT t.*,r.snapshot FROM project_runs r JOIN tasks t ON t.id=r.task_id
-            WHERE r.workspace_id=%s AND r.item_id=%s ORDER BY t.created DESC,t.id DESC""",
-            (workspace, identity),
+        rows = db.execute(
+            """SELECT t.*,r.snapshot,lumen_role(t.workspace_id) IN ('manager','editor') AS can_write FROM project_runs r JOIN tasks t ON t.id=r.task_id
+            WHERE r.project_id=%s AND r.item_id=%s ORDER BY t.created DESC,t.id DESC""",
+            (project_id, identity),
         ).fetchall()
+        return [public_task(row) for row in rows]
 
 
-@router.post("/{workspace}/items/{identity}/runs")
-def start_item(workspace: UUID, identity: UUID, body: StartItem, user=Depends(current_user)):
-    access(user, workspace, True)
+@router.post("/{project_id}/items/{identity}/runs")
+def start_item(project_id: UUID, identity: UUID, body: StartItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return start_run(db, workspace, identity, body, user)
+        collection(db, project_id, write=True)
+        return public_task(start_run(db, project_id, identity, body, user))
 
 
-def start_run(db, workspace, identity, body, user):
-    items = locked_items(db, workspace)
+def start_run(db, project_id, identity, body, user):
+    collection(db, project_id, write=True)
+    items = locked_items(db, project_id)
     item = item_in(items, identity)
     replay = db.execute(
         """SELECT r.item_id,r.snapshot,t.* FROM project_runs r JOIN tasks t ON t.id=r.task_id
-        WHERE r.workspace_id=%s AND r.request_id=%s""",
-        (workspace, body.request_id),
+        WHERE r.project_id=%s AND r.request_id=%s""",
+        (project_id, body.request_id),
     ).fetchone()
     if replay:
         if (
@@ -370,19 +370,21 @@ def start_run(db, workspace, identity, body, user):
         ):
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
         return replay
+    if db.execute("SELECT 1 FROM project_runs WHERE project_id=%s AND request_id=%s", (project_id, body.request_id)).fetchone():
+        raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
     revision(item, body.revision)
     active(item, items)
     if item["kind"] not in ("analysis", "research", "automation"):
         raise HTTPException(400, "Diese Aufgabe wird manuell erledigt.")
     if not item["goal"].strip():
         raise HTTPException(400, "Bitte zuerst das gewünschte Ergebnis beschreiben.")
-    runs = latest_runs(db, workspace)
+    runs = latest_runs(db, project_id)
     idle(identity, runs)
     check_dependencies(item, items, runs)
-    prompt, attachments, snapshot = run_context(db, workspace, item, items)
+    prompt, attachments, snapshot = run_context(db, project_id, item, items)
     task = submit(
         NewTask(
-            workspace_id=workspace,
+            workspace_id=personal_storage(user),
             prompt=prompt,
             attachments=attachments,
             idempotency_key="project:" + str(body.request_id),
@@ -391,14 +393,14 @@ def start_run(db, workspace, identity, body, user):
         transaction=db,
     )
     db.execute(
-        "INSERT INTO project_runs(task_id,workspace_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,%s)",
-        (task["id"], workspace, identity, body.request_id, Jsonb(snapshot)),
+        "INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,%s)",
+        (task["id"], project_id, identity, body.request_id, Jsonb(snapshot)),
     )
     return task
 
 
-def run_context(db, workspace, item, items):
-    levels = [items[workspace], items[item["parent_id"]], item]
+def run_context(db, project_id, item, items):
+    levels = [items[project_id], items[item["parent_id"]], item]
     material = {}
     for level in levels:
         for ref in level["attachments"]:
@@ -427,7 +429,7 @@ def run_context(db, workspace, item, items):
     # Photos are visual project material only, never implicit model input.
     for ref in material.values():
         if ref["kind"] == "photo":
-            photo_material(db, ref, workspace)
+            photo_material(db, ref, project_id)
     attachments = [ContextRef(**ref) for ref in material.values() if ref["kind"] != "photo"]
     snapshot = [
         {"id": str(level["id"]), "title": level["title"], "revision": level["revision"]} for level in levels
@@ -435,8 +437,8 @@ def run_context(db, workspace, item, items):
     return prompt, attachments, snapshot
 
 
-@router.put("/{workspace}/items/{identity}/automation")
-def configure_automation(workspace: UUID, identity: UUID, body: AutomationConfig, user=Depends(current_user)):
+@router.put("/{project_id}/items/{identity}/automation")
+def configure_automation(project_id: UUID, identity: UUID, body: AutomationConfig, user=Depends(current_user)):
     from .project_automation import configure
 
-    return configure(workspace, identity, body, user)
+    return configure(project_id, identity, body, user)

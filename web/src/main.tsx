@@ -1,4 +1,5 @@
 import { readAppRoute, useAppHistory } from "./app-routes";
+import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { AppIcon } from "./app-icon";
 import { useAccountPreferences } from "./sync-preferences";
@@ -16,6 +17,7 @@ import { Household } from "./household";
 import { Inbox } from "./inbox";
 import { Translate } from "./translate";
 import { Projects } from "./projects";
+import { ProjectCollections, type ResourceKind } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Dashboard, AppCatalog } from "./dashboard";
 import { Empty, PageTitle } from "./ui";
@@ -49,14 +51,19 @@ import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "./style.css";
+import "./panorama.css";
 const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
-  ["home", "Übersicht", House],
-  ["conversations", "Gespräche", MessageCircle],
-  ["apps", "Apps", Grid2X2],
-  ["vault", "Vault", ShieldCheck],
-  ["devices", "Geräte", Monitor],
+  ["conversations", "Gespräche", "search"],
+  ["note", "Notes", "wissen"],
+  ["projects", "Projekte", "workbench"],
+  ["media", "Audio Studio", "meetings"],
+  ["routines", "Routinen", "backups"],
+  ["files", "Drive", "drive"],
+  ["photos", "Photos", "photos"],
+  ["vault", "Vault", "vault"],
+  ["backups", "Sicherungen", "backups"],
 ] as const;
 function Logo() {
   return <span className="brandmark" aria-hidden="true" />;
@@ -108,7 +115,7 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
         </h2>
         <p>
           {registering
-            ? tr("Lege dein Konto und dein privates Projekt an.")
+            ? tr("Lege dein persönliches Lumen-Konto an.")
             : tr("Melde dich an, um mit Lumen weiterzumachen.")}
         </p>
         <form
@@ -247,6 +254,7 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
   );
 }
 function App() {
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const [pendingInvitation, setPendingInvitation] = useState(() => invitationToken(location.hash));
   useEffect(() => {
     function captureInvitation() {
@@ -265,14 +273,16 @@ function App() {
   const [conversationVersion, setConversationVersion] = useState(0);
   const [photoRevision, setPhotoRevision] = useState(0);
   const [taskKind, setTaskKind] = useState("assistant");
+  const [plannedProjectTask, setPlannedProjectTask] = useState<{id?:string;project:import("./project-collections").Project} | null>(null);
   const [taskLimit, setTaskLimit] = useState(100);
   const [routineKind, setRoutineKind] = useState<string | undefined>();
   useLanguage();
+  const [readerOrigin, setReaderOrigin] = useState("conversations");
+  const [readerVisited, setReaderVisited] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
   const [profile, setProfile] = useState<Profile | null>(null),
     [loading, setLoading] = useState(true),
-    [space, setSpace] = useState(readAppRoute().space),
     [page, setPage] = useState(readAppRoute().page),
     [tasks, setTasks] = useState<Task[]>([]),
     [selected, setSelected] = useState<Task | null>(null),
@@ -286,22 +296,25 @@ function App() {
       { id: string; title: string; kind: string }[]
     >([]),
     [jump, setJump] = useState<{ id: string; kind: string } | null>(readAppRoute().jump);
-  useAppHistory({ page, space, jump }, Boolean(profile) && !loading, next => {
-    setPage(next.page); setSpace(next.space); setJump(next.jump); setSelected(null);
-  }, () => !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+  const selectedRef=useRef(selected);selectedRef.current=selected;
+  useEffect(() => {
+    if (page === "reader") setReaderVisited(true);
+    else if (!["conversations", "translate"].includes(page)) setReaderVisited(false);
+  }, [page]);
+  useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
+    setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
+  }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) || !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
   useAccountPreferences(profile?.user.id);
   useEffect(() => {
     let active = true;
-    if (!space || prompt.trim().length < 2) {
+    if (!profile || prompt.trim().length < 2) {
       setMatches([]);
       return;
     }
     const timer = setTimeout(
       () =>
         api(
-          "/search?workspace=" +
-            space +
-            "&q=" +
+          "/search?q=" +
             encodeURIComponent(prompt.trim().slice(0, 200)),
         )
           .then((rows) => {
@@ -314,34 +327,45 @@ function App() {
       active = false;
       clearTimeout(timer);
     };
-  }, [space, prompt]);
+  }, [profile?.user.id, prompt]);
   useEffect(() => {
     setAttachments([]);
+    setSelected(null);
+    setPrompt("");
     setTaskLimit(100);
     setTaskKind("assistant");
-  }, [space]);
+  }, [profile?.user.id]);
+  async function refreshSelection(rows:Task[], signal?:AbortSignal) {
+    const previous=selectedRef.current;
+    if(!previous)return;
+    try {
+      const fresh=rows.find(task=>task.id===previous.id) ?? await api<Task>("/tasks/"+previous.id,undefined,undefined,signal);
+      if(!signal?.aborted)setSelected(current=>current?.id===previous.id?fresh:current);
+    } catch(e) {
+      if(!signal?.aborted&&[403,404].includes((e as {status:number}).status)) {
+        setSelected(current=>current?.id===previous.id?null:current);
+        setError(tr("Dieser Auftrag ist nicht mehr verfügbar oder freigegeben."));
+      } else throw e;
+    }
+  }
   async function load() {
     try {
       const p = await api<Profile>("/me");
       setCsrf(p.user.csrf);
       setProfile(p);
-      setSpace((s) =>
-        p.workspaces.some((w) => w.id === s) ? s : p.workspaces[0].id,
-      );
       const requestedTask=new URLSearchParams(location.search).get("task");
       const requestedDocument=new URLSearchParams(location.search).get("document");
       if (requestedDocument && /^[0-9a-f-]{36}$/i.test(requestedDocument)) {
         try {
-          const doc=await api<{id:string;kind:string;workspace_id:string}>("/documents/"+requestedDocument);
+          const doc=await api<{id:string;kind:string}>("/documents/"+requestedDocument);
           if (doc.kind === "note" || doc.kind === "memory") {
-            setSpace(doc.workspace_id);setJump({id:doc.id,kind:doc.kind});setPage(doc.kind === "memory" ? "memory" : "note");
+            setJump({id:doc.id,kind:doc.kind});setPage(doc.kind === "memory" ? "memory" : "note");
           }
         } catch(e) {setError((e as Error).message);}
       }
       if(requestedTask && /^[0-9a-f-]{36}$/i.test(requestedTask)) {
         try {
           const task=await api<Task>("/tasks/"+requestedTask);
-          if(task.workspace_id)setSpace(task.workspace_id);
           setSelected(task);setPage(isConversation(task) && new URLSearchParams(location.search).get("app") !== "tasks" ? "conversations" : "tasks");
         } catch(e) {setError((e as Error).message);}
       }
@@ -355,57 +379,55 @@ function App() {
     load();
   }, []);
   async function refresh() {
-    if (space) {
+    if (profile) {
       const rows = await api<Task[]>(
-        "/tasks?workspace=" +
-          space +
-          "&include_dismissed=true&limit=" +
+        "/tasks?include_dismissed=true&limit=" +
           taskLimit,
       );
       setTasks(rows);
-      setSelected((s) => (s ? (rows.find((t) => t.id === s.id) ?? s) : null));
+      await refreshSelection(rows);
     }
   }
   useEffect(() => {
     let active = true;
-    const poll = () =>
-      Promise.all([
+    const controller = new AbortController();
+    const updates = refreshQueue(() => {
+      const requests = [
         api<Task[]>(
-          "/tasks?workspace=" +
-            space +
-            "&include_dismissed=true&limit=" +
+          "/tasks?include_dismissed=true&limit=" +
             taskLimit,
+          undefined, undefined, controller.signal,
         ),
-        api<{ worker: boolean }>("/health"),
-        api<Profile>("/me"),
-      ])
-        .then(([rows, health, updatedProfile]) => {
+        api<{ worker: boolean }>("/health", undefined, undefined, controller.signal),
+        api<Profile>("/me", undefined, undefined, controller.signal),
+      ] as const;
+      return Promise.all(requests)
+        .then(async ([rows, health, updatedProfile]) => {
           if (active) {
             setConnected(true);
             setProfile(updatedProfile);
             setWorkerReady(health.worker);
             setTasks(rows);
-            setSelected((s) =>
-              s ? (rows.find((t) => t.id === s.id) ?? s) : null,
-            );
+            await refreshSelection(rows,controller.signal);
           }
         })
         .catch((e) => {
           if (active) {
             if (e.status === 401) {
               setProfile(null);
-              setSpace("");
               setCsrf("");
               return;
             }
             setConnected(false);
-            setError(e.message);
           }
-        });
-    if (space && profile) {
-      poll();
+        })
+        // A failed request must not release the queue while its siblings still run.
+        .finally(() => Promise.allSettled(requests));
+    });
+    if (profile) {
+      updates.request();
       const events = new EventSource(
-        "/api/events/stream?workspace=" + encodeURIComponent(space),
+        "/api/events/stream",
       );
       let photoTimer: ReturnType<typeof setTimeout> | undefined;
       const refreshPhotos = () => {
@@ -413,7 +435,7 @@ function App() {
         photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
       };
       events.onmessage = message => {
-        poll();
+        updates.request();
         try {
           const event = JSON.parse(message.data);
           if (typeof event.kind === "string" && (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "task.completed")) refreshPhotos();
@@ -423,21 +445,23 @@ function App() {
       events.addEventListener("revoked", () => {
         events.close();
         refreshPhotos();
-        poll();
+        updates.request();
       });
-      const timer = setInterval(poll, 4000);
+      const timer = setInterval(updates.request, 4000);
       return () => {
         active = false;
+        updates.dispose();
+        controller.abort();
         clearInterval(timer);
         clearTimeout(photoTimer);
         events.close();
       };
     }
-  }, [space, profile?.user.id, taskLimit]);
-  function go(next: string) {
+  }, [profile?.user.id, taskLimit]);
+  function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
-      unsaved &&
+      unsaved && !transferringDraft &&
       !confirm(tr("Ungespeicherte Änderungen verwerfen?"))
     )
       return false;
@@ -447,11 +471,9 @@ function App() {
     setConversationVersion(++conversationVersionRef.current);
     setBusy(false);
     setRoutineKind(undefined);
-    if (next === "memory") {
-      const personal = profile?.workspaces.find((w) => w.private);
-      if (personal) setSpace(personal.id);
-    }
-    setPage(next);
+    setPlannedProjectTask(null);
+    setNavigationOpen(false);
+    setPage(next === "spaces" ? "projects" : next);
     setJump(null);
     setSelected(null);
     setError("");
@@ -477,7 +499,6 @@ function App() {
     setError("");
     try {
       const t = await api<Task>("/tasks", {
-        workspace_id: space,
         prompt: prompt.trim() || tr("Meine Notizen im Überblick"),
         kind,
         attachments: attachments.map(({ id, kind, revision, mode }) => ({
@@ -511,7 +532,7 @@ function App() {
       setError((e as Error).message);
     }
   };
-  const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id, space]);
+  const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id]);
   if (loading)
     return (
       <div className="loading">
@@ -527,16 +548,20 @@ function App() {
     <button onClick={() => action(async () => { await api("/auth/logout", {}); setCsrf(""); setProfile(null); })}>{tr("Abmelden und Einladung öffnen")}</button>
     <button className="secondary" onClick={() => setPendingInvitation("")}>{tr("Bei meinem Konto bleiben")}</button>
   </section></main>;
-  const current = profile.workspaces.find((w) => w.id === space)!;
+  const canCreate = profile.can_create;
   return (
-    <div className={page === "settings" ? "shell settings-active" : page === "conversations" ? "shell conversations-active" : "shell"}>
+    <div className={"shell panorama " + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
       <header className="server-nav">
+        <button className="panorama-menu" aria-label={tr("Apps öffnen")}
+          aria-expanded={navigationOpen} aria-controls="panorama-navigation"
+          onClick={() => setNavigationOpen(v => !v)}><Grid2X2 size={20}/></button>
         <a
           className="brand"
+          aria-label="Lumen"
           href="#"
           onClick={(e) => {
             e.preventDefault();
@@ -544,20 +569,8 @@ function App() {
           }}
         >
           <Logo />
-          <span>LUMEN SERVER</span>
+          <span>Lumen</span>
         </a>
-        <nav aria-label={tr("Hauptnavigation")}>
-          {nav.map(([id, name]) => (
-            <button
-              key={id}
-              aria-current={page === id ? "page" : undefined}
-              className={page === id ? "active" : ""}
-              onClick={() => id === "conversations" ? openConversation(null) : go(id)}
-            >
-              {tr(name)}
-            </button>
-          ))}
-        </nav>
         <div className="nav-tools">
           <LanguageSwitch />
           <NotificationBell open={()=>go("notifications")}/>
@@ -565,7 +578,8 @@ function App() {
             aria-label={tr("Suchen")}
             title={tr("Suchen")}
             onClick={() => {
-              go("home");
+              if (["conversations", "reader", "translate"].includes(page)) setPage("conversations");
+              else if (!go("conversations")) return;
               requestAnimationFrame(() =>
                 document
                   .querySelector<HTMLTextAreaElement>(".composer textarea")
@@ -583,7 +597,7 @@ function App() {
             <AppIcon name="settings" />
           </button>
           <details className="account-menu">
-            <summary aria-label={tr("Konto und Projekt")}>
+            <summary aria-label={tr("Konto")}>
               <span className="avatar">
                 {profile.user.name.slice(0, 2).toUpperCase()}
               </span>
@@ -591,34 +605,10 @@ function App() {
             <div className="account-popover">
               <strong>{profile.user.name}</strong>
               <small>{profile.user.email}</small>
-              <label>
-                {tr("Projekt")}
-                <select
-                  value={space}
-                  onChange={(e) => {
-                    if (
-                      (unsaved || prompt.trim() || attachments.length) &&
-                      !confirm(tr("Ungespeicherte Änderungen verwerfen?"))
-                    )
-                      return;
-                    setConversationVersion(++conversationVersionRef.current);
-                    setBusy(false);
-                    setPrompt("");
-                    setSpace(e.target.value);
-                    setSelected(null);
-                  }}
-                >
-                  {profile.workspaces.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <button className="text-button" onClick={() => go("tasks")}>
                 {tr("Wartung & Diagnose")}
               </button>
-              <button className="text-button" onClick={() => go("spaces")}>
+              <button className="text-button" onClick={() => go("projects")}>
                 <Layers size={16} />
                 {tr("Projekte verwalten")}
               </button>
@@ -640,11 +630,40 @@ function App() {
         </div>
       </header>
       <div className="main">
+        <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
+          <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
+            {nav.map(([id, name, icon]) => {
+              const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
+                || id === "note" && page === "memory" || id === "projects" && page === "household";
+              return <button key={id} aria-current={active ? "page" : undefined} onClick={() => {
+                if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); setNavigationOpen(false); }
+                else go(id);
+              }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
+            })}
+          </nav>
+          {["conversations", "reader", "translate"].includes(page) && <div className="panorama-recent">
+            <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
+          </div>}
+          {["note", "memory"].includes(page) && <nav className="panorama-local" aria-label={tr("Notes und Gedächtnis")}>
+            <button aria-current={page === "note" ? "page" : undefined} onClick={() => go("note")}>{tr("Notizen")}</button>
+            <button aria-current={page === "memory" ? "page" : undefined} onClick={() => go("memory")}>{tr("Gedächtnis")}</button>
+          </nav>}
+          <footer className="panorama-rail-footer">
+            <button onClick={() => go("apps")} aria-current={page === "apps" ? "page" : undefined}><Grid2X2 size={17}/>{tr("Alle Apps")}</button>
+            <button onClick={() => go("devices")} aria-current={page === "devices" ? "page" : undefined}><Monitor size={17}/>{tr("Geräte")}</button>
+            <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Alle Tasks · Diagnose")}</button>
+          </footer>
+        </aside>
         <main
           id="main-content"
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
-          key={space}
+          key={profile.user.id}
         >
+          {!connected && (
+            <div className="notice" role="status">
+              {tr("Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.")}
+            </div>
+          )}
           {error && (
             <div className="error notice" role="alert">
               {error}
@@ -658,14 +677,14 @@ function App() {
           )}
           {page === "home" && (
             <Dashboard
-              workspace={space}
+
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               connected={connected}
               workerReady={workerReady}
               go={go}
             >
-              {current.role !== "reader" && <Composer
-                workspace={space}
+              {canCreate && <Composer
+
                 attachments={attachments}
                 setAttachments={setAttachments}
                 prompt={prompt}
@@ -673,6 +692,47 @@ function App() {
                 busy={busy}
                 submit={(choice) => submit("assistant", undefined, choice)}
               />}
+              <RecentConversations key={profile.user.id} open={openConversation} />
+            </Dashboard>
+          )}
+          {page === "apps" && (
+            <>
+              <PageTitle
+                eyebrow={tr("DEIN LUMEN IM BROWSER")}
+                title={tr("Deine Apps")}
+              />
+              <AppCatalog go={go} />
+            </>
+          )}
+          {["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
+            <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
+            <button aria-current={page === "reader" ? "page" : undefined} onClick={() => { setReaderOrigin("conversations"); setPage("reader"); }}>{tr("Reader")}</button>
+            <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>{tr("Text übersetzen")}</button>
+          </nav>}
+          {["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
+            <ConversationPage
+              key={profile.user.id}
+
+              selected={selected}
+              select={openConversation}
+              diagnose={(task) => { go("tasks"); setSelected(task); }}
+              writable={selected ? selected.can_write === true : canCreate}
+              canCreate={canCreate}
+              refresh={refresh}
+            >
+              <Composer
+                key={conversationVersion}
+
+                parent={selected?.id}
+                initialPersona={selected?.persona_choice ?? ""}
+                attachments={attachments}
+                setAttachments={setAttachments}
+                prompt={prompt}
+                setPrompt={setPrompt}
+                busy={busy}
+                label={tr("Nachricht senden")}
+                submit={(choice) => submit("assistant", selected?.id, choice)}
+              />
               {matches.length > 0 && (
                 <div
                   className="search-results"
@@ -682,7 +742,7 @@ function App() {
                     <button
                       key={m.id}
                       onClick={() => {
-                        go(m.kind === "file" ? "files" : m.kind === "memory" ? "memory" : "note");
+                        if (!go(m.kind === "file" ? "files" : m.kind === "memory" ? "memory" : "note")) return;
                         setJump({ id: m.id, kind: m.kind });
                         setPrompt("");
                       }}
@@ -702,46 +762,11 @@ function App() {
                   ))}
                 </div>
               )}
-              <RecentConversations key={space} workspace={space} open={openConversation} />
-            </Dashboard>
-          )}
-          {page === "apps" && (
-            <>
-              <PageTitle
-                eyebrow={tr("DEIN LUMEN IM BROWSER")}
-                title={tr("Deine Apps")}
-              />
-              <AppCatalog go={go} />
-            </>
-          )}
-          {page === "conversations" && (
-            <ConversationPage
-              key={space}
-              workspace={space}
-              selected={selected}
-              select={openConversation}
-              diagnose={(task) => { go("tasks"); setSelected(task); }}
-              writable={current.role !== "reader"}
-              refresh={refresh}
-            >
-              <Composer
-                key={conversationVersion}
-                workspace={space}
-                parent={selected?.id}
-                initialPersona={selected?.persona_choice ?? ""}
-                attachments={attachments}
-                setAttachments={setAttachments}
-                prompt={prompt}
-                setPrompt={setPrompt}
-                busy={busy}
-                label={tr("Nachricht senden")}
-                submit={(choice) => submit("assistant", selected?.id, choice)}
-              />
             </ConversationPage>
-          )}
+          </div>}
           {page === "tasks" && (
             <TaskCenter
-              key={space}
+              key={profile.user.id}
               tasks={tasks}
               selected={selected}
               select={(task) => {
@@ -749,10 +774,7 @@ function App() {
                 setTaskKind("assistant");
               }}
               refresh={refresh}
-              writable={
-                profile.workspaces.find((w) => w.id === space)?.role !==
-                "reader"
-              }
+              writable={selected ? selected.can_write === true : canCreate}
               userId={profile.user.id}
               openSource={go}
               openConversation={openConversation}
@@ -786,8 +808,7 @@ function App() {
                     <option value="summary">
                       {tr("Notizbericht erstellen")}
                     </option>
-                    {profile.workspaces.find((w) => w.id === space)
-                      ?.private && (
+                    {canCreate && (
                       <option value="backup_check">
                         {tr("Sicherungen prüfen")}
                       </option>
@@ -796,7 +817,7 @@ function App() {
                 </label>
               )}
               <Composer
-                workspace={space}
+
                 initialPersona={
                   selected?.kind === "assistant" &&
                   selected.state === "completed"
@@ -831,67 +852,67 @@ function App() {
             </TaskCenter>
           )}
           {page === "missing" && <p role="alert">{tr("Dieser Lumen-Bereich ist unbekannt. Bitte wähle eine App aus der Übersicht.")}</p>}
-          {page === "notifications" && <Notifications openTask={async(id,workspace)=>{
+          {page === "notifications" && <Notifications openTask={async(id)=>{
             const task=await api<Task>("/tasks/"+id);
-            setSpace(workspace);
             if (task.watch_snapshot) go("home");
             else {setPage(isConversation(task) ? "conversations" : "tasks");setSelected(task);}
           }}/>}
           {(page === "note" || page === "memory") && (
             <Documents
-              key={page + current.id}
+              key={page + profile.user.id}
               mode={page === "memory" ? "memory" : "note"}
-              space={current}
+              canCreate={canCreate}
               action={action}
               onDirty={setUnsaved}
               initial={jump}
             />
           )}
-          {(["files", "reader", "translate"].includes(page)) && <div key={space} hidden={page !== "files"}>
+          {(page === "files" || page === "reader" && readerOrigin === "files") && <div key={profile.user.id} hidden={page !== "files"}>
             <Files
-              space={current}
+              canCreate={canCreate}
               action={action}
               initialId={jump?.kind === "file" ? jump.id : undefined}
               openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
               summarize={(attachment) => {
-                go("home");
+                if (!go("conversations")) return;
+                setSelected(null);
                 setAttachments([attachment]);
                 setPrompt(tr("Bitte fasse diese Datei zusammen."));
               }}
-              openLibrary={() => { setJump(null); setPage("reader"); }}
-              openTranslation={() => setPage("translate")}
               openReader={(id) => {
+                setReaderOrigin("files");
                 setJump({ id, kind: "reader" });
                 setPage("reader");
               }}
             />
           </div>}
           {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
-            <Photos key={profile.user.id + ":" + space} space={current} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
+            <Photos key={profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
               openTask={(task) => { setSelected(task); setPage("tasks"); }} />
           </React.Suspense>}
-          {page === "reader" && (
+          {(page === "reader" || readerVisited && ["conversations", "translate"].includes(page)) && <div hidden={page !== "reader"}>
             <React.Suspense
               fallback={<p role="status">{tr("Reader wird geladen …")}</p>}
             >
               <Reader
-                key={space}
-                space={current}
+                key={profile.user.id}
+                canCreate={canCreate}
                 initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
+                backLabel={readerOrigin === "files" ? tr("Zurück zu Drive") : tr("Zurück zum Gespräch")}
                 back={(id) => {
-                  setJump(id ? { id, kind: "file" } : null);
-                  setPage("files");
+                  if (readerOrigin === "files") setJump(id ? { id, kind: "file" } : null);
+                  setPage(readerOrigin);
                 }}
               />
             </React.Suspense>
-          )}
+          </div>}
           {page === "media" && (
             <Media
-              key={space}
-              space={current}
+              key={profile.user.id}
+              canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}
               openTask={(task) => {
@@ -902,13 +923,13 @@ function App() {
           )}
           {page === "inbox" && (
             <Inbox
-              key={space}
-              space={current}
+              key={profile.user.id}
+              canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}
             />
           )}
-          {(page === "projects" || page === "household") && (
+          {(["projects", "household"].includes(page)) && (
             <nav className="inline-actions" aria-label={tr("Projekt-Inhalte")}>
               <button aria-current={page === "projects" ? "page" : undefined} onClick={() => go("projects")}>{tr("Projekte")}</button>
               <button aria-current={page === "household" ? "page" : undefined} onClick={() => go("household")}>{tr("Geräte & Verträge")}</button>
@@ -916,8 +937,8 @@ function App() {
           )}
           {page === "household" && (
             <Household
-              key={space}
-              space={current}
+              key={profile.user.id}
+              canCreate={canCreate}
               onDirty={setUnsaved}
               routines={() => {
                 setRoutineKind("household_check");
@@ -925,39 +946,45 @@ function App() {
               }}
             />
           )}
-          {["files", "reader", "translate"].includes(page) && <div key={"translation:" + space} hidden={page !== "translate"}>
-            <button className="secondary" onClick={() => setPage("files")}>{tr("Zurück zu Drive")}</button>
+          {["conversations", "reader", "translate"].includes(page) && <div key={"translation:" + profile.user.id} hidden={page !== "translate"}>
+            <button className="secondary" onClick={() => setPage("conversations")}>{tr("Zurück zum Gespräch")}</button>
             <Translate
-              key={space}
-              space={current}
+              key={profile.user.id}
+              canCreate={canCreate}
               onDirty={setUnsaved}
               openTask={(task) => {
                 if (go("tasks")) setSelected(task);
               }}
             />
           </div>}
-          {page === "projects" && (
-            <Projects
-              initialId={jump?.kind === "project" ? jump.id : undefined}
-              openPhoto={id => { setJump({id, kind: "photo"}); setPage("photos"); }}
-              openNote={id => { setJump({id, kind: "note"}); setPage("note"); }}
-              key={current.id}
-              profile={profile}
-              space={current}
-              onDirty={setUnsaved}
-              reload={load}
-              select={(id) => {
-                setSpace(id);
-                setSelected(null);
-                setAttachments([]);
-              }}
-              go={go}
-              openTask={(task) => {
-                setSelected(task);
-                setPage("tasks");
-              }}
-            />
-          )}
+          {page === "projects" && <>
+            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections initialId={jump?.kind === "project" ? jump.id : undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
+              openPlanning={project => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask({project}); }}
+              openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
+              openResource={async (kind: ResourceKind, id: string) => {
+                if (kind === "project_task") {
+                  const value = await api<{item:{id:string};project:import("./project-collections").Project}>("/project-collections/resources/project-task/" + id);
+                  setPlannedProjectTask({id:value.item.id,project:value.project});
+                } else if (kind === "conversation") {
+                  const task = await api<Task>("/conversations/" + id); openConversation(task);
+                } else if (kind === "task") {
+                  const task = await api<Task>("/tasks/" + id); if (go("tasks")) setSelected(task);
+                } else if (kind === "note") {
+                  if (go("note")) { setJump({id,kind:"note"}); }
+                } else {
+                  if (go("files")) { setJump({id,kind:"file"}); }
+                }
+              }}/>}
+            {plannedProjectTask && !plannedProjectTask.id && <button onClick={() => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask(null); }}>{tr("Zurück zum Projektjournal")}</button>}
+            {plannedProjectTask && <Projects key={plannedProjectTask.id} initialId={plannedProjectTask.id}
+              taskOnlyClose={plannedProjectTask.id ? () => setPlannedProjectTask(null) : undefined}
+              project={plannedProjectTask.project}
+              go={go} onDirty={setUnsaved}
+              openPhoto={id => { setPlannedProjectTask(null); setJump({id,kind:"photo"});setPage("photos"); }}
+              openNote={id => { setPlannedProjectTask(null); setJump({id,kind:"note"});setPage("note"); }}
+              openConversation={task => { setPlannedProjectTask(null); openConversation(task); }}
+              openTask={task => { setPlannedProjectTask(null); setSelected(task); setPage("tasks"); }}/>}
+          </>}
           {page === "desktop-system" && <NativeSystem />}
           {page === "devices" && <Devices action={action} />}
           {page === "backups" && <Backups action={action} />}
@@ -972,19 +999,17 @@ function App() {
           )}
           {page === "routines" && (
             <Routines
-              space={current}
+              onDirty={setUnsaved}
+              canCreate={canCreate}
               action={action}
               initialKind={routineKind}
             />
           )}
-          {["settings", "spaces"].includes(page) && (
+          {page === "settings" && (
             <SettingsPage
               navigate={go}
               profile={profile}
-              space={current}
-              reload={load}
               action={action}
-              spacesOnly={page === "spaces"}
               onDirty={setUnsaved}
             />
           )}
@@ -1008,7 +1033,6 @@ function App() {
   );
 }
 function Composer({
-  workspace,
   label,
   parent,
   initialPersona = "",
@@ -1019,7 +1043,6 @@ function Composer({
   busy,
   submit,
 }: {
-  workspace: string;
   label?: string;
   parent?: string;
   initialPersona?: string;
@@ -1034,7 +1057,7 @@ function Composer({
   const [personaChoice, setPersonaChoice] = useState(initialPersona);
   useEffect(() => {
     setPersonaChoice(initialPersona);
-  }, [parent, workspace, initialPersona]);
+  }, [parent, initialPersona]);
   return (
     <>
       <form
@@ -1065,13 +1088,11 @@ function Composer({
         />
         <span inert={voiceBusy}>
           <ContextPicker
-            workspace={workspace}
             value={attachments}
             change={setAttachments}
           />
         </span>
         <Dictation
-          workspace={workspace}
           attachments={attachments}
           parent={parent}
           disabled={busy}

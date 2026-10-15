@@ -1,22 +1,20 @@
-"""Durable workspace events. Every fetch rechecks membership and session revocation."""
+"""Durable account events. Every fetch rechecks membership and session revocation."""
 
 import asyncio
 import json
-from uuid import UUID
 from fastapi import APIRouter, Depends, Request, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from starlette.responses import StreamingResponse
 from .auth import current_user
-from .content import access, events
+from .content import events
 
 router = APIRouter(prefix="/api")
 
 
 @router.get("/events/stream")
 def stream(
-    request: Request, workspace: UUID, after: int = Query(default=0, ge=0), user=Depends(current_user)
+    request: Request, after: int = Query(default=0, ge=0), user=Depends(current_user)
 ):
-    access(user, workspace)
     try:
         cursor = max(after, int(request.headers.get("Last-Event-ID", "0")))
         if cursor < 0:
@@ -29,7 +27,7 @@ def stream(
         while not await request.is_disconnected():
             try:
                 current = await asyncio.to_thread(current_user, request)
-                rows = await asyncio.to_thread(events, workspace, cursor, current)
+                rows = await asyncio.to_thread(events, after=cursor, user=current)
             except HTTPException:
                 yield "event: revoked\ndata: {}\n\n"
                 return

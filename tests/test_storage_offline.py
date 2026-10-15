@@ -43,7 +43,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
             if index:
                 root.mkdir()  # An empty mountpoint is not the external disk.
             response = client.post("/api/tasks", json={
-                "workspace_id": str(user["workspace_id"]), "prompt": prompt,
+                "prompt": prompt,
                 "idempotency_key": str(uuid4()), "parent_id": first,
             })
             response.raise_for_status()
@@ -64,7 +64,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
         state = client.get("/api/storage").json()
         assert next(t for t in state["targets"] if t["id"] == identity)["capacity"]["state"] != "unavailable"
         response = client.post("/api/tasks", json={
-            "workspace_id": str(user["workspace_id"]), "prompt": "Wieder da?",
+            "prompt": "Wieder da?",
             "idempotency_key": str(uuid4()), "parent_id": task_id,
         })
         response.raise_for_status()
@@ -94,7 +94,7 @@ def test_only_optional_chat_files_tolerate_storage_errors(
 
     monkeypatch.setattr("server.files.result_artifact", unavailable)
     response = client.post("/api/tasks", json={
-        "workspace_id": str(user["workspace_id"]), "prompt": "Probe", "kind": kind,
+        "prompt": "Probe", "kind": kind,
         "idempotency_key": str(uuid4()),
     })
     response.raise_for_status()

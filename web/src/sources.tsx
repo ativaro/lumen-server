@@ -1,12 +1,10 @@
 import { tr } from "./i18n";
 import { useEffect, useState } from "react";
 import { Folder, File, ArrowUp, Download, Plus } from "lucide-react";
-import { api, Space } from "./api";
+import { api } from "./api";
 export function Sources({
-  space,
   onActive,
 }: {
-  space: Space;
   onActive: (active: boolean) => void;
 }) {
   const [sources, setSources] = useState<any[]>([]),
@@ -18,14 +16,14 @@ export function Sources({
     [error, setError] = useState(""),
     [truncated, setTruncated] = useState(false);
   const load = () =>
-    api<any[]>("/sources?workspace=" + space.id).then(setSources);
+    api<any[]>("/sources").then(setSources);
   useEffect(() => {
     load().catch((e) => setError(e.message));
     api<any[]>("/source-options")
       .then(setOptions)
       .catch(() => {});
     return () => onActive(false);
-  }, [space.id]);
+  }, []);
   useEffect(() => {
     onActive(!!source);
     setSelected(null);
@@ -73,7 +71,7 @@ export function Sources({
             ))}
           </select>
         </label>
-        {options.length > 0 && space.role === "manager" && (
+        {options.length > 0 && (
           <details>
             <summary>
               <Plus size={14} />
@@ -85,7 +83,7 @@ export function Sources({
                 onClick={async () => {
                   try {
                     const added = await api("/sources", {
-                      workspace_id: space.id,
+
                       root_key: s.key,
                     });
                     await load();

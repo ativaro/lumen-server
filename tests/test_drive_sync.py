@@ -3,14 +3,14 @@ from test_auth import account
 from test_project_sync import paired
 
 
-def test_drive_folders_inventory_replay_and_conflicts(monkeypatch, tmp_path):
+def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, u = account()
     other, _ = account()
     client, device = paired(owner, ["drive"])
     denied, _ = paired(owner, [])
     workspace = str(u["workspace_id"])
-    params = {"workspace": workspace}
+    params = {}
     assert denied.get("/bridge/drive/inventory", params=params).status_code == 403
 
     def folder(name, parent=None):
@@ -23,7 +23,7 @@ def test_drive_folders_inventory_replay_and_conflicts(monkeypatch, tmp_path):
     root = folder("Docs")
     child = folder("Nested", root["id"])
     sibling = folder("Docs", root["id"])
-    assert other.get("/api/drive/inventory", params=params).status_code == 403
+    assert other.get("/api/drive/inventory").json()["folders"] == []
     assert (
         client.post(
             "/bridge/drive/folders/" + root["id"], json=dict(name="Docs", parent_id=child["id"], revision=1)
@@ -125,7 +125,7 @@ def test_drive_folders_inventory_replay_and_conflicts(monkeypatch, tmp_path):
     assert len(seen) == len(set(seen)) == 4
 
 
-def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert():
+def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_database):
     from server.db import connection
     from server.content import event
 
@@ -139,7 +139,7 @@ def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert():
                 "INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)",
                 [(i, i, workspace, user["id"], str(i) + ".txt", "0" * 64) for i in identifiers],
             )
-    first = client.get("/bridge/drive/inventory", params={"workspace": str(workspace), "limit": 500}).json()
+    first = client.get("/bridge/drive/inventory", params={"limit": 500}).json()
     inserted = uuid4()
     with connection() as db:
         db.execute(
@@ -151,18 +151,18 @@ def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert():
     after = first["next"]
     while after:
         page = client.get(
-            "/bridge/drive/inventory", params={"workspace": str(workspace), "limit": 500, "after": after}
+            "/bridge/drive/inventory", params={"limit": 500, "after": after}
         ).json()
         found.update(r["family"] for r in page["items"])
         after = page["next"]
     changes = client.get(
-        "/bridge/drive/changes", params={"workspace": str(workspace), "cursor": first["cursor"]}
+        "/bridge/drive/changes", params={"cursor": first["cursor"]}
     ).json()
     found.update(r["family"] for r in changes["items"])
     assert len(found) == 1006 and {str(i) for i in identifiers} <= found
 
 
-def test_drive_default_pairing_upgrade_and_opt_out():
+def test_drive_default_pairing_upgrade_and_opt_out(isolated_database):
     from pathlib import Path
     from fastapi.testclient import TestClient
     from server.app import app
@@ -172,21 +172,21 @@ def test_drive_default_pairing_upgrade_and_opt_out():
     other, foreign = account()
     device = owner.post("/api/devices", json={"name": "Default desktop"}).json()
     client = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    assert client.get("/bridge/drive/spaces").status_code == 200
-    assert client.get("/bridge/drive/inventory", params={"workspace": str(foreign["workspace_id"])}).status_code == 403
+    assert client.get("/bridge/drive/inventory").status_code == 200
+    assert client.get("/bridge/drive/inventory", params={"workspace": str(foreign["workspace_id"])}).status_code == 410
     endpoint = "/api/devices/" + device["id"] + "/permissions"
     assert owner.put(endpoint, json={"capabilities": ["desktop"]}).status_code == 200
-    assert client.get("/bridge/drive/spaces").status_code == 403
+    assert client.get("/bridge/drive/inventory").status_code == 403
     # Reproduce an older database just before the one-time upgrade.
     minimal, _ = paired(owner, ["backup"])
     with connection() as db:
         db.execute(Path("server/migrations/065_drive_pairing_default.sql").read_text())
-    assert client.get("/bridge/drive/spaces").status_code == 200
-    assert minimal.get("/bridge/drive/spaces").status_code == 403
+    assert client.get("/bridge/drive/inventory").status_code == 200
+    assert minimal.get("/bridge/drive/inventory").status_code == 403
     assert owner.put(endpoint, json={"capabilities": ["desktop"]}).status_code == 200
     migrate()
-    assert client.get("/bridge/drive/spaces").status_code == 403
+    assert client.get("/bridge/drive/inventory").status_code == 403
     assert owner.put(endpoint, json={"capabilities": ["desktop", "drive"]}).status_code == 200
-    assert client.get("/bridge/drive/spaces").status_code == 200
+    assert client.get("/bridge/drive/inventory").status_code == 200
     owner.delete("/api/devices/" + device["id"])
-    assert client.get("/bridge/drive/spaces").status_code == 401
+    assert client.get("/bridge/drive/inventory").status_code == 401

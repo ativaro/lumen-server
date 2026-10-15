@@ -4,7 +4,7 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 
 export function MobileDeviceDetails({ device, onChanged }: {
-  device: { id: string; created: string; expires?: string };
+  device: { id: string; created: string; expires?: string; revoked: boolean };
   onChanged: () => Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
@@ -21,17 +21,17 @@ export function MobileDeviceDetails({ device, onChanged }: {
   }
   return <>
     <div className="dw-device-hero"><div className="dw-device-icon"><Smartphone size={46} strokeWidth={1.3}/></div><div>
-      <h2>Lumen Mobile</h2><span className="dw-status">{tr("Angemeldet")}</span>
+      <h2>Lumen Mobile</h2><span className="dw-status">{tr(device.revoked ? "Getrennt · verwaist" : "Verbunden")}</span>
       <p>{tr("Mobiler Zugang zu deinem Lumen-Konto")}</p>
     </div></div>
     <div className="dw-connection">
       <h3>{tr("Deine mobile Verbindung")}</h3>
       <p className="muted">{tr("Diese Anmeldung ermöglicht den Zugriff auf deine Serverdaten in Lumen Mobile. Ob das Gerät gerade online ist, wird nicht erfasst.")}</p>
       <div className="dw-info-line"><span>{tr("Angemeldet seit")}</span><strong>{date(device.created)}</strong></div>
-      <div className="dw-info-line"><span>{tr("Sitzung gültig bis")}</span><strong>{date(device.expires)}</strong></div>
-      <p className="muted">{tr("Jeder Eintrag ist eine Anmeldung. Mehrere Anmeldungen können zum selben Telefon gehören. Das Telefonmodell wird noch nicht übertragen.")}</p>
+      {device.expires && <div className="dw-info-line"><span>{tr("Sitzung gültig bis")}</span><strong>{date(device.expires)}</strong></div>}
+      <p className="muted">{tr("Diese Geräteverbindung behält ihre Datenfreigaben bis zum Trennen. Eine neue Anmeldung kann einen neuen Eintrag erzeugen. Das Telefonmodell wird nicht erfasst.")}</p>
       {error && <p role="alert">{error}</p>}
-      {confirming ? <div className="dw-offline" role="region" aria-label={tr("Mobile Verbindung trennen")}>
+      {device.revoked ? <p>{tr("Dieses Gerät hat keinen weiteren Zugriff. Seine lokalen Daten und deine Kontodaten bleiben erhalten.")}</p> : confirming ? <div className="dw-offline" role="region" aria-label={tr("Mobile Verbindung trennen")}>
         <h3>{tr("Mobile Verbindung trennen?")}</h3>
         <p>{tr("Diese Anmeldung verliert den Zugriff auf den Server. Deine Daten auf dem Server und bereits auf dem Gerät gespeicherte Daten werden nicht gelöscht. Zum erneuten Verbinden ist eine neue Anmeldung nötig.")}</p>
         <div className="inline-actions"><button className="secondary" disabled={busy} onClick={() => setConfirming(false)}>{tr("Abbrechen")}</button><button className="primary" disabled={busy} onClick={() => void disconnect()}>{tr(busy ? "Wird getrennt …" : "Jetzt trennen")}</button></div>

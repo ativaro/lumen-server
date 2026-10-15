@@ -10,6 +10,7 @@ export type AutomationState = {
 
 export function ProjectAutomation({
   operation,
+  fixedOperation = false,
   interval,
   schedule,
   locked,
@@ -21,6 +22,7 @@ export function ProjectAutomation({
   toggle,
 }: {
   operation: "analysis" | "research";
+  fixedOperation?: boolean;
   interval: number;
   schedule: AutomationState | null;
   locked: boolean;
@@ -32,12 +34,13 @@ export function ProjectAutomation({
   toggle: (enabled: boolean) => void;
 }) {
   return (
-    <section className="lp-automation" aria-label={tr("Automation")}>
-      <h3>{tr("Automation")}</h3>
+    <section className="lp-automation" aria-label={tr(fixedOperation ? "Wiederholung" : "Automation")}>
+      <h3>{tr(fixedOperation ? "Wiederholung" : "Automation")}</h3>
       <fieldset className="lp-fields" disabled={locked || busy}>
         <label>
           {tr("Ausführen als")}
           <select
+            disabled={fixedOperation}
             value={operation}
             onChange={(event) => change({ operation: event.target.value as "analysis" | "research" })}
           >

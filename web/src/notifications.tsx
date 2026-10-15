@@ -5,7 +5,7 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 
-type Notice = { id:number; workspace_id:string; task_id:string|null; title:string; body:string;
+type Notice = { id:number; task_id:string|null; title:string; body:string;
   created:string; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 
@@ -22,7 +22,7 @@ export function NotificationBell({ open }: { open:()=>void }) {
   </button>;
 }
 
-export function Notifications({ openTask }: { openTask:(id:string, workspace:string)=>Promise<void> }) {
+export function Notifications({ openTask }: { openTask:(id:string)=>Promise<void> }) {
   const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<number|null>(null),
     [error,setError]=useState(""),[busy,setBusy]=useState(false),[query,setQuery]=useState(""),[filter,setFilter]=useState("all");
   const generation=useRef(0);
@@ -76,7 +76,7 @@ export function Notifications({ openTask }: { openTask:(id:string, workspace:str
         <div className="notification-actions">
           {row.task_id && <button disabled={busy} onClick={async()=>{
             setError("");setBusy(true);
-            try {await openTask(row.task_id!,row.workspace_id);}catch(e){setError((e as Error).message);}finally{setBusy(false);}
+            try {await openTask(row.task_id!);}catch(e){setError((e as Error).message);}finally{setBusy(false);}
           }}><ExternalLink size={16}/>{tr("Ergebnis öffnen")}</button>}
           <button disabled={busy} onClick={()=>change(row,{read:!row.read})}><Check size={16}/>{tr(row.read?"Als ungelesen":"Gelesen")}</button>
           {!row.archived && <button disabled={busy} onClick={()=>change(row,{snoozed_until:row.snoozed_until && Date.parse(row.snoozed_until)>now?null:new Date(Date.now()+3600000).toISOString()})}><Clock size={16}/>{tr(row.snoozed_until && Date.parse(row.snoozed_until)>now?"Jetzt":"In einer Stunde")}</button>}

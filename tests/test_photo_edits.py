@@ -49,7 +49,6 @@ def test_edit_keeps_source_recipe_preview_and_task_controls(monkeypatch, tmp_pat
         owner.post(
             "/api/tasks",
             json={
-                "workspace_id": str(user["workspace_id"]),
                 "prompt": "bad",
                 "kind": "photo_process",
                 "media_file": source["id"],

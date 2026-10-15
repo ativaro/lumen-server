@@ -22,7 +22,6 @@ def completed(client, user, prompt):
     response = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             kind="assistant",
             prompt=prompt,
             idempotency_key=str(uuid4()),
@@ -61,7 +60,7 @@ def test_personal_learning_review_automatic_correction_and_consent(monkeypatch):
     status = client.get("/api/memory/learning-status").json()
     assert status["pending"] == 1 and status["saved"] == 0 and status["task_id"] == str(task["id"])
     assert (
-        client.get("/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")).json()
+        client.get("/api/documents", params=dict(kind="memory")).json()
         == []
     )
     saved = client.post("/api/proposals/" + proposals[0]["id"] + "/approve", json={}).json()
@@ -111,7 +110,7 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     first = completed(client, user, "记住")
     learn(first)
     rows = client.get(
-        "/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")
+        "/api/documents", params=dict(kind="memory")
     ).json()
     assert len(rows) == 1
     client.delete(
@@ -121,7 +120,7 @@ def test_forgetting_removes_proposal_copies_and_blocks_automatic_relearning(monk
     assert history[0]["body"] == history[0]["title"] == "" and history[0]["before"] == {}
     learn(completed(client, user, "记住"))
     assert (
-        client.get("/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")).json()
+        client.get("/api/documents", params=dict(kind="memory")).json()
         == []
     )
     assert client.get("/api/memory/learning-status").json()["state"] == "completed"

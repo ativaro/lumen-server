@@ -15,7 +15,7 @@ from server.db import connection
 def running(client, user):
     result = client.post(
         "/api/tasks",
-        json=dict(workspace_id=str(user["workspace_id"]), prompt="Memory test", idempotency_key=str(uuid4())),
+        json=dict(prompt="Memory test", idempotency_key=str(uuid4())),
     ).json()
     with connection() as db:
         return db.execute(
@@ -41,7 +41,6 @@ def memory(client, user, body="Prefer the bus", confirmed=True):
     result = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             kind="memory",
             title="Travel preference",
             body=body,

@@ -6,7 +6,7 @@ from uuid import UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .auth import current_user
-from .content import NoteOptions, access, assigned_path, event
+from .content import NoteOptions, assigned_path, event, personal_storage, public_document
 from .db import connection
 from .photos import ELIGIBLE, original
 
@@ -32,20 +32,22 @@ class Request(BaseModel):
 
 @router.get("/{identity}/text")
 def latest(identity: UUID, user=Depends(current_user)):
+    from .jobs import public_task
     photo = original(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
+        row = db.execute(
             "SELECT * FROM tasks WHERE media_file=%s AND workspace_id=%s AND kind='photo_ocr' ORDER BY created DESC LIMIT 1",
             (identity, photo["workspace_id"]),
         ).fetchone()
+    return public_task(row) if row else None
 
 
 @router.post("/{identity}/text")
 def extract(identity: UUID, body: Request, user=Depends(current_user)):
-    from .jobs import NewTask, submit
+    from .jobs import NewTask, submit, get_task, public_task
 
     photo = original(identity, user)
-    return submit(
+    return public_task(get_task(submit(
         NewTask(
             workspace_id=photo["workspace_id"],
             kind="photo_ocr",
@@ -54,7 +56,7 @@ def extract(identity: UUID, body: Request, user=Depends(current_user)):
             idempotency_key="photo-ocr:" + str(body.request_id),
         ),
         user,
-    )
+    )["id"], user))
 
 
 class SaveText(NoteOptions):
@@ -71,39 +73,44 @@ def save_note(task_id: UUID, body: SaveText, user=Depends(current_user)):
         ).fetchone()
         if not task:
             raise HTTPException(404, "Abgeschlossene Texterkennung nicht gefunden.")
-        access(user, task["workspace_id"], True)
         from .memory_lifecycle import lock
 
         lock(db, task["workspace_id"])
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(task["workspace_id"]),))
         identity = uuid5(task_id, str(body.request_id))
         source = db.execute(
-            "SELECT * FROM files f WHERE id=%s AND workspace_id=%s AND " + ELIGIBLE + " FOR SHARE",
+            "SELECT * FROM files f WHERE id=%s AND workspace_id=%s AND " + ELIGIBLE,
             (task["media_file"], task["workspace_id"]),
         ).fetchone()
         if not source:
             raise HTTPException(409, "Die erkannte Fotoversion wurde inzwischen ersetzt oder entfernt.")
         content = (
             body.text.rstrip() + "\n\n---\n\nQuelle: [Foto in Lumen Fotos öffnen]"
-            f"(?app=photos&workspace={task['workspace_id']}&photo={source['id']}) · Dateiversion {source['version']}\n\n"
+            f"(?app=photos&photo={source['id']}) · Dateiversion {source['version']}\n\n"
             f"Lokal erkannt am: {task['updated'].isoformat()} · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n"
         )
-        previous = db.execute("SELECT * FROM documents WHERE id=%s", (identity,)).fetchone()
+        previous = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE id=%s", (identity,)).fetchone()
         if previous:
+            # Historical receipts retain their exact saved text and original target.
+            legacy_content = content.replace(
+                f"(?app=photos&photo={source['id']})",
+                f"(?app=photos&workspace={task['workspace_id']}&photo={source['id']})",
+            )
             if (
-                previous["body"] != content
+                previous["body"] not in (content, legacy_content)
                 or previous["title"] != body.title
                 or previous["collection"] != (body.collection or "")
                 or previous["deleted"]
             ):
                 raise HTTPException(409, "Diese Übernahme wurde bereits mit anderen Daten gespeichert.")
-            return previous
-        path = assigned_path(db, task["workspace_id"], identity, body.collection or "")
+            return public_document(previous)
+        destination = personal_storage(user)
+        path = assigned_path(db, destination, identity, body.collection or "")
         row = db.execute(
             "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,ai_override) VALUES(%s,%s,%s,'note',%s,%s,%s,false) RETURNING *",
-            (identity, task["workspace_id"], user["id"], body.title, content, path),
+            (identity, destination, user["id"], body.title, content, path),
         ).fetchone()
         event(
-            db, task["workspace_id"], "document.changed", {"id": str(identity), "kind": "note", "revision": 1}
+            db, destination, "document.changed", {"id": str(identity), "kind": "note", "revision": 1}
         )
-        return row
+        return public_document({**row,"can_write":True})
