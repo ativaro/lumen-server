@@ -41,6 +41,12 @@ def definition(kind, title, description='', value=None):
 def export_template(item):
     # Local paths, identity references, grants and run history never travel with a template.
     portable = {key: value for key, value in item['definition'].items() if key in ('prompt', 'html')}
+    if item['definition'].get('flow'):
+        if __package__:
+            from .code_flow import parse,prompt
+        else:
+            from code_flow import parse,prompt
+        portable['prompt']=prompt(parse(item['definition']['flow']))
     return {'format': TEMPLATE_FORMAT, **definition(item['kind'], item['title'], item['description'], portable)}
 
 

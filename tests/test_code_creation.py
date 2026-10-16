@@ -21,6 +21,9 @@ def test_paused_real_routine_and_binding_fences():
     a,_=account();b,_=account();entry=make(a);routine=a.get('/api/routines').json()[0]
     assert not routine['enabled'] and routine['code_plan']['steps'][0]['title']=='Prüfen'
     assert entry['definition']['routine_id']==routine['id']
+    exported=a.get('/api/code-library/'+entry['id']+'/template').json()
+    assert 'Fasse offene Punkte zusammen' in exported['definition']['prompt']
+    assert set(exported['definition'])=={'prompt'}
     assert b.get('/api/code-library/'+entry['id']).status_code==404
     assert a.patch('/api/routines/'+routine['id'],json={'enabled':True,'revision':routine['revision']}).status_code==200
     payload={k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}
