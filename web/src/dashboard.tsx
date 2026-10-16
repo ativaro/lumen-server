@@ -25,7 +25,7 @@ import { api } from "./api";
 import { AppIcon } from "./app-icon";
 
 const appIcons: Record<string, string> = {
-  code: "workbench", photos: "photos", files: "drive", note: "wissen", vault: "vault",
+  code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
   reader: "reader", "desktop-system": "system", routines: "backups", backups: "backups",

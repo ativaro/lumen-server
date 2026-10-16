@@ -59,7 +59,7 @@ const nav = [
   ["conversations", "Gespräche", "search"],
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
-  ["code", "Code & Automation", "workbench"],
+  ["code", "Code & Automation", "code"],
   ["media", "Audio Studio", "meetings"],
   ["routines", "Routinen", "backups"],
   ["files", "Drive", "drive"],
