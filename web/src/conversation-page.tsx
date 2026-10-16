@@ -15,13 +15,14 @@ export function isConversation(task: Task) {
   return task.kind === "assistant" && !task.project_item_id && !task.routine_id && !task.watch_snapshot;
 }
 
-export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, children }: {
+export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children }: {
   selected: Task | null;
   select: (task: Task | null) => void;
   diagnose: (task: Task) => void;
   writable: boolean;
   canCreate?: boolean;
   refresh: () => Promise<void>;
+  savedTool: (id:string)=>void;
   children: ReactNode;
 }) {
   const [stopping, setStopping] = useState(false);
@@ -84,6 +85,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           <MemorySources key={"sources-" + selected.id} task={selected}/>
           {selected.artifact_id && <><SaveToFiles key={selected.artifact_id} file={selected.artifact_id} writable={writable}/><a href={"/api/files/" + selected.artifact_id + "/content"}>{tr("Ergebnisdatei herunterladen")}</a></>}
           {!selected.attachments?.length && <p>{tr("Keine Materialien angeheftet. Du kannst Dateien und Notizen über „Kontext anhängen“ hinzufügen.")}</p>}
+          {canCreate&&<button disabled={stopping} onClick={async()=>{setStopping(true);setError("");try{const entry=await api<{id:string}>("/code-library/from-task/"+selected.id,{});savedTool(entry.id);}catch(e){setError((e as Error).message);}finally{setStopping(false);}}}>{tr("Als Werkzeug speichern")}</button>}
           <button className="text-button" onClick={() => diagnose(selected)}>{tr("Ausführung prüfen")}</button>
         </> : <p>{tr("Quellen und Ergebnisse deines Gesprächs bleiben hier erreichbar.")}</p>}
       </aside>

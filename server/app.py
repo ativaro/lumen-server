@@ -40,6 +40,7 @@ from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
 from .vault_catalogue import router as vault_catalogue_router
 from .routines import router as routines_router
+from .code_library import router as code_library_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
@@ -131,11 +132,11 @@ async def boundaries(request: Request, call_next):
             )
         )
         response = JSONResponse({"detail": "Serverfehler. Referenz: " + request_id}, status_code=500)
+    response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers["X-Request-ID"] = request_id
     response.headers.update(
         {
             "X-Content-Type-Options": "nosniff",
-            "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
         }
@@ -166,6 +167,7 @@ app.include_router(vault_browser_router)
 app.include_router(vault_catalogue_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
+app.include_router(code_library_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 

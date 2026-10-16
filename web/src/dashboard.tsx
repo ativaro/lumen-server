@@ -25,13 +25,14 @@ import { api } from "./api";
 import { AppIcon } from "./app-icon";
 
 const appIcons: Record<string, string> = {
-  photos: "photos", files: "drive", note: "wissen", vault: "vault",
+  code: "workbench", photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
   reader: "reader", "desktop-system": "system", routines: "backups", backups: "backups",
 };
 
 const apps = [
+  { id:"code", name:"Code & Automation", icon:Cpu, text:"Eigene Apps, Werkzeuge und Abläufe in einer Sammlung." },
   { id: "photos", name: "Photos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
   {
     id: "files",

@@ -5,6 +5,7 @@ import { AppIcon } from "./app-icon";
 import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
+import { CodeLibrary } from "./code-library";
 import { Backups } from "./backups";
 import { NotificationBell, Notifications } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
@@ -58,6 +59,7 @@ const nav = [
   ["conversations", "Gespräche", "search"],
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
+  ["code", "Code & Automation", "workbench"],
   ["media", "Audio Studio", "meetings"],
   ["routines", "Routinen", "backups"],
   ["files", "Drive", "drive"],
@@ -719,6 +721,7 @@ function App() {
               writable={selected ? selected.can_write === true : canCreate}
               canCreate={canCreate}
               refresh={refresh}
+              savedTool={id=>{if(go("code"))setJump({id,kind:"code"});}}
             >
               <Composer
                 key={conversationVersion}
@@ -997,6 +1000,7 @@ function App() {
               action={action}
             />
           )}
+          {page === "code" && <CodeLibrary initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
               onDirty={setUnsaved}
