@@ -27,6 +27,13 @@ class SimulatorBoundary(unittest.TestCase):
                 sim.check_profile(config)
         sim.check_profile({"server": sim.ORIGIN, "simulator": "lumen-staging-v1"})
 
+    def test_native_candidate_and_state_overrides_are_honoured(self):
+        with patch.dict(os.environ, {'LUMEN_SIMULATOR_NATIVE_DIR':'/test/candidate/files','LUMEN_SIMULATOR_STATE':'/test/state'}):
+            candidate = importlib.util.module_from_spec(SPEC)
+            SPEC.loader.exec_module(candidate)
+        self.assertEqual(candidate.NATIVE, Path('/test/candidate/files'))
+        self.assertEqual(candidate.DEFAULT_STATE, Path('/test/state'))
+
     def test_child_does_not_inherit_host_credentials_or_bus(self):
         with patch.dict(
             os.environ,

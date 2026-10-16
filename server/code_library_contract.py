@@ -12,9 +12,9 @@ APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inl
 def definition(kind, title, description='', value=None):
     if kind not in KINDS:
         raise ValueError('Unbekannte Eintragsart.')
-    if not isinstance(title, str) or not title.strip() or len(title) > 160:
+    if not isinstance(title, str) or not title.strip() or len(title) > 160 or '\x00' in title:
         raise ValueError('Ein Name mit höchstens 160 Zeichen ist erforderlich.')
-    if not isinstance(description, str) or len(description) > 2000:
+    if not isinstance(description, str) or len(description) > 2000 or '\x00' in description:
         raise ValueError('Beschreibung: höchstens 2000 Zeichen.')
     value = {} if value is None else value
     if not isinstance(value, dict) or not set(value) <= LIMITS.keys():

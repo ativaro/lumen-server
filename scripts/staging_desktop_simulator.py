@@ -20,8 +20,8 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "https://lumen-staging.example.com"
-DEFAULT_STATE = Path.home() / ".local/state/lumen-staging-simulator"
-NATIVE = ROOT.parent / "lumen-search-qml/files"
+DEFAULT_STATE = Path(os.environ.get("LUMEN_SIMULATOR_STATE", str(Path.home() / ".local/state/lumen-staging-simulator")))
+NATIVE = Path(os.environ.get("LUMEN_SIMULATOR_NATIVE_DIR", str(ROOT.parent / "lumen-desktop-workbench/files")))
 RIGHTS = ["desktop", "system_read", "drive", "projects", "notes", "backup", "vault_sync"]
 
 
@@ -253,13 +253,17 @@ class Simulator:
             str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources
         }
         tag = uuid4().hex[:12]
+        for slot in ("A", "B"):
+            self.worker(slot, "setup")
 
         def check(name, operation):
             try:
                 detail = operation()
                 status = "PASS"
             except Exception as error:
-                detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+                import traceback
+                frame = traceback.extract_tb(error.__traceback__)[-1]
+                detail = str(error) if isinstance(error, RuntimeError) else type(error).__name__ + " at " + Path(frame.filename).name + ":" + str(frame.lineno) + (": " + str(error) if isinstance(error, AssertionError) else "")
                 if isinstance(error, urllib.error.HTTPError):
                     detail += " " + str(error.code)
                 status = "FAIL"
@@ -270,11 +274,12 @@ class Simulator:
             fixture = self.worker("A", "seed", tag=tag)
             self.worker("B", "tick")
             received = self.worker("B", "observe", **fixture)
-            assert received["project"] == received["drive"] == "Desktop " + tag
+            assert received["project"] == "Desktop " + tag, "Project replication mismatch"
+            assert received["drive"] == "Desktop " + tag, "Drive replication mismatch"
             assert "Desktop " + tag in received["note"]
-            project = self.api.call("/api/projects/" + fixture["project"])["project"]
+            project = self.api.call("/api/project-collections/" + fixture["project"])["project"]
             self.api.call(
-                "/api/projects/" + fixture["project"] + "/items/" + fixture["project"],
+                "/api/project-collections/" + fixture["project"],
                 dict(title=project["title"], notes="Server " + tag, revision=project["revision"]),
                 "PUT",
             )
@@ -326,14 +331,14 @@ class Simulator:
             try:
                 self.api.call(path, dict(capabilities=[r for r in rights if r != "drive"]), "PUT")
                 try:
-                    self.bridge(config, "/bridge/drive/spaces")
+                    self.bridge(config, "/bridge/drive/inventory")
                 except urllib.error.HTTPError as error:
                     assert error.code == 403
                 else:
                     raise AssertionError("Entzogenes Recht blieb aktiv")
             finally:
                 self.api.call(path, dict(capabilities=rights), "PUT")
-            assert self.bridge(config, "/bridge/drive/spaces")
+            assert self.bridge(config, "/bridge/drive/inventory")
             return "Entzug wird sofort mit 403 wirksam; ursprüngliche Rechte wiederhergestellt."
 
         def data_access():
@@ -355,13 +360,13 @@ class Simulator:
                 saved = self.api.call(path, selected, "PUT")
                 assert self.api.call(path, selected, "PUT") == saved
                 try:
-                    self.bridge(config, "/bridge/drive/spaces")
+                    self.bridge(config, "/bridge/drive/inventory")
                 except urllib.error.HTTPError as error:
                     assert error.code == 403
                 else:
                     raise AssertionError("Nicht freigegebener Datenbereich blieb erreichbar")
                 assert self.api.call(other_path) == other_before
-                assert self.bridge(other, "/bridge/drive/spaces")
+                assert self.bridge(other, "/bridge/drive/inventory")
                 assert "backup" in self.bridge(config, "/bridge/me")["capabilities"]
             finally:
                 current = self.api.call(path)

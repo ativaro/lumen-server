@@ -31,7 +31,8 @@ def test_private_catalog_revisions_filters_templates():
     template['definition']['directory'] = '/private'
     assert b.post('/api/code-library/import', json=template).status_code == 422
     assert make(a)['id'] != entry['id']
-    assert a.post('/api/code-library', json={'kind':'app','title':' ','definition':{}}).status_code == 422
+    for text in (' ', '\x00'):
+        assert a.post('/api/code-library', json={'kind':'app','title':text,'definition':{}}).status_code == 422
     assert a.post('/api/code-library', json={'kind':'tool','title':'T','definition':{'html':'unsafe'}}).status_code == 422
     assert a.post('/api/code-library', json={'kind':'tool','title':'T','definition':{'directory':'/etc'}}).status_code == 422
     assert a.post('/api/code-library', json={'kind':'tool','title':'T','project_id':str(uuid4())}).status_code == 404

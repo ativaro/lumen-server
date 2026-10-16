@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 from staging_desktop_simulator import ROOT, check_profile
 
 
@@ -31,30 +31,35 @@ def run(native, action, values):
     library = Library("workbench")
     Projects(library)
     book = Notebook(Store(home / "store"), home / "Notes", create=True)
-    drive = home / "Drive"
+    drive = home / "Drive-v3"
     drive.mkdir(exist_ok=True)
+    def sync_drive():
+        for selected in drive_sync.read()['roots']:
+            if selected['enabled'] and selected.get('folder') and Path(selected['path']) == drive:
+                drive_sync.synchronize(selected['id'])
+
     if action == "seed":
         tag = values["tag"]
         project = library.create("Lumen Simulator " + tag, notes="Desktop " + tag)
         projects_sync.configure(library, True, project=project)
         note = book.create("Lumen Simulator " + tag, "Desktop " + tag)
-        (drive / "simulator.txt").write_text("Desktop " + tag)
+        (drive / ("simulator-" + tag + ".txt")).write_text("Desktop " + tag)
         projects_sync.synchronize(library)
         wissen_sync.sync(book)
-        drive_sync.synchronize()
+        sync_drive()
         return dict(project=str(UUID(project)), note=book.read(note["path"])["note_id"], tag=tag)
     if action in ("edit-offline", "observe"):
         note = next(n for n in book.scan()["notes"] if n["note_id"] == values["note"])
         if action == "edit-offline":
             current = book.read(note["path"])
             book.write(current["path"], "# Lumen Simulator\n\nOffline " + values["tag"], current["hash"])
-            (drive / "simulator.txt").write_text("Offline " + values["tag"])
+            (drive / ("simulator-" + values["tag"] + ".txt")).write_text("Offline " + values["tag"])
             return {"edited_without_network": True}
         project = library.get(UUID(values["project"]).hex)
         return dict(
             project=project["notes"],
             note=book.read(note["path"])["text"],
-            drive=(drive / "simulator.txt").read_text(),
+            drive=(drive / ("simulator-" + values["tag"] + ".txt")).read_text(),
             notes=[book.read(n["path"])["text"] for n in book.scan()["notes"]],
         )
     if action == "backup":
@@ -67,8 +72,10 @@ def run(native, action, values):
         projects_sync.configure(library, True, all_projects=True)
         info = wissen_sync.sync_info(book)
         wissen_sync.sync_config(book, info["scope"], True)
-        if not drive_sync.read()["roots"]:
-            drive_sync.configure(str(drive), user["workspace_id"])
+        if not any(Path(row["path"]) == drive and row.get("folder") for row in drive_sync.read()["roots"]):
+            folder = str(uuid5(UUID(user['id']), 'lumen-staging-simulator-drive-v3'))
+            connector.request(config, '/bridge/drive/folders', dict(id=folder, name='Lumen Simulator Drive v3'))
+            drive_sync.configure(str(drive), folder)
         return {"ready": True}
     if action == "tick":
         connector.request(
@@ -100,7 +107,7 @@ def run(native, action, values):
             if request.get("app") == "system_snapshot":
                 connector.snapshot_request(config, request["id"])
         projects_sync.synchronize(library)
-        drive_sync.synchronize()
+        sync_drive()
         result = wissen_sync.sync(book)
         return {"online": True, "note_conflicts": result.get("conflicts", [])}
     raise ValueError("Unbekannter Simulatorauftrag.")
