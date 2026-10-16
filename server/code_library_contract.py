@@ -4,7 +4,7 @@ import json
 
 KINDS = ('app', 'tool', 'automation', 'code')
 LIMITS = {'prompt': 20000, 'html': 262144, 'directory': 4096, 'workflow_id': 80,
-          'routine_id': 80, 'source_task': 80}
+          'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000}
 TEMPLATE_FORMAT = 'lumen-tool/1'
 APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
@@ -22,10 +22,19 @@ def definition(kind, title, description='', value=None):
     for key, text in value.items():
         if not isinstance(text, str) or len(text) > LIMITS[key] or '\x00' in text:
             raise ValueError('Ungültiges Definitionsfeld: ' + key)
+    if value.get('flow'):
+        if __package__:
+            from .code_flow import parse
+        else:
+            from code_flow import parse
+        if kind!='automation':raise ValueError('Abläufe gehören zu einer Automation.')
+        parse(value['flow'])
     if kind != 'app' and value.get('html'):
         raise ValueError('HTML gehört zu einer kleinen App.')
     if kind != 'automation' and (value.get('workflow_id') or value.get('routine_id')):
         raise ValueError('Zeitpläne gehören zu einer Automation.')
+    if kind != 'code' and (value.get('session_id') or value.get('draft_prompt')):
+        raise ValueError('Coding-Gespräche gehören zu einem Code-Projekt.')
     return {'kind': kind, 'title': title.strip(), 'description': description.strip(), 'definition': dict(value)}
 
 

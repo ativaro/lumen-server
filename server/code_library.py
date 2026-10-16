@@ -20,14 +20,14 @@ class Entry(BaseModel):
     kind: Literal['app', 'tool', 'automation', 'code']
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(default='', max_length=2000)
-    definition: dict[str, str] = Field(default_factory=dict, max_length=6)
+    definition: dict[str, str] = Field(default_factory=dict, max_length=9)
     project_id: UUID | None = None
 
     @model_validator(mode='after')
     def checked(self):
         value = definition(self.kind, self.title, self.description, self.definition)
         self.title = value['title']; self.description = value['description']
-        if self.definition.get('directory') or self.definition.get('workflow_id'):
+        if any(self.definition.get(key) for key in ('directory','workflow_id','session_id','draft_prompt')):
             raise ValueError('Lokale Ordner und Abläufe werden in Lumen Desktop ausgewählt.')
         for key in ('routine_id', 'source_task'):
             if self.definition.get(key): UUID(self.definition[key])
@@ -104,6 +104,9 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
 def create(body: Entry, user=Depends(current_user)):
     with connection(user['id']) as db:
         bindings(db, body, user)
+        if body.definition.get('flow'):
+            from .code_flow_execution import configure
+            body.definition['routine_id']=str(configure(db,body,user))
         row = db.execute('INSERT INTO code_library(owner_id,kind,title,description,definition,project_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
                          (user['id'], body.kind, body.title, body.description, Jsonb(body.definition), body.project_id)).fetchone()
     return public(row)
@@ -122,6 +125,17 @@ def from_task(identity: UUID, user=Depends(current_user)):
     return create(Entry(kind='tool', title=task['title'][:160], definition={'prompt': task['prompt'], 'source_task': str(identity)}), user)
 
 
+@router.get('/example-{name}/document', response_class=HTMLResponse)
+def example(name: str, user=Depends(current_user)):
+    import json
+    from pathlib import Path
+    examples=json.loads(Path(__file__).with_name('code_creation_examples.json').read_text())
+    if name not in examples:raise HTTPException(404,'Beispiel nicht gefunden.')
+    return HTMLResponse(app_document(examples[name]),headers={
+        'Content-Security-Policy':APP_CSP+"; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
+        'X-Frame-Options':'SAMEORIGIN','Permissions-Policy':'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()'})
+
+
 @router.get('/{identity}')
 def details(identity: UUID, user=Depends(current_user)):
     with connection(user['id']) as db: return public(record(db, identity))
@@ -133,7 +147,12 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         old = record(db, identity, True)
         if old['revision'] != body.revision: raise HTTPException(409, 'Eintrag inzwischen geändert. Bitte neu laden.')
         if old['kind'] != body.kind: raise HTTPException(422, 'Die Eintragsart bleibt erhalten.')
+        if old['definition'].get('flow') and (not body.definition.get('flow') or old['definition'].get('routine_id')!=body.definition.get('routine_id')):
+            raise HTTPException(422,'Die verknüpfte Routine eines Ablaufs bleibt erhalten.')
         bindings(db, body, user, old)
+        if body.definition.get('flow') and body.definition.get('flow')!=old['definition'].get('flow'):
+            from .code_flow_execution import configure
+            body.definition['routine_id']=str(configure(db,body,user,old['definition'].get('routine_id')))
         if body.archived:
             for bound in {old['definition'].get('routine_id'), body.definition.get('routine_id')} - {None, ''}:
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s AND user_id=%s AND project_item_id IS NULL AND NOT watch_project AND enabled', (UUID(bound), user['id']))

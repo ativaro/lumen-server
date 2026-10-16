@@ -154,9 +154,10 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
     values["identity"] = identity
     values["source_ids"] = Jsonb([str(x) for x in body.source_ids])
     with connection(user["id"]) as db:
-        old = db.execute("SELECT workspace_id FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        old = db.execute("SELECT workspace_id,code_plan FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if not old:
             raise HTTPException(404, "Routine nicht gefunden.")
+        if old.get('code_plan'):raise HTTPException(409,'Diesen Ablauf unter Code & Automation bearbeiten.')
         storage = old["workspace_id"]
         access(user, storage, True)
         check_private_sources(body.kind, storage, user["id"])
@@ -303,6 +304,8 @@ def tick(now=None):
                 ),
             )
             if inserted.fetchone():
+                if r.get('code_plan'):
+                    db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
                 db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
 
 

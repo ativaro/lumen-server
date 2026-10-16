@@ -6,6 +6,7 @@ import { Empty, PageTitle } from "./ui";
 import help from "./code-library-help.json";
 import { TemplateReview } from "./code-library-template";
 import { CodeEntry } from "./code-library-entry";
+import { NewCreation } from "./code-library-create";
 import "./code-library.css";
 
 export type Kind = "app" | "tool" | "automation" | "code";
@@ -47,6 +48,7 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   useEffect(()=>{heading.current?.focus();},[entry?.id]);
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
   function back(){setEntry(null);onSelect(null);setRefresh(v=>v+1);}
+  if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation projects={projects} close={()=>setCreating(false)} onDirty={onDirty} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/></section>;
   return <section className="lc-page">
     <PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr("Meine Sammlung")}><button onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr("Neu erstellen")}</button></PageTitle>
     {error&&<p className="error" role="alert">{error}</p>}
@@ -68,11 +70,6 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
       <button onClick={()=>setRefresh(v=>v+1)}>{tr("Aktualisieren")}</button></div>
     </div></div></>}
     {imported&&<TemplateReview value={imported} close={()=>setImported(null)} busy={busy} label={tr("Als eigenen Entwurf übernehmen")} confirm={()=>void action(async()=>{const created=await api<Entry>("/code-library/import",imported);setImported(null);onSelect(created.id);})}/>}
-    {creating&&<NewEntry close={()=>setCreating(false)} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/ >}
   </section>;
 }
 export function editBody(entry:Entry,changes:Partial<Entry>={}){const {kind,title,description,definition,project_id,revision,favorite,archived}={...entry,...changes};return{kind,title,description,definition,project_id,revision,favorite,archived};}
-function NewEntry({close,create,busy}:{close:()=>void;create:(body:object)=>void;busy:boolean}){
-  const dialog=useRef<HTMLDialogElement>(null);useEffect(()=>{dialog.current?.showModal();},[]);
-  return <dialog ref={dialog} className="lc-dialog" onCancel={e=>{e.preventDefault();if(!busy)close();}}><form onSubmit={e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.currentTarget));create({...data,definition:{}});}}><h2>{tr("Neuer Eintrag")}</h2><fieldset disabled={busy}><label>{tr("Art")}<select name="kind">{Object.entries(names).map(([key,name])=><option key={key} value={key}>{tr(name)}</option>)}</select></label><label>{tr("Name")}<input autoFocus name="title" required maxLength={160}/></label><div className="lc-actions"><button type="button" onClick={close}><ArrowLeft size={16}/>{tr("Abbrechen")}</button><button className="primary">{tr("Erstellen")}</button></div></fieldset></form></dialog>;
-}

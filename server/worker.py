@@ -290,11 +290,16 @@ def execute(task_id, generation=1):
                         from .findings import record
 
                     notify = bool(record(db, task, evaluation))
-                if notify:
+                if routine.get('code_plan'):
+                    from .code_flow_execution import finish
+                    plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
+                    notify=bool(plan_notify)
+                if notify or routine.get('code_plan'):
                     db.execute(
                         "UPDATE routines SET last_fingerprint=%s WHERE id=%s",
                         (fingerprint, task["routine_id"]),
                     )
+                if notify:
                     from .routines import quiet_until
                     from datetime import datetime, timezone
 
@@ -304,7 +309,7 @@ def execute(task_id, generation=1):
                         "INSERT INTO notifications(user_id,workspace_id,task_id,title,visible_after) VALUES (%s,%s,%s,%s,%s)",
                         (task["actor_id"], task["workspace_id"], task_id, task["title"], visible),
                     )
-                elif previous:
+                elif previous and not routine.get('code_plan'):
                     db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:
                 event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
