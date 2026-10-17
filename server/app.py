@@ -41,6 +41,7 @@ from .vault_sync import router as vault_sync_router, browser as vault_browser_ro
 from .vault_catalogue import router as vault_catalogue_router
 from .routines import router as routines_router
 from .code_library import router as code_library_router
+from .code_app_drafts import router as code_app_drafts_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
 from .security import router as security_router
@@ -168,6 +169,7 @@ app.include_router(vault_catalogue_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
 app.include_router(code_library_router)
+app.include_router(code_app_drafts_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 
