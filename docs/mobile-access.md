@@ -1,0 +1,40 @@
+# Lumen Mobile: zusätzliche Serverbereiche
+
+Der mobile App-Katalog liegt unter `GET /api/mobile/catalog`. Er nennt nur
+unterstützte, dem aktuellen Gerät erlaubte Bereiche. Persönliche Inhalte bleiben
+kontogebunden; Projekte sind ausdrücklich verknüpfte Sammlungen bestehender Quellen.
+
+Zusätzliche mobile Freigaben:
+
+| Bereich | Zugriff |
+|---|---|
+| `projects` | Projektliste, Journal und berechtigte verknüpfte Quellen lesen |
+| `code` | Code-Sammlung/Definitionen lesen, bestehende isolierte kleine App laden |
+| `notifications` | Eigene Mitteilungen lesen und revisionsgebundenen Zustand ändern |
+| `translate` + `tasks` | Textverarbeitung ohne Werkzeuge, Fortschritt und Ergebnis |
+
+Bestehende Kopplungen erhalten keine neuen Bereiche durch ein Update. Der
+Kontoinhaber verwaltet sie unter Geräte → Serverdaten. Neue Kopplungen enthalten
+die unterstützten Bereiche; unbenötigte Bereiche können entzogen werden.
+
+`GET /api/tasks` liefert mobilen Sitzungen nur Metadaten. Einzelne Antworten
+liegen weiterhin unter `GET /api/tasks/{id}`. Browser-/Desktopverträge behalten
+ihre bisherige Darstellung. Die vorhandenen Ressourcen- und Kontorechte gelten
+zusätzlich zur Gerätefreigabe.
+
+Gespeicherte Änderungsvorschläge können mobil geprüft und entschieden werden.
+Neben `tasks` brauchen Notes-Vorschläge `notes`, Gedächtnisvorschläge
+`memory_sync`; verknüpfte Notizen brauchen ebenfalls `notes`. Vorschau und
+Entscheidung prüfen diese Rechte; die Entscheidung sperrt die aktuellen mobilen
+Freigaben in ihrer Transaktion. Dokumentrevision, Ablauf, unveränderlicher
+Vorschlag und bereits erfolgte Entscheidung bleiben maßgeblich. Unklare Antworten
+werden nachgelesen, nicht als neue Änderung eingereicht.
+
+Unklassifizierte Routen bleiben für mobile Sitzungen gesperrt. Insbesondere
+werden Code-/Projektbearbeitung, beliebige Geräteadministration und allgemeine
+Dienstzugriffe durch diese neuen Leserechte nicht freigegeben. Die Server-
+Anmeldung ersetzt keine Tresorentsperrung.
+
+Abnahme: `tests/test_mobile_hub.py`, `tests/test_mobile_scopes.py`,
+`tests/test_mobile_login.py` und `tests/test_proposals.py`; zusätzlich getrennte
+native Staging-Bedienprüfungen im Mobile-Repository.
