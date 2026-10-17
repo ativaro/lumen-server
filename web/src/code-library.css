@@ -92,3 +92,15 @@
 @media(max-width:500px){.lc-app-editor .lc-app-heading{gap:16px}.lc-app-editor .lc-app-canvas{padding:12px}.lc-app-editor .lc-app-preview-bar .lc-app-segment button{padding:7px 8px}.lc-app-editor .lc-app-segment button{font-size:12px}.lc-app-editor .lc-app-stage iframe{height:420px}}
 @media(pointer:coarse){.lc-app-editor button{min-height:44px}.lc-app-editor textarea,.lc-app-editor input{font-size:16px}}
 .lc-app-editor .lc-app-layout h2{font-size:15px}
+.lc-create-layout.goal-first{grid-template-columns:minmax(0,1fr)}
+.lc-create-layout.goal-first>.lc-create-nav{display:none}
+.lc-goal{max-width:52rem;margin-inline:auto}
+.lc-goal textarea{min-height:9rem}
+.lc-goal>.lc-create-review{margin-top:2rem}
+.lc-app-checks{padding:1rem;border-top:1px solid var(--line)}
+.lc-app-checks button{border:1px solid var(--line);border-radius:6px;padding:.5rem .75rem;font-size:12px;margin-block:.25rem;background:var(--surface)}
+.lc-app-checks button.primary{background:var(--accent);color:var(--accent-ink,#172926)}
+.lc-app-checks button:hover:not(:disabled){border-color:var(--accent)}
+.lc-check-result{padding-block:1rem;border-top:1px solid var(--line)}
+.lc-check-result h3{margin:0 0 .5rem}
+.lc-check-result pre{max-height:16rem;overflow:auto;white-space:pre-wrap}

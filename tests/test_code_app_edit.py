@@ -7,6 +7,12 @@ from server.db import connection
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
 
+@pytest.fixture(autouse=True)
+def app_history_storage(isolated_database,monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    with connection() as db:db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+
+
 def test_drafts_are_private_separate_durable_and_revision_checked():
     a,_=account();b,_=account();entry=make(a,'app',definition={'html':'<p>Saved</p>'});url='/api/code-library/'+entry['id']
     draft=a.get(url+'/app-draft').json()

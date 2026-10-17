@@ -2,7 +2,9 @@ import {useEffect,useRef,useState} from 'react';
 import {api,type Task} from './api';
 import {tr} from './i18n';
 import type {Entry} from './code-library';
-import {AppPreview} from './code-app-preview';
+import {AppPreview,type PreviewControls} from './code-app-preview';
+import {AppChecks,AppVersions} from './code-app-checks';
+import {AppData} from './code-app-data';
 import {ArrowRight,Monitor,Smartphone,Sparkles} from 'lucide-react';
 
 type Value={title:string;description:string;html:string};
@@ -14,6 +16,7 @@ function result(text:string){const v=JSON.parse(text);if(!v||Object.keys(v).sort
 export function AppEditor({entry,back,details,onDirty}:{entry:Entry;back:()=>void;details:()=>void;onDirty:(dirty:boolean)=>void}){
  const [saved,setSaved]=useState(entry),[draft,setDraft]=useState<Draft|null>(null),[mode,setMode]=useState('use'),[version,setVersion]=useState('draft'),[narrow,setNarrow]=useState(false),[reset,setReset]=useState(0),[review,setReview]=useState(false),[discarding,setDiscarding]=useState(false),[error,setError]=useState(''),[busy,setBusy]=useState(false),[task,setTask]=useState<Task|null>(null);
  const latest=useRef<Draft|null>(null),stored=useRef<Draft|null>(null),queue=useRef<Promise<unknown>>(Promise.resolve()),pending=useRef(false),alive=useRef(true),intent=useRef({signature:'',key:''}),ownTask=useRef(''),dialog=useRef<HTMLDialogElement>(null),discardDialog=useRef<HTMLDialogElement>(null),reviewed=useRef<Draft|null>(null);
+ const previewControls=useRef<PreviewControls|null>(null);
  const base='/code-library/'+entry.id,working=!!task&&!terminal.has(task.state),dirty=!!draft&&!equal(draft.value,valueOf(saved));
  function loaded(d:Draft){latest.current=d;stored.current=d;setDraft(d);}
  useEffect(()=>{alive.current=true;const c=new AbortController();void api<Draft>(base+'/app-draft',undefined,undefined,c.signal).then(d=>{if(!c.signal.aborted){loaded(d);setMode(d.revision||!entry.definition.html?'edit':'use');if(!d.value.html&&!d.request&&entry.definition.prompt)change({request:entry.definition.prompt});}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>{alive.current=false;c.abort();};},[base]);
@@ -51,14 +54,17 @@ export function AppEditor({entry,back,details,onDirty}:{entry:Entry;back:()=>voi
     </div>}
     <details><summary>{tr('Name & Beschreibung')}</summary><label>{tr('Name')}<input maxLength={160} value={draft.value.title} onChange={e=>editValue({title:e.target.value})}/></label><label>{tr('Beschreibung')}<textarea rows={3} maxLength={2000} value={draft.value.description} onChange={e=>editValue({description:e.target.value})}/></label></details>
     <details><summary>{tr('App-Code bearbeiten')}</summary><label>{tr('App-Inhalt (HTML)')}<textarea className="lc-source" rows={10} maxLength={262144} value={draft.value.html} onChange={e=>editValue({html:e.target.value})}/></label></details>
+    <AppVersions base={base} revision={saved.revision} restore={async(value,revision)=>{if(latest.current&&!equal(latest.current.value,valueOf(saved))&&!confirm(tr('Den offenen Entwurf durch die frühere Fassung ersetzen?')))return;change({value,changes:[tr('Frühere Fassung als Entwurf geladen')+' · v'+revision]});await flush();setVersion('draft');}}/>
     <details><summary>{tr('Sammlungsdetails')}</summary>{entry.last_task&&<button onClick={()=>void action(adopt)}>{tr('App aus Auftrag übernehmen')}</button>}<div className="lc-actions"><button onClick={()=>void action(reload)}>{tr('Aktuelle Fassung laden')}</button><button onClick={()=>void action(async()=>{await flush();details();})}>{tr('Sammlungsdetails')}</button></div></details>
    </fieldset>{working&&<button onClick={()=>void action(async()=>{await api('/tasks/'+task!.id+'/cancel',{});})}>{tr('Stoppen')}</button>}</aside>}
    <section className="lc-app-preview" aria-label={tr('Deine App · direkt ausprobieren')}>
     <div className="lc-app-preview-bar">{editing&&<div className="lc-app-segment" aria-label={tr('Vorschaufassung')}>{[['saved','Gespeichert'],['draft','Entwurf']].map(([k,t])=><button key={k} disabled={k==='draft'&&!dirty} aria-pressed={(showDraft?'draft':'saved')===k} onClick={()=>setVersion(k)}>{tr(t)}{k==='saved'&&<small> v{saved.revision}</small>}</button>)}</div>}
      <button className="lc-app-width" aria-label={tr(narrow?'Ganze Breite':'Schmal')} aria-pressed={narrow} onClick={()=>setNarrow(v=>!v)}>{narrow?<Monitor size={17}/>:<Smartphone size={17}/>}</button>
     </div>
-    <div className="lc-app-canvas"><AppPreview source={html} narrow={narrow} reset={reset} loadUrl={async channel=>{const d=showDraft?await flush():null;return '/api'+base+'/document?channel='+channel+'&draft='+showDraft+'&revision='+(d?.revision||saved.revision);}}/></div>
+    <div className="lc-app-canvas"><AppPreview controls={previewControls} source={html} narrow={narrow} reset={reset} loadUrl={async channel=>{const d=showDraft?await flush():null;return '/api'+base+'/document?channel='+channel+'&draft='+showDraft+'&revision='+(d?.revision||saved.revision);}}/></div>
     <div className="lc-app-preview-foot"><span>{showDraft?tr('Entwurf · Änderungen ausprobieren'):tr('Gespeicherte Fassung')+' · v'+saved.revision}</span><button className="text-button" onClick={()=>setReset(v=>v+1)}>{tr('Beispieleingaben zurücksetzen')}</button></div>
+    <AppData base={base} title={saved.title} controls={previewControls} html={html}/>
+    <AppChecks base={base} source={html} controls={previewControls} repair={request=>{setMode('edit');change({request});}}/>
     <p className="muted lc-app-input-note">{tr('Eingaben bleiben nur während dieser geöffneten App erhalten. Gespeichert wird der App-Code.')}</p>
    </section>
   </div>
