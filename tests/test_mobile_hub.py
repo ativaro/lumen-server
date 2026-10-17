@@ -72,3 +72,19 @@ def test_mobile_proposals_preserve_exact_revision_and_target_permissions():
     assert mobile.post('/api/proposals/'+memory['id']+'/approve',json={}).status_code == 200
     scopes(['tasks'])
     assert mobile.get('/api/tasks/'+memory['task_id']+'/proposals').json() == []
+
+
+def test_mobile_task_list_contains_metadata_without_answer_bodies():
+    owner, user, mobile, _ = paired_mobile()
+    body = dict(text='Synthetic correction', mode='correct', idempotency_key=str(uuid4()))
+    task = mobile.post('/api/translate',json=body).json()
+    from server.db import connection
+    with connection(user['id']) as db:
+        db.execute("UPDATE tasks SET result=repeat('x',3000000),state='completed' WHERE id=%s",(task['id'],))
+    listing = mobile.get('/api/tasks')
+    assert listing.status_code == 200 and len(listing.content)<4000
+    row = next(x for x in listing.json() if x['id']==task['id'])
+    assert row['state']=='completed' and 'result' not in row and 'prompt' not in row
+    assert len(mobile.get('/api/tasks/'+task['id']).json()['result'])==3000000
+    # Browser/desktop contracts still expose full task details as before.
+    assert len(next(x for x in owner.get('/api/tasks').json() if x['id']==task['id'])['result'])==3000000

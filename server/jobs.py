@@ -374,8 +374,11 @@ def tasks(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ):
     with connection(user["id"]) as db:
+        selection = TASK_SELECT
+        if user.get("device_kind") == "mobile":
+            selection = selection.replace("t.*", "t.id,t.title,t.state,t.kind,t.revision,t.conversation_id", 1)
         rows = db.execute(
-            TASK_SELECT
+            selection
             + """WHERE (%s OR NOT t.dismissed)
             ORDER BY (t.state NOT IN ('completed','failed','cancelled','interrupted')) DESC,
             t.created DESC,t.id DESC LIMIT %s""",
