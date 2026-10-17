@@ -123,6 +123,7 @@ def authorize(request, user):
     if (method, path) in {('POST','/api/proposals/{identity}/approve'), ('DELETE','/api/proposals/{identity}')} :
         required = 'tasks'  # The proposal handler also checks and locks its concrete target area.
     if method == 'POST' and path == '/api/translate':
+        area(user, 'tasks')
         required = 'translate'
     if not required:
         raise HTTPException(403, 'Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.')

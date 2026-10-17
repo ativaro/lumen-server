@@ -88,3 +88,16 @@ def test_mobile_task_list_contains_metadata_without_answer_bodies():
     assert len(mobile.get('/api/tasks/'+task['id']).json()['result'])==3000000
     # Browser/desktop contracts still expose full task details as before.
     assert len(next(x for x in owner.get('/api/tasks').json() if x['id']==task['id'])['result'])==3000000
+
+
+def test_translate_does_not_offer_unusable_jobs_without_task_permission():
+    owner, user, mobile, identity = paired_mobile()
+    path = '/api/devices/'+identity+'/data-access'
+    revision = owner.get(path).json()['revision']
+    assert owner.put(path,json={'areas':['translate'],'revision':revision}).status_code == 200
+    assert 'translate' not in mobile.get('/api/mobile/catalog').json()['apps']
+    body = dict(text='Text',mode='correct',idempotency_key=str(uuid4()))
+    assert mobile.post('/api/translate',json=body).status_code == 403
+    from server.db import connection
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()
