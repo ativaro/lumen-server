@@ -51,7 +51,7 @@ Ein öffentlicher Download-Einzeiler wird erst mit einem erreichbaren privaten R
 
 ## Wichtige Grenzen dieses Stands
 
-- Projekte, Text-Translate, PDF-Reader und Inbox (IMAP/SMTP/CalDAV) sind nutzbar; [Verfügbarkeit und Grenzen](docs/apps.md). Meeting/Radio bietet Browseraufnahme, Upload, lokale Transkription und Hörskripte. Lokale Vertonung und ein ausdrücklich gestarteter Sprachdialog sind vorhanden; PDF-Layoutübersetzung/OCR bleibt offen. Haushalt verwaltet Verträge, Geräte, Belege und Fristen. Lumen System kann nach lokaler Bestätigung gestartet werden; das ist noch keine vollständige Fernbedienung.
+- Projekte, Lumen Compose, PDF-Reader und Inbox (IMAP/SMTP/CalDAV) sind nutzbar; [Verfügbarkeit und Grenzen](docs/apps.md). Meeting/Radio bietet Browseraufnahme, Upload, lokale Transkription und Hörskripte. Lokale Vertonung und ein ausdrücklich gestarteter Sprachdialog sind vorhanden; PDF-Layoutübersetzung/OCR bleibt offen. Haushalt verwaltet Verträge, Geräte, Belege und Fristen. Lumen System kann nach lokaler Bestätigung gestartet werden; das ist noch keine vollständige Fernbedienung.
 - KI arbeitet mit ausdrücklich ausgewähltem Kontext. Dienst-Schreiboperationen und Inbox-Änderungen benötigen eine unveränderliche Browserfreigabe. Beliebige Shellbefehle oder Desktop-Anweisungen sind nicht freigegeben.
 - Echte lokale Inferenz, Berichte, semantische Routinen und native Desktop-Übergaben wurden mit Qwen3-1.7B geprüft. Das ist keine Verfügbarkeitsgarantie für kostenlose Zen-Modelle; der Wizard prüft den gewählten Anbieter. Der Live-Modellpfad für mehrstufige Dienstoperationen bleibt gesondert zu qualifizieren.
 - API/PostgreSQL-RLS und isolierte Engine-Profile trennen Benutzer. Der Engine-Prozess benötigt Landlock ABI 9+ und seccomp; ohne diese Grenzen scheitert er geschlossen. Beliebige fremde Agentenprogramme bleiben außerhalb des unterstützten Umfangs.
@@ -118,7 +118,7 @@ Die Übersicht nutzt das Lumen-Petrol-Design mit oberer Navigation, App-Katalog,
 Auftragsverlauf, Geräten, Sicherungsstatus und Live-CPU/RAM-Werten des Linux-Hosts.
 Der Verlauf entsteht während die Seite offen ist (maximal fünf Minuten).
 Sicherungen zeigen bestätigte Geräte, keine geschätzte Speicherbelegung.
-Inbox, Text-Translate, Projekte und Reader sind im App-Katalog verfügbar.
+Inbox, Lumen Compose, Projekte und Reader sind im App-Katalog verfügbar.
 Ausgewählte Dateikontexte und Ergebnisartefakte sind integriert. Meeting bietet eine bewusste Browseraufnahme; Der Mikrofonknopf bietet Diktat oder einen ausdrücklich gestarteten Sprachdialog mit lokaler Erkennung und Vertonung.
 Routinen und Projekte findest du unter Apps. Drive, Photos, Notes und andere
 persönliche Apps gehören zum Konto; sie benötigen keine Projektwahl. Projekte
