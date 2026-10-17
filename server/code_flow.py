@@ -17,7 +17,12 @@ def parse(text):
     if not isinstance(value['outputs'],list) or not 1<=len(value['outputs'])<=3 or any(not isinstance(x,str) for x in value['outputs']) or len(set(value['outputs']))!=len(value['outputs']) or any(x not in ('notify','task_draft','note') for x in value['outputs']):raise ValueError('Ungültige Ergebnisaktionen.')
     if not isinstance(value['steps'],list) or not 1<=len(value['steps'])<=5:raise ValueError('Ein bis fünf Arbeitsschritte sind erforderlich.')
     for step in value['steps']:
-        if not isinstance(step,dict) or set(step)!={'title','prompt'}:raise ValueError('Ungültiger Arbeitsschritt.')
+        if not isinstance(step,dict) or not {'title','prompt'}<=set(step) or not set(step)<={'title','prompt','tool_id','tool_revision'}:raise ValueError('Ungültiger Arbeitsschritt.')
+        if ('tool_id' in step)!=('tool_revision' in step):raise ValueError('Werkzeugfassung fehlt.')
+        if 'tool_id' in step:
+            if not isinstance(step['tool_id'],str):raise ValueError('Ungültige Werkzeugkennung.')
+            UUID(step['tool_id'])
+            if type(step['tool_revision']) is not int or step['tool_revision']<1:raise ValueError('Ungültige Werkzeugfassung.')
         for key,limit in [('title',160),('prompt',3500)]:
             if not isinstance(step[key],str) or not step[key].strip() or len(step[key])>limit or '\0' in step[key]:raise ValueError('Titel und Auftrag des Schritts sind erforderlich.')
     for key,limit in [('source_ids',20),('service_ids',5)]:

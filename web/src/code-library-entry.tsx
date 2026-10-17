@@ -7,7 +7,7 @@ import { editBody, Guide, type Entry, type Project } from "./code-library";
 import {FlowEditor,FlowSummary,flowPrompt,type Flow} from "./code-flow-editor";
 import { TemplateReview } from "./code-library-template";
 type Routine = {id:string;name:string;revision:number;enabled:boolean};
-export function CodeEntry({entry,projects,onDirty,back,openTask,go}:{entry:Entry;projects:Project[];onDirty:(value:boolean)=>void;back:()=>void;openTask:(task:Task)=>void;go:(page:string)=>void}){
+export function CodeEntry({editTool,entry,projects,onDirty,back,openTask,go}:{editTool?:()=>void;entry:Entry;projects:Project[];onDirty:(value:boolean)=>void;back:()=>void;openTask:(task:Task)=>void;go:(page:string)=>void}){
   const [draft,setDraft]=useState(entry),[saved,setSaved]=useState(entry),[dirty,setDirty]=useState(false),[input,setInput]=useState("");
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[task,setTask]=useState<Task|null>(null),[preview,setPreview]=useState("");
   const [routines,setRoutines]=useState<Routine[]>([]),[services,setServices]=useState<{id:string;name:string}[]>([]),[devices,setDevices]=useState<{id:string;name:string}[]>([]);
@@ -28,6 +28,7 @@ export function CodeEntry({entry,projects,onDirty,back,openTask,go}:{entry:Entry
   const bound=routines.find(v=>v.id===draft.definition.routine_id);
   return <div className="lc-detail">
     <div className="lc-actions"><button disabled={busy} onClick={()=>{if(canLeave())back();}}><ArrowLeft size={16}/>{tr("Zur Sammlung")}</button><button disabled={busy} aria-pressed={draft.favorite} onClick={()=>void action(async()=>{await save({favorite:!draft.favorite});})}><Star size={16} fill={draft.favorite?"currentColor":"none"}/>{tr("Favorit")}</button><button disabled={busy} onClick={()=>void action(async()=>{await save({archived:!draft.archived});back();})}>{tr(draft.archived?"Wiederherstellen":"Archivieren")}</button></div>
+    {draft.kind==="tool"&&!draft.archived&&editTool&&<button className="primary" disabled={busy} onClick={()=>{if(canLeave())editTool();}}>{tr("Bearbeiten")}</button>}
     <Guide kind={draft.kind}/>
     {error&&<p className="error" role="alert">{error} <button disabled={busy} onClick={()=>void action(async()=>{if(canLeave())accepted(await api<Entry>("/code-library/"+saved.id));})}>{tr("Neu laden")}</button></p>}
     <p role="status" className="muted">{busy?tr("Wird verarbeitet …"):notice||tr(dirty?"Ungespeicherte Änderungen.":draft.archived?"Archiviert":"Gespeichert.")}</p>

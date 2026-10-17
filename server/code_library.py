@@ -26,7 +26,7 @@ class Entry(BaseModel):
     @model_validator(mode='after')
     def checked(self):
         value = definition(self.kind, self.title, self.description, self.definition)
-        self.title = value['title']; self.description = value['description']
+        self.title = value['title']; self.description = value['description']; self.definition=value['definition']
         if any(self.definition.get(key) for key in ('directory','workflow_id','session_id','draft_prompt')):
             raise ValueError('Lokale Ordner und Abläufe werden in Lumen Desktop ausgewählt.')
         for key in ('routine_id', 'source_task'):
@@ -34,10 +34,17 @@ class Entry(BaseModel):
         return self
 
 
+class Adoption(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    id: UUID
+    revision: int=Field(ge=1)
+
+
 class Edit(Entry):
     revision: int = Field(ge=1)
     favorite: bool = False
     archived: bool = False
+    adopt: list[Adoption] = Field(default_factory=list,max_length=100)
 
 
 SELECT = '''SELECT e.*,t.state AS task_state,r.enabled AS routine_enabled,
@@ -150,6 +157,24 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if old['definition'].get('flow') and (not body.definition.get('flow') or old['definition'].get('routine_id')!=body.definition.get('routine_id')):
             raise HTTPException(422,'Die verknüpfte Routine eines Ablaufs bleibt erhalten.')
         bindings(db, body, user, old)
+        if body.adopt:
+            if body.kind!='tool' or body.archived:raise HTTPException(422,'Nur verfügbare Werkzeuge können übernommen werden.')
+            from .code_flow import parse,encode
+            from .code_flow_execution import configure
+            if len({a.id for a in body.adopt})!=len(body.adopt):raise HTTPException(422,'Routine doppelt ausgewählt.')
+            for adoption in sorted(body.adopt,key=lambda a:str(a.id)):
+                identity_to_adopt=adoption.id
+                target=record(db,identity_to_adopt,True)
+                if target['revision']!=adoption.revision:raise HTTPException(409,'Routine inzwischen geändert. Bitte neu laden.')
+                if target['kind']!='automation' or target['archived']:raise HTTPException(409,'Routine nicht verfügbar.')
+                plan=parse(target['definition'].get('flow',''))
+                steps=[s for s in plan.get('steps',[]) if s.get('tool_id')==str(identity)]
+                if not steps:raise HTTPException(409,'Die Routine verwendet diese Werkzeugfassung nicht.')
+                for step in steps:step.update(title=body.title,prompt=body.definition.get('prompt',''),tool_revision=body.revision+1)
+                value={**target['definition'],'flow':encode(plan)}
+                adopted=Entry(kind='automation',title=target['title'],description=target['description'],definition=value,project_id=target['project_id'])
+                configure(db,adopted,user,value.get('routine_id'))
+                db.execute('UPDATE code_library SET definition=%s,revision=revision+1,updated=now() WHERE id=%s',(Jsonb(value),identity_to_adopt))
         if body.definition.get('flow') and body.definition.get('flow')!=old['definition'].get('flow'):
             from .code_flow_execution import configure
             body.definition['routine_id']=str(configure(db,body,user,old['definition'].get('routine_id')))
@@ -240,13 +265,22 @@ def preview(identity: UUID, user=Depends(current_user)):
 
 
 @router.get('/{identity}/document', response_class=HTMLResponse)
-def app_html(identity: UUID, user=Depends(current_user)):
+def app_html(identity: UUID, channel: str = '', draft: bool = False, user=Depends(current_user)):
     with connection(user['id']) as db:
         item = record(db, identity)
         source = item['definition'].get('html', '')
+        if draft:
+            row=db.execute('SELECT value FROM code_app_drafts WHERE entry_id=%s',(identity,)).fetchone()
+            if not row:raise HTTPException(404,'Kein App-Entwurf vorhanden.')
+            source=row['value']['html']
         if item['archived'] or item['kind'] != 'app' or not source.strip():
             raise HTTPException(409, 'Diese App hat noch keinen verfügbaren Inhalt.')
-    return HTMLResponse(app_document(source), headers={
+    if channel:
+        from .code_app_preview import document
+        try:html=document(source,channel)
+        except ValueError as error:raise HTTPException(422,str(error))
+    else:html=app_document(source)
+    return HTMLResponse(html, headers={
         'Content-Security-Policy': APP_CSP + "; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
         'X-Frame-Options': 'SAMEORIGIN',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()',

@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Boxes, Code2, Plus, Star } from "lucide-react";
+import { ArrowLeft, ArrowRight, Boxes, Code2, Plus, Star, Wrench, Workflow } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import help from "./code-library-help.json";
 import { TemplateReview } from "./code-library-template";
 import { CodeEntry } from "./code-library-entry";
+import { ToolEditor } from "./code-tool-editor";
+import { AppEditor } from "./code-app-editor";
 import { NewCreation } from "./code-library-create";
 import "./code-library.css";
 
@@ -23,6 +25,9 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   const [category,setCategory]=useState("all"),[query,setQuery]=useState(""),[project,setProject]=useState("all"),[sort,setSort]=useState("recent");
   const [rows,setRows]=useState<Entry[]>([]),[projects,setProjects]=useState<Project[]>([]),[next,setNext]=useState<number|null>(null),[entry,setEntry]=useState<Entry|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[creating,setCreating]=useState(false);
+  const [selectedId,setSelectedId]=useState<string|null>(null);
+  const list=useRef<HTMLDivElement>(null);
+  const [details,setDetails]=useState(false),[editingTool,setEditingTool]=useState(false);
   const [imported,setImported]=useState<object|null>(null);
   const request=useRef<AbortController|null>(null),pending=useRef(false),heading=useRef<HTMLHeadingElement>(null);
   const params = new URLSearchParams({query,sort,archived:String(category==="archive"),favorite:String(category==="favorites"),attention:String(category==="attention")});
@@ -41,19 +46,25 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
     return()=>{clearTimeout(timer);controller.abort();};
   },[filters,refresh]);
   useEffect(()=>{
-    const controller=new AbortController();setEntry(null);
+    const controller=new AbortController();setEntry(null);setDetails(false);setEditingTool(false);
     if(initialId)void api<Entry>("/code-library/"+initialId,undefined,undefined,controller.signal).then(value=>{if(!controller.signal.aborted)setEntry(value);}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
     return()=>controller.abort();
   },[initialId]);
   useEffect(()=>{heading.current?.focus();},[entry?.id]);
+  useEffect(()=>{setSelectedId(old=>rows.some(r=>r.id===old)?old:rows[0]?.id||null);},[rows]);
+  const selected=rows.find(r=>r.id===selectedId)||null;
+  async function favorite(item:Entry){const full=await api<Entry>("/code-library/"+item.id);await api("/code-library/"+item.id,editBody(full,{favorite:!full.favorite}),"PUT");setRefresh(v=>v+1);}
+  function moveSelection(event:React.KeyboardEvent){if(!(event.target as HTMLElement).closest('[data-select-entry]'))return;const index=rows.findIndex(r=>r.id===selectedId);let next=index;
+    if(event.key==='ArrowDown')next=Math.min(rows.length-1,index+1);else if(event.key==='ArrowUp')next=Math.max(0,index-1);else if(event.key==='Home')next=0;else if(event.key==='End')next=rows.length-1;else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='d'&&selected){event.preventDefault();void action(()=>favorite(selected));return;}else return;
+    event.preventDefault();if(rows[next]){setSelectedId(rows[next].id);list.current?.querySelectorAll<HTMLButtonElement>('[data-select-entry]')[next]?.focus();}}
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
-  function back(){setEntry(null);onSelect(null);setRefresh(v=>v+1);}
+  function back(){setEditingTool(false);setDetails(false);setEntry(null);onSelect(null);setRefresh(v=>v+1);}
   if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation projects={projects} close={()=>setCreating(false)} onDirty={onDirty} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/></section>;
   return <section className="lc-page">
-    <PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr("Meine Sammlung")}><button onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr("Neu erstellen")}</button></PageTitle>
+    {!(entry&&(entry.kind==="app"&&!entry.archived&&!details||editingTool))&&<PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr("Meine Sammlung")}><button onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr("Neu erstellen")}</button></PageTitle>}
     {error&&<p className="error" role="alert">{error}</p>}
-    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} entry={entry} projects={projects} onDirty={onDirty} back={back} openTask={openTask} go={go}/></> : <>
-    <p className="lc-intro">{tr("Apps mit eigener Oberfläche, Werkzeuge für einzelne Aufträge und Automationen für wiederkehrende Abläufe.")}</p>
+    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry&&editingTool ? <ToolEditor entry={entry} back={()=>setEditingTool(false)} saved={e=>{setEntry(e);setEditingTool(false);}} onDirty={onDirty}/> : entry&&entry.kind==="app"&&!entry.archived&&!details ? <AppEditor key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} onDirty={onDirty}/> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} editTool={()=>setEditingTool(true)} entry={entry} projects={projects} onDirty={onDirty} back={back} openTask={openTask} go={go}/></> : <>
+    <p className="lc-intro">{tr("Deine Apps, Werkzeuge und Abläufe – bereit für den nächsten Einsatz.")}</p>
     <div className="lc-layout"><nav className="lc-categories" aria-label={tr("Sammlungsbereiche")}>{[["all","Alle Einträge"],["favorites","Favoriten"],...Object.entries(names),["attention","Braucht dich"],["archive","Archiv"]].map(([key,label])=><button key={key} aria-current={category===key?"page":undefined} onClick={()=>setCategory(key)}>{tr(label)}</button>)}
       <button onClick={()=>go("projects")}>{tr("Projekt im Blick")} <ArrowRight size={14}/></button><button onClick={()=>go("settings")}>{tr("Eigene Dienste")} <ArrowRight size={14}/></button>
     </nav><div className="lc-collection">
@@ -61,10 +72,14 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
         <select aria-label={tr("Nach Projekt filtern")} value={project} onChange={e=>setProject(e.target.value)}><option value="all">{tr("Alle Projekte")}</option><option value="">{tr("Ohne Projekt")}</option>{projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select>
         <select aria-label={tr("Sortieren")} value={sort} onChange={e=>setSort(e.target.value)}><option value="recent">{tr("Zuletzt verwendet")}</option><option value="name">{tr("Name A–Z")}</option><option value="kind">{tr("Nach Art")}</option></select></div>
       <Guide/>
-      <div aria-busy={loading}>{loading ? <p role="status">{tr("Sammlung wird geladen …")}</p> : !rows.length ? <Empty icon={Boxes} title={tr("Keine Einträge")} text={tr("Erstelle einen neuen Eintrag oder ändere die Filter.")}/> : rows.map(item=><div key={item.id} className="lc-row">
-        <button className="lc-open" onClick={()=>{setError("");onSelect(item.id);}}><span className="lc-kind"><Code2 size={20}/><small>{tr(names[item.kind])}</small></span><span className="lc-row-text"><strong>{item.title}</strong><small>{item.description||tr("Noch keine Beschreibung")}</small></span><span className="lc-row-meta"><small>{tr(entryStatus(item))}</small><small>{projects.find(p=>p.id===item.project_id)?.title||(item.project_id?tr("Projekt nicht mehr verfügbar"):tr("Ohne Projekt"))}</small></span></button>
-        <button aria-label={tr(item.favorite?"Favorit entfernen":"Als Favorit")+": "+item.title} aria-pressed={item.favorite} disabled={busy} onClick={()=>void action(async()=>{const full=await api<Entry>("/code-library/"+item.id);await api("/code-library/"+item.id,editBody(full,{favorite:!full.favorite}),"PUT");setRefresh(v=>v+1);})}><Star size={17} fill={item.favorite?"currentColor":"none"}/></button>
-      </div>)}</div>
+      <div className="lc-collection-content"><div><p className="muted lc-count" role="status">{loading?tr("Sammlung wird geladen …"):rows.length+" "+tr(rows.length===1?"Eintrag":"Einträge")+(next!==null?" +":"")}</p>
+      <div aria-busy={loading} ref={list} onKeyDown={moveSelection} role="list" aria-label={tr("Sammlungseinträge")}>{loading ? <p role="status">{tr("Sammlung wird geladen …")}</p> : !rows.length ? <div className="lc-empty"><Empty icon={Boxes} title={tr(query||project!=="all"?"Keine passenden Einträge":category==="favorites"?"Noch keine Favoriten":category==="archive"?"Dein Archiv ist leer":"Hier beginnt deine Sammlung")} text={tr(query||project!=="all"?"Versuche einen anderen Suchbegriff oder passe die Auswahl an.":category==="favorites"?"Markiere häufig verwendete Helfer mit einem Stern.":category==="archive"?"Archivierte Helfer bleiben hier erhalten.":"Eine kleine App, ein wiederverwendbares Werkzeug oder dein erster Ablauf.")}/><button onClick={()=>{if(query||project!=="all"){setQuery("");setProject("all");}else if(category==="favorites"||category==="archive")setCategory("all");else setCreating(true);}}>{tr(query||project!=="all"?"Filter zurücksetzen":category==="favorites"||category==="archive"?"Alle Einträge":"Neu erstellen")}</button></div> : rows.map(item=>{const Icon={app:Boxes,tool:Wrench,automation:Workflow,code:Code2}[item.kind];return <div role="listitem" key={item.id} className={"lc-row"+(selectedId===item.id?" selected":"")}>
+        <button data-select-entry className="lc-open" aria-pressed={selectedId===item.id} onFocus={()=>setSelectedId(item.id)} onClick={()=>setSelectedId(item.id)} onDoubleClick={()=>onSelect(item.id)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();onSelect(item.id);}}}><span className="lc-kind"><Icon size={20}/><small>{tr(names[item.kind])}</small></span><span className="lc-row-text"><strong>{item.title}</strong><small>{item.description||tr("Noch keine Beschreibung")}</small></span><span className="lc-row-meta"><small>{tr(entryStatus(item))}</small><small>{projects.find(p=>p.id===item.project_id)?.title||(item.project_id?tr("Projekt nicht mehr verfügbar"):tr("Ohne Projekt"))}</small></span></button>
+        <button aria-label={tr(item.favorite?"Favorit entfernen":"Als Favorit")+": "+item.title} aria-pressed={item.favorite} disabled={busy} onClick={()=>void action(()=>favorite(item))}><Star size={17} fill={item.favorite?"currentColor":"none"}/></button>
+        <button className="lc-row-open" aria-label={tr("Öffnen")+": "+item.title} onClick={()=>onSelect(item.id)}><ArrowRight size={16}/></button>
+      </div>;})}</div></div>
+      {selected&&<aside className="lc-selection"><small>{tr(names[selected.kind])}</small><h2>{selected.title}</h2><p>{selected.description||tr("Noch keine Beschreibung")}</p><dl><dt>{tr("Projekt")}</dt><dd>{projects.find(p=>p.id===selected.project_id)?.title||tr("Ohne Projekt")}</dd><dt>{tr("Status")}</dt><dd>{tr(entryStatus(selected))}</dd></dl><div className="lc-actions"><button className="primary" onClick={()=>onSelect(selected.id)}>{tr("Öffnen")} <ArrowRight size={16}/></button><button disabled={busy} aria-pressed={selected.favorite} onClick={()=>void action(()=>favorite(selected))}><Star size={16} fill={selected.favorite?"currentColor":"none"}/>{tr(selected.favorite?"Favorit entfernen":"Als Favorit")}</button></div></aside>}
+      </div>
       <div className="lc-actions">{next!==null&&<button disabled={busy||loading} onClick={()=>void action(async()=>{const controller=request.current;if(!controller||controller.signal.aborted)return;const result=await api<{items:Entry[];next:number|null}>("/code-library?"+filters+"&offset="+next,undefined,undefined,controller.signal);if(!controller.signal.aborted){setRows(old=>[...old,...result.items]);setNext(result.next);}})}>{tr("Weitere laden")}</button>}
       <label className="lc-import">{tr("Vorlage importieren")}<input type="file" accept=".json" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void action(async()=>{if(file.size>2000000)throw new Error(tr("Vorlage ist zu groß."));const template=JSON.parse(await file.text());if(!template||typeof template!=="object"||Array.isArray(template))throw new Error(tr("Ungültige Lumen-Vorlage."));setImported(template);});}}/></label>
       <button onClick={()=>setRefresh(v=>v+1)}>{tr("Aktualisieren")}</button></div>

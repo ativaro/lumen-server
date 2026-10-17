@@ -4,7 +4,7 @@ import json
 
 KINDS = ('app', 'tool', 'automation', 'code')
 LIMITS = {'prompt': 20000, 'html': 262144, 'directory': 4096, 'workflow_id': 80,
-          'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000}
+          'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000, 'tool_spec':20000}
 TEMPLATE_FORMAT = 'lumen-tool/1'
 APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
@@ -22,6 +22,12 @@ def definition(kind, title, description='', value=None):
     for key, text in value.items():
         if not isinstance(text, str) or len(text) > LIMITS[key] or '\x00' in text:
             raise ValueError('Ungültiges Definitionsfeld: ' + key)
+    if value.get('tool_spec'):
+        if kind!='tool':raise ValueError('Werkzeugregeln gehören zu einem Werkzeug.')
+        from .code_tool import spec,instructions
+        prompt=instructions(spec(value['tool_spec']))
+        if len(prompt)>20000:raise ValueError('Werkzeugregeln sind zu lang.')
+        value={**value,'prompt':prompt}
     if value.get('flow'):
         if __package__:
             from .code_flow import parse
