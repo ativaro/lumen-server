@@ -1003,6 +1003,7 @@ function App() {
           {page === "code" && <CodeLibrary initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
+              openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}
               onDirty={setUnsaved}
               canCreate={canCreate}
               action={action}

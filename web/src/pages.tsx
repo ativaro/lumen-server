@@ -1,4 +1,5 @@
 import { tr } from "./i18n";
+import {clockLabel} from "./code-clock-editor";
 import { useEffect, useState, useRef } from "react";
 import {
   Plus,
@@ -18,11 +19,13 @@ export function Routines({
   canCreate,
   action,
   initialKind,
+  openCode,
   onDirty,
 }: {
   canCreate: boolean;
   action: Action;
   initialKind?: string;
+  openCode?: (id:string)=>void;
   onDirty: (dirty: boolean) => void;
 }) {
   const [editorOpen, setEditorOpen] = useState(Boolean(initialKind));
@@ -45,6 +48,7 @@ export function Routines({
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   const scheduleLabel = (routine: any) => {
+    if(routine.code_plan?.clock)return clockLabel(routine.code_plan);
     if (routine.trigger === "document.changed") return tr("Bei einer geänderten Notiz");
     if (routine.trigger === "file.created") return tr("Bei einer neuen Datei");
     if (routine.trigger !== "schedule") return tr("Alle ") + routine.interval_minutes + tr(" Minuten");
@@ -358,14 +362,14 @@ export function Routines({
                 <small>
                   Server ·{" "}
                   {r.enabled
-                    ? tr("Nächster Lauf: ") +
-                      new Date(r.next_run).toLocaleString()
+                    ? (r.next_run ? tr("Nächster Lauf: ") + new Date(r.next_run).toLocaleString() : tr("Kein weiterer automatischer Start"))
                     : tr("Kein geplanter Lauf")}
                 </small>
               </span>
               <button
-                disabled={!r.can_write}
+                disabled={!r.can_write||!!r.code_plan?.steps&&!r.code_entry_id}
                 onClick={() => {
+                  if(r.code_plan?.steps&&r.code_entry_id){openCode?.(r.code_entry_id);return;}
                   setEditing(r);
                   setPreview([]);
                   setEditorOpen(true);

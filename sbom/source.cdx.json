@@ -2,10 +2,10 @@
   "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:800688bf-b42d-4646-9f3f-c8a03725347f",
+  "serialNumber": "urn:uuid:af40f341-1b92-4deb-97dd-50c8ff43ecdf",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-10-15T14:23:30.661Z",
+    "timestamp": "2026-10-17T08:32:48.812Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -36,7 +36,7 @@
       },
       {
         "name": "lumen:requirements-sha256",
-        "value": "575e96b7729a5f3bf98801b40ba751cdc533904f1b6064d1a44db901aec9efc3"
+        "value": "399db78deac608126edf3380f09f738e673323024b0acecbf9af5279b4f21999"
       }
     ]
   },
@@ -5908,6 +5908,20 @@
       ]
     },
     {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pypdf@6.19.0",
+      "name": "pypdf",
+      "version": "6.19.0",
+      "purl": "pkg:pypi/pypdf@6.19.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
       "type": "container",
       "bom-ref": "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
       "name": "postgres:18.3-bookworm",
@@ -7648,6 +7662,7 @@
         "pkg:pypi/uvloop@0.23.0",
         "pkg:pypi/watchfiles@1.3.0",
         "pkg:pypi/websockets@17.2",
+        "pkg:pypi/pypdf@6.19.0",
         "container:postgres:18.3-bookworm@sha256:80630f83606d8db77d30b3851b16a9f78be2d0d4dda6f7b82a1fdca5ebe3acba",
         "container:restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386c396a25d32eb6727ec96214a5",
         "container:golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651",

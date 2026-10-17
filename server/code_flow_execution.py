@@ -10,10 +10,14 @@ def configure(db,body,user,identity=None):
     from .routines import Routine,validate_sources
     from .service_tasks import references
     plan=parse(body.definition['flow'])
+    trigger=plan['trigger'];cron=plan['cron']
+    if 'clock' in plan:
+        trigger='interval' if plan['clock']['kind'] in ('manual','interval') else 'schedule'
+        cron='0 9 * * *'
     if plan['trigger']=='directory' or plan['watch']:raise HTTPException(422,'Ordnerauslöser werden in Lumen Desktop eingerichtet.')
     storage=personal_storage(user)
     try:
-        value=Routine(name=body.title[:100],kind='assistant',prompt=prompt(plan),trigger=plan['trigger'],interval_minutes=plan['minutes'],cron=plan['cron'],timezone=plan['timezone'],source_ids=plan['source_ids'],service_ids=plan['service_ids'])
+        value=Routine(name=body.title[:100],kind='assistant',prompt=prompt(plan),trigger=trigger,interval_minutes=plan.get('clock',{}).get('minutes',plan['minutes']),cron=cron,timezone=plan['timezone'],source_ids=plan['source_ids'],service_ids=plan['service_ids'])
     except ValueError:raise HTTPException(422,'Zeitplan oder Quellen ungültig.') from None
     validate_sources(db,value.source_ids,destination=storage)
     refs=references(db,value.service_ids,user,storage)

@@ -48,6 +48,7 @@ whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during 
 | psycopg-binary | 3.3.6 | LGPL-3.0-only |
 | psycopg-pool | 3.3.3 | LGPL-3.0-only |
 | pycparser | 3.0 | BSD-3-Clause |
+| pypdf | 6.19.0 | BSD-3-Clause |
 | pydantic | 2.13.5 | MIT |
 | pydantic-core | 2.46.5 | MIT |
 | pyjwt | 2.15.1 | MIT |

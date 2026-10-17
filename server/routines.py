@@ -54,7 +54,7 @@ class Routine(BaseModel):
 def routines(user=Depends(current_user)):
     with connection(user["id"]) as db:
         rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM routines WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created"
+            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write,(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=routines.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1) AS code_entry_id FROM routines WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created"
         ).fetchall()
         return [public(row) for row in rows]
 
@@ -120,6 +120,7 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
                     409, "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen."
                 )
         next_run = next_time(r, datetime.now(timezone.utc))
+        if body.enabled and (r.get('code_plan') or {}).get('clock',{}).get('kind')=='once' and next_run is None:raise HTTPException(422,'Bitte eine zukünftige Startzeit wählen.')
         db.execute(
             "UPDATE routines SET enabled=%s,next_run=%s,revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=%s",
             (body.enabled, next_run, identity),
@@ -211,6 +212,11 @@ def preview(body: Routine, user=Depends(current_user)):
 
 
 def next_time(r, now):
+    clock=(r.get('code_plan') or {}).get('clock')
+    if clock:
+        from .code_clock import starts
+        dates=starts(clock,now.timestamp(),count=1,zone=r['timezone'])
+        return datetime.fromtimestamp(dates[0],timezone.utc) if dates else None
     if r["trigger"] == "schedule":
         return croniter(r["cron"], now.astimezone(ZoneInfo(r["timezone"]))).get_next(datetime)
     if r["trigger"] != "interval":

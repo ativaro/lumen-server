@@ -27,8 +27,9 @@ class Entry(BaseModel):
     def checked(self):
         value = definition(self.kind, self.title, self.description, self.definition)
         self.title = value['title']; self.description = value['description']; self.definition=value['definition']
-        if any(self.definition.get(key) for key in ('directory','workflow_id','session_id','draft_prompt')):
+        if any(self.definition.get(key) for key in ('directory','workflow_id','session_id')):
             raise ValueError('Lokale Ordner und Abläufe werden in Lumen Desktop ausgewählt.')
+        if self.definition.get('flow') and __import__('json').loads(self.definition['flow']).get('version')==2 and self.definition.get('routine_id'):raise ValueError('Manuelle Bausteine haben keine verknüpfte Routine.')
         for key in ('routine_id', 'source_task'):
             if self.definition.get(key): UUID(self.definition[key])
         return self
@@ -48,7 +49,9 @@ class Edit(Entry):
 
 
 SELECT = '''SELECT e.*,t.state AS task_state,r.enabled AS routine_enabled,
- (length(coalesce(e.definition->>'html',e.definition->>'prompt','')))>0 AS has_content
+ coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','')='2' AS manual_blocks,
+ (SELECT b.state FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1) AS block_state,
+ (length(coalesce(e.definition->>'html',''))+length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0 AS has_content
  FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task
  LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id'''
 
@@ -111,7 +114,7 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
 def create(body: Entry, user=Depends(current_user)):
     with connection(user['id']) as db:
         bindings(db, body, user)
-        if body.definition.get('flow'):
+        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')!=2:
             from .code_flow_execution import configure
             body.definition['routine_id']=str(configure(db,body,user))
         row = db.execute('INSERT INTO code_library(owner_id,kind,title,description,definition,project_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
@@ -156,6 +159,7 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if old['kind'] != body.kind: raise HTTPException(422, 'Die Eintragsart bleibt erhalten.')
         if old['definition'].get('flow') and (not body.definition.get('flow') or old['definition'].get('routine_id')!=body.definition.get('routine_id')):
             raise HTTPException(422,'Die verknüpfte Routine eines Ablaufs bleibt erhalten.')
+        if old['definition'].get('flow') and body.definition.get('flow') and __import__('json').loads(old['definition']['flow']).get('version')!=__import__('json').loads(body.definition['flow']).get('version'):raise HTTPException(409,'Routinen und manuelle Bausteine bleiben getrennte Abläufe.')
         bindings(db, body, user, old)
         if body.adopt:
             if body.kind!='tool' or body.archived:raise HTTPException(422,'Nur verfügbare Werkzeuge können übernommen werden.')
@@ -175,7 +179,7 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
                 adopted=Entry(kind='automation',title=target['title'],description=target['description'],definition=value,project_id=target['project_id'])
                 configure(db,adopted,user,value.get('routine_id'))
                 db.execute('UPDATE code_library SET definition=%s,revision=revision+1,updated=now() WHERE id=%s',(Jsonb(value),identity_to_adopt))
-        if body.definition.get('flow') and body.definition.get('flow')!=old['definition'].get('flow'):
+        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')!=2 and (body.definition.get('flow')!=old['definition'].get('flow') or body.title!=old['title']):
             from .code_flow_execution import configure
             body.definition['routine_id']=str(configure(db,body,user,old['definition'].get('routine_id')))
         if body.archived:
@@ -192,6 +196,8 @@ def template(identity: UUID, user=Depends(current_user)):
 
 
 class Run(BaseModel):
+    parent_id: UUID | None = None
+    revision: int | None = Field(default=None,ge=1)
     model_config = ConfigDict(extra='forbid')
     input: str = Field(default='', max_length=20000)
     target: str = Field(default='server', max_length=80)
@@ -207,26 +213,32 @@ def run(identity: UUID, body: Run, user=Depends(current_user)):
         item = record(db, identity, True)
         if item['archived']: raise HTTPException(409, 'Archivierte Einträge können nicht ausgeführt werden.')
         if item['project_id']: project(db, item['project_id'])
-        prompt = item['definition'].get('prompt', '')
+        replay=db.execute('SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],'code:'+str(identity)+':'+body.idempotency_key)).fetchone()
+        if not replay and body.parent_id and (item['kind']!='code' or item['last_task']!=body.parent_id or body.target!='server'):raise HTTPException(409,'Bitte den letzten Beitrag dieses Code-Projekts fortsetzen.')
+        if not replay and item['kind']=='code' and body.revision is not None and body.revision!=item['revision']:raise HTTPException(409,'Code-Projekt inzwischen geändert. Bitte neu laden.')
+        prompt = '' if body.parent_id else item['definition'].get('prompt', '')
         kind = 'assistant'; services = body.service_ids; sources = body.context_ids
         if item['kind'] == 'automation':
+            if item['definition'].get('flow') and __import__('json').loads(item['definition']['flow']).get('version')==2:raise HTTPException(422,'Bausteine im Ablaufeditor starten.')
             r = routine(db, item['definition'].get('routine_id'), user)
             prompt = r['prompt'] or r['name']; kind = r['kind']
             if body.service_ids or body.context_ids or body.attachments or body.target != 'server':
                 raise HTTPException(422, 'Quellen einer Automation werden in ihrer Routine verwaltet.')
             services = [UUID(ref['id']) for ref in r['service_refs']]; sources = [UUID(value) for value in r['source_ids']]
-        if not prompt.strip(): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
+        if not prompt.strip() and not (item['kind']=='code' and body.input.strip()): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
         if item['kind'] == 'app':
             prompt += '\nErstelle eine eigenständige HTML-App ohne Netzwerk oder externe Ressourcen. Antworte ausschließlich mit dem vollständigen HTML-Quelltext, ohne Markdown.'
         if body.input.strip(): prompt += '\n\nEingabe für diesen Durchlauf:\n' + body.input
         if len(prompt)>20000: raise HTTPException(422, 'Auftrag und Eingabe dürfen zusammen höchstens 20.000 Zeichen enthalten.')
-        task = submit(TaskRequest(prompt=prompt, kind=kind, target=body.target, service_ids=services, context_ids=sources, attachments=body.attachments,
+        task = submit(TaskRequest(prompt=prompt, kind=kind, parent_id=body.parent_id,target=body.target, service_ids=services, context_ids=sources, attachments=body.attachments,
                                   idempotency_key='code:'+str(identity)+':'+body.idempotency_key), user, transaction=db)
+        if replay and item['kind']=='code':return public_task(task)
         if item['kind'] == 'automation' and task['routine_id'] is not None and (task['routine_id'] != r['id'] or task['routine_revision'] != r['revision']):
             raise HTTPException(409, 'Routine inzwischen geändert. Starte einen neuen Durchlauf.')
         if item['kind'] == 'automation' and task['routine_id'] is None:
             task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,tools_enabled=false WHERE id=%s RETURNING *', (r['id'], r['revision'], task['id'])).fetchone()
         db.execute('UPDATE code_library SET last_used=now(),last_task=%s WHERE id=%s', (task['id'], identity))
+        if item['kind']=='code':db.execute("UPDATE code_library SET definition=definition-'draft_prompt',revision=revision+1,updated=now() WHERE id=%s",(identity,))
     return public_task(task)
 
 
