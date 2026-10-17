@@ -38,3 +38,17 @@ Anmeldung ersetzt keine Tresorentsperrung.
 Abnahme: `tests/test_mobile_hub.py`, `tests/test_mobile_scopes.py`,
 `tests/test_mobile_login.py` und `tests/test_proposals.py`; zusätzlich getrennte
 native Staging-Bedienprüfungen im Mobile-Repository.
+
+## Bereitstellung 17.10.2026
+
+Auf Staging und Produktion mit bestehenden Daten/Rechten geprüft. 32 fokussierte
+Serverprüfungen bestanden, einschließlich kleiner Code-Apps und responsivem
+Vorschau-Rahmen. Native Build-13-Prüfungen sowie Browser-Gerätefreigaben und
+Desktop-A/B-Bestandsprüfungen ergänzen die API-Tests. Keine neue Abhängigkeit oder
+Datenbankmigration. Verschlüsselte Sicherungen zurückgelesen; Produktionsdaten
+und vorhandene Gerätefreigaben vor/nach dem Wechsel hashgleich.
+
+Code- und Projektbearbeitung, Geräteadministration und weitere Server-Apps
+werden damit nicht zusätzlich für mobile Sitzungen freigegeben. Legacy-
+Speicherfelder in der Datenbank bleiben interne Migrations-/ACL-Grenzen; es gibt
+keinen neuen Produktbereich oder globalen Projektmodus.
