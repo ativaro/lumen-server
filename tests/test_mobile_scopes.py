@@ -1,7 +1,24 @@
 from test_auth import account
 from test_mobile_login import phone, start
 from uuid import uuid4
+import pytest
 from server.db import connection
+
+
+@pytest.fixture
+def mobile_storage(monkeypatch, tmp_path):
+    """Tiny disposable upload storage, independent of the development disk reserve."""
+    from server.db import migrate
+    migrate()
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    with connection() as db:
+        old = db.execute("SELECT budget_bytes,reserve_bytes,reserve_percent FROM storage_targets WHERE id='local-data'").fetchone()
+        db.execute("UPDATE storage_targets SET budget_bytes=1048576,reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
+    try:
+        yield
+    finally:
+        with connection() as db:
+            db.execute("UPDATE storage_targets SET budget_bytes=%s,reserve_bytes=%s,reserve_percent=%s WHERE id='local-data'", (old['budget_bytes'],old['reserve_bytes'],old['reserve_percent']))
 
 
 def paired_mobile():
@@ -92,9 +109,9 @@ def test_revoke_receipt_only_revokes_its_own_session():
     assert owner.get('/api/me').status_code == 200
 
 
-def test_upload_retry_after_new_mobile_login_is_same_file():
+def test_upload_retry_after_new_mobile_login_is_same_file(mobile_storage):
     owner, user, mobile, identity = paired_mobile()
-    payload = {'workspace':str(user['workspace_id']), 'request_id':str(uuid4())}
+    payload = {'request_id':str(uuid4())}
     first = mobile.post('/api/files', data=payload, files={'file':('once.txt',b'one','text/plain')})
     assert first.status_code == 200, first.text
     owner.delete('/api/auth/mobile/sessions/'+identity)
@@ -127,7 +144,7 @@ def test_mobile_ai_catalogue_and_expired_session_fail_closed():
     assert next(d for d in owner.get('/api/devices').json() if d['id']==identity)['revoked']
 
 
-def test_drive_does_not_leak_photo_area_or_foreign_workspace():
+def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     from test_photos import upload
     owner, user, mobile, identity = paired_mobile()
     photo = upload(owner,user['workspace_id'])
@@ -141,10 +158,10 @@ def test_drive_does_not_leak_photo_area_or_foreign_workspace():
     assert mobile.get('/api/drive/inventory',params={'workspace':str(stranger['workspace_id'])}).status_code == 410
     foreign = upload(other, stranger['workspace_id'])
     assert mobile.get('/api/files/'+foreign['id']+'/content').status_code == 404
-    assert mobile.post('/api/files',data={'workspace':str(user['workspace_id']),'folder':photo['folder_id']},files={'file':('secret.png',b'x','image/png')}).status_code == 403
+    assert mobile.post('/api/files',data={'folder':photo['folder_id']},files={'file':('secret.png',b'x','image/png')}).status_code == 403
 
 
-def test_revoked_during_upload_cannot_commit(monkeypatch):
+def test_revoked_during_upload_cannot_commit(monkeypatch, mobile_storage):
     from server.storage import Objects
     owner, user, mobile, identity = paired_mobile()
     put = Objects.put
@@ -152,7 +169,7 @@ def test_revoked_during_upload_cannot_commit(monkeypatch):
         put(store,key,source)
         assert owner.delete('/api/auth/mobile/sessions/'+identity).status_code == 200
     monkeypatch.setattr(Objects,'put',revoke_after_put)
-    result = mobile.post('/api/files',data={'workspace':str(user['workspace_id']),'request_id':str(uuid4())},files={'file':('revoke.txt',b'test','text/plain')})
+    result = mobile.post('/api/files',data={'request_id':str(uuid4())},files={'file':('revoke.txt',b'test','text/plain')})
     assert result.status_code == 403, result.text
     with connection(user['id']) as db:
         assert not db.execute("SELECT 1 FROM files WHERE name='revoke.txt'").fetchone()
@@ -170,7 +187,7 @@ def test_failed_mobile_bind_does_not_leave_browser_session():
         assert db.execute('SELECT count(*) n FROM sessions WHERE user_id=%s',(user['id'],)).fetchone()['n'] == count
 
 
-def test_parallel_mobile_upload_retries_cannot_delete_committed_blob(monkeypatch):
+def test_parallel_mobile_upload_retries_cannot_delete_committed_blob(monkeypatch, mobile_storage):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
     from server.storage import Objects
@@ -185,7 +202,7 @@ def test_parallel_mobile_upload_retries_cannot_delete_committed_blob(monkeypatch
         client = phone()
         client.cookies.update(mobile.cookies); client.headers.update(mobile.headers)
         return client.post('/api/files',data=payload,files={'file':('parallel.txt',b'keep','text/plain')})
-    payload = {'workspace':str(user['workspace_id']),'request_id':str(uuid4())}
+    payload = {'request_id':str(uuid4())}
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(send)
         try:
