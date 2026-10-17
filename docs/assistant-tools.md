@@ -10,10 +10,10 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 
 | Area | Tools and behavior |
 | --- | --- |
-| Wissen | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
+| Notes | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
 | Memory | Browse confirmed memories; propose a new memory for explicit approval |
-| Files | Search names/metadata, inspect versions, read an explicitly attached text snapshot/reference |
-| Projects | Read the workspace hierarchy; create requested initiatives and task drafts without starting them |
+| Drive | Search names/metadata with authenticated open/download links, inspect versions, read an explicitly attached text snapshot/reference |
+| Projects | Read explicit project collections; create requested initiatives and task drafts without starting them |
 | Tasks | Inspect recent titles, status and timestamps |
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | System/storage | Server CPU counters/RAM, private storage usage |
@@ -26,19 +26,20 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
 
-The exact current catalogue is `GET /api/assistant/tools?workspace=<id>` (32 app tools).
+The exact current catalogue is `GET /api/assistant/tools`.
 Connected desktops can discover it with `lumen_server_tools` and call its read-only
 subset with `lumen_server_read`. Mutating requests use the durable assistant task
-path and its activity history; MCP cannot impersonate a user or change workspace.
+path and its activity history; MCP cannot impersonate another user or select another account.
 
 ## Scope and execution
 
-- Actor and workspace come from the queued task, never from model parameters.
+- Actor and storage access come from the queued task, never from model parameters.
 - New device-origin tasks persist their originating device ID. Tools recheck its
   current capabilities; a tasks-only device does not gain memory/artifact/Inbox access.
-- Account-wide sources (devices, backups, vault, accounts, storage) require the
-  user's private workspace. Shared-workspace conversations cannot publish private
-  account data through a tool result.
+- Account-wide sources (devices, backups, vault, accounts, storage) use the
+  user's personal account context. Historical shared-conversation storage still
+  enforces its audience; it cannot publish private account data through a tool
+  result. This is retained ACL compatibility, not a product workspace selection.
 - Notes require `ai_allowed`; memories require `confirmed`. Consents and membership
   are rechecked before prior tool output is reused. Attached file references keep
   their revision checks; explicit snapshots retain their original semantics.
@@ -47,10 +48,25 @@ path and its activity history; MCP cannot impersonate a user or change workspace
   app revisions, approvals, quotas and device grants remain in force.
 - At most 12 app operations and 6 selected-service operations per task. Output is
   bounded. Failures return a safe error instead of exception reprs or credentials.
-- `GET /api/tasks/<id>/tools` exposes the step name/state/error to authorized workspace
-  members. The conversation shows a compact expandable history, without raw inputs.
+- `GET /api/tasks/<id>/tools` exposes the step name/state/error to authorized
+  conversation readers. The conversation shows a compact expandable history, without raw inputs.
 - Existing queued tasks and scheduled routines retain their previous tool scope;
   enabling this feature does not silently expand an existing automatic schedule.
+
+## Opening Drive results
+
+Both `lumen_files_search` and `lumen_drive_search` return `open_url` and
+`download_url` alongside existing metadata. The shared Drive bridge and MCP read
+use the same result. Both search tools are also available through the native
+engine MCP binding, with the same per-call capability and audience checks.
+Answers should link the file name with `[name](open_url)`.
+The relative `/?app=reader&file=<id>` route opens the existing Lumen Reader
+(PDF, images, text and media; unsupported formats offer a download).
+`/api/files/<id>/content` is the authenticated download, not a public share.
+Neither URL contains credentials or reads file contents into the model. The
+current session and file permissions are checked again when opening it; a task
+attachment is not needed for a user to open a file. Model-side text reading keeps
+its existing attachment and format restrictions.
 
 ## Deliberate boundaries
 

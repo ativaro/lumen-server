@@ -20,6 +20,8 @@ from . import assistant_tools
 
 # First qualified slice. Add other app tools only with their native execution proof.
 NAMES = {
+    "lumen_drive_search",
+    "lumen_files_search",
     "lumen_notes_search",
     "lumen_notes_read",
     "lumen_memory_list",
@@ -53,7 +55,8 @@ def binding(task, check, *, learning=None):
             key=json.dumps(request_id)
             if key in learning_calls:
                 old_name, old_args, result = learning_calls[key]
-                if old_name != name or old_args != arguments: raise ValueError("Changed learning retry")
+                if old_name != name or old_args != arguments:
+                    raise ValueError("Changed learning retry")
                 return result
             result=learning.call(name, arguments)
             validate()
@@ -112,7 +115,8 @@ def binding(task, check, *, learning=None):
                 return types.CallToolResult(content=[types.TextContent(type="text",text="Lumen stopped this tool connection.")],isError=True)
             except Exception as error:
                 if learning is not None:
-                    import logging, traceback
+                    import logging
+                    import traceback
                     frame=traceback.extract_tb(error.__traceback__)[-1]
                     logging.getLogger(__name__).warning("memory.tool.failed: %s %s:%d",type(error).__name__,frame.name,frame.lineno)
                 failure.append(True)

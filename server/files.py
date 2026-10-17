@@ -57,12 +57,18 @@ def search(user, query="", offset=0, *, destination=None):
     from .context import audience_storages
     with connection(user["id"]) as db:
         allowed = audience_storages(db, destination)
-        return db.execute(
+        rows = db.execute(
             """SELECT id,name,mime,size,version,folder_id,updated FROM files
             WHERE current AND NOT trashed AND purpose='user' AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s))
             AND name ILIKE %s ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
             (allowed, allowed, pattern, offset),
         ).fetchall()
+
+    return [
+        dict(row, open_url=f"/?app=reader&file={row['id']}",
+             download_url=f"/api/files/{row['id']}/content")
+        for row in rows
+    ]
 
 
 class FolderName(BaseModel):

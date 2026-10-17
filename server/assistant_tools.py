@@ -290,7 +290,7 @@ def lumen_memory_forget(task, user, call_id, id: UUID, revision: Annotated[int, 
 
 @tool("artifacts")
 def lumen_files_search(task, user, call_id, query: Query = "", offset: Offset = 0):
-    """Find Lumen Drive file metadata by name. No desktop paths, filesystem traversal, downloads or implicit file contents. Reading text requires an explicit task attachment."""
+    """Find Lumen Drive files by name. Results include metadata and same-server open_url/download_url, not file contents. Present a found file as a Markdown link [name](open_url); use download_url only when a download is requested. These links let the signed-in user open a file, including a PDF, without attaching it to the task. Reading text with a tool still requires an explicit task attachment."""
     from .files import search
 
     return search(user=user, query=query, offset=offset, destination=task["workspace_id"])
@@ -298,7 +298,7 @@ def lumen_files_search(task, user, call_id, query: Query = "", offset: Offset = 
 
 @tool("drive", private=True)
 def lumen_drive_search(task, user, call_id, query: Query = "", offset: Offset = 0):
-    """Search Lumen Drive file names across your accessible files, including all folders. Case-insensitive literal match; empty query lists files. Up to 50 results; increase offset by 50 for another page. Returns IDs and metadata only, excluding trash, old versions and internal app files. Does not download contents or enable synchronization; attach a file to read its text."""
+    """Search Lumen Drive file names across your accessible files, including all folders. Case-insensitive literal match; empty query lists files. Up to 50 results; increase offset by 50 for another page. Returns metadata and same-server open_url/download_url, excluding trash, old versions and internal app files. Present found files as Markdown links [name](open_url), including PDFs; use download_url only when a download is requested. Opening does not require a task attachment or grant access. Does not download contents or enable synchronization; attach a file to read its text."""
     from .files import search
 
     return search(user=user, query=query, offset=offset, destination=task["workspace_id"])
