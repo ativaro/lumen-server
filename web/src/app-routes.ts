@@ -8,8 +8,9 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const requested = app === "spaces" ? "projects" : app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
+  const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" && app !== "spaces" ? query.get("project") || query.get("workspace") : null;
-  return { page, jump: page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
+  return { page, jump: page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
 }
 
 // Browser history holds navigation only, never conversation text or credentials.
@@ -29,6 +30,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     url.searchParams.delete("workspace");
     url.searchParams.delete("file");
     url.searchParams.delete("entry");
+    url.searchParams.delete("note");
+    if(route.page === "note" && route.jump?.kind === "note") url.searchParams.set("note",route.jump.id);
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("project");
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);

@@ -185,6 +185,9 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if body.archived:
             for bound in {old['definition'].get('routine_id'), body.definition.get('routine_id')} - {None, ''}:
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s AND user_id=%s AND project_item_id IS NULL AND NOT watch_project AND enabled', (UUID(bound), user['id']))
+        if old['kind']=='app' and old['definition'].get('html')!=body.definition.get('html'):
+            from .code_app_assets import remember
+            remember(db,old,user)
         db.execute('''UPDATE code_library SET title=%s,description=%s,definition=%s,project_id=%s,favorite=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s''',
                    (body.title, body.description, Jsonb(body.definition), body.project_id, body.favorite, body.archived, identity))
         return public(record(db, identity))

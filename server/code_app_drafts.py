@@ -14,6 +14,35 @@ from .jobs import TaskRequest, submit, public_task
 router=APIRouter(prefix='/api/code-library')
 
 
+class Goal(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    goal:str=Field(min_length=1,max_length=8000,pattern=r'^[^\x00]*$')
+    idempotency_key:str=Field(min_length=1,max_length=80,pattern=r'^[^\x00]*$')
+
+
+@router.post('/creation-plan')
+def creation_plan(body:Goal,user=Depends(current_user)):
+    from .code_goal import proposal
+    try:prompt=proposal(body.goal)
+    except ValueError as error:raise HTTPException(422,str(error))
+    with connection(user['id']) as db:
+        task=submit(TaskRequest(prompt=prompt,kind='text_transform',idempotency_key='code-plan:'+body.idempotency_key),user,transaction=db)
+        task=db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s RETURNING *',(task['id'],)).fetchone()
+        return public_task(task)
+
+
+@router.get('/creation-plan/{identity}')
+def planned(identity:UUID,user=Depends(current_user)):
+    from .code_goal import parse
+    from .jobs import get_task
+    task=get_task(identity,user)
+    if task['actor_id']!=user['id'] or not (task['idempotency_key'] or '').startswith('code-plan:'):
+        raise HTTPException(404,'Vorschlag nicht gefunden.')
+    if task['state']!='completed':raise HTTPException(409,'Der Vorschlag ist noch nicht abgeschlossen.')
+    try:return parse(task['result'] or '')
+    except ValueError as error:raise HTTPException(422,str(error))
+
+
 class Value(BaseModel):
     model_config=ConfigDict(extra='forbid')
     title:str=Field(max_length=160)
@@ -100,6 +129,8 @@ def commit(identity:UUID,body:Commit,user=Depends(current_user)):
             checked=definition('app',value['title'],value['description'],{**item['definition'],'html':value['html']})
             if not value['html'].strip():raise ValueError('Bitte zuerst eine App-Fassung erstellen und ausprobieren.')
         except ValueError as error:raise HTTPException(422,str(error))
+        from .code_app_assets import remember
+        remember(db,item,user)
         db.execute('UPDATE code_library SET title=%s,description=%s,definition=%s,revision=revision+1,updated=now() WHERE id=%s',
                    (checked['title'],checked['description'],Jsonb(checked['definition']),identity))
         db.execute('DELETE FROM code_app_drafts WHERE entry_id=%s',(identity,))
