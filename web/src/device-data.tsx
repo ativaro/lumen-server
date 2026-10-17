@@ -6,12 +6,13 @@ export const dataAreas: Record<string, string> = {
   projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien",
   vault_sync: "Verschlüsselter Tresor", memory: "Bestätigtes Servergedächtnis lesen",
   memory_sync: "Persönliches Gedächtnis abgleichen", tasks: "Gespräche und Serveraufträge",
+  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Translate",
   artifacts: "Ergebnisdateien", preferences_sync: "Persönliche Einstellungen",
   inbox: "Mailkonten", household: "Haushaltseinträge", services: "Freigegebene Dienstzugänge", photos: "Alle Photos",
 };
 type Access = { areas: string[]; revision: number; revoked: boolean };
 type Device = { id: string; name: string; revoked: boolean; kind?: string };
-const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts"]);
+const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate"]);
 
 export function DeviceData({ device, devices, onChoose, onChanged }: {
   device: Device; devices: Device[]; onChoose: (id: string) => void; onChanged: () => Promise<void>;

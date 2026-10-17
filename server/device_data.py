@@ -11,7 +11,7 @@ from .device_lifecycle import owned
 router = APIRouter()
 Area = Literal[
     "projects", "notes", "drive", "vault_sync", "memory", "memory_sync",
-    "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos",
+    "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos", "code", "notifications", "translate",
 ]
 AREAS = get_args(Area)
 

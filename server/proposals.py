@@ -41,13 +41,34 @@ def write_destination(db, user, document_id):
     return row["workspace_id"]
 
 
+def mobile_access(db, user, proposal, *, writing=False):
+    if user.get("device_kind") != "mobile":
+        return
+    from .mobile_devices import area, lock as mobile_lock
+
+    required = {"tasks", "notes" if proposal["before"].get("kind") == "note" else "memory_sync"}
+    if proposal["before"].get("review", {}).get("targets"):
+        required.add("notes")
+    for name in sorted(required):
+        area(user, name)
+        if writing:
+            mobile_lock(db, user, name)
+
+
 @router.get("/tasks/{identity}/proposals")
 def proposals(identity: UUID, user=Depends(current_user)):
     get_task(identity, user)
     with connection(user["id"]) as db:
-        return [public(row) for row in db.execute(
-            "SELECT *,expires<=now() AS expired FROM proposals WHERE task_id=%s ORDER BY created", (identity,)
-        ).fetchall()]
+        result = []
+        for row in db.execute("SELECT *,expires<=now() AS expired FROM proposals WHERE task_id=%s ORDER BY created", (identity,)).fetchall():
+            try:
+                mobile_access(db, user, row)
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                continue
+            result.append(public(row))
+        return result
 
 
 @router.post("/tasks/{identity}/proposals")
@@ -154,9 +175,10 @@ def apply(identity, user, generation=None):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT workspace_id,document_id,state FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT workspace_id,document_id,state,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
+        mobile_access(db, user, visible, writing=True)
         if visible["state"] != "pending":
             raise HTTPException(409, "Vorschlag ist bereits abgeschlossen.")
         storage = write_destination(db, user, visible["document_id"])
@@ -303,6 +325,10 @@ def apply(identity, user, generation=None):
 @router.delete("/proposals/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        visible = db.execute("SELECT before FROM proposals WHERE id=%s", (identity,)).fetchone()
+        if not visible:
+            raise HTTPException(404, "Vorschlag nicht gefunden.")
+        mobile_access(db, user, visible, writing=True)
         row = db.execute(
             "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND state='pending' RETURNING workspace_id",
             (identity,),

@@ -5,8 +5,10 @@ from fastapi import HTTPException
 from .db import connection
 from .identity import digest
 
-AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts')
+AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate')
 TOOL_AREAS = {
+    'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
+    'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
     'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),
     'lumen_weather_forecast': ('tasks',), 'lumen_tasks_list': ('tasks',),
     'lumen_notes_search': ('notes',), 'lumen_notes_read': ('notes',),
@@ -66,7 +68,7 @@ def object_id(request):
 def authorize(request, user):
     path = getattr(request.scope.get('route'), 'path', '')
     method = request.method
-    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation')}:
+    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog')}:
         return
     required = None
     if path == '/api/documents':
@@ -107,6 +109,21 @@ def authorize(request, user):
         required = 'vault_sync'
     elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
         required = 'tasks'
+    if method == 'GET':
+        if path in ('/api/tasks', '/api/tasks/{identity}', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):
+            required = 'tasks'
+        elif path in ('/api/project-collections', '/api/project-collections/{identity}'):
+            required = 'projects'
+        elif path in ('/api/code-library', '/api/code-library/{identity}', '/api/code-library/{identity}/document', '/api/code-library/{identity}/block-runs'):
+            required = 'code'
+        elif path == '/api/notifications':
+            required = 'notifications'
+    if method == 'POST' and path == '/api/notifications/{identity}':
+        required = 'notifications'
+    if (method, path) in {('POST','/api/proposals/{identity}/approve'), ('DELETE','/api/proposals/{identity}')} :
+        required = 'tasks'  # The proposal handler also checks and locks its concrete target area.
+    if method == 'POST' and path == '/api/translate':
+        required = 'translate'
     if not required:
         raise HTTPException(403, 'Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.')
     area(user, required)
@@ -133,7 +150,8 @@ def task_sources(db, task):
     if scopes is None:
         return
     kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
-    required = {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
+    required = {'translate'} if task.get('kind') == 'text_transform' else set()
+    required |= {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
     required |= {'notes' if a['kind'] == 'note' else 'drive' for a in task['attachments']}
     files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
     if files:

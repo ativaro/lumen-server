@@ -117,7 +117,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
         from .mobile_devices import task_sources
-        if body.kind != "assistant" or body.target != "server" or body.service_ids or body.media_file:
+        if body.kind not in ("assistant", "text_transform") or body.target != "server" or body.service_ids or body.media_file:
             raise HTTPException(403, "Dieser Auftrag ist für mobile Geräte nicht freigegeben.")
         with connection(user["id"]) as scope_db:
             task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})

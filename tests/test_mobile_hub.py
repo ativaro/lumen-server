@@ -1,0 +1,74 @@
+"""New mobile modules require individual grants; reads never grant mutations."""
+from test_mobile_scopes import paired_mobile
+from uuid import uuid4
+
+def test_mobile_catalog_and_activity_use_explicit_current_rights():
+    owner, user, mobile, identity = paired_mobile()
+    catalog = mobile.get('/api/mobile/catalog')
+    assert catalog.status_code == 200
+    assert {'drive','notes','photos','vault','projects','code'} <= set(catalog.json()['apps'])
+    for route in ('/api/tasks','/api/notifications','/api/project-collections','/api/code-library'):
+        assert mobile.get(route).status_code == 200, route
+    path = '/api/devices/'+identity+'/data-access'
+    access = owner.get(path).json()
+    assert owner.put(path, json={'areas':['notes'], 'revision':access['revision']}).status_code == 200
+    assert mobile.get('/api/mobile/catalog').json()['apps'] == ['notes']
+    for route in ('/api/tasks','/api/notifications','/api/project-collections','/api/code-library'):
+        assert mobile.get(route).status_code == 403, route
+    assert mobile.get('/api/devices').status_code == 403
+    assert mobile.get('/api/auth/mobile/sessions').status_code == 403
+
+def test_read_modules_do_not_allow_code_or_project_edits():
+    owner, user, mobile, identity = paired_mobile()
+    for route in ('/api/code-library','/api/project-collections'):
+        assert mobile.post(route,json={}).status_code == 403,route
+    assert mobile.post('/api/tasks/'+str(uuid4())+'/cancel',json={}).status_code == 403
+    assert mobile.put('/api/devices/'+identity+'/permissions',json={'capabilities':['desktop']}).status_code == 403
+
+def test_translate_needs_own_grant_and_keeps_idempotent_read_only_task():
+    owner, user, mobile, identity = paired_mobile()
+    body = dict(text='Synthetic text', mode='correct', idempotency_key=str(uuid4()))
+    first = mobile.post('/api/translate', json=body)
+    assert first.status_code == 200,first.text
+    assert first.json()['kind'] == 'text_transform' and not first.json()['tools_enabled']
+    assert mobile.post('/api/translate',json=body).json()['id'] == first.json()['id']
+    path = '/api/devices/'+identity+'/data-access'; revision = owner.get(path).json()['revision']
+    owner.put(path,json={'areas':['tasks','notes'],'revision':revision})
+    assert mobile.post('/api/translate',json=body).status_code == 403
+    # Using the generic task route must not bypass the module grant.
+    assert mobile.post('/api/tasks',json=dict(prompt='x',kind='text_transform',idempotency_key=str(uuid4()))).status_code == 403
+
+
+def test_mobile_proposals_preserve_exact_revision_and_target_permissions():
+    from test_proposals import proposal
+    from test_auth import account
+    owner, user, mobile, identity = paired_mobile()
+    other, _ = account()
+    doc = owner.post('/api/documents',json=dict(title='Before',body='Keep original',ai_allowed=True)).json()
+    note = proposal(owner,user,doc)
+    memory = proposal(owner,user)
+    path = '/api/devices/'+identity+'/data-access'
+    def scopes(areas):
+        r = owner.get(path).json()['revision']
+        assert owner.put(path,json={'areas':areas,'revision':r}).status_code == 200
+    scopes(['tasks','notes'])
+    assert mobile.get('/api/tasks/'+note['task_id']+'/proposals').json()[0]['before']['body'] == 'Keep original'
+    assert mobile.get('/api/tasks/'+memory['task_id']+'/proposals').json() == []
+    assert mobile.post('/api/proposals/'+memory['id']+'/approve',json={}).status_code == 403
+    assert mobile.delete('/api/proposals/'+memory['id']).status_code == 403
+    # A different account cannot observe or decide this proposal.
+    assert other.get('/api/tasks/'+note['task_id']+'/proposals').status_code == 404
+    assert other.post('/api/proposals/'+note['id']+'/approve',json={}).status_code == 404
+    assert mobile.post('/api/proposals/'+note['id']+'/approve',json={}).status_code == 200
+    assert mobile.post('/api/proposals/'+note['id']+'/approve',json={}).status_code == 409
+    assert owner.get('/api/documents/'+doc['id']).json()['revision'] == 2
+    stale = proposal(owner,user,owner.get('/api/documents/'+doc['id']).json())
+    owner.patch('/api/documents/'+doc['id'],json=dict(revision=2,title='Manual',body='Newer content'))
+    assert mobile.post('/api/proposals/'+stale['id']+'/approve',json={}).status_code == 409
+    assert owner.get('/api/documents/'+doc['id']).json()['body'] == 'Newer content'
+    scopes(['tasks','memory_sync'])
+    assert mobile.get('/api/tasks/'+stale['task_id']+'/proposals').json() == []
+    assert mobile.delete('/api/proposals/'+stale['id']).status_code == 403
+    assert mobile.post('/api/proposals/'+memory['id']+'/approve',json={}).status_code == 200
+    scopes(['tasks'])
+    assert mobile.get('/api/tasks/'+memory['task_id']+'/proposals').json() == []

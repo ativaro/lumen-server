@@ -250,3 +250,6 @@ app.include_router(memory_sources_router)
 
 app.include_router(knowledge_permissions_router)
 app.include_router(knowledge_context_router)
+
+from .mobile_catalog import router as mobile_catalog_router
+app.include_router(mobile_catalog_router)
