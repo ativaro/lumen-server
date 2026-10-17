@@ -20,3 +20,12 @@ def test_project_draft_and_real_conversation_continuation_are_revision_bound():
     assert a.post(url+'/runs',json=follow).json()['id']==next['id']
     assert a.post(url+'/runs',json={**follow,'idempotency_key':uuid4().hex}).status_code==409
     assert b.post(url+'/runs',json=follow).status_code==404
+
+
+def test_legacy_code_caller_does_not_clear_a_new_editors_saved_draft():
+    a,_=account()
+    entry=a.post('/api/code-library',json=dict(kind='code',title='Code',definition={'prompt':'Prüfe den Code.','draft_prompt':'Noch nicht gesendeter Entwurf'})).json()
+    url='/api/code-library/'+entry['id']
+    r=a.post(url+'/runs',json=dict(input='Auftrag aus einem älteren Fenster',idempotency_key=uuid4().hex))
+    assert r.status_code==200,r.text
+    assert a.get(url).json()['definition']['draft_prompt']=='Noch nicht gesendeter Entwurf'

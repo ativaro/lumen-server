@@ -238,7 +238,7 @@ def run(identity: UUID, body: Run, user=Depends(current_user)):
         if item['kind'] == 'automation' and task['routine_id'] is None:
             task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,tools_enabled=false WHERE id=%s RETURNING *', (r['id'], r['revision'], task['id'])).fetchone()
         db.execute('UPDATE code_library SET last_used=now(),last_task=%s WHERE id=%s', (task['id'], identity))
-        if item['kind']=='code':db.execute("UPDATE code_library SET definition=definition-'draft_prompt',revision=revision+1,updated=now() WHERE id=%s",(identity,))
+        if item['kind']=='code' and body.revision is not None:db.execute("UPDATE code_library SET definition=definition-'draft_prompt',revision=revision+1,updated=now() WHERE id=%s",(identity,))
     return public_task(task)
 
 
