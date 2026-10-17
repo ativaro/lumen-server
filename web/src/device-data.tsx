@@ -6,13 +6,13 @@ export const dataAreas: Record<string, string> = {
   projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien",
   vault_sync: "Verschlüsselter Tresor", memory: "Bestätigtes Servergedächtnis lesen",
   memory_sync: "Persönliches Gedächtnis abgleichen", tasks: "Gespräche und Serveraufträge",
-  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Translate",
+  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Translate", media: "Lumen Audio",
   artifacts: "Ergebnisdateien", preferences_sync: "Persönliche Einstellungen",
   inbox: "Mailkonten", household: "Haushaltseinträge", services: "Freigegebene Dienstzugänge", photos: "Alle Photos",
 };
 type Access = { areas: string[]; revision: number; revoked: boolean };
 type Device = { id: string; name: string; revoked: boolean; kind?: string };
-const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate"]);
+const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media"]);
 
 export function DeviceData({ device, devices, onChoose, onChanged }: {
   device: Device; devices: Device[]; onChoose: (id: string) => void; onChanged: () => Promise<void>;
@@ -59,7 +59,7 @@ export function DeviceData({ device, devices, onChoose, onChanged }: {
     </>}
     {data && <fieldset className="device-rights" disabled={busy || !!retired}>
       <legend>{tr(retired ? "Frühere Datenfreigaben" : "Verfügbare Datenbereiche")}</legend>
-      {Object.entries(dataAreas).filter(([key]) => device.kind !== "mobile" || mobileAreas.has(key)).map(([key, label]) => <label key={key}>
+      {Object.entries(dataAreas).filter(([key]) => device.kind === "mobile" ? mobileAreas.has(key) : key !== "media").map(([key, label]) => <label key={key}>
         <input type="checkbox" checked={areas.includes(key)} onChange={e => {
           setAreas(e.target.checked ? [...areas, key] : areas.filter(a => a !== key)); setSaved(false);
         }} />{tr(label)}

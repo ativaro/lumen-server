@@ -22,19 +22,25 @@ def list_library(user, *, destination=None):
 
     with connection(user["id"]) as db:
         allowed = audience_storages(db, destination)
-        return db.execute(
-            """SELECT id,name,mime,size,created,version FROM files WHERE current AND NOT trashed
+        rows = db.execute(
+            """SELECT id,name,mime,size,created,version,purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE current AND NOT trashed
             AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s::uuid[]))
             AND mime IN ('audio/wav','audio/x-wav','audio/wave','audio/mpeg','audio/ogg','audio/webm','audio/mp4','audio/flac')
             ORDER BY created DESC LIMIT 200""", (allowed, allowed),
         ).fetchall()
 
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import file_area
+        rows = [dict(row, area=file_area(row)) for row in rows if file_area(row) in user['capabilities']]
+    return [{k: v for k, v in row.items() if k not in ('purpose', 'photo')} for row in rows]
+
 
 @router.get("/tasks")
 def tasks(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        selection = "id,title,state,kind,revision,conversation_id" if user.get('device_kind') == 'mobile' else "*"
         rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM tasks WHERE kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed ORDER BY created DESC LIMIT 100",
+            "SELECT " + selection + ",lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM tasks WHERE kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed ORDER BY created DESC LIMIT 100",
         ).fetchall()
 
     return [public_task(row) for row in rows]

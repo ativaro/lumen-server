@@ -5,8 +5,9 @@ from fastapi import HTTPException
 from .db import connection
 from .identity import digest
 
-AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate')
+AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media')
 TOOL_AREAS = {
+    'lumen_media_list': ('media',),
     'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
     'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
     'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),
@@ -23,6 +24,15 @@ TOOL_AREAS = {
     'lumen_files_versions': ('drive','photos','artifacts'),
     'lumen_drive_folders': ('drive','photos'), 'lumen_drive_create_folder': ('drive','photos'),
 }
+
+
+AUDIO_KINDS = ('transcription', 'speech', 'radio_script', 'meeting_summary')
+
+
+def file_area(row):
+    return 'photos' if row['photo'] or row['purpose'] == 'photo_locked' else {
+        'note_asset': 'notes', 'task_result': 'artifacts', 'context': 'tasks'
+    }.get(row['purpose'], 'drive')
 
 
 def tool_areas(name):
@@ -89,12 +99,12 @@ def authorize(request, user):
         required = 'drive' if 'drive' in user['capabilities'] else 'photos'
     elif (method, path) == ('GET','/api/drive/inventory'):
         required = 'drive'
-    elif path in ('/api/files/{identity}/content', '/api/files/{identity}/favorite'):
+    elif path in ('/api/files/{identity}', '/api/files/{identity}/content', '/api/files/{identity}/favorite'):
         with connection(user['id']) as db:
             row = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s', (object_id(request),)).fetchone()
         if not row:
             raise HTTPException(404, 'Datei nicht gefunden.')
-        required = 'photos' if row['photo'] or row['purpose'] == 'photo_locked' else {'note_asset':'notes','task_result':'artifacts','context':'tasks'}.get(row['purpose'],'drive')
+        required = file_area(row)
     elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/{identity}/{kind}') and method == 'GET':
         required = 'photos'
     elif path in {
@@ -109,6 +119,17 @@ def authorize(request, user):
         required = 'vault_sync'
     elif (method, path) in {('GET','/api/conversations'),('GET','/api/conversations/{identity}'),('GET','/api/tasks/{identity}/history'),('POST','/api/tasks')}:
         required = 'tasks'
+    if path in ('/api/media/library', '/api/media/tasks', '/api/media/transcribe', '/api/media/script', '/api/media/speak', '/api/speech/status', '/api/voice/status'):
+        required = 'media'
+        if method == 'POST' or path == '/api/media/tasks':
+            area(user, 'tasks')
+    if path in ('/api/tasks/{identity}', '/api/tasks/{identity}/history', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):
+        with connection(user['id']) as db:
+            job = db.execute('SELECT * FROM tasks WHERE id=%s', (object_id(request),)).fetchone()
+        if job and job['kind'] in AUDIO_KINDS:
+            area(user, 'media')
+            with connection(user['id']) as db:
+                task_sources(db, {**job, 'actor_id': user['id'], 'tool_device_id': user['device_id']})
     if method == 'GET':
         if path in ('/api/tasks', '/api/tasks/{identity}', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):
             required = 'tasks'
@@ -151,12 +172,14 @@ def task_sources(db, task):
     if scopes is None:
         return
     kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
-    required = {'translate'} if task.get('kind') == 'text_transform' else set()
+    required = {'translate'} if task.get('kind') == 'text_transform' else {'media'} if task.get('kind') in AUDIO_KINDS else set()
     required |= {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
     required |= {'notes' if a['kind'] == 'note' else 'drive' for a in task['attachments']}
     files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
+    if task.get('media_file'):
+        files.append(task['media_file'])
     if files:
         rows = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
-        required |= {'photos' if r['photo'] or r['purpose']=='photo_locked' else {'note_asset':'notes','task_result':'artifacts','context':'tasks'}.get(r['purpose'],'drive') for r in rows}
+        required |= {file_area(r) for r in rows}
     if not required <= scopes:
         raise HTTPException(403, 'Kontext ist für dieses mobile Gerät nicht freigegeben.')

@@ -116,8 +116,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
     body = resolve_task(body, user)
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
-        from .mobile_devices import task_sources
-        if body.kind not in ("assistant", "text_transform") or body.target != "server" or body.service_ids or body.media_file:
+        from .mobile_devices import task_sources, AUDIO_KINDS
+        if body.kind not in ("assistant", "text_transform", *AUDIO_KINDS) or body.target != "server" or body.service_ids or (body.media_file and body.kind != "transcription"):
             raise HTTPException(403, "Dieser Auftrag ist für mobile Geräte nicht freigegeben.")
         with connection(user["id"]) as scope_db:
             task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})
@@ -384,6 +384,9 @@ def tasks(
             t.created DESC,t.id DESC LIMIT %s""",
             (include_dismissed, limit),
         ).fetchall()
+    if user.get('device_kind') == 'mobile' and 'media' not in user['capabilities']:
+        from .mobile_devices import AUDIO_KINDS
+        rows = [row for row in rows if row['kind'] not in AUDIO_KINDS]
     return [public_task(row) for row in rows]
 
 
