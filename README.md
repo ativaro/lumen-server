@@ -1,6 +1,6 @@
 # Lumen Server
 
-Lumen im Browser: kontogebundene Apps, Projekte für ausgewählte Materialien, Gespräche und Aufgaben, ein verschlüsseltes Sicherungsziel und dauerhafte Aufträge. Dieser Quellstand entspricht dem ausgelieferten Server vom 15.10.2026. Herkunft, Prüfungen und Grenzen stehen in [PUBLICATION.md](PUBLICATION.md).
+Lumen im Browser: kontogebundene Apps, Projekte für ausgewählte Materialien, Gespräche und Aufgaben, ein verschlüsseltes Sicherungsziel und dauerhafte Aufträge. Herkunft, Prüfungen und Grenzen der jeweiligen Auslieferung stehen in [PUBLICATION.md](PUBLICATION.md).
 
 ## Starten
 
@@ -38,6 +38,7 @@ Ein öffentlicher Download-Einzeiler wird erst mit einem erreichbaren privaten R
 
 ## Was funktioniert
 
+- Lumen Mobile erhält [gezielte Live-Aktualisierungen](docs/mobile-live-updates.md) über die bestehende HTTPS-Verbindung. Vorbereitete Photos-Vorschauen unterstützen [private, weiterhin authentifizierte Bildvalidierung](docs/mobile-photo-cache.md); Browserbilder behalten `no-store`.
 - Einrichtung, Einladungen, persönliche Konten und ressourcengebundene Lese-/Bearbeitungsrechte; Argon2-Passphrasen, optionale TOTP-Anmeldung und einmalige Recovery-Codes.
 - Lumen Home, Notes mit [Sammlungen und ausdrücklicher KI-Freigabe pro Notiz](docs/wissen.md), konfliktgeschütztem Desktop-Notizabgleich und getrennten Erinnerungen; Lumen Drive mit Upload, Bildvorschau und Download; kontoweite Suche über aktuell berechtigte Inhalte, ohne globale Projektwahl.
 - **Lumen Vault im Browser:** persönliche und gemeinsame Tresore, Passwörter/Tokens/Notizen, Rollen und verschlüsselter Abgleich. Passkeys mit Geräte-PIN, Fingerabdruck oder Face ID auf unterstützten Geräten. Entschlüsselung bleibt im Browser. [Bedienung und Grenzen](docs/vault-web.md).
