@@ -17,9 +17,9 @@ export function ContextTranslation({ canCreate, source, children }: {
   return <>
     <div ref={content} onMouseUp={capture} onKeyUp={capture}>{children}</div>
     <div className="inline-actions"><button className="secondary" disabled={!selection.trim() || selection.length > 18000 || !canCreate}
-      onClick={() => { setDraft(selection); dialog.current?.showModal(); }}><Languages size={17}/>{tr("Auswahl übersetzen")}</button>
+      onClick={() => { setDraft(selection); dialog.current?.showModal(); }}><Languages size={17}/>{tr("Auswahl mit Lumen Compose bearbeiten")}</button>
       <small>{tr("Text markieren und übersetzen. Das Original bleibt unverändert.")}</small></div>
-    <dialog ref={dialog} className="context-translation" aria-label={tr("Text übersetzen")}>
+    <dialog ref={dialog} className="context-translation" aria-label="Lumen Compose">
       <button className="secondary" onClick={() => dialog.current?.close()}><ArrowLeft size={17}/>{tr("Zurück zur Quelle")}</button>
       <p className="muted">{source}</p>
       {draft && <Translate key={draft} canCreate={canCreate} initialText={draft} />}

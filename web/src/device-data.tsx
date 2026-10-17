@@ -6,7 +6,7 @@ export const dataAreas: Record<string, string> = {
   projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien",
   vault_sync: "Verschlüsselter Tresor", memory: "Bestätigtes Servergedächtnis lesen",
   memory_sync: "Persönliches Gedächtnis abgleichen", tasks: "Gespräche und Serveraufträge",
-  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Translate", media: "Lumen Audio",
+  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Compose", media: "Lumen Audio",
   artifacts: "Ergebnisdateien", preferences_sync: "Persönliche Einstellungen",
   inbox: "Mailkonten", household: "Haushaltseinträge", services: "Freigegebene Dienstzugänge", photos: "Alle Photos",
 };

@@ -709,7 +709,7 @@ function App() {
           {["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
             <button aria-current={page === "reader" ? "page" : undefined} onClick={() => { setReaderOrigin("conversations"); setPage("reader"); }}>{tr("Reader")}</button>
-            <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>{tr("Text übersetzen")}</button>
+            <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
           </nav>}
           {["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
             <ConversationPage

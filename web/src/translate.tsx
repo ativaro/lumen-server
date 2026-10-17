@@ -76,7 +76,7 @@ export function Translate({
   }
   return (
     <>
-      <PageTitle eyebrow={tr("DEINE WORTE. DEIN STIL.")} title="Translate" />
+      <PageTitle eyebrow={tr("DEINE WORTE. DEIN STIL.")} title="Lumen Compose" />
       <div
         className="translate-modes"
         role="group"

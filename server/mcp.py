@@ -410,7 +410,7 @@ def lumen_server_project_resources(kind: str, query: str = "", offset: int = 0) 
 def lumen_server_translate(
     text: str, idempotency_key: str, mode: str = "translate", language: str = "", style: str = ""
 ) -> dict:
-    """Translate, rewrite or correct text as a persistent task. Any target language is supported by the selected model; credentials are never arguments."""
+    """Use Lumen Compose to translate, rewrite or correct text as a persistent task. Any target language is supported by the selected model; credentials are never arguments."""
     from .devices import require
     from .translate import TextRequest, transform
 
