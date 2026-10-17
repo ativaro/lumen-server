@@ -78,7 +78,7 @@ def object_id(request):
 def authorize(request, user):
     path = getattr(request.scope.get('route'), 'path', '')
     method = request.method
-    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog')}:
+    if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
         return
     required = None
     if path == '/api/documents':

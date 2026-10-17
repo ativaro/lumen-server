@@ -141,9 +141,9 @@ async def boundaries(request: Request, call_next):
         {
             "X-Content-Type-Options": "nosniff",
             "Referrer-Policy": "no-referrer",
-            "Cache-Control": "no-store",
         }
     )
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 

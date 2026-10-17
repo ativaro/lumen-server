@@ -39,3 +39,62 @@ def stream(
             await asyncio.sleep(1)
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+
+def mobile_frame(frame):
+    data = frame['data']
+    cursor = f"id: {data['id']}\n" if 'id' in data else ''
+    return cursor + 'event: ' + frame['event'] + '\ndata: ' + json.dumps(data) + '\n\n'
+
+
+@router.get('/mobile/events/stream')
+def mobile_stream(request: Request, after: int = Query(default=0, ge=0, le=9223372036854775807), user=Depends(current_user)):
+    from .identity import digest
+    from .mobile_events import batch, MAX_CURSOR
+    if user.get('device_kind') != 'mobile':
+        raise HTTPException(403, 'Dieser Ereigniskanal ist für Lumen Mobile.')
+    try:
+        header = request.headers.get('Last-Event-ID', '0')
+        last = int(header)
+        if not 0 <= last <= MAX_CURSOR or len(header) > 19:
+            raise ValueError()
+        cursor = max(after, last)
+        if not 0 <= cursor <= MAX_CURSOR:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(400, 'Ungültiger Ereigniscursor.') from None
+    session_hash = digest(request.cookies.get('lumen_session', ''))
+
+    async def generate():
+        nonlocal cursor
+        revision = None
+        scope = None
+        quiet = 0
+        while not await request.is_disconnected():
+            try:
+                result = await asyncio.to_thread(batch, user, cursor, revision, session_hash=session_hash, scope=scope)
+            except HTTPException:
+                yield mobile_frame(dict(event='revoked', data={}))
+                return
+            checked = asyncio.get_running_loop().time()
+            if revision is None:
+                yield mobile_frame(dict(event='ready', data=dict(cursor=cursor, areas=result['areas'])))
+            revision, scope = result['revision'], result['scope']
+            for frame in result['frames']:
+                # Backpressure must not keep an authorized batch alive after withdrawal.
+                if asyncio.get_running_loop().time() - checked >= 0.5:
+                    break
+                if 'id' in frame['data']:
+                    cursor = frame['data']['id']
+                yield mobile_frame(frame)
+                if frame['event'] == 'permissions':
+                    return
+            quiet = 0 if result['frames'] else quiet + 1
+            if quiet >= 15:
+                yield ': keepalive\n\n'
+                quiet = 0
+            await asyncio.sleep(1)
+
+    return StreamingResponse(generate(), media_type='text/event-stream', headers={
+        'X-Accel-Buffering': 'no', 'Cache-Control': 'no-store',
+    })

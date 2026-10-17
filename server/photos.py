@@ -1,11 +1,11 @@
-"""A workspace-scoped photo view of existing immutable Drive originals."""
+"""An authorized photo view of existing immutable Drive originals."""
 
 import os
 from datetime import date
 from pathlib import Path
 from typing import Literal
 from uuid import UUID, uuid4
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
 from .content import access, personal_storage
@@ -303,14 +303,21 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
 
 
 @router.get("/{identity}/{kind}")
-def preview(identity: UUID, kind: Literal["thumbnail", "preview"], user=Depends(current_user)):
+def preview(identity: UUID, kind: Literal["thumbnail", "preview"], request: Request, user=Depends(current_user)):
     original(identity, user)
     with connection(user["id"]) as db:
         row = db.execute(
             "SELECT thumbnail_id,preview_id FROM photos WHERE file_id=%s", (identity,)
         ).fetchone()
-    if not row:
+    if not row or not row[kind + "_id"]:
         raise HTTPException(404, "Für dieses Foto wurde noch keine Vorschau erstellt.")
+    # Authenticate both original and current variant before acknowledging a cached private image.
+    variant = file_record(row[kind + "_id"], user)
+    headers = {"ETag": '"' + variant["sha256"] + '"',
+               "Cache-Control": "private, no-cache" if user.get("device_kind") == "mobile" else "private, no-store",
+               "Vary": "Cookie"}
+    if request.headers.get("if-none-match") == headers["ETag"]:
+        return Response(status_code=304, headers=headers)
     response = download(row[kind + "_id"], preview=True, user=user)
-    response.headers["Cache-Control"] = "private, no-store"
+    response.headers.update(headers)
     return response
