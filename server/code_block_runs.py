@@ -243,8 +243,8 @@ def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
                 ref=json.loads(label);row=source(db,ref,user,metadata_only=True);label=row['title']+' · v'+str(ref['revision'])
             elif n['kind']=='create_task':
                 target=json.loads(label)
-                from .projects import collection,locked_items,root,item_in,active
-                info=collection(db,UUID(target['project_id']),write=True);items=locked_items(db,UUID(target['project_id']));root(db,UUID(target['project_id']),items);parent=item_in(items,UUID(target['parent_id']));active(parent,items)
+                from .projects import collection,locked_items,item_in,active
+                info=collection(db,UUID(target['project_id']),write=True);items=locked_items(db,UUID(target['project_id']));parent=item_in(items,UUID(target['parent_id']));active(parent,items)
                 if parent['kind']!='initiative':raise HTTPException(422,'Bitte ein Vorhaben auswählen.')
                 label=info['title']+' · '+parent['title']
             elif n['kind']=='save_file':label='Persönliche Dateien · '+label
