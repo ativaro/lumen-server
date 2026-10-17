@@ -72,9 +72,10 @@ def import_template(value):
 
 def app_document(source):
     definition('app', 'Lumen App', value={'html': source})
-    child = '<meta http-equiv="Content-Security-Policy" content="' + escape(APP_CSP, quote=True) + '">' + source
+    viewport = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    child = viewport + '<meta http-equiv="Content-Security-Policy" content="' + escape(APP_CSP, quote=True) + '">' + source
     return ('<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' +
-            escape(APP_CSP + "; frame-src about:", quote=True) + '"><title>Lumen App</title>' +
+            escape(APP_CSP + "; frame-src about:", quote=True) + '">' + viewport + '<title>Lumen App</title>' +
             '<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style></head>' +
             '<body><iframe title="Lumen App" sandbox="allow-scripts allow-forms" srcdoc="' +
             escape(child, quote=True) + '"></iframe></body></html>')
