@@ -146,7 +146,7 @@ def test_fresh_encrypted_restic_restore_preserves_vault_versions_rights_and_hist
     node = Path(os.environ["LUMEN_RESTORE_NODE"])
     assert digest(restic) == RESTIC_SHA256
     assert node.is_file()
-    source_paths = ("scripts/check_vault_isolated.py", "tests/test_vault_restore_drill.py",
+    source_paths = ("scripts/check_vault_isolated.py", "tests/qualify_vault_restore.py",
                     "server/db.py", "server/vault_sync.py", "server/vault_shared.py",
                     "server/vault_storage.py", "server/storage.py", "server/storage_crypto.py",
                     "web/src/vault-crypto.ts", "web/package-lock.json")

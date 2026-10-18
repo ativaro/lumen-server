@@ -12,7 +12,7 @@ import tempfile
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULTS = ('tests/test_vault_sync.py', 'tests/test_vault_shared.py', 'tests/test_vault_catalogue.py')
+DEFAULTS = ('tests/qualify_vault_environment.py', 'tests/test_vault_sync.py', 'tests/test_vault_shared.py', 'tests/test_vault_catalogue.py')
 
 
 def clean_environment(run):
@@ -176,7 +176,7 @@ def main():
                         '--inside', '--host-net', host_net, '--host-pid', host_pid])
         if args.self_check:
             command.append('--self-check')
-        return subprocess.run([*command, *args.tests], env=env, timeout=600).returncode
+        return subprocess.run([*command, '--', *args.tests], env=env, timeout=600).returncode
 
 
 if __name__ == '__main__':
