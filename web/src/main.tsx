@@ -407,6 +407,7 @@ function App() {
         .then(async ([rows, health, updatedProfile]) => {
           if (active) {
             setConnected(true);
+            setCsrf(updatedProfile.user.csrf);
             setProfile(updatedProfile);
             setWorkerReady(health.worker);
             setTasks(rows);
