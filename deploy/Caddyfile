@@ -20,7 +20,7 @@
   request_body {
    max_size 130MB
   }
-  reverse_proxy api:8000
+  reverse_proxy lumen-proxy-api:8000
  }
  handle {
   root * /srv

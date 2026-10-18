@@ -52,6 +52,13 @@ services:
       retries: 20
   api:
     <<: *app
+    environment:
+      <<: *env
+      FORWARDED_ALLOW_IPS: 172.30.94.2
+    networks:
+      private: {}
+      outside: {}
+      proxy: {ipv4_address: 172.30.94.3, aliases: [lumen-proxy-api]}
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status',timeout=5)"]
       interval: 15s
@@ -81,13 +88,19 @@ services:
       LUMEN_TLS: ${LUMEN_TLS:-internal}
     ports: ['${LUMEN_BIND:-127.0.0.1}:${LUMEN_PORT:-18443}:${LUMEN_PORT:-18443}']
     volumes: [caddy-data:/data, caddy-config:/config]
-    networks: [private,outside]
+    networks:
+      proxy: {ipv4_address: 172.30.94.2}
+      outside: {}
     depends_on:
       api: {condition: service_healthy}
     security_opt: [no-new-privileges:true]
 networks:
   private: {internal: true}
   outside: {}
+  proxy:
+    internal: true
+    ipam:
+      config: [{subnet: 172.30.94.0/29}]
 volumes:
   db-data: {}
   app-data: {}

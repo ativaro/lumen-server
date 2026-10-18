@@ -20,6 +20,13 @@ Für einen eigenen Host mit öffentlichem DNS und erreichbarem Port 443:
 ./install.sh --origin https://lumen.example.org --bind 0.0.0.0 --email admin@example.org
 ```
 
+Compose verbindet Caddy und API über ein eigenes internes Proxy-Netz
+(`172.30.94.0/29`). Nur Caddy (`172.30.94.2`) darf die Besucher-IP weiterreichen;
+der API-Port wird nicht am Host veröffentlicht. Dadurch bleiben Anmelde-Limits
+pro Besucher getrennt. Bei einer Netz-Kollision müssen Subnetz, beide festen
+Adressen und `FORWARDED_ALLOW_IPS` gemeinsam in einem Compose-Override angepasst
+werden. Andere Reverse-Proxys müssen ihre eigene vertrauenswürdige Adresse setzen.
+
 Der Installer behält eine bestehende `.env` bei. Hoständerungen dort vornehmen, danach `docker compose up -d`. Die Standardinstallation verwendet eine lokale Zertifizierungsstelle: Sie muss auf den Clients vertraut werden. Zertifikat exportieren:
 
 ```sh
