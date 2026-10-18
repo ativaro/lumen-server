@@ -12,7 +12,11 @@ import tempfile
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULTS = ('tests/qualify_vault_environment.py', 'tests/test_vault_sync.py', 'tests/test_vault_shared.py', 'tests/test_vault_catalogue.py')
+DEFAULTS = (
+    'tests/qualify_vault_environment.py', 'tests/test_vault_sync.py',
+    'tests/test_vault_shared.py', 'tests/test_vault_catalogue.py',
+    'tests/qualify_vault_mobile_authorization.py',
+)
 
 
 def clean_environment(run):
