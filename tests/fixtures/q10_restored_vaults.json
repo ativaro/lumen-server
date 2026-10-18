@@ -1,0 +1,135 @@
+{
+  "base_commit": "2b70f1c8b508578bd2d9866adcbc42893c98baa8",
+  "fixtures": {
+    "branch": {
+      "ciphertext_base64": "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",
+      "expected": {
+        "entry_count": 1,
+        "fields": {
+          "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+          "LumenType": "login",
+          "Notes": "Synthetic multi-line\nhistory survives",
+          "Password": "SYNTHETIC-Q10-SECRET-offline",
+          "Title": "Synthetic restore entry",
+          "URL": "https://example.test/login",
+          "UserName": "q10@example.test"
+        },
+        "history": [
+          {
+            "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+            "LumenType": "login",
+            "Notes": "Synthetic multi-line\nhistory survives",
+            "Password": "SYNTHETIC-Q10-SECRET-1",
+            "Title": "Synthetic restore entry",
+            "URL": "https://example.test/login",
+            "UserName": "q10@example.test"
+          }
+        ]
+      },
+      "sha256": "4e7a738d634d73495d0c425e199e8cf7a0e1285be7e6af3887b903ef772f932d",
+      "size": 1893
+    },
+    "first": {
+      "ciphertext_base64": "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",
+      "expected": {
+        "entry_count": 1,
+        "fields": {
+          "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+          "LumenType": "login",
+          "Notes": "Synthetic multi-line\nhistory survives",
+          "Password": "SYNTHETIC-Q10-SECRET-1",
+          "Title": "Synthetic restore entry",
+          "URL": "https://example.test/login",
+          "UserName": "q10@example.test"
+        },
+        "history": []
+      },
+      "sha256": "799629921c8bd229999de94ac5b80fb33dc9944d5b8d8f3dacefef9e37e8cec9",
+      "size": 1669
+    },
+    "roundtrip": {
+      "ciphertext_base64": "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",
+      "expected": {
+        "entry_count": 1,
+        "fields": {
+          "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+          "LumenType": "login",
+          "Notes": "Synthetic multi-line\nhistory survives",
+          "Password": "SYNTHETIC-Q10-SECRET-3",
+          "Title": "Synthetic restore entry",
+          "URL": "https://example.test/login",
+          "UserName": "q10@example.test"
+        },
+        "history": [
+          {
+            "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+            "LumenType": "login",
+            "Notes": "Synthetic multi-line\nhistory survives",
+            "Password": "SYNTHETIC-Q10-SECRET-1",
+            "Title": "Synthetic restore entry",
+            "URL": "https://example.test/login",
+            "UserName": "q10@example.test"
+          },
+          {
+            "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+            "LumenType": "login",
+            "Notes": "Synthetic multi-line\nhistory survives",
+            "Password": "SYNTHETIC-Q10-SECRET-2",
+            "Title": "Synthetic restore entry",
+            "URL": "https://example.test/login",
+            "UserName": "q10@example.test"
+          }
+        ]
+      },
+      "sha256": "c9c58a06109879c213d09a63f170dbb2f5f37e387124bd1023a1e9ff2af79380",
+      "size": 2085
+    },
+    "second": {
+      "ciphertext_base64": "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",
+      "expected": {
+        "entry_count": 1,
+        "fields": {
+          "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+          "LumenType": "login",
+          "Notes": "Synthetic multi-line\nhistory survives",
+          "Password": "SYNTHETIC-Q10-SECRET-2",
+          "Title": "Synthetic restore entry",
+          "URL": "https://example.test/login",
+          "UserName": "q10@example.test"
+        },
+        "history": [
+          {
+            "CustomProtected": "SYNTHETIC-Q10-CUSTOM",
+            "LumenType": "login",
+            "Notes": "Synthetic multi-line\nhistory survives",
+            "Password": "SYNTHETIC-Q10-SECRET-1",
+            "Title": "Synthetic restore entry",
+            "URL": "https://example.test/login",
+            "UserName": "q10@example.test"
+          }
+        ]
+      },
+      "sha256": "305307a9bff459f813157ab7633a8086c0b710b4d78fb1ad64c9b43e42349ba4",
+      "size": 1877
+    }
+  },
+  "full_restore_passed": true,
+  "master_passphrase": "Q10 synthetic separately retained recovery passphrase",
+  "maximum_total_kdbx_bytes": 262144,
+  "schema": 1,
+  "source_hashes": {
+    "scripts/check_vault_isolated.py": "c9d385e1438feccfffa8d543a938764cda13034a5022665f83434fd08ea03f9c",
+    "server/db.py": "76b71b8b22360738d1575b7eb3ad901502d23e42c6f178884a28f268900d72d4",
+    "server/storage.py": "3ffaf20fd3a20c615a53fd947a18ef937e5c628bb06f296573fbfd528f8ec448",
+    "server/storage_crypto.py": "b23e81193273a490651bb24f7539d306213d26835ed0b26678532f0d878d26a6",
+    "server/vault_shared.py": "291ec9889f511c918d6e36cd97b74a3a11c241203082c4a823a391f8805db23f",
+    "server/vault_storage.py": "58fc0a8c4a442e436fd8cc1e00e4dfc95cc0b40c4688423c54e799ece2e6aff9",
+    "server/vault_sync.py": "bb4b3f68093f0cf2c9b0ae00db83e27e9bb6c85810e38516b138494c6f165cbf",
+    "tests/qualify_vault_restore.py": "c539d3bbf73046ca47d38ceb3b3c2904c15147dd74ec5010ed1d0812088273c2",
+    "web/package-lock.json": "c167b0a2a0611a8983c92f9a4144555bb1401804887d6b7d615cba944cb092ca",
+    "web/src/vault-crypto.ts": "944536f4ed4615fa0ebb5b48f3b9dc578d0985d1cec458b64563e403e0245ce2"
+  },
+  "synthetic_only": true,
+  "total_kdbx_bytes": 7524,
+  "validation_source_sha256": "fb6e69725cc277f3c605e1ba7d5d15ee171de5d76c73fd85f5c2e4cb32c23457"
+}
