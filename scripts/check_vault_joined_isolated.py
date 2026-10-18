@@ -26,7 +26,7 @@ MODULES = {
     'sync_identity.py': '2b0d165458750d39025200840d26f7f811fa6957192be1707360fdc1870b223d',
 }
 ADDITIONS = {'scripts/check_vault_joined_isolated.py', 'tests/qualify_vault_joined_transport.py',
-             'tests/fixtures/q10_restored_vaults.json'}
+             'tests/fixtures/q10_restored_vaults.json', 'tests/qualify_vault_joined_lost_ack.py'}
 
 
 def digest(data):
@@ -38,11 +38,12 @@ def failure_record(error, phase, diagnostics):
     """Allowlisted metadata only: never error text, source text, locals or raw fields."""
     phases = {'fixture-and-isolation', 'TLS-server-start', 'TLS-negatives',
               'Desktop-restore-readback', 'D0-publish', 'D0-peer-readback',
-              'CAS-conflict', 'negative-controls', 'return-adopt', 'private-bootstrap'}
+              'lost-ack', 'CAS-conflict', 'negative-controls', 'return-adopt', 'private-bootstrap'}
     names = {'owned_inner', 'main', 'run', 'native', 'process', 'broker', 'pg',
-             'certificate_files', '__call__', 'bounded_receive', 'bounded_send', 'digest'}
+             'certificate_files', '__call__', 'bounded_receive', 'bounded_send', 'digest', 'complete', 'collect', 'state', 'summary'}
     files = {str(REPO / 'scripts/check_vault_joined_isolated.py'): 'launcher',
-             str(REPO / 'tests/qualify_vault_joined_transport.py'): 'case'}
+             str(REPO / 'tests/qualify_vault_joined_transport.py'): 'case',
+             str(REPO / 'tests/qualify_vault_joined_lost_ack.py'): 'lost-ack-case'}
     def number(value):
         return value if type(value) is int and -(2**63) <= value < 2**63 else None
     def checksum(value):
@@ -68,10 +69,12 @@ def failure_record(error, phase, diagnostics):
     for row in rows(diagnostics.get('native')):
         if type(row) is not dict:
             continue
-        native.append(dict(operation=row.get('operation') if row.get('operation') in ('info', 'upload', 'download') else 'other',
+        native.append(dict(operation=row.get('operation') if row.get('operation') in ('info', 'upload', 'download', 'auto-enable', 'auto-poll', 'auto-status') else 'other',
                            peer=row.get('peer') if type(row.get('peer')) is int and row.get('peer') in (0, 1) else None,
                            child_returncode=number(row.get('child_returncode')),
-                           stdout_bytes=number(row.get('stdout_bytes')), stdout_sha256=checksum(row.get('stdout_sha256'))))
+                           stdout_bytes=number(row.get('stdout_bytes')), stdout_sha256=checksum(row.get('stdout_sha256')),
+                           stderr_bytes=number(row.get('stderr_bytes')), stderr_sha256=checksum(row.get('stderr_sha256')),
+                           error_class=row.get('error_class') if row.get('error_class') in ('empty', 'IncompleteRead', 'other') else None))
     error_name = type(error).__name__
     safe_errors = {'AssertionError', 'CalledProcessError', 'TimeoutExpired', 'RuntimeError', 'ValueError',
                    'OSError', 'ImportError', 'ModuleNotFoundError', 'SSLCertVerificationError'}
@@ -125,7 +128,7 @@ def owned_inner(args):
         test_spec = importlib.util.spec_from_file_location('joined_case', REPO / 'tests/qualify_vault_joined_transport.py')
         case = importlib.util.module_from_spec(test_spec)
         test_spec.loader.exec_module(case)
-        result = case.run()
+        result = case.run(args.slice)
         result['namespaces'] = namespaces
         result['host_namespaces'] = json.loads(args.host_namespaces)
         result['postgres_tcp_listen'] = False
@@ -148,6 +151,7 @@ def main():
     parser.add_argument('--broker', type=Path)
     parser.add_argument('--evidence', type=Path)
     parser.add_argument('--scratch', type=Path)
+    parser.add_argument('--slice', choices=('d0-cas', 'lost-ack'), default='d0-cas')
     parser.add_argument('--inside', action='store_true')
     parser.add_argument('--host-namespaces')
     args = parser.parse_args()
@@ -195,7 +199,7 @@ def main():
         for path, size in [('/tmp', 64), ('/run', 64), ('/qualification/run', 256), ('/qualification/storage', 16)]:
             command.extend(['--perms', '0700', '--size', str(size * 1024**2), '--tmpfs', path])
         command.extend(['--chdir', str(REPO), str(Path(sys.executable).absolute()), '-B', str(Path(__file__).resolve()),
-                        '--expected-pin', args.expected_pin, '--inside', '--host-namespaces',
+                        '--expected-pin', args.expected_pin, '--slice', args.slice, '--inside', '--host-namespaces',
                         json.dumps({key: os.readlink('/proc/self/ns/' + key) for key in ('net', 'pid', 'ipc', 'uts')})])
         child = subprocess.Popen(command, env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -206,10 +210,12 @@ def main():
             timed_out = True
             os.killpg(child.pid, signal.SIGKILL)
             child.wait(timeout=3)
-    receipt = dict(status='PASS_D0_TLS_CAS_ONLY' if child.returncode == 0 else 'FAIL_STOPPED',
+    success = 'PASS_LOST_ACK_LINUX_ONLY' if args.slice == 'lost-ack' else 'PASS_D0_TLS_CAS_ONLY'
+    receipt = dict(status=success if child.returncode == 0 else 'FAIL_STOPPED',
                    exit=child.returncode, timeout180=timed_out, pin=args.expected_pin,
                    validation_sha256=before, desktop_pin=DESKTOP, desktop_modules=MODULES,
-                   broker_sha256=BROKER_SHA, lost_ack_executed=False, mobile_executed=False,
+                   broker_sha256=BROKER_SHA, slice=args.slice,
+                   lost_ack_executed=args.slice == 'lost-ack' and child.returncode == 0, mobile_executed=False,
                    sources_unchanged=before == {name: digest((REPO / name).read_bytes()) for name in ADDITIONS})
     (args.evidence / 'supervisor.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps({'status': receipt['status'], 'evidence': str(args.evidence)}))

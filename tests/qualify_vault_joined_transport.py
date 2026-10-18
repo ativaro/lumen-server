@@ -162,7 +162,7 @@ class LimitedApp:
         record['input_sha256'] = body.hexdigest()
 
 
-def run():
+def run(slice_name='d0-cas'):
     global STAGE
     # This sentinel is created by the reviewed private bootstrap, never by normal app/test imports.
     assert os.environ['HOME'] == str(RUN / 'home')
@@ -205,8 +205,16 @@ def run():
     logging.disable(logging.CRITICAL)
     audited = LimitedApp(app)
     DIAGNOSTICS['http'] = audited.records
-    server = uvicorn.Server(uvicorn.Config(audited, lifespan='off', access_log=False, log_config=None,
-                            ssl_certfile=str(chain), ssl_keyfile=str(private), timeout_keep_alive=1, limit_concurrency=4))
+    application, options, lost_ack = audited, {}, None
+    if slice_name == 'lost-ack':
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('lost_ack_case', Path(__file__).with_name('qualify_vault_joined_lost_ack.py'))
+        lost_ack = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lost_ack)
+        application = lost_ack.LostAckApp(audited)
+        options['http'] = 'h11'
+    server = uvicorn.Server(uvicorn.Config(application, lifespan='off', access_log=False, log_config=None,
+                            ssl_certfile=str(chain), ssl_keyfile=str(private), timeout_keep_alive=1, limit_concurrency=4, **options))
     thread = threading.Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -275,6 +283,15 @@ def run():
         assert len(initial_b) == 6 and initial_b[0] == identity
         initial_fields_b = broker(roots[1], [['open', master], *[['get', identity, key] for key in expected]])[1:]
         assert {key: value[0] for key, value in zip(expected, initial_fields_b)} == expected
+        if lost_ack is not None:
+            STAGE = 'lost-ack'
+            result = lost_ack.run(roots=roots, envs=envs, broker=broker, audited=audited,
+                                  loss=application, expected=expected, identity=identity, d0=d0,
+                                  diagnostics=DIAGNOSTICS, master=master, scope=a['scope'])
+            result.update(fixture_sha256=FIXTURE_SHA, ciphertexts_decoded=1,
+                          ca_public_sha256=digest(ca.read_bytes()), leaf_chain_sha256=digest(chain.read_bytes()),
+                          tls_empty_trust_rejected=True, tls_wrong_hostname_rejected=True)
+            return result
         STAGE = 'CAS-conflict'
         for index, note in [(0, 'Lumen independent Desktop A'), (1, 'Lumen independent Desktop B')]:
             updated = dict(expected, Notes=note)
