@@ -143,6 +143,7 @@ def update(args):
         if recovery.run(["git", "status", "--porcelain", "--untracked-files=no"]):
             raise ValueError("Commit source changes before updating.")
         project = "lumen-update-" + uuid4().hex[:12]
+        network = recovery.proxy_network()
         state = {
             "phase": "preparing",
             "destination": str(destination),
@@ -161,6 +162,7 @@ def update(args):
                         "snapshot": snapshot,
                         "destination": str(destination),
                         "project": project,
+                        "proxy_network": network,
                     }
                 )
             )
@@ -172,8 +174,8 @@ def update(args):
                     path.unlink()
             shutil.copytree(released, destination, dirs_exist_ok=True)
             # Distinct tags prevent candidate builds from changing the old installation's image names.
-            (destination / "compose.override.yaml").write_text(
-                json.dumps(
+            recovery.save_override(destination, network)
+            recovery.save_override(destination,
                     {
                         "services": {
                             "api": {"image": project + "-app"},
@@ -181,7 +183,6 @@ def update(args):
                             "web": {"image": project + "-web"},
                         }
                     }
-                )
             )
             recovery.run(["git", "add", "--all"], cwd=destination)
             recovery.run(
@@ -245,6 +246,7 @@ def main():
     parser.add_argument("--repository")
     parser.add_argument("--password-file")
     parser.add_argument("--restic", default="restic")
+    parser.add_argument("--scratch-dir", help="Existing directory for the bounded recovery copy.")
     args = parser.parse_args()
     args.init = False
     STATE.parent.mkdir(mode=0o700, exist_ok=True)

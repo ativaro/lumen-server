@@ -43,5 +43,7 @@
   "Release nicht verifiziert. Prüfe Adresse, Zugang und den separat bezogenen öffentlichen Schlüssel.": "Release not verified. Check the address, access and independently obtained public key.",
   "Zugriff abgelehnt. Öffne den Host-Assistenten erneut.": "Access denied. Reopen the host assistant.",
   "Aktives Ziel prüfen: ": "Check active destination: ",
-  "Signatur geprüft · Version ": "Signature verified · version "
+  "Signatur geprüft · Version ": "Signature verified · version ",
+  "Zwischenspeicher auf dem Host (optional)": "Host scratch directory (optional)",
+  "Vorhandenes Verzeichnis. Freier Platz und Speicherreserve werden vor dem Pausieren und während der Sicherung geprüft.": "Existing directory. Free space and reserve are checked before pausing and throughout the backup."
 }

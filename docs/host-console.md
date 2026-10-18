@@ -54,3 +54,5 @@ Das Werkzeug ist fertig, ein tatsächlicher Veröffentlichungsort und der produk
 Vertrauensschlüssel sind noch nicht eingerichtet. Ohne diese Entscheidung gibt es
 keinen funktionierenden externen Bootstrap-Einzeiler. Die Signatur beweist Herkunft
 vom Schlüsselinhaber, keine abgeschlossene Lizenz- oder Funktionsabnahme.
+
+Für Sicherung und Update kann im Host-Assistenten ein vorhandenes absolutes Zwischenspeicherverzeichnis auf einem anderen Datenträger gewählt werden. Ohne Angabe gilt `LUMEN_RECOVERY_SCRATCH` oder `.runtime`. Kapazität und Reserve werden vor dem Pausieren geprüft; während der Ausgabe wird vor dem Unterschreiten der Reserve abgebrochen.

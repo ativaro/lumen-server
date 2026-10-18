@@ -51,6 +51,11 @@ def command(body):
         if target == ROOT or ROOT in target.parents or target in ROOT.parents:
             raise ValueError("Choose a separate installation directory")
         args += ["--destination", str(target)]
+    if action in ("backup", "update") and body.get("scratch_dir"):
+        scratch = body["scratch_dir"]
+        if not isinstance(scratch, str) or not Path(scratch).is_absolute() or any(c in scratch for c in "\r\n\0"):
+            raise ValueError("Choose an existing absolute scratch directory")
+        args += ["--scratch-dir", scratch]
     if action == "restore":
         import re
 

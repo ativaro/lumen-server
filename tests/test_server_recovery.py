@@ -32,6 +32,7 @@ def test_snapshot_failure_restarts_stopped_services(tmp_path, monkeypatch):
     monkeypatch.setattr(recovery, "ROOT", tmp_path)
     monkeypatch.setattr(recovery, "restic", lambda _: Mock())
     monkeypatch.setattr(recovery, "run", lambda args, **kwargs: "" if "status" in args else "test-commit")
+    monkeypatch.setattr(recovery, "backup_size", lambda: 0)
     calls = []
 
     def compose(*args, **kwargs):

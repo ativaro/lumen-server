@@ -4,10 +4,13 @@
 import argparse
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -23,7 +26,25 @@ VOLUMES = {
 }
 
 
-def run(args, *, cwd=ROOT, output=None, input=None, env=None):
+def run(args, *, cwd=ROOT, output=None, input=None, env=None, reserve_bytes=0):
+    if output is not None and reserve_bytes:
+        # Stop the child before its output can consume the recovery scratch reserve.
+        process = subprocess.Popen(args, cwd=cwd, stdin=input, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+        try:
+            while block := process.stdout.read(1024**2):
+                if shutil.disk_usage(Path(output.name).parent).free - len(block) < reserve_bytes:
+                    raise ValueError("Not enough scratch space; recovery reserve was preserved.")
+                output.write(block)
+            code = process.wait()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        finally:
+            process.stdout.close()
+        if code:
+            raise RuntimeError(f"{Path(args[0]).name} failed (exit {code}). Check access and free space; existing data was not removed.")
+        return ""
     result = subprocess.run(
         args, cwd=cwd, stdin=input, stdout=output or subprocess.PIPE, stderr=subprocess.PIPE, env=env
     )
@@ -35,8 +56,68 @@ def run(args, *, cwd=ROOT, output=None, input=None, env=None):
     return result.stdout.decode().strip() if output is None else ""
 
 
-def compose(*args, root=ROOT, output=None, input=None):
-    return run(["docker", "compose", *args], cwd=root, output=output, input=input)
+def compose(*args, root=ROOT, output=None, input=None, reserve_bytes=0):
+    return run(["docker", "compose", *args], cwd=root, output=output, input=input, reserve_bytes=reserve_bytes)
+
+
+def host_networks():
+    routes = Path("/proc/net/route")
+    if not routes.exists():
+        raise ValueError("Automatic proxy allocation must run on the Linux Docker host.")
+    result = []
+    for line in routes.read_text().splitlines()[1:]:
+        fields = line.split()
+        if len(fields) < 8 or not int(fields[3], 16) & 1 or int(fields[7], 16) == 0:
+            continue
+        address = socket.inet_ntoa(struct.pack("=I", int(fields[1], 16)))
+        mask = socket.inet_ntoa(struct.pack("=I", int(fields[7], 16)))
+        result.append(ipaddress.ip_network((address, mask), strict=False))
+    return result
+
+
+def proxy_network():
+    identities = run(["docker", "network", "ls", "-q"]).splitlines()
+    networks = json.loads(run(["docker", "network", "inspect", *identities])) if identities else []
+    used = [ipaddress.ip_network(item["Subnet"]) for network in networks
+            for item in network.get("IPAM", {}).get("Config") or [] if item.get("Subnet")]
+    used.extend(host_networks())
+    for subnet in ipaddress.ip_network("172.16.0.0/12").subnets(new_prefix=29):
+        if any(subnet.overlaps(old) for old in used if old.version == 4):
+            continue
+        proxy, api = str(subnet[2]), str(subnet[3])
+        return {"networks": {"proxy": {"internal": True, "ipam": {"config": [{"subnet": str(subnet)}]}}},
+                "services": {"api": {"environment": {"FORWARDED_ALLOW_IPS": proxy}, "networks": {"proxy": {"ipv4_address": api}}},
+                             "web": {"networks": {"proxy": {"ipv4_address": proxy}}}}}
+    raise ValueError("No free private proxy subnet. Review Docker network allocation before restoring.")
+
+
+def save_override(root, values):
+    path = root / "compose.override.yaml"
+    current = json.loads(path.read_text()) if path.exists() else {}
+    def merge(target, source):
+        for key, value in source.items():
+            if isinstance(value, dict):
+                merge(target.setdefault(key, {}), value)
+            else:
+                target[key] = value
+    merge(current, values)
+    path.write_text(json.dumps(current, indent=2) + "\n")
+    path.chmod(0o600)
+    exclude = root / ".git/info/exclude"
+    if exclude.exists() and "/compose.override.yaml" not in exclude.read_text().splitlines():
+        with exclude.open("a") as stream:
+            stream.write("\n/compose.override.yaml\n")
+
+
+def backup_size():
+    total = int(compose("exec", "-T", "db", "psql", "-U", "lumen", "-d", "lumen", "-Atc", "SELECT pg_database_size(current_database())"))
+    for service, path in VOLUMES.values():
+        total += int(compose("exec", "-T", service, "du", "-sk", path).split()[0]) * 1024
+    for name in run(["git", "ls-files", "-z"]).split("\0"):
+        path = ROOT / name
+        if name and path.is_file():
+            total += path.stat().st_size
+    return total + 16 * 1024**2  # Tar headers and small recovery metadata.
 
 
 def private(path):
@@ -85,7 +166,12 @@ def backup(args, *, keep_stopped=False):
         )
         if int(active):
             raise ValueError("Wait for running tasks or pause them before server recovery backup.")
-        with tempfile.TemporaryDirectory(prefix="lumen-recovery-", dir=ROOT / ".runtime") as temporary:
+        scratch = Path(getattr(args, "scratch_dir", None) or os.getenv("LUMEN_RECOVERY_SCRATCH") or ROOT / ".runtime").resolve(strict=True)
+        space = shutil.disk_usage(scratch)
+        reserve = max(1024**3, space.total // 20)
+        if space.free < backup_size() + reserve:
+            raise ValueError("Not enough scratch space for the recovery copy and reserve. Choose --scratch-dir on a larger disk.")
+        with tempfile.TemporaryDirectory(prefix="lumen-recovery-", dir=scratch) as temporary:
             bundle = Path(temporary) / "bundle"
             bundle.mkdir(mode=0o700)
             # Stop all writers, including incoming backup uploads. Database stays up for pg_dump.
@@ -93,17 +179,17 @@ def backup(args, *, keep_stopped=False):
             try:
                 compose("stop", "web", "worker", "api", "rest")
                 with (bundle / "database.dump").open("wb") as output:
-                    compose("exec", "-T", "db", "pg_dump", "-U", "lumen", "-d", "lumen", "-Fc", output=output)
+                    compose("exec", "-T", "db", "pg_dump", "-U", "lumen", "-d", "lumen", "-Fc", output=output, reserve_bytes=reserve)
                 for name, (service, path) in VOLUMES.items():
                     container = compose("ps", "-a", "-q", service)
                     if not container or "\n" in container:
                         raise ValueError("Expected exactly one container for " + service)
                     with (bundle / (name + ".tar")).open("wb") as output:
-                        run(["docker", "cp", container + ":" + path + "/.", "-"], output=output)
+                        run(["docker", "cp", container + ":" + path + "/.", "-"], output=output, reserve_bytes=reserve)
                 shutil.copyfile(ROOT / ".env", bundle / "server.env")
                 (bundle / "server.env").chmod(0o600)
                 with (bundle / "source.tar").open("wb") as output:
-                    run(["git", "archive", "HEAD"], output=output)
+                    run(["git", "archive", "HEAD"], output=output, reserve_bytes=reserve)
                 manifest = {
                     "format": 1,
                     "commit": commit,
@@ -162,6 +248,8 @@ def restore(args):
         with tarfile.open(bundle / "source.tar") as archive:
             archive.extractall(destination, filter="data")
         run(["git", "init", "-q"], cwd=destination)
+        with (destination / ".git/info/exclude").open("a") as exclude:
+            exclude.write("\n/compose.override.yaml\n")
         run(["git", "add", "--all"], cwd=destination)
         run(
             [
@@ -188,6 +276,7 @@ def restore(args):
         containers = run(["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=" + project])
         if found or containers:
             raise ValueError("This Compose project already has data. Choose a fresh project name.")
+        save_override(destination, getattr(args, "proxy_network", None) or proxy_network())
 
         def dc(*items, **kwargs):
             return compose("-p", project, *items, root=destination, **kwargs)
@@ -246,6 +335,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     save = commands.add_parser("backup")
     save.add_argument("--init", action="store_true")
+    save.add_argument("--scratch-dir", help="Existing directory for the bounded recovery copy; otherwise LUMEN_RECOVERY_SCRATCH or .runtime.")
     load = commands.add_parser("restore")
     load.add_argument("--destination", required=True)
     load.add_argument("--snapshot", default="latest")
