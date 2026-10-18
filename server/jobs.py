@@ -373,20 +373,22 @@ def tasks(
     include_dismissed: bool = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ):
+    mobile = user.get("device_kind") == "mobile"
+    hidden_kinds = []
+    if mobile and 'media' not in user['capabilities']:
+        from .mobile_devices import AUDIO_KINDS
+        hidden_kinds = list(AUDIO_KINDS)
     with connection(user["id"]) as db:
         selection = TASK_SELECT
-        if user.get("device_kind") == "mobile":
+        if mobile:
             selection = selection.replace("t.*", "t.id,t.title,t.state,t.kind,t.revision,t.conversation_id", 1)
         rows = db.execute(
             selection
-            + """WHERE (%s OR NOT t.dismissed)
+            + """WHERE (%s OR NOT t.dismissed) AND NOT (t.kind = ANY(%s::text[]))
             ORDER BY (t.state NOT IN ('completed','failed','cancelled','interrupted')) DESC,
             t.created DESC,t.id DESC LIMIT %s""",
-            (include_dismissed, limit),
+            (include_dismissed, hidden_kinds, limit),
         ).fetchall()
-    if user.get('device_kind') == 'mobile' and 'media' not in user['capabilities']:
-        from .mobile_devices import AUDIO_KINDS
-        rows = [row for row in rows if row['kind'] not in AUDIO_KINDS]
     return [public_task(row) for row in rows]
 
 
