@@ -18,7 +18,7 @@
 }
 .vault-tabs button[aria-pressed="true"] {
   background: var(--accent);
-  color: #102b34;
+  color: var(--surface);
 }
 .vault-switch {
   display: flex;
@@ -217,7 +217,7 @@
   border-radius: 0;
   min-width: 0;
   background: transparent;
-  color: #e5f0f2;
+  color: var(--text);
 }
 .vault-value input[type="password"] {
   letter-spacing: 3px;
@@ -295,7 +295,7 @@
   line-height: 1.65;
 }
 .vault-notice.error {
-  border-left: 3px solid #eda491;
+  border-left: 3px solid var(--danger);
 }
 .vault-empty {
   padding: 24px 12px;

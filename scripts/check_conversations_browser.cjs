@@ -3,6 +3,8 @@ const { execFileSync } = require('node:child_process');
 const cli = process.env.LUMEN_PLAYWRIGHT_CLI, origin = process.env.LUMEN_BROWSER_TEST_URL;
 if (!cli || !/^(http:\/\/127\.0\.0\.1:\d+|https:\/\/localhost:18443)$/.test(origin || '')) throw Error('CLI and loopback fixture required');
 const code = String.raw`async page => {
+ page.setDefaultTimeout(8000);
+ await page.setViewportSize({width:1440,height:1000});
  const assert=(ok,message)=>{if(!ok)throw Error(message)};
  await page.unrouteAll();
  const errors=[]; page.on('pageerror',e=>errors.push(e.message));
@@ -19,7 +21,7 @@ const code = String.raw`async page => {
  await page.route('**/api/**',async route=>{
    const req=route.request(),url=new URL(req.url()),p=url.pathname; let data=[];
    if(p==='/api/events/stream')return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-   if(p==='/api/me')data={user:{id:'fixture',name:'Alex',email:'fixture@example.test',csrf:'fixture',admin:true},workspaces:[{id:space,title:'Zuhause',private:true,role:reader?'reader':'manager'},{id:'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb',title:'Anderer Raum',private:true,role:'manager'}]};
+   if(p==='/api/me')data={user:{id:'fixture',name:'Alex',email:'fixture@example.test',csrf:'fixture',admin:true},can_create:!reader};
    if(p==='/api/health')data={worker:true};
    if(p==='/api/system')data={unavailable:true};
    if(p==='/api/notifications')data={items:[],unread:0,next:null};
@@ -53,13 +55,15 @@ const code = String.raw`async page => {
      else if(match[2]==='cancel'){cancelled=true;task.state='cancelled';data=task;}
      else if(match[2]==='rerun'){rerun=true;data={...task,id:'00000000-0000-0000-0000-888888888888',state:'running',rerun_of:task.id};rows.unshift(data);}
    }
+   if(Array.isArray(data))data=data.map(row=>row.kind==='assistant'?{...row,can_write:!reader}:row);
+   if(data && !Array.isArray(data) && data.kind==='assistant')data={...data,can_write:!reader};
    return route.fulfill({json:data});
  });
  await page.goto('ORIGIN');
  const recent=page.getByRole('region',{name:'Letzte Gespräche'});
  await recent.getByRole('button',{name:/Arbeitszimmer planen/}).waitFor();
  assert(await recent.locator('.list-row').count()===5,'Expected five initial conversations');
- assert(await page.getByRole('navigation',{name:'Hauptnavigation'}).getByRole('button',{name:'Aufträge',exact:true}).count()===0,'Tasks still in main navigation');
+ assert(await page.locator('.shell > .panorama-apps').getByRole('button',{name:'Aufträge',exact:true}).count()===0,'Tasks still in main navigation');
  assert(!await page.getByRole('button',{name:'Alle Aufträge anzeigen',exact:true}).isVisible(),'Diagnostics should start collapsed');
  await recent.getByRole('button',{name:'Mehr laden',exact:true}).click();
  await recent.getByRole('button',{name:/Noch ein Gespräch/}).waitFor();
@@ -67,7 +71,7 @@ const code = String.raw`async page => {
  await page.setViewportSize({width:1440,height:1000});
  await page.screenshot({path:'output/playwright/conversations-home.png',fullPage:true});
  await recent.getByRole('button',{name:/Arbeitszimmer planen/}).click();
- await page.getByRole('heading',{name:'Gespräche',exact:true}).waitFor();
+ await page.locator('.conversation-page-host').waitFor();
  await page.getByText('Meine erste Frage',{exact:true}).waitFor();
  await page.getByText('Die erste Antwort',{exact:true}).waitFor();
  assert(await page.getByText('Frage 1',{exact:true}).isVisible(),'Current user message hidden');
@@ -87,6 +91,7 @@ const code = String.raw`async page => {
  assert(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+1),'Long conversation expands the whole page');
  const box=await input.boundingBox();
  assert(box && box.y>=0 && box.y+box.height<=1000,'Composer outside viewport');
+ await page.locator('.conversation-transcript').dispatchEvent('wheel');
  await page.locator('.conversation-transcript').evaluate(el=>el.scrollTop=0);
  await page.waitForFunction(()=>document.querySelector('.conversation-transcript').scrollTop===0);
  rows[0].result += '\n\nZusätzlicher Testabsatz';
@@ -127,7 +132,7 @@ const code = String.raw`async page => {
  assert(submitted.parent_id==='00000000-0000-0000-0000-000000000001','Continuation lost its parent');
  await page.waitForFunction(()=>document.querySelector('.tool-activity summary')?.textContent.includes('Notiz lesen'));
  assert(await tools.locator('summary').count()===1,'Tool activity summary duplicated');
- assert(await page.getByRole('heading',{name:'Gespräche',exact:true}).isVisible(),'Sending opened diagnostics');
+ assert(await page.locator('.conversation-page-host').isVisible(),'Sending opened diagnostics');
  await page.getByRole('heading',{name:'Arbeitszimmer planen',exact:true}).waitFor();
  await page.waitForFunction(()=>document.querySelector('.recent-conversations [aria-current="true"]')?.textContent.includes('Arbeitszimmer planen'));
  const replyId=rows[0].id;
@@ -147,7 +152,7 @@ const code = String.raw`async page => {
  await page.getByRole('button',{name:'Durchlauf stoppen',exact:true}).waitFor();
  assert(rerun,'Rerun not sent');
  await page.getByRole('button',{name:'Zum Gespräch',exact:true}).click();
- await page.getByRole('heading',{name:'Gespräche',exact:true}).waitFor();
+ await page.locator('.conversation-page-host').waitFor();
  for(const width of [320,768,1024,1440]){
    await page.setViewportSize({width,height:1000});
    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),'Conversation overflow '+width);
@@ -155,7 +160,7 @@ const code = String.raw`async page => {
    if(width===320)await page.screenshot({path:'output/playwright/conversations-mobile.png',fullPage:true});
  }
  await page.screenshot({path:'output/playwright/conversations-chat.png',fullPage:true});
- await page.getByRole('button',{name:'Übersicht',exact:true}).click();
+ await page.getByRole('link',{name:'Lumen',exact:true}).click();
  for(const width of [320,768,1024,1440]){
    await page.setViewportSize({width,height:1000});
    assert(!await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1),'Home overflow '+width);
@@ -165,8 +170,8 @@ const code = String.raw`async page => {
  await page.getByRole('heading',{name:'Aufträge prüfen',exact:true}).waitFor();
  await page.getByLabel('Sprache / Language').selectOption('en');
  await page.getByRole('heading',{name:'Check tasks',exact:true}).waitFor();
- await page.getByRole('button',{name:'Conversations',exact:true}).click();
- await page.getByRole('heading',{name:'Conversations',exact:true}).waitFor();
+ await page.locator('.shell > .panorama-apps').getByRole('button',{name:'Conversations',exact:true}).click();
+ await page.locator('.conversation-page-host').waitFor();
  await page.getByRole('button',{name:'New conversation',exact:true}).click();
  assert(await page.getByRole('button',{name:'Send message',exact:true}).isVisible(),'New conversation composer missing');
  await page.locator('.conversation-composer textarea').fill('A fresh topic');
@@ -208,20 +213,11 @@ const code = String.raw`async page => {
    if(!fail){rows[0].state='completed';rows[0].result='Only A result';}
  }
  submitError=false;
- await page.getByLabel('Konto und Arbeitsraum').click();
- const workspaceSelect=page.getByRole('combobox',{name:'Arbeitsraum',exact:true});
- await page.evaluate(()=>window.confirm=()=>false);
- await workspaceSelect.selectOption('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
- assert(await workspaceSelect.inputValue()===space,'Cancelled workspace switch changed scope');
- assert(await input.inputValue()==='Draft for B','Cancelled workspace switch lost draft');
- await page.evaluate(()=>window.confirm=()=>true);
- await workspaceSelect.selectOption('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb');
- await page.getByRole('heading',{name:'Neues Gespräch',exact:true}).waitFor();
- assert(await input.inputValue()==='','Accepted workspace switch kept old draft');
+ assert(await page.getByRole('combobox',{name:'Arbeitsraum',exact:true}).count()===0,'Removed global workspace selector returned');
  reader=true;
  await page.reload();
  await page.getByLabel('Sprache / Language').selectOption('en');
- await page.getByRole('button',{name:'Conversations',exact:true}).click();
+ await page.locator('.shell > .panorama-apps').getByRole('button',{name:'Conversations',exact:true}).click();
  await page.getByText('You have read access here.',{exact:true}).waitFor();
  assert(await page.getByRole('textbox',{name:'Message to Lumen',exact:true}).count()===0,'Reader gets composer');
  reader=false;empty=true;

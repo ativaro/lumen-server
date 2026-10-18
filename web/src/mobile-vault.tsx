@@ -7,6 +7,7 @@ import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/600.css";
 import "./style.css";
 import "./mobile-vault.css";
+import "./appearance.css";
 
 // Session cookie stays HttpOnly; opt-in device unlock uses the narrowly scoped native Keychain bridge.
 function MobileVault() {

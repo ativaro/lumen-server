@@ -1,18 +1,13 @@
-/* Graphite is scoped to settings; the rest of the server keeps its theme. */
+/* Panorama settings use the same palette as all other apps. */
 .content.settings-content {
   max-width: 1600px;
   padding: 24px;
 }
 .settings-layout {
-  --accent: #9bd3bf;
-  --line: #3a3c40;
-  --muted: #abadb1;
-  --soft: #2c2e32;
-  --surface: #232528;
   display: grid;
   grid-template-columns: 276px minmax(0, 1fr);
-  color: #f3f1ec;
-  background: #1b1c1e;
+  color: var(--text);
+  background: var(--window);
   border: 1px solid var(--line);
   border-radius: 16px;
   min-height: 0;
@@ -25,7 +20,7 @@
   flex-direction: column;
   min-height: 0;
   padding: 27px 16px 18px;
-  background: #222426;
+  background: var(--window);
   border-right: 1px solid var(--line);
   overflow-y: auto;
 }
@@ -52,13 +47,13 @@
   padding: 11px 10px 11px 39px;
   font-size: 13px;
   border-radius: 9px;
-  background: #1c1e20;
+  background: var(--surface);
 }
 .settings-scopes {
   display: flex;
   gap: 3px;
   padding: 3px;
-  background: #1a1b1d;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 9px;
   margin-bottom: 24px;
@@ -71,7 +66,7 @@
   color: var(--muted);
 }
 .settings-scopes button[aria-pressed="true"] {
-  color: #1b2c26;
+  color: var(--soft);
   background: var(--accent);
   font-weight: 600;
 }
@@ -85,17 +80,17 @@
   padding: 14px 13px;
   text-align: left;
   border-radius: 9px;
-  color: #c3c6c8;
+  color: var(--muted);
   font-size: 14px;
   min-height: 49px;
 }
 .settings-sidebar nav button:hover,
 .settings-apps:hover {
-  background: #2d3032;
+  background: var(--soft);
 }
 .settings-sidebar nav button[aria-current="page"] {
-  background: #9bd3bf14;
-  color: #eef8f3;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--on-accent);
 }
 .settings-sidebar nav button[aria-current="page"]::before {
   content: "";
@@ -191,12 +186,12 @@
   border-radius: 8px;
   padding: 10px 16px;
   border: 1px solid var(--line);
-  background: #303438;
+  background: var(--soft);
 }
 .settings-layout .primary,
 .settings-layout fieldset > button {
   background: var(--accent);
-  color: #14251d;
+  color: var(--on-accent);
 }
 .settings-row {
   display: flex;
@@ -229,12 +224,12 @@
 }
 .settings-row .language-switch {
   width: 160px;
-  background: #1d1f21;
+  background: var(--surface);
 }
 .settings-tag {
-  background: #9bd3bf12;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
   color: var(--accent);
-  border: 1px solid #9bd3bf33;
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, transparent);
   padding: 5px 10px;
   font-size: 12px;
   border-radius: 7px;
@@ -295,7 +290,7 @@
   height: 22px;
   padding: 0;
   border-radius: 20px;
-  background: #5a5e63;
+  background: var(--line);
   position: relative;
   border: 0;
   cursor: pointer;
@@ -306,7 +301,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #f5f5f3;
+  background: var(--text);
   left: 3px;
   top: 3px;
 }
@@ -415,26 +410,21 @@
 
 .settings-active {
   background: #191a1c;
-  --accent: #9bd3bf;
-  --line: #3a3c40;
-  --muted: #abadb1;
-  --soft: #2c2e32;
-  --surface: #232528;
 }
 .settings-active .server-nav,
 .settings-active .statusbar {
-  background: #222426;
+  background: var(--window);
   border-color: var(--line);
 }
 .settings-active .brandmark {
-  border-color: #9bd3bf;
+  border-color: var(--accent);
   border-right-color: #535958;
 }
 .settings-active .server-nav button:hover {
-  background: #303438;
+  background: var(--soft);
 }
 .settings-active .server-nav .account-menu > div {
-  background: #232528;
+  background: var(--surface);
 }
 
 .settings-layout :is(.knowledge-memory-resources, .sync-preferences-fields) .check {
@@ -455,8 +445,8 @@
   font-size: 12px;
 }
 .settings-active .server-nav .language-switch {
-  background: #232528;
-  border-color: #3a3c40;
+  background: var(--surface);
+  border-color: var(--line);
 }
 
 .settings-layout .memory-explanation {
@@ -473,7 +463,7 @@
 }
 .settings-layout .connection-choice.selected {
   border-color: var(--accent);
-  background: #9bd3bf12;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 
 .settings-layout .sync-preferences-fields { border: 0; margin: 0; padding: 0; min-width: 0; }

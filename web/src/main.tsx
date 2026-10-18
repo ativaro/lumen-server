@@ -552,7 +552,7 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+    <div className={"shell panorama " + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
@@ -631,9 +631,7 @@ function App() {
           </details>
         </div>
       </header>
-      <div className="main">
-        <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
-          <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
+      <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
             {nav.map(([id, name, icon]) => {
               const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
                 || id === "note" && page === "memory" || id === "projects" && page === "household";
@@ -643,13 +641,14 @@ function App() {
               }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
             })}
           </nav>
+      <div className="main">
+        <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
+
           {["conversations", "reader", "translate"].includes(page) && <div className="panorama-recent">
             <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
           </div>}
-          {["note", "memory"].includes(page) && <nav className="panorama-local" aria-label={tr("Notes und Gedächtnis")}>
-            <button aria-current={page === "note" ? "page" : undefined} onClick={() => go("note")}>{tr("Notizen")}</button>
-            <button aria-current={page === "memory" ? "page" : undefined} onClick={() => go("memory")}>{tr("Gedächtnis")}</button>
-          </nav>}
+
+          <nav className="panorama-overflow" aria-label={tr("Alle Apps")}>{nav.map(([id, name, icon]) => <button key={id} onClick={() => go(id)}><AppIcon name={icon} size={24}/>{tr(name)}</button>)}</nav>
           <footer className="panorama-rail-footer">
             <button onClick={() => go("apps")} aria-current={page === "apps" ? "page" : undefined}><Grid2X2 size={17}/>{tr("Alle Apps")}</button>
             <button onClick={() => go("devices")} aria-current={page === "devices" ? "page" : undefined}><Monitor size={17}/>{tr("Geräte")}</button>
@@ -677,6 +676,10 @@ function App() {
               </button>
             </div>
           )}
+          {["note", "memory"].includes(page) && <nav className="panorama-local" aria-label={tr("Notes und Gedächtnis")}>
+            <button aria-current={page === "note" ? "page" : undefined} onClick={() => go("note")}>{tr("Notizen")}</button>
+            <button aria-current={page === "memory" ? "page" : undefined} onClick={() => go("memory")}>{tr("Gedächtnis")}</button>
+          </nav>}
           {page === "home" && (
             <Dashboard
 

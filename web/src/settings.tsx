@@ -1,3 +1,4 @@
+import { AppearanceChoice } from "./appearance";
 import { SyncedPreferences } from "./sync-preferences";
 import { MobileLogin } from "./mobile-login";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -296,15 +297,7 @@ export function SettingsPage(props: Props) {
                 </span>
                 <LanguageSwitch />
               </div>
-              <div className="settings-row">
-                <span>
-                  <strong>{tr("Darstellung")}</strong>
-                  <small>
-                    {tr("Ruhige Kontraste für deine Einstellungen.")}
-                  </small>
-                </span>
-                <span className="settings-tag">{tr("Graphit")}</span>
-              </div>
+              <AppearanceChoice />
             </section>
             <SyncedPreferences />
             <section className="panel form-panel">

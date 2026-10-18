@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, MessageCircle, Plus, Square } from "lucide-react";
+import { ArrowDown, ListTree, MessageCircle, Plus, Square, X } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
 import { PageTitle, Empty } from "./ui";
@@ -27,6 +27,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
 }) {
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
+  const [steps, setSteps] = useState(true);
   const transcript = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const turn = useRef<HTMLDivElement>(null);
@@ -66,10 +67,11 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   }, [selected?.id]);
   const active = selected && !["completed", "failed", "cancelled", "interrupted"].includes(selected.state);
   return <>
-    <PageTitle eyebrow={tr("DEIN GESPRÄCH MIT LUMEN")} title={selected?.conversation_title ?? selected?.title ?? tr("Gespräche")}>
+    <PageTitle eyebrow={tr("DEIN GESPRÄCH MIT LUMEN")} title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
+      <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
       <button onClick={() => select(null)} disabled={!canCreate}><Plus size={17}/>{tr("Neues Gespräch")}</button>
     </PageTitle>
-    <div className="conversation-layout">
+    <div className={"conversation-layout" + (steps ? "" : " steps-hidden")}>
       <section className="conversation-main" aria-label={tr("Gespräch")}>
         <div className="conversation-scroll">
         <div className="conversation-transcript" ref={transcript} tabIndex={0} aria-label={tr("Gesprächsverlauf")}
@@ -95,7 +97,21 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
             {writable && selected.state === "completed" && selected.result && <LearnSolution key={"learn-" + selected.id} task={selected}/>}
 
           </div>
-          <ToolActivity key={"tools-" + selected.id} task={selected}/>
+          <details className="conversation-materials"><summary>{tr("Quellen und Ergebnis")}</summary>
+            {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
+              {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
+            </section>}
+            <MemorySources key={"sources-" + selected.id} task={selected}/>
+            {selected.artifact_id && <><SaveToFiles key={selected.artifact_id} file={selected.artifact_id} writable={writable}/><a href={"/api/files/" + selected.artifact_id + "/content"}>{tr("Ergebnisdatei herunterladen")}</a></>}
+          </details>
+          <div className="inline-actions">
+            {canCreate && <button disabled={stopping} onClick={async () => {
+              setStopping(true); setError("");
+              try { const entry = await api<{id:string}>("/code-library/from-task/" + selected.id, {}); savedTool(entry.id); }
+              catch (e) { setError((e as Error).message); }
+              finally { setStopping(false); }
+            }}>{tr("Als Werkzeug speichern")}</button>}
+          </div>
           <TaskChanges key={"changes-" + selected.id} taskId={selected.id} writable={writable}/>
           {error && <p className="error" role="alert">{error}</p>}
           <div ref={latest}/>
@@ -108,18 +124,13 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         {writable && (!selected || selected.state === "completed") && <div className="conversation-composer">{children}</div>}
         {!writable && <p className="muted">{tr("Du hast hier Leserechte.")}</p>}
       </section>
-      <aside className="conversation-context" aria-label={tr("Quellen und Ergebnis")}>
-        <h2>{tr("Quellen und Ergebnis")}</h2>
-        {selected ? <>
-          {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
-            {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
-          </section>}
-          <MemorySources key={"sources-" + selected.id} task={selected}/>
-          {selected.artifact_id && <><SaveToFiles key={selected.artifact_id} file={selected.artifact_id} writable={writable}/><a href={"/api/files/" + selected.artifact_id + "/content"}>{tr("Ergebnisdatei herunterladen")}</a></>}
-          {!selected.attachments?.length && <p>{tr("Keine Materialien angeheftet. Du kannst Dateien und Notizen über „Kontext anhängen“ hinzufügen.")}</p>}
-          {canCreate&&<button disabled={stopping} onClick={async()=>{setStopping(true);setError("");try{const entry=await api<{id:string}>("/code-library/from-task/"+selected.id,{});savedTool(entry.id);}catch(e){setError((e as Error).message);}finally{setStopping(false);}}}>{tr("Als Werkzeug speichern")}</button>}
+      <aside id="conversation-steps" className="conversation-context" aria-label={tr("Arbeitsschritte")} hidden={!steps}>
+        <div className="conversation-step-heading"><h2>{tr("Arbeitsschritte")}</h2><button aria-label={tr("Schließen")} onClick={() => setSteps(false)}><X size={17}/></button></div>
+        {steps && (selected ? <>
+          <p className="muted" role="status">{tr(states[selected.state] ?? selected.state)}</p>
+          <ToolActivity key={"tools-" + selected.id} task={selected}/>
           <button className="text-button" onClick={() => diagnose(selected)}>{tr("Ausführung prüfen")}</button>
-        </> : <p>{tr("Quellen und Ergebnisse deines Gesprächs bleiben hier erreichbar.")}</p>}
+        </> : <p>{tr("Noch keine Arbeitsschritte.")}</p>)}
       </aside>
     </div>
   </>;
