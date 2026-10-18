@@ -34,12 +34,17 @@ def test_same_network_namespace_is_rejected_before_test_execution():
 
 def test_run_has_enforced_memory_cpu_and_scratch_limits():
     import resource
+    import tempfile
+    assert tempfile.gettempdir() == os.environ['TMPDIR']
     assert resource.getrlimit(resource.RLIMIT_AS) == (2 * 1024**3,) * 2
     assert resource.getrlimit(resource.RLIMIT_CPU) == (180,) * 2
     assert resource.getrlimit(resource.RLIMIT_FSIZE) == (256 * 1024**2,) * 2
     assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
     stats = os.statvfs('/qualification/run')
     assert stats.f_blocks * stats.f_frsize == 1024**3
+    for path in ('/tmp', '/run'):
+        stats = os.statvfs(path)
+        assert stats.f_blocks * stats.f_frsize == 64 * 1024**2
 
 
 def test_restore_tools_are_read_only_and_start_inside_resource_budget():

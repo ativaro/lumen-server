@@ -77,6 +77,8 @@ def inner(args):
             env['LUMEN_RESTORE_' + tool.upper()] = str(path)
     os.environ.clear()
     os.environ.update(env)
+    # argparse may have cached /tmp before the isolated environment was applied.
+    tempfile.tempdir = None
     for name in ('home', 'tmp', 'socket'):
         (run / name).mkdir()
     isolation_check(args.host_net, args.host_pid)
@@ -149,7 +151,9 @@ def main():
                    '--die-with-parent', '--new-session',
                    '--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin',
                    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib', '/lib64',
-                   '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run',
+                   '--dev', '/dev', '--proc', '/proc',
+                   '--size', str(64 * 1024**2), '--tmpfs', '/tmp',
+                   '--size', str(64 * 1024**2), '--tmpfs', '/run',
                    '--dir', '/etc', '--ro-bind', str(run / 'passwd'), '/etc/passwd',
                    '--ro-bind', str(run / 'group'), '/etc/group',
                    '--ro-bind', str(venv), str(venv), '--ro-bind', str(REPO), str(REPO)]

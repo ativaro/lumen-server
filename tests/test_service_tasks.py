@@ -137,10 +137,17 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
     from datetime import datetime, timedelta, timezone
     from server.db import connection
     from server.routines import tick
+    from test_storage import configure
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "key"))
     owner, user, service = setup_service(monkeypatch, always=True)
+    # Explicit bounded test store: production's 10GiB reserve cannot fit a 1GiB test tmpfs.
+    target = configure(owner, user, monkeypatch, tmp_path, 'filesystem')
+    owner.put('/api/storage/targets/' + target + '/limits', json={
+        'budget_bytes': 16 * 1024**2, 'reserve_bytes': 0, 'reserve_percent': 0,
+    }).raise_for_status()
+    owner.put('/api/storage/classes/app_data', json={'target_id': target}).raise_for_status()
     sent = []
     decisions = []
     monkeypatch.setattr(
