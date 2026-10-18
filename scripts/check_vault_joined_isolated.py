@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import resource
+import re
+import traceback
 import signal
 import subprocess
 import sys
@@ -29,6 +31,55 @@ ADDITIONS = {'scripts/check_vault_joined_isolated.py', 'tests/qualify_vault_join
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+
+def failure_record(error, phase, diagnostics):
+    """Allowlisted metadata only: never error text, source text, locals or raw fields."""
+    phases = {'fixture-and-isolation', 'TLS-server-start', 'TLS-negatives',
+              'Desktop-restore-readback', 'D0-publish', 'D0-peer-readback',
+              'CAS-conflict', 'negative-controls', 'return-adopt', 'private-bootstrap'}
+    names = {'owned_inner', 'main', 'run', 'native', 'process', 'broker', 'pg',
+             'certificate_files', '__call__', 'bounded_receive', 'bounded_send', 'digest'}
+    files = {str(REPO / 'scripts/check_vault_joined_isolated.py'): 'launcher',
+             str(REPO / 'tests/qualify_vault_joined_transport.py'): 'case'}
+    def number(value):
+        return value if type(value) is int and -(2**63) <= value < 2**63 else None
+    def checksum(value):
+        return value if type(value) is str and re.fullmatch('[0-9a-f]{64}', value) else None
+    def rows(value):
+        return value[:40] if type(value) is list else []
+    frames = [dict(file_id=files.get(frame.filename, 'external'),
+                   function=frame.name if frame.name in names and frame.filename in files else 'external',
+                   line=number(frame.lineno))
+              for frame in traceback.extract_tb(error.__traceback__, limit=-12)]
+    http = []
+    for row in rows(diagnostics.get('http')):
+        if type(row) is not dict:
+            continue
+        path = row.get('path')
+        allowed_path = type(path) is str and (path in ('/bridge/me', '/bridge/vault') or
+                       re.fullmatch(r'/bridge/vault/[0-9a-f-]{36}(/content)?', path))
+        http.append(dict(method=row.get('method') if row.get('method') in ('GET', 'POST') else 'other',
+                         path=path if allowed_path else 'other', status=number(row.get('status')),
+                         input_bytes=number(row.get('input_bytes')), output_bytes=number(row.get('output_bytes')),
+                         input_sha256=checksum(row.get('input_sha256'))))
+    native = []
+    for row in rows(diagnostics.get('native')):
+        if type(row) is not dict:
+            continue
+        native.append(dict(operation=row.get('operation') if row.get('operation') in ('info', 'upload', 'download') else 'other',
+                           peer=row.get('peer') if type(row.get('peer')) is int and row.get('peer') in (0, 1) else None,
+                           child_returncode=number(row.get('child_returncode')),
+                           stdout_bytes=number(row.get('stdout_bytes')), stdout_sha256=checksum(row.get('stdout_sha256'))))
+    error_name = type(error).__name__
+    safe_errors = {'AssertionError', 'CalledProcessError', 'TimeoutExpired', 'RuntimeError', 'ValueError',
+                   'OSError', 'ImportError', 'ModuleNotFoundError', 'SSLCertVerificationError'}
+    return dict(status='FAIL_CLOSED', error_type=error_name if error_name in safe_errors else 'OtherError',
+                phase=phase if phase in phases else 'unknown', traceback=frames,
+                http_count=len(http), http=http, native=native,
+                ca_public_sha256=checksum(diagnostics.get('ca_public_sha256')),
+                leaf_chain_sha256=checksum(diagnostics.get('leaf_chain_sha256')))
 
 
 def owned_inner(args):
@@ -80,8 +131,9 @@ def owned_inner(args):
         result['postgres_tcp_listen'] = False
         Path('/qualification/evidence/result.json').write_text(json.dumps(result, indent=2) + '\n')
     except Exception as error:
-        failure = dict(status='FAIL_CLOSED', error_type=type(error).__name__,
-                       phase=getattr(locals().get('case'), 'STAGE', 'private-bootstrap'))
+        case = locals().get('case')
+        failure = failure_record(error, getattr(case, 'STAGE', 'private-bootstrap'),
+                                 getattr(case, 'DIAGNOSTICS', {}))
         Path('/qualification/evidence/failure.json').write_text(json.dumps(failure) + '\n')
         raise
     finally:

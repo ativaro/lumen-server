@@ -25,13 +25,14 @@ MAX_VERSIONS = 3
 FIXTURE_SHA = '807e16feee09a3aa3d149cad234ca3d072b5889c44f623f21ab24d409e72689c'
 RUN = Path('/qualification/run')
 STAGE = 'fixture-and-isolation'
+DIAGNOSTICS = {'native': []}
 
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def process(command, payload, env):
+def process(command, payload, env, diagnostic=None):
     assert len(payload) <= MAX_BYTES
     def child_limit():
         resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_BYTES, MAX_BYTES))
@@ -43,9 +44,13 @@ def process(command, payload, env):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=2)
+            if diagnostic is not None:
+                diagnostic['child_returncode'] = child.returncode
             raise AssertionError('bounded child timeout') from None
         output.seek(0)
         data = output.read(MAX_BYTES + 1)
+        if diagnostic is not None:
+            diagnostic.update(child_returncode=child.returncode, stdout_bytes=len(data), stdout_sha256=digest(data))
         assert len(data) <= MAX_BYTES
         return child.returncode, data
 
@@ -171,6 +176,7 @@ def run():
     assert len(expected) == 7 and first['expected']['entry_count'] == 1
     STAGE = 'TLS-server-start'
     ca, chain, private = certificate_files()
+    DIAGNOSTICS.update(ca_public_sha256=digest(ca.read_bytes()), leaf_chain_sha256=digest(chain.read_bytes()))
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))
     listener.listen(4)
@@ -196,6 +202,7 @@ def run():
     import uvicorn
     logging.disable(logging.CRITICAL)
     audited = LimitedApp(app)
+    DIAGNOSTICS['http'] = audited.records
     server = uvicorn.Server(uvicorn.Config(audited, lifespan='off', access_log=False, log_config=None,
                             ssl_certfile=str(chain), ssl_keyfile=str(private), timeout_keep_alive=1, limit_concurrency=4))
     thread = threading.Thread(target=server.run, kwargs={'sockets': [listener]}, daemon=True)
@@ -216,8 +223,11 @@ def run():
             roots.append(root)
             envs.append(dict(os.environ, XDG_CONFIG_HOME=str(root / 'config'), PYTHONPATH='/qualification/desktop'))
         def native(index, operation, failure=False, **args):
+            diagnostic = dict(operation=operation, peer=index)
+            if len(DIAGNOSTICS['native']) < MAX_REQUESTS:
+                DIAGNOSTICS['native'].append(diagnostic)
             code, result = process([sys.executable, '-B', '/qualification/desktop/vault_sync.py'],
-                                   json.dumps(dict(root=str(roots[index]), op=operation, **args)).encode(), envs[index])
+                                   json.dumps(dict(root=str(roots[index]), op=operation, **args)).encode(), envs[index], diagnostic)
             if failure:
                 assert code != 0
                 return
