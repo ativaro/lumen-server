@@ -15,6 +15,23 @@ class FixedConnect:
         self.records, self.errors = [], []
         self.loop, self.server, self.tasks = None, None, set()
 
+    def admit(self, reader, writer):
+        # Regular callback: reject before allocating our per-connection record or Task.
+        if self.accepted >= 4:
+            writer.close()
+            self.server.close()
+            self.fail('connection_budget_exhausted')
+            return
+        self.accepted += 1
+        task = self.loop.create_task(self.client(reader, writer))
+        self.tasks.add(task)
+        if self.accepted == 4:
+            self.server.close()  # Existing four streams can finish; no further accepts.
+
+    def fail(self, reason):
+        if not self.errors:
+            self.errors.append(reason)
+
     async def client(self, reader, writer):
         task = asyncio.current_task()
         self.tasks.add(task)
@@ -22,8 +39,6 @@ class FixedConnect:
         record = {'bytes': 0, 'authority_matched': False}
         self.records.append(record)
         try:
-            self.accepted += 1
-            assert self.accepted <= 4
             raw = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), timeout=5)
             assert len(raw) <= 16 * 1024
             lines = raw.decode('ascii').split('\r\n')
@@ -51,7 +66,7 @@ class FixedConnect:
         except asyncio.CancelledError:
             raise
         except Exception:
-            self.errors.append('fixed_connect_failed')  # Never headers, data or error text.
+            self.fail('fixed_connect_failed')  # Never headers, data or error text.
         finally:
             for stream in (upstream, writer):
                 if stream is not None:
@@ -60,10 +75,10 @@ class FixedConnect:
 
     async def serve(self):
         assert not self.path.exists()
-        self.server = await asyncio.start_unix_server(self.client, str(self.path), limit=16 * 1024)
+        self.server = await asyncio.start_unix_server(self.admit, str(self.path), limit=16 * 1024, backlog=4)
         os.chmod(self.path, 0o600)
         self.ready.set()
-        await self.server.serve_forever()
+        await asyncio.Event().wait()
 
     def start(self):
         self.loop = asyncio.new_event_loop()
@@ -75,6 +90,7 @@ class FixedConnect:
             except asyncio.CancelledError:
                 pass
             finally:
+                if self.server is not None: self.server.close()
                 for task in asyncio.all_tasks(self.loop):
                     task.cancel()
                 self.loop.run_until_complete(asyncio.gather(*asyncio.all_tasks(self.loop), return_exceptions=True))
