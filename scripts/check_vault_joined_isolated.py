@@ -155,7 +155,8 @@ def mobile_client(args, child, transport):
     """Private bootstrap pipe -> reviewed own Mac runner; retain before device cleanup."""
     started = time.monotonic()
     client = None
-    ssh = ['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    ssh = ['ssh', '-F', '/dev/null', '-i', '/home/user/.ssh/id_build-mac_agent', '-o', 'IdentitiesOnly=yes',
+           '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
            '-o', 'ExitOnForwardFailure=yes', '-o', 'ForwardAgent=no', '-o', 'ControlMaster=no']
     remote = ['python3', args.mobile_release + '/run-e3-read.py', '--expected-mobile-pin', args.mobile_pin,
               '--expected-server-pin', args.expected_pin]
@@ -196,7 +197,9 @@ def mobile_client(args, child, transport):
         if receipt is not None:
             archive = args.evidence / 'mobile-evidence.tar.gz'
             def archive_limit(): resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024**2, 32 * 1024**2))
-            subprocess.run(['scp', '-q', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+            subprocess.run(['scp', '-q', '-F', '/dev/null', '-i', '/home/user/.ssh/id_build-mac_agent', '-o', 'IdentitiesOnly=yes',
+                            '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ExitOnForwardFailure=yes',
+                            '-o', 'ForwardAgent=no', '-o', 'ControlMaster=no',
                             'user@192.168.111.7:' + args.mobile_release + '/e3-evidence.tar.gz', str(archive)],
                            check=True, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=archive_limit)
             assert archive.stat().st_size <= 32 * 1024**2 and digest(archive.read_bytes()) == receipt['archive_sha256']
