@@ -59,11 +59,17 @@ def isolation_check(host_net, host_pid):
 
 def inner(args):
     import types
+    import resource
     import psycopg
     from psycopg.conninfo import make_conninfo
     import pytest
 
     run = Path('/qualification/run')
+    for limit, maximum in ((resource.RLIMIT_AS, 2 * 1024**3),
+                           (resource.RLIMIT_CPU, 180),
+                           (resource.RLIMIT_FSIZE, 256 * 1024**2),
+                           (resource.RLIMIT_CORE, 0)):
+        resource.setrlimit(limit, (maximum, maximum))
     env = clean_environment(run)
     os.environ.clear()
     os.environ.update(env)
@@ -142,7 +148,7 @@ def main():
                    '--ro-bind', str(venv), str(venv), '--ro-bind', str(REPO), str(REPO)]
         if (REPO / '.runtime').is_dir():
             command.extend(['--tmpfs', str(REPO / '.runtime')])
-        command.extend(['--bind', str(run), '/qualification/run', '--chdir', str(REPO),
+        command.extend(['--perms', '0700', '--size', str(1024**3), '--tmpfs', '/qualification/run', '--chdir', str(REPO),
                         str(python), '-B', str(Path(__file__).resolve()),
                         '--inside', '--host-net', host_net, '--host-pid', host_pid])
         if args.self_check:

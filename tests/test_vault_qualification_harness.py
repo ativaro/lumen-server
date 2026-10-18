@@ -30,3 +30,13 @@ def test_secret_marker_guard_is_fail_closed_for_known_test_encodings():
 def test_same_network_namespace_is_rejected_before_test_execution():
     with pytest.raises(AssertionError, match='Host network still visible'):
         harness.isolation_check(str(Path('/proc/self/ns/net').readlink()), str(Path('/proc/self/ns/pid').readlink()))
+
+
+def test_run_has_enforced_memory_cpu_and_scratch_limits():
+    import resource
+    assert resource.getrlimit(resource.RLIMIT_AS) == (2 * 1024**3,) * 2
+    assert resource.getrlimit(resource.RLIMIT_CPU) == (180,) * 2
+    assert resource.getrlimit(resource.RLIMIT_FSIZE) == (256 * 1024**2,) * 2
+    assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
+    stats = os.statvfs('/qualification/run')
+    assert stats.f_blocks * stats.f_frsize == 1024**3
