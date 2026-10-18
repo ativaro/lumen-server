@@ -11,7 +11,7 @@ from test_vault_catalogue import setup, request, credential, SECRET, vault
 pytestmark = pytest.mark.usefixtures('vault_storage')
 
 
-@pytest.mark.parametrize('encoding', ['raw', 'base64', 'hex', 'percent', 'json-unicode', 'header-base64'])
+@pytest.mark.parametrize('encoding', ['raw', 'base64', 'hex', 'percent', 'json-unicode', 'bearer-value-base64'])
 def test_reflected_service_credential_never_becomes_a_result(monkeypatch, caplog, encoding):
     client, user, _, entry = setup(monkeypatch)
     secret = SECRET + '+/='
@@ -20,7 +20,7 @@ def test_reflected_service_credential_never_becomes_a_result(monkeypatch, caplog
         'base64': base64.b64encode(secret.encode()).decode(),
         'hex': secret.encode().hex(),
         'percent': quote(secret, safe=''),
-        'header-base64': base64.b64encode(('Bearer ' + secret).encode()).decode(),
+        'bearer-value-base64': base64.b64encode(('Bearer ' + secret).encode()).decode(),
     }
     if encoding == 'json-unicode':
         payload = ('{"value":"' + ''.join('\\u%04x' % ord(c) for c in secret) + '"}').encode()
@@ -39,6 +39,8 @@ def test_reflected_service_credential_never_becomes_a_result(monkeypatch, caplog
             for value in forms.values():
                 assert value not in text
     assert SECRET not in caplog.text
+    for value in forms.values():
+        assert value not in caplog.text
 
 
 @pytest.mark.parametrize('failure', [OSError, ValueError])
@@ -73,3 +75,18 @@ def test_service_text_stays_untrusted_and_cannot_dispatch_itself(monkeypatch):
     assert result['result']['data'] == {'message': text}
     assert client.post(url + '/approve', json=credential()).status_code == 409
     assert calls == [1]
+
+
+def test_transport_response_headers_are_not_returned_or_logged(monkeypatch, caplog):
+    client, user, _, entry = setup(monkeypatch)
+    monkeypatch.setattr(vault.service_access, 'https_request', lambda *a, **k: (
+        200, {'content-type': 'application/json', 'x-debug-credential': SECRET}, b'{"saved":true}',
+    ))
+    pending = request(client, user, entry)
+    url = '/api/vault/assistant/requests/' + str(pending['id'])
+    response = client.post(url + '/approve', json=credential())
+    assert response.json() == {
+        'state': 'completed',
+        'result': {'http_status': 200, 'data': {'saved': True}, 'untrusted_content': True},
+    }
+    assert SECRET not in response.text + client.get(url).text + caplog.text
