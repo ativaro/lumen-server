@@ -49,3 +49,23 @@ without treating them as runner options. Supplying any test arguments replaces
 the default selection; it does not append options to the defaults.
 Missing dependencies or unrelated failures in ordinary collection must be reported;
 they must not be suppressed to obtain a green qualification result.
+
+Shared-vault, membership and epoch changes additionally require the genuine
+KDBX rekey/history drill with fresh API clients and Node sessions:
+
+```sh
+/path/to/server/.venv/bin/python -B scripts/check_vault_isolated.py \
+  --node /path/to/node \
+  --web-dependencies /path/to/web/node_modules \
+  tests/qualify_vault_environment.py tests/qualify_vault_shared_rekey.py
+```
+
+This checks real encrypted versions, old/new keys, member revocation, stale CAS
+branches and preserved entry history. It does not imply browser UI, concurrent
+transaction, hardware or retroactive erasure of previously downloaded copies.
+The browser entry lifecycle regression in
+`web/tests/vault-entry-lifecycle.browser.js` runs after the recorded isolated
+Q09 A/B fixture has opened the synthetic B entry. It observes clipboard API
+invocation with a test double; it never reads or modifies the operator clipboard.
+The qualification receipt must retain the fixture, worker instrumentation,
+build/source hashes and browser run so this precondition remains reproducible.
