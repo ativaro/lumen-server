@@ -10,6 +10,10 @@ import resource
 import re
 import traceback
 import signal
+import select
+import shlex
+import time
+import tarfile
 import subprocess
 import sys
 import tempfile
@@ -26,7 +30,8 @@ MODULES = {
     'sync_identity.py': '2b0d165458750d39025200840d26f7f811fa6957192be1707360fdc1870b223d',
 }
 ADDITIONS = {'scripts/check_vault_joined_isolated.py', 'tests/qualify_vault_joined_transport.py',
-             'tests/fixtures/q10_restored_vaults.json', 'tests/qualify_vault_joined_lost_ack.py'}
+             'tests/fixtures/q10_restored_vaults.json', 'tests/qualify_vault_joined_lost_ack.py',
+             'tests/qualify_vault_mobile_read.py', 'tests/vault_e3_connect.py'}
 
 
 def digest(data):
@@ -125,10 +130,11 @@ def owned_inner(args):
         os.environ['LUMEN_DATABASE_URL'] = make_conninfo(dbname='lumen_test', host=str(sock),
                                                        port=16795, user='lumen')
         sys.path.insert(0, str(REPO))
-        test_spec = importlib.util.spec_from_file_location('joined_case', REPO / 'tests/qualify_vault_joined_transport.py')
+        case_path = 'tests/qualify_vault_mobile_read.py' if args.slice == 'mobile-read' else 'tests/qualify_vault_joined_transport.py'
+        test_spec = importlib.util.spec_from_file_location('joined_case', REPO / case_path)
         case = importlib.util.module_from_spec(test_spec)
         test_spec.loader.exec_module(case)
-        result = case.run(args.slice)
+        result = case.run(args.nonce, args.expected_pin) if args.slice == 'mobile-read' else case.run(args.slice)
         result['namespaces'] = namespaces
         result['host_namespaces'] = json.loads(args.host_namespaces)
         result['postgres_tcp_listen'] = False
@@ -144,6 +150,76 @@ def owned_inner(args):
             pg('/usr/bin/pg_ctl', '-D', str(data), '-m', 'immediate', '-w', 'stop')
 
 
+
+def mobile_client(args, child, transport):
+    """Private bootstrap pipe -> reviewed own Mac runner; retain before device cleanup."""
+    started = time.monotonic()
+    client = None
+    ssh = ['ssh', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+           '-o', 'ExitOnForwardFailure=yes', '-o', 'ForwardAgent=no', '-o', 'ControlMaster=no']
+    remote = ['python3', args.mobile_release + '/run-e3-read.py', '--expected-mobile-pin', args.mobile_pin,
+              '--expected-server-pin', args.expected_pin]
+    receipt = None
+    try:
+        wire = b''
+        while not wire.endswith(b'\n'):
+            assert select.select([child.stdout], [], [], max(0, 30 - (time.monotonic() - started)))[0]
+            chunk = os.read(child.stdout.fileno(), 16385 - len(wire))
+            assert chunk
+            wire += chunk
+            assert len(wire) <= 16384
+        value = json.loads(wire)
+        assert value['nonce'] == args.nonce and value['server_pin'] == args.expected_pin
+        command = ssh + ['-R', '127.0.0.1:47443:' + str(transport / 'connect.sock'),
+                         'user@192.168.111.7', shlex.join(remote + ['--execute'])]
+        with tempfile.TemporaryFile() as output:
+            def output_limit(): resource.setrlimit(resource.RLIMIT_FSIZE, (65536, 65536))
+            client = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL, preexec_fn=output_limit)
+            client.communicate(wire, timeout=max(1, 170 - (time.monotonic() - started)))
+            output.seek(0); raw = output.read(65537)
+        assert len(raw) <= 65536
+        receipt = json.loads(raw)
+        assert set(receipt) == {'status', 'archive_sha256', 'created_uuid'}
+        assert receipt['status'] in ('NATIVE_READ_PASS', 'FAIL_RETAINED')
+        assert re.fullmatch('[0-9a-f]{64}', receipt['archive_sha256'])
+        ok = client.returncode == 0 and receipt['status'] == 'NATIVE_READ_PASS'
+        child.stdin.write(b'DONE\n' if ok else b'FAIL\n'); child.stdin.flush(); child.stdin.close()
+        child.wait(timeout=max(1, 180 - (time.monotonic() - started)))
+    finally:
+        if client is not None and client.poll() is None:
+            client.terminate()
+            try: client.wait(timeout=3)
+            except subprocess.TimeoutExpired: client.kill(); client.wait(timeout=2)
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL); child.wait(timeout=3)
+        # Device deletion is forbidden unless the complete evidence archive is verified locally.
+        if receipt is not None:
+            archive = args.evidence / 'mobile-evidence.tar.gz'
+            def archive_limit(): resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024**2, 32 * 1024**2))
+            subprocess.run(['scp', '-q', '-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+                            'user@192.168.111.7:' + args.mobile_release + '/e3-evidence.tar.gz', str(archive)],
+                           check=True, timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=archive_limit)
+            assert archive.stat().st_size <= 32 * 1024**2 and digest(archive.read_bytes()) == receipt['archive_sha256']
+            with tarfile.open(archive) as source:
+                members = source.getmembers()
+                assert len(members) <= 5000 and len({m.name for m in members}) == len(members)
+                assert sum(m.size for m in members) <= 64 * 1024**2
+                assert all(m.isfile() and not Path(m.name).is_absolute() and '..' not in Path(m.name).parts for m in members)
+                manifest = json.load(source.extractfile('e3-evidence-manifest.json'))
+                assert set(manifest) == {m.name for m in members} - {'e3-evidence-manifest.json'}
+                for name, expected in manifest.items():
+                    data = source.extractfile(name).read(expected['size'] + 1)
+                    assert len(data) == expected['size'] and digest(data) == expected['sha256']
+            (args.evidence / 'mobile-client-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+            if receipt['created_uuid']:
+                cleanup = remote + ['--cleanup', '--retained-archive-sha256', receipt['archive_sha256']]
+                result = subprocess.check_output(ssh + ['user@192.168.111.7', shlex.join(cleanup)], timeout=45)
+                cleaned = json.loads(result)
+                assert cleaned['status'] == 'OWN_DEVICE_DELETED' and cleaned['uuid'] == receipt['created_uuid']
+                (args.evidence / 'mobile-cleanup.json').write_text(json.dumps(cleaned, indent=2) + '\n')
+    assert client.returncode == 0 and receipt['status'] == 'NATIVE_READ_PASS' and child.returncode == 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-pin', required=True)
@@ -151,7 +227,10 @@ def main():
     parser.add_argument('--broker', type=Path)
     parser.add_argument('--evidence', type=Path)
     parser.add_argument('--scratch', type=Path)
-    parser.add_argument('--slice', choices=('d0-cas', 'lost-ack'), default='d0-cas')
+    parser.add_argument('--slice', choices=('d0-cas', 'lost-ack', 'mobile-read'), default='d0-cas')
+    parser.add_argument('--mobile-release')
+    parser.add_argument('--mobile-pin')
+    parser.add_argument('--nonce')
     parser.add_argument('--inside', action='store_true')
     parser.add_argument('--host-namespaces')
     args = parser.parse_args()
@@ -164,8 +243,13 @@ def main():
     assert not git('status', '--porcelain'), 'Source must be clean and pinned'
     assert set(git('diff', '--name-only', BASE, 'HEAD').splitlines()) == ADDITIONS
     assert sys.prefix != sys.base_prefix, 'Use the existing Server test venv'
-    broker = args.broker.resolve(strict=True)
-    assert digest(broker.read_bytes()) == BROKER_SHA
+    mobile = args.slice == 'mobile-read'
+    broker = None if mobile else args.broker.resolve(strict=True)
+    if not mobile: assert digest(broker.read_bytes()) == BROKER_SHA
+    if mobile:
+        assert re.fullmatch('[0-9a-f]{12}', args.nonce or '')
+        assert re.fullmatch('[0-9a-f]{40}', args.mobile_pin or '')
+        assert args.mobile_release == '/Users/user/Developer/LumenMobile-releases/20261019-vault-e3-read-' + args.nonce
     evidence_root = Path('/home/user/.local/state/lumen/vault-qualification-20261018')
     scratch_root = Path('/mnt/data/home/user/Lumen-Vault-Qualification/test-runs')
     assert args.evidence.resolve().is_relative_to(evidence_root)
@@ -179,7 +263,7 @@ def main():
         staging = Path(temporary)
         modules = staging / 'desktop'
         modules.mkdir()
-        for name, expected in MODULES.items():
+        for name, expected in ([] if mobile else MODULES.items()):
             content = subprocess.check_output(['git', '-C', str(args.desktop_repo), 'show', DESKTOP + ':files/' + name])
             assert digest(content) == expected
             (modules / name).write_bytes(content)
@@ -192,8 +276,13 @@ def main():
                    '--dev', '/dev', '--proc', '/proc', '--dir', '/etc', '--ro-bind', str(staging / 'passwd'), '/etc/passwd',
                    '--ro-bind', str(staging / 'group'), '/etc/group', '--ro-bind', str(venv), str(venv),
                    '--ro-bind', str(REPO), str(REPO),
-                   '--ro-bind', str(modules), '/qualification/desktop', '--ro-bind', str(broker), '/qualification/broker',
+                   '--ro-bind', str(modules), '/qualification/desktop',
                    '--bind', str(args.evidence.resolve()), '/qualification/evidence']
+        if not mobile:
+            command.extend(['--ro-bind', str(broker), '/qualification/broker'])
+        else:
+            transport = staging / 'transport'; transport.mkdir(mode=0o700)
+            command.extend(['--bind', str(transport), '/qualification/transport'])
         if (REPO / '.runtime').exists():
             command.extend(['--tmpfs', str(REPO / '.runtime')])
         for path, size in [('/tmp', 64), ('/run', 64), ('/qualification/run', 256), ('/qualification/storage', 16)]:
@@ -201,21 +290,28 @@ def main():
         command.extend(['--chdir', str(REPO), str(Path(sys.executable).absolute()), '-B', str(Path(__file__).resolve()),
                         '--expected-pin', args.expected_pin, '--slice', args.slice, '--inside', '--host-namespaces',
                         json.dumps({key: os.readlink('/proc/self/ns/' + key) for key in ('net', 'pid', 'ipc', 'uts')})])
+        if mobile: command.extend(['--nonce', args.nonce])
         child = subprocess.Popen(command, env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'},
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                                 stdin=subprocess.PIPE if mobile else None,
+                                 stdout=subprocess.PIPE if mobile else subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, start_new_session=True)
         timed_out = False
         try:
-            child.wait(timeout=180)
+            if mobile:
+                mobile_client(args, child, transport)
+            else:
+                child.wait(timeout=180)
         except subprocess.TimeoutExpired:
             timed_out = True
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait(timeout=3)
-    success = 'PASS_LOST_ACK_LINUX_ONLY' if args.slice == 'lost-ack' else 'PASS_D0_TLS_CAS_ONLY'
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait(timeout=3)
+    success = 'PASS_MOBILE_TLS_READ_ONLY' if mobile else ('PASS_LOST_ACK_LINUX_ONLY' if args.slice == 'lost-ack' else 'PASS_D0_TLS_CAS_ONLY')
     receipt = dict(status=success if child.returncode == 0 else 'FAIL_STOPPED',
                    exit=child.returncode, timeout180=timed_out, pin=args.expected_pin,
-                   validation_sha256=before, desktop_pin=DESKTOP, desktop_modules=MODULES,
-                   broker_sha256=BROKER_SHA, slice=args.slice,
-                   lost_ack_executed=args.slice == 'lost-ack' and child.returncode == 0, mobile_executed=False,
+                   validation_sha256=before, desktop_pin=None if mobile else DESKTOP, desktop_modules={} if mobile else MODULES,
+                   broker_sha256=None if mobile else BROKER_SHA, slice=args.slice,
+                   lost_ack_executed=args.slice == 'lost-ack' and child.returncode == 0, mobile_executed=mobile and child.returncode == 0,
                    sources_unchanged=before == {name: digest((REPO / name).read_bytes()) for name in ADDITIONS})
     (args.evidence / 'supervisor.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps({'status': receipt['status'], 'evidence': str(args.evidence)}))

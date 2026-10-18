@@ -91,7 +91,7 @@ def broker(root, commands):
     return replies[:-1]
 
 
-def certificate_files():
+def certificate_files(hostname=None):
     from cryptography import x509
     from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
     from cryptography.hazmat.primitives import hashes, serialization
@@ -110,7 +110,7 @@ def certificate_files():
             .issuer_name(name).public_key(leaf_key.public_key()).serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), True)
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)] if hostname else [x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
             .add_extension(x509.KeyUsage(True, False, True, False, False, False, False, False, False), True)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
