@@ -2840,7 +2840,7 @@
   "Eintragsverzeichnis entfernen": "Remove entry catalogue",
   "Einträge für Lumen sichtbar machen": "Make entries visible to Lumen",
   "Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Jede Verwendung braucht eine gesonderte Bestätigung.": "The catalogue contains no secrets. Visible names may reach your AI model. Each use requires separate confirmation.",
-  "Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.": "One-time use: the connector receives the credential only for this action. The AI model receives no secret. Service content may be returned as the result.",
+  "Einmalige Verwendung: Der Connector setzt den Zugang nur für diese Aktion ein. Dienstinhalte können an dein KI-Modell gelangen. Gib nur vertrauenswürdige Dienste frei: Manipulierte Antworten können Zugangsdaten enthalten.": "One-time use: the connector uses the credential only for this action. Service content may reach your AI model. Only approve trusted services: manipulated responses may contain credentials.",
   "Für die Bestätigung den Tresor oben entsperren.": "Unlock the vault above to confirm.",
   "Diese Aktion einmal erlauben": "Allow this action once",
   "Tresor zuerst entsperren und speichern.": "Unlock and save the vault first.",

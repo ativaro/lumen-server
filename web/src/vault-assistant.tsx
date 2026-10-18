@@ -74,7 +74,7 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
       <code>{row.action.method} {row.origin}{row.action.path}</code>
       {row.action.body!==null&&<pre>{JSON.stringify(row.action.body,null,2)}</pre>}
       {row.state==="pending"&&!row.expired?<>
-        <p>{tr("Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.")}</p>
+        <p>{tr("Einmalige Verwendung: Der Connector setzt den Zugang nur für diese Aktion ein. Dienstinhalte können an dein KI-Modell gelangen. Gib nur vertrauenswürdige Dienste frei: Manipulierte Antworten können Zugangsdaten enthalten.")}</p>
         {!worker&&<p>{tr("Für die Bestätigung den Tresor oben entsperren.")}</p>}
         <button disabled={working} onClick={()=>void run(()=>api(`/vault/assistant/requests/${row.id}/decline`,{}))}>{tr("Ablehnen")}</button>
         <button disabled={working||busy||!worker||version!==row.version_id||!!catalogue?.stale} onClick={()=>void run(()=>approve(row))}>{tr("Diese Aktion einmal erlauben")}</button>

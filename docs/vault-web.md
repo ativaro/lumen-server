@@ -5,8 +5,11 @@ PIN/passkey/Face ID unlock. Existing personal KDBX transport remains compatible.
 
 ## Boundaries and acceptance
 
-- Decrypt/edit/encrypt KDBX in the browser only. No plaintext, master passwords,
-  passkey PRF outputs, entry titles, or search terms in API calls, logs or model context.
+- Decrypt/edit/encrypt KDBX in the browser only. No master passwords, complete
+  vault keys or passkey PRF outputs in API calls, logs or model context. Explicit
+  assistant catalogue publication may send selected titles/types/service origins.
+  Explicit one-action approval may delegate only the selected service credential
+  to the executing server connector; it does not delegate the complete vault key.
 - Personal versions reuse the existing CAS protocol and account RLS.
 - Shared vaults have explicit members, read/edit roles and an owner. They use a
   separate shared passphrase, communicated outside Lumen. Removing a member requires
@@ -146,3 +149,15 @@ file objects are encrypted with the server key. Recovery now requires the object
 catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
 not copied by the existing server recovery bundle. Do not roll back to pre-061
 images after new encrypted writes or migration. See [storage](storage.md).
+
+## Delegated target responses
+
+An approved service necessarily receives its credential. The connector checks
+known finite credential representations and treats returned content as untrusted.
+An actively malicious permitted service can encode a credential in an unknown
+representation; neither text filters nor a response schema prove the result
+secret-free. Arbitrary authorized service results may reach the model and its
+normal task history. Only delegate to services trusted for that content flow.
+The approval notice states this boundary before credentials are requested.
+This is separate from opaque KDBX synchronization and explicitly published
+metadata; no whole-vault key is delegated by approving a service operation.
