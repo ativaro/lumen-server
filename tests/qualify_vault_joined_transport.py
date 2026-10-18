@@ -103,6 +103,7 @@ def certificate_files():
             .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(minutes=1))
             .not_valid_after(now + timedelta(hours=1)).add_extension(x509.BasicConstraints(ca=True, path_length=0), True)
             .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False)
             .sign(key, hashes.SHA256()))
     leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Lumen owned TLS')]))
@@ -112,6 +113,7 @@ def certificate_files():
             .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
             .add_extension(x509.KeyUsage(True, False, True, False, False, False, False, False, False), True)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(key.public_key()), False)
             .sign(key, hashes.SHA256()))
     ca, chain, private = RUN / 'ca.pem', RUN / 'chain.pem', RUN / 'leaf.key'
     ca.write_bytes(root.public_bytes(serialization.Encoding.PEM))
