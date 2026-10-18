@@ -128,16 +128,34 @@ def entries(user, query="", offset=0):
     )
 
 
-def propose(user, identity, scope, entry_id, action, reason):
+def task_context(db, identity, generation, user):
+    if identity is None or generation is None:
+        raise HTTPException(409, "Anfrage ohne gebundenen Auftrag. Bitte neu anfordern.")
+    from .service_tasks import guard
+    from .assistant_tools import principal, permitted, TOOLS
+    from .mobile_devices import lock
+
+    task = guard(db, identity, user, generation, ("running", "waiting_approval", "completed"))
+    caller = principal(task)
+    permitted(task, TOOLS["lumen_vault_request"], caller)
+    lock(db, caller, "tasks")
+    lock(db, caller, "vault_sync")
+    return task
+
+
+def propose(user, identity, scope, entry_id, action, reason, *, task):
     with connection(user["id"]) as db:
+        bound = task_context(db, task["id"], task["generation"], user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("vault-use:" + str(user["id"]),))
         old = db.execute("SELECT * FROM vault_use_requests WHERE id=%s", (identity,)).fetchone()
         if old:
-            if (old["scope"], old["entry_id"], old["action"], old["reason"]) != (
+            if (old["scope"], old["entry_id"], old["action"], old["reason"], old["task_id"], old["task_generation"]) != (
                 scope,
                 entry_id,
                 action.model_dump(),
                 reason,
+                bound["id"],
+                bound["generation"],
             ):
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
             return status(identity, user)
@@ -158,7 +176,7 @@ def propose(user, identity, scope, entry_id, action, reason):
         ):
             raise HTTPException(429, "Zu viele Tresoranfragen. Bitte später erneut versuchen.")
         db.execute(
-            "INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,task_id,task_generation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 identity,
                 user["id"],
@@ -169,6 +187,8 @@ def propose(user, identity, scope, entry_id, action, reason):
                 entry["origin"],
                 Jsonb(action.model_dump()),
                 reason,
+                bound["id"],
+                bound["generation"],
             ),
         )
     return status(identity, user)
@@ -327,6 +347,7 @@ def execute(identity, value, user):
         ).fetchone()
         if not row or row["state"] != "pending" or not row["valid"]:
             raise HTTPException(409, "Anfrage abgelaufen, abgelehnt oder bereits verwendet.")
+        task_context(db, row["task_id"], row["task_generation"], user)
         if current_version(db, row["scope"]) != row["version_id"]:
             raise HTTPException(409, "Tresor inzwischen geändert. Neue Anfrage erforderlich.")
         catalogue = db.execute(
@@ -349,6 +370,7 @@ def execute(identity, value, user):
     try:
         with connection(user["id"]) as db:
             lock(db, user, 'vault_sync')
+            task_context(db, row["task_id"], row["task_generation"], user)
             fresh = db.execute(
                 "SELECT version_id,entries FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
             ).fetchone()
@@ -366,6 +388,12 @@ def execute(identity, value, user):
     finally:
         cfg.clear()
     with connection(user["id"]) as db:
+        try:
+            with db.transaction():
+                task_context(db, row["task_id"], row["task_generation"], user)
+        except HTTPException:
+            # The request may have run, but an obsolete task cannot receive its reply.
+            state, result = "uncertain", None
         db.execute(
             "UPDATE vault_use_requests SET state=%s,result=%s WHERE id=%s", (state, Jsonb(result), identity)
         )

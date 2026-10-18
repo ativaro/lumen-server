@@ -452,7 +452,7 @@ def lumen_vault_request(task, user, call_id, scope: Title, entry_id: Title,
                        body: dict | list | None = None):
     """Request ONE exact HTTPS API action using a published token entry. No action runs yet, including GET. User must open Vault, unlock locally and explicitly approve the displayed entry, destination, method, path and body. Never pass credentials, auth headers or a target host. Secrets are injected only by the connector and never returned. Unsupported login/SSH/MCP entries cannot be exported. Return pending honestly; after approval use lumen_vault_request_status, never repeat a write with unknown outcome."""
     from .vault_catalogue import Action, propose
-    return propose(user, call_id, scope, entry_id, Action(method=method,path=path,body=body), reason)
+    return propose(user, call_id, scope, entry_id, Action(method=method,path=path,body=body), reason, task=task)
 
 
 @tool("vault_sync", private=True)

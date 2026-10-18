@@ -4,6 +4,7 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 from test_assistant_tools import task_for
+from test_native_tools import running
 from server import assistant_tools as tools, vault_catalogue as vault
 from server.db import connection
 
@@ -24,14 +25,12 @@ def setup(monkeypatch):
     return client, user, body, entry
 
 
-def request(user, entry):
-    return vault.propose(
-        user,
-        uuid4(),
-        "personal",
-        entry["id"],
-        vault.Action(method="POST", path="/api/items", body={"name": "sample"}),
-        "Create one item",
+def request(client, user, entry, *, task=None, identity=None):
+    return tools.invoke(
+        task or running(client, user), "lumen_vault_request",
+        dict(scope="personal", entry_id=entry["id"], method="POST", path="/api/items",
+             body={"name": "sample"}, reason="Create one item"),
+        identity or uuid4(),
     )
 
 
@@ -71,7 +70,7 @@ def test_exact_consent_cancel_replay_and_credential_reflection(monkeypatch):
         return 200, {"content-type": "application/json"}, b'{"saved":true}'
 
     monkeypatch.setattr(vault.service_access, "https_request", send)
-    proposal = request(user, entry)
+    proposal = request(client, user, entry)
     assert calls == [] and proposal["state"] == "pending"
     base = "/api/vault/assistant/requests/" + str(proposal["id"])
     stranger, _ = account()
@@ -84,7 +83,7 @@ def test_exact_consent_cancel_replay_and_credential_reflection(monkeypatch):
     client.post(base + "/decline").raise_for_status()
     assert client.post(base + "/approve", json=credential()).status_code == 409
     assert calls == []
-    proposal = request(user, entry)
+    proposal = request(client, user, entry)
     base = "/api/vault/assistant/requests/" + str(proposal["id"])
     result = client.post(base + "/approve", json=credential())
     assert result.status_code == 200 and result.json()["state"] == "completed", result.text
@@ -97,7 +96,7 @@ def test_exact_consent_cancel_replay_and_credential_reflection(monkeypatch):
         "https_request",
         lambda *a, **kw: (200, {"content-type": "application/json"}, json.dumps({"token": SECRET}).encode()),
     )
-    proposal = request(user, entry)
+    proposal = request(client, user, entry)
     base = "/api/vault/assistant/requests/" + str(proposal["id"])
     assert client.post(base + "/approve", json=credential()).json() == {"state": "uncertain", "result": None}
     assert SECRET not in client.get(base).text
@@ -108,7 +107,7 @@ def test_version_expiry_disable_and_bearer_cannot_approve(monkeypatch):
     monkeypatch.setattr(
         vault.service_access, "https_request", lambda *a, **k: pytest.fail("must never dispatch")
     )
-    proposal = request(user, entry)
+    proposal = request(client, user, entry)
     base = "/api/vault/assistant/requests/" + str(proposal["id"])
     device = client.post(
         "/api/devices", json={"name": "Synthetic Vault", "capabilities": ["vault_sync"]}
@@ -126,7 +125,7 @@ def test_version_expiry_disable_and_bearer_cannot_approve(monkeypatch):
         )
     assert client.post(base + "/approve", json=credential()).status_code == 409
 
-    proposal = request(user, entry)
+    proposal = request(client, user, entry)
     base = "/api/vault/assistant/requests/" + str(proposal["id"])
     blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"new"
     client.post(
@@ -138,7 +137,7 @@ def test_version_expiry_disable_and_bearer_cannot_approve(monkeypatch):
     assert client.get(base).status_code == 404
     assert client.post(base + "/approve", json=credential()).status_code == 409
     with pytest.raises(HTTPException):
-        request(user, entry)
+        request(client, user, entry)
     client.delete("/api/vault/assistant/catalogue?scope=personal").raise_for_status()
     assert client.get("/api/vault/assistant/catalogue").json() == []
     assert client.post(base + "/approve", json=credential()).status_code == 409
@@ -146,7 +145,7 @@ def test_version_expiry_disable_and_bearer_cannot_approve(monkeypatch):
 
 def test_hidden_entry_disappears_from_search_requests_and_use(monkeypatch):
     client, user, body, entry = setup(monkeypatch)
-    pending = request(user, entry)
+    pending = request(client, user, entry)
     base = "/api/vault/assistant/requests/" + str(pending["id"])
     monkeypatch.setattr(vault, "send_once", lambda *a: pytest.fail("hidden entry must not dispatch"))
     client.put("/api/vault/assistant/catalogue", json={**body, "entries": []}).raise_for_status()
@@ -157,14 +156,14 @@ def test_hidden_entry_disappears_from_search_requests_and_use(monkeypatch):
     assert client.get(base).status_code == 404
     assert client.post(base + "/approve", json=credential()).status_code == 409
     with pytest.raises(HTTPException):
-        request(user, entry)
+        request(client, user, entry)
 
 
 def test_hide_between_confirmation_and_dispatch_prevents_send(monkeypatch):
     from contextlib import contextmanager
 
     client, user, body, entry = setup(monkeypatch)
-    pending = request(user, entry)
+    pending = request(client, user, entry)
     original = vault.connection
     connections = 0
 
@@ -198,8 +197,10 @@ def test_shared_membership_revocation_hides_labels_and_denies_use(monkeypatch):
     reader.put(
         "/api/vault/assistant/catalogue", json=dict(scope=scope, version_id=version, entries=[entry])
     ).raise_for_status()
-    pending = vault.propose(
-        user, uuid4(), scope, entry["id"], vault.Action(path="/status"), "Read service status"
+    pending = tools.invoke(
+        running(reader, user), "lumen_vault_request",
+        dict(scope=scope, entry_id=entry["id"], method="GET", path="/status", reason="Read service status"),
+        uuid4(),
     )
     assert reader.get("/api/vault/assistant/catalogue").json()[0]["entries"] == [entry]
     rotated = str(uuid4())
@@ -251,7 +252,7 @@ def test_parallel_confirmation_sends_only_once(monkeypatch):
     import threading
 
     client, user, _, entry = setup(monkeypatch)
-    pending = request(user, entry)
+    pending = request(client, user, entry)
     started = threading.Event()
     release = threading.Event()
     calls = []
@@ -274,3 +275,156 @@ def test_parallel_confirmation_sends_only_once(monkeypatch):
             release.set()
         assert first.result()["state"] == "completed"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("change", ["cancelled", "failed", "interrupted", "generation", "lease"])
+def test_task_change_after_proposal_prevents_browser_dispatch(monkeypatch, change):
+    client, user, _, entry = setup(monkeypatch)
+    task = running(client, user)
+    pending = request(client, user, entry, task=task)
+    with connection() as db:
+        if change == "generation":
+            db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
+        elif change == "lease":
+            db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (task["id"],))
+        else:
+            db.execute("UPDATE tasks SET state=%s WHERE id=%s", (change, task["id"]))
+    sent = []
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200})
+    reply = client.post("/api/vault/assistant/requests/" + str(pending["id"]) + "/approve", json=credential())
+    assert reply.status_code == 409, reply.text
+    assert sent == []
+
+
+def test_completed_task_keeps_its_exact_pending_action_and_replay_binding(monkeypatch):
+    client, user, _, entry = setup(monkeypatch)
+    task = running(client, user)
+    identity = uuid4()
+    pending = request(client, user, entry, task=task, identity=identity)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',lease_until=NULL WHERE id=%s", (task["id"],))
+    assert request(client, user, entry, task=task, identity=identity)["id"] == pending["id"]
+    other = running(client, user)
+    with pytest.raises(HTTPException) as error:
+        request(client, user, entry, task=other, identity=identity)
+    assert error.value.status_code == 409
+    sent = []
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200, "data": {}})
+    path = "/api/vault/assistant/requests/" + str(pending["id"]) + "/approve"
+    assert client.post(path, json=credential()).json()["state"] == "completed"
+    assert client.post(path, json=credential()).status_code == 409
+    assert sent == [True]
+
+
+@pytest.mark.parametrize("change", ["revoke", "tasks", "vault_sync"])
+def test_originating_device_rights_are_checked_again_for_browser_approval(monkeypatch, change):
+    client, user, _, entry = setup(monkeypatch)
+    device = client.post("/api/devices", json={"name": "Synthetic Vault task", "capabilities": ["tasks", "vault_sync"]}).json()
+    task = running(client, user)
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *", (device["id"], task["id"])).fetchone()
+    pending = request(client, user, entry, task=task)
+    if change == "revoke":
+        client.delete("/api/devices/" + device["id"]).raise_for_status()
+    else:
+        client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": [c for c in ["tasks", "vault_sync"] if c != change]}).raise_for_status()
+    sent = []
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200})
+    reply = client.post("/api/vault/assistant/requests/" + str(pending["id"]) + "/approve", json=credential())
+    assert reply.status_code == 403, reply.text
+    assert sent == []
+
+
+@pytest.mark.parametrize("change", ["cancelled", "device_revoke", "device_capability"])
+def test_task_change_between_consumption_and_dispatch_does_not_send(monkeypatch, change):
+    from contextlib import contextmanager
+    client, user, _, entry = setup(monkeypatch)
+    task = running(client, user)
+    if change != "cancelled":
+        device = client.post("/api/devices", json={"name": "Synthetic dispatch", "capabilities": ["tasks", "vault_sync"]}).json()
+        with connection() as db:
+            task = db.execute("UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *", (device["id"], task["id"])).fetchone()
+    pending = request(client, user, entry, task=task)
+    original = vault.connection
+    calls = 0
+
+    @contextmanager
+    def cancel_after_consumption(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        first = calls == 1
+        with original(*args, **kwargs) as db:
+            yield db
+        if first:
+            with original() as db:
+                if change == "cancelled":
+                    db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
+                elif change == "device_revoke":
+                    db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
+                else:
+                    db.execute("UPDATE devices SET capabilities=ARRAY['tasks'] WHERE id=%s", (device["id"],))
+
+    monkeypatch.setattr(vault, "connection", cancel_after_consumption)
+    sent = []
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200})
+    assert vault.execute(pending["id"], credential(), user)["result"] is None
+    assert sent == []
+    with pytest.raises(HTTPException) as error:
+        vault.execute(pending["id"], credential(), user)
+    assert error.value.status_code == 409
+
+
+def test_legacy_unbound_request_fails_closed_without_rebinding(monkeypatch):
+    client, user, _, entry = setup(monkeypatch)
+    pending = request(client, user, entry)
+    with connection() as db:
+        db.execute("UPDATE vault_use_requests SET task_id=NULL,task_generation=NULL WHERE id=%s", (pending["id"],))
+    monkeypatch.setattr(vault, "send_once", lambda *a: pytest.fail("legacy unbound proposal must not dispatch"))
+    reply = client.post("/api/vault/assistant/requests/" + str(pending["id"]) + "/approve", json=credential())
+    assert reply.status_code == 409
+    with connection() as db:
+        row = db.execute("SELECT task_id,task_generation FROM vault_use_requests WHERE id=%s", (pending["id"],)).fetchone()
+    assert row == {"task_id": None, "task_generation": None}
+
+
+def test_changed_generation_cannot_reuse_an_old_proposal_identity(monkeypatch):
+    client, user, _, entry = setup(monkeypatch)
+    task = running(client, user)
+    identity = uuid4()
+    request(client, user, entry, task=task, identity=identity)
+    with connection() as db:
+        newer = db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s RETURNING *", (task["id"],)).fetchone()
+    with pytest.raises(HTTPException) as error:
+        request(client, user, entry, task=newer, identity=identity)
+    assert error.value.status_code == 409
+
+
+def test_revoked_task_cannot_receive_a_late_result(monkeypatch):
+    from contextlib import contextmanager
+    client, user, _, entry = setup(monkeypatch)
+    task = running(client, user)
+    pending = request(client, user, entry, task=task)
+    original = vault.connection
+    calls = 0
+    sent = []
+
+    @contextmanager
+    def cancel_after_io(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        second = calls == 2
+        with original(*args, **kwargs) as db:
+            yield db
+        if second:
+            with original() as db:
+                db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
+
+    monkeypatch.setattr(vault, "connection", cancel_after_io)
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200, "data": {"marker": "synthetic late result"}})
+    reply = vault.execute(pending["id"], credential(), user)
+    assert sent == [True]
+    assert reply["result"] is None
+    assert reply["state"] == "uncertain"
+    with original() as db:
+        row = db.execute("SELECT state,result FROM vault_use_requests WHERE id=%s", (pending["id"],)).fetchone()
+    assert row == {"state": "uncertain", "result": None}
