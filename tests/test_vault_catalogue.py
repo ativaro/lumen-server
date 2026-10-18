@@ -538,3 +538,32 @@ def test_original_mobile_actor_needs_a_current_session(monkeypatch, expired):
     reply = owner.post("/api/vault/assistant/requests/" + str(pending["id"]) + "/approve", json=credential())
     assert reply.status_code == (403 if expired else 200), reply.text
     assert sent == ([] if expired else [True])
+
+
+def test_catalogue_scope_query_preserves_legacy_listing_and_account_isolation(monkeypatch):
+    client, user, personal, entry = setup(monkeypatch)
+    shared = client.post("/api/vault/shared", json={"title": "Q08 scoped synthetic vault"}).json()
+    scope = "shared/" + shared["id"]
+    version = str(uuid4())
+    blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"synthetic-ciphertext"
+    client.post(
+        "/api/vault/shared/" + shared["id"] + "/versions/" + version + "?epoch=1", content=blob
+    ).raise_for_status()
+    client.put(
+        "/api/vault/assistant/catalogue", json={**personal, "scope": scope, "version_id": version}
+    ).raise_for_status()
+    assert {row["scope"] for row in client.get("/api/vault/assistant/catalogue").json()} == {
+        "personal",
+        scope,
+    }
+    assert len(vault.catalogues(user)) == 2
+    for selected in ("personal", scope):
+        rows = client.get("/api/vault/assistant/catalogue", params={"scope": selected}).json()
+        assert len(rows) == 1 and rows[0]["scope"] == selected
+        assert rows[0]["entries"] == [entry]
+    stranger, _ = account()
+    assert stranger.get("/api/vault/assistant/catalogue", params={"scope": scope}).json() == []
+    assert (
+        client.get("/api/vault/assistant/catalogue", params={"scope": "shared/" + str(uuid4())}).json() == []
+    )
+    assert client.get("/api/vault/assistant/catalogue", params={"scope": "unbounded"}).status_code == 422

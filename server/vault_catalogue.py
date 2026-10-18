@@ -4,11 +4,11 @@ import base64
 import http.client
 import json
 import re
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
@@ -89,11 +89,15 @@ def publish(body: Catalogue, user=Depends(current_user)):
 
 
 @router.get("/catalogue")
-def catalogues(user=Depends(current_user)):
+def catalogues(
+    user=Depends(current_user),
+    scope: Annotated[str | None, Query(pattern=r"^(personal|shared/[0-9a-f-]{36})$")] = None,
+):
     with connection(user["id"]) as db:
-        rows = db.execute(
-            "SELECT scope,version_id,entries,updated FROM vault_catalogues ORDER BY scope"
-        ).fetchall()
+        query = "SELECT scope,version_id,entries,updated FROM vault_catalogues"
+        if scope is not None:
+            query += " WHERE scope=%s"
+        rows = db.execute(query + " ORDER BY scope", (scope,) if scope is not None else ()).fetchall()
         result = []
         for row in rows:
             try:
