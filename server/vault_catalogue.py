@@ -201,15 +201,24 @@ def propose(user, identity, scope, entry_id, action, reason, *, task):
 
 
 @router.get("/requests")
-def requests(user=Depends(current_user)):
-    visible = {(c["scope"], c["version_id"], e["id"]) for c in catalogues(user) for e in c["entries"]}
+def requests(
+    user=Depends(current_user),
+    scope: Annotated[str | None, Query(pattern=r"^(personal|shared/[0-9a-f-]{36})$")] = None,
+    summary: bool = False,
+):
+    visible = {(c["scope"], c["version_id"], e["id"]) for c in catalogues(user, scope) for e in c["entries"]}
     with connection(user["id"]) as db:
         db.execute(
             "UPDATE vault_use_requests SET state='uncertain' WHERE state='executing' AND started<now()-interval '2 minutes'"
         )
-        rows = db.execute(
-            "SELECT *,expires<=now() AS expired FROM vault_use_requests ORDER BY created DESC LIMIT 50"
-        ).fetchall()
+        fields = (
+            "id,user_id,scope,version_id,entry_id,title,origin,action,reason,state,created,expires,started,task_id,task_generation"
+            if summary else "*"
+        )
+        query = "SELECT " + fields + ",expires<=now() AS expired FROM vault_use_requests"
+        if scope is not None:
+            query += " WHERE scope=%s"
+        rows = db.execute(query + " ORDER BY created DESC LIMIT 50", (scope,) if scope is not None else ()).fetchall()
     return [r for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
 
 

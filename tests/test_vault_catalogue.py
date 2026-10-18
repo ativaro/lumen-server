@@ -764,3 +764,130 @@ def test_scope_authority_is_locked_through_final_result_commit(monkeypatch, chan
         mutation.result(timeout=5).raise_for_status()
     assert sent == [True]
     assert client.get("/api/vault/assistant/requests/" + str(pending["id"])).status_code == 404
+
+
+@pytest.fixture
+def request_lists(monkeypatch):
+    client, user, personal, entry = setup(monkeypatch)
+    owner, _ = account()
+    shared = owner.post('/api/vault/shared', json={'title': 'Q08 request list fixture'}).json()
+    route = '/api/vault/shared/' + shared['id']
+    version = str(uuid4())
+    blob = bytes.fromhex('03d9a29a67fb4bb501000400') + b'list-fixture'
+    owner.post(route + '/versions/' + version + '?epoch=1', content=blob).raise_for_status()
+    owner.post(route + '/members', json={'email': user['email'], 'role': 'reader'}).raise_for_status()
+    shared_catalogue = dict(scope='shared/' + shared['id'], version_id=version, entries=[entry])
+    client.put('/api/vault/assistant/catalogue', json=shared_catalogue).raise_for_status()
+    task = running(client, user)
+    pending = request(client, user, entry, task=task)
+    other = tools.invoke(task, 'lumen_vault_request', dict(
+        scope=shared_catalogue['scope'], entry_id=entry['id'], method='GET', path='/status', reason='Read status'), uuid4())
+    from psycopg.types.json import Jsonb
+    large = {'synthetic': 'x' * (1024 * 1024)}
+    with connection(user['id']) as db:
+        db.execute("UPDATE vault_use_requests SET result=%s,state='completed'", (Jsonb(large),))
+        db.execute("UPDATE vault_use_requests SET expires=now()-interval '1 minute' WHERE id=%s", (pending['id'],))
+    return dict(client=client, user=user, personal=personal, shared=shared_catalogue,
+                pending=pending, other=other, owner=owner, route=route, blob=blob, large=large)
+
+
+@pytest.mark.parametrize('scope_kind', ['personal', 'shared'])
+def test_request_summary_selects_no_result_and_preserves_default_shape(request_lists, monkeypatch, scope_kind):
+    from contextlib import contextmanager
+
+    fixture = request_lists
+    client, user = fixture['client'], fixture['user']
+    scope = fixture[scope_kind]['scope']
+    endpoint = '/api/vault/assistant/requests'
+    default = client.get(endpoint).json()
+    assert len(default) == 2 and all(row['result'] == fixture['large'] for row in default)
+    assert client.get(endpoint, params={'summary': 'false'}).json() == default
+    assert client.get(endpoint, params={'summary': 'true'}).json() == [{k: v for k, v in row.items() if k != 'result'} for row in default]
+    assert {str(row['id']) for row in vault.requests(user)} == {row['id'] for row in default}
+    expected = [{k: v for k, v in row.items() if k != 'result'} for row in default if row['scope'] == scope]
+    assert len(expected) == 1 and expected[0]['expired'] == (scope_kind == 'personal')
+    observed = []
+    original = vault.connection
+
+    @contextmanager
+    def traced_connection(*args, **kwargs):
+        with original(*args, **kwargs) as db:
+            class Trace:
+                def execute(self, query, values=()):
+                    cursor = db.execute(query, values)
+                    if query.startswith('SELECT ') and ' FROM vault_use_requests' in query:
+                        observed.append((query, values, {column.name for column in cursor.description}))
+                    return cursor
+            yield Trace()
+
+    with monkeypatch.context() as trace:
+        trace.setattr(vault, 'connection', traced_connection)
+        response = client.get(endpoint, params={'scope': scope, 'summary': 'true'})
+    assert response.status_code == 200
+    assert observed and all('result' not in columns for _, _, columns in observed), observed
+    assert response.json() == expected
+    assert all(' WHERE scope=%s' in sql and values == (scope,) for sql, values, _ in observed)
+    assert client.get(endpoint, params={'scope': scope}).json() == [row for row in default if row['scope'] == scope]
+    # The separate single-status endpoint deliberately keeps its legacy result.
+    assert client.get(endpoint + '/' + expected[0]['id']).json()['result'] == fixture['large']
+
+
+def test_request_scope_filters_before_limit_and_catalogue_loading(request_lists, monkeypatch):
+    from contextlib import contextmanager
+
+    fixture = request_lists
+    client, user = fixture['client'], fixture['user']
+    with connection(user['id']) as db:
+        for _ in range(51):
+            db.execute(
+                "INSERT INTO vault_use_requests(id,user_id,scope,version_id,entry_id,title,origin,action,reason,created,task_id,task_generation) "
+                "SELECT %s,user_id,scope,version_id,entry_id,title,origin,action,reason,now()+interval '1 minute',task_id,task_generation "
+                "FROM vault_use_requests WHERE id=%s", (uuid4(), fixture['other']['id']))
+    endpoint = '/api/vault/assistant/requests'
+    assert len(client.get(endpoint).json()) == 50
+    assert all(row['scope'] == fixture['shared']['scope'] for row in client.get(endpoint).json())
+    catalogue_queries = []
+    original = vault.connection
+
+    @contextmanager
+    def trace_catalogues(*args, **kwargs):
+        with original(*args, **kwargs) as db:
+            class Trace:
+                def execute(self, query, values=()):
+                    if query.startswith('SELECT scope,version_id,entries,updated FROM vault_catalogues'):
+                        catalogue_queries.append((query, values))
+                    return db.execute(query, values)
+            yield Trace()
+
+    with monkeypatch.context() as trace:
+        trace.setattr(vault, 'connection', trace_catalogues)
+        response = client.get(endpoint, params={'scope': 'personal', 'summary': 'true'})
+    assert response.status_code == 200 and [row['id'] for row in response.json()] == [str(fixture['pending']['id'])]
+    assert catalogue_queries and all(' WHERE scope=%s' in sql and values == ('personal',) for sql, values in catalogue_queries)
+
+
+@pytest.mark.parametrize('change', ['personal_stale', 'shared_stale', 'shared_revoke', 'entry_hidden'])
+def test_scoped_request_summary_hides_inaccessible_or_stale_records(request_lists, change):
+    fixture = request_lists
+    client = fixture['client']
+    scope = 'personal' if change in ('personal_stale', 'entry_hidden') else fixture['shared']['scope']
+    endpoint = '/api/vault/assistant/requests'
+    stranger, _ = account()
+    assert stranger.get(endpoint, params={'scope': scope, 'summary': 'true'}).json() == []
+    assert client.get(endpoint, params={'scope': 'shared/' + str(uuid4()), 'summary': 'true'}).json() == []
+    assert client.get(endpoint, params={'scope': 'invalid', 'summary': 'true'}).status_code == 422
+    assert client.get(endpoint, params={'scope': scope, 'summary': 'true'}).json()
+    if change == 'entry_hidden':
+        client.put('/api/vault/assistant/catalogue', json={**fixture['personal'], 'entries': []}).raise_for_status()
+    elif change == 'personal_stale':
+        client.post('/api/vault/personal/versions/' + str(uuid4()) + '?expected=' + fixture['personal']['version_id'],
+                    content=fixture['blob'] + b'new').raise_for_status()
+    else:
+        query = '?epoch=1&expected=' + fixture['shared']['version_id']
+        if change == 'shared_revoke':
+            query += '&revoke=' + str(fixture['user']['id'])
+        fixture['owner'].post(fixture['route'] + '/versions/' + str(uuid4()) + query,
+                              content=fixture['blob'] + b'new').raise_for_status()
+    response = client.get(endpoint, params={'scope': scope, 'summary': 'true'})
+    assert response.status_code == 200 and response.json() == []
+    assert 'synthetic' not in response.text
