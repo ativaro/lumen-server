@@ -1,12 +1,40 @@
 import hashlib
 import secrets
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from threading import BoundedSemaphore
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
+from fastapi import HTTPException
 from .db import connection
 
-passwords = PasswordHasher()
+_password_slots = BoundedSemaphore(2)
+
+
+@contextmanager
+def _password_work():
+    if not _password_slots.acquire(blocking=False):
+        raise HTTPException(429, "Passwortverarbeitung ausgelastet. Bitte kurz erneut versuchen.",
+                            headers={"Retry-After": "1"})
+    try:
+        yield
+    finally:
+        _password_slots.release()
+
+
+class _BoundedPasswordHasher(PasswordHasher):
+    # Recovery and DUMMY creation also use passwords.hash directly.
+    def hash(self, *args, **kwargs):
+        with _password_work():
+            return super().hash(*args, **kwargs)
+
+    def verify(self, *args, **kwargs):
+        with _password_work():
+            return super().verify(*args, **kwargs)
+
+
+passwords = _BoundedPasswordHasher()
 
 
 def digest(value):
