@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Copy,
   Eye,
@@ -53,25 +53,26 @@ export function VaultEntry({
     [shown, setShown] = useState<string[]>([]),
     [copied, setCopied] = useState(""),
     [meta, setMeta] = useState({ modified: "", history: 0 });
+  const lifecycle = useRef(0);
   useEffect(() => {
-    let live = true;
+    const revision = ++lifecycle.current;
     if (id !== "new")
       worker
         .call("get", id)
         .then((v) => {
-          if (live) {
+          if (lifecycle.current === revision) {
             setFields(v.fields);
             setMeta(v);
             setLoaded(true);
           }
         })
         .catch(() => {
-          if (live) setError(tr("Eintrag konnte nicht geladen werden."));
+          if (lifecycle.current === revision) setError(tr("Eintrag konnte nicht geladen werden."));
         });
     return () => {
-      live = false;
+      ++lifecycle.current;
     };
-  }, [id]);
+  }, [id, worker]);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(""), 4000);
@@ -82,30 +83,41 @@ export function VaultEntry({
     dirty(true);
   };
   const copy = async (key: string) => {
+    const revision = lifecycle.current;
     try {
-      await navigator.clipboard.writeText(
-        editing
-          ? fields[key] || ""
-          : await worker.call<string>("field", id, key),
-      );
-      setCopied(key);
+      const value = editing ? fields[key] || "" : await worker.call<string>("field", id, key);
+      if (lifecycle.current !== revision) return;
+      await navigator.clipboard.writeText(value);
+      if (lifecycle.current === revision) setCopied(key);
     } catch {
-      setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
+      if (lifecycle.current === revision) setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
     }
   };
   async function reveal(key: string) {
+    const revision = lifecycle.current;
     try {
       const visible = shown.includes(key);
-      if (!editing)
-        setFields({
-          ...fields,
-          [key]: visible
-            ? "••••••••••••"
-            : await worker.call<string>("field", id, key),
-        });
+      if (!editing) {
+        const value = visible ? "••••••••••••" : await worker.call<string>("field", id, key);
+        if (lifecycle.current !== revision) return;
+        setFields({ ...fields, [key]: value });
+      }
       setShown(visible ? shown.filter((k) => k !== key) : [...shown, key]);
     } catch {
-      setError(tr("Eintrag konnte nicht geladen werden."));
+      if (lifecycle.current === revision) setError(tr("Eintrag konnte nicht geladen werden."));
+    }
+  }
+  async function load(edit: boolean) {
+    const revision = lifecycle.current;
+    try {
+      const value = await worker.call("get", id, edit);
+      if (lifecycle.current !== revision) return;
+      setFields(value.fields);
+      setShown([]);
+      setEditing(edit);
+      if (!edit) dirty(false);
+    } catch {
+      if (lifecycle.current === revision) setError(tr("Eintrag konnte nicht geladen werden."));
     }
   }
   if (!loaded)
@@ -329,19 +341,7 @@ export function VaultEntry({
               {id !== "new" && (
                 <button
                   type="button"
-                  onClick={() => {
-                    void worker
-                      .call("get", id)
-                      .then((v) => {
-                        setFields(v.fields);
-                        dirty(false);
-                        setEditing(false);
-                        setShown([]);
-                      })
-                      .catch(() =>
-                        setError(tr("Eintrag konnte nicht geladen werden.")),
-                      );
-                  }}
+                  onClick={() => void load(false)}
                 >
                   {tr("Abbrechen")}
                 </button>
@@ -352,18 +352,7 @@ export function VaultEntry({
               className="primary"
               type="button"
               disabled={!writable}
-              onClick={() =>
-                void worker
-                  .call("get", id, true)
-                  .then((v) => {
-                    setFields(v.fields);
-                    setShown([]);
-                    setEditing(true);
-                  })
-                  .catch(() =>
-                    setError(tr("Eintrag konnte nicht geladen werden.")),
-                  )
-              }
+              onClick={() => void load(true)}
             >
               {tr("Bearbeiten")}
             </button>
