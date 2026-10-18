@@ -125,6 +125,49 @@ def test_target_boundary_and_redaction_do_not_corrupt_json(monkeypatch):
             broker.Operation(id="x", title="x", path=path)
 
 
+@pytest.mark.parametrize("control", [chr(value) for value in (*range(32), 127)],
+                         ids=[f"U+{value:04X}" for value in (*range(32), 127)])
+@pytest.mark.parametrize("position", ["prefix", "hostname", "suffix"])
+def test_origin_rejects_ascii_controls_before_allowlist_or_dns(monkeypatch, control, position):
+    from fastapi import HTTPException
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Malformed origin reached the allowlist/database or DNS")
+
+    monkeypatch.setattr(broker, "allowed_origins", forbidden)
+    monkeypatch.setattr(broker.socket, "getaddrinfo", forbidden)
+    target = {"prefix": control + "https://service.test",
+              "hostname": "https://service" + control + ".test",
+              "suffix": "https://service.test" + control}[position]
+    for check in (False, True):
+        with pytest.raises(HTTPException) as denied:
+            broker.origin(target, check=check)
+        assert denied.value.status_code == 400
+
+
+@pytest.mark.parametrize("target,hostname,port", [
+    ("https://service.test", "service.test", None),
+    ("https://host.lan", "host.lan", None),
+    ("https://machine-name.local:8443", "machine-name.local", 8443),
+    ("https://192.168.1.2", "192.168.1.2", None),
+    ("https://192.168.1.2:8443", "192.168.1.2", 8443),
+    ("https://[fd00::1234]", "fd00::1234", None),
+    ("https://[fd00::1234]:8443", "fd00::1234", 8443),
+    ("https://xn--bcher-kva.example:443", "xn--bcher-kva.example", 443),
+])
+def test_origin_preserves_ascii_dns_lan_and_ip_targets(monkeypatch, target, hostname, port):
+    monkeypatch.setattr(broker, "allowed_origins", lambda: [target])
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Origin validation must not resolve DNS")
+
+    monkeypatch.setattr(broker.socket, "getaddrinfo", forbidden)
+    for check in (False, True):
+        parsed = broker.origin(target, check=check)
+        assert parsed.scheme == "https" and parsed.netloc == target[len("https://"):]
+        assert parsed.hostname == hostname and parsed.port == port
+
+
 @pytest.mark.parametrize("uppercase", [False, True], ids=["lowercase", "uppercase"])
 def test_redacts_finite_hex_forms_without_corrupting_json(uppercase):
     cfg = {"token_secret": SECRET, "token_id": "synthetic-service-id", "prefix": "Token"}

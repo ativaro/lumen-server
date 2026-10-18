@@ -66,6 +66,8 @@ class Service(BaseModel):
 
 
 def origin(value, check=True):
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise HTTPException(400, "Bitte einen reinen HTTPS-Ursprung angeben.")
     try:
         parsed = urlsplit(value)
     except ValueError:
