@@ -344,6 +344,25 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
     return await run_in_threadpool(execute, identity, value, user)
 
 
+def scope_context(db, row):
+    shared = row["scope"].startswith("shared/")
+    if shared:
+        from .vault_shared import access
+        # Shared readers cannot take UPDATE-policy row locks; this canonical
+        # advisory lock serializes all shared head/membership changes instead.
+        access(db, UUID(row["scope"][7:]))
+    catalogue = db.execute(
+        "SELECT version_id,entries FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
+    ).fetchone()
+    if (
+        not catalogue
+        or catalogue["version_id"] != row["version_id"]
+        or not any(e["id"] == row["entry_id"] and e["origin"] == row["origin"] and e["kind"] == "token" for e in catalogue["entries"])
+        or current_version(db, row["scope"], lock=not shared) != row["version_id"]
+    ):
+        raise HTTPException(409, "Freigabe inzwischen widerrufen.")
+
+
 def execute(identity, value, user):
     from .mobile_devices import lock
     with connection(user["id"]) as db:
@@ -354,16 +373,7 @@ def execute(identity, value, user):
             raise HTTPException(409, "Anfrage abgelaufen, abgelehnt oder bereits verwendet.")
         task_context(db, row["task_id"], row["task_generation"], user)
         lock(db, user, 'vault_sync')
-        if current_version(db, row["scope"]) != row["version_id"]:
-            raise HTTPException(409, "Tresor inzwischen geändert. Neue Anfrage erforderlich.")
-        catalogue = db.execute(
-            "SELECT * FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
-        ).fetchone()
-        entry = (
-            next((e for e in catalogue["entries"] if e["id"] == row["entry_id"]), None) if catalogue else None
-        )
-        if not entry or entry["origin"] != row["origin"] or entry["kind"] != "token":
-            raise HTTPException(409, "Eintrag nicht mehr verfügbar.")
+        scope_context(db, row)
         try:
             cfg = credentials(value, row["origin"])
             service_access.origin(cfg["origin"])
@@ -377,16 +387,7 @@ def execute(identity, value, user):
         with connection(user["id"]) as db:
             task_context(db, row["task_id"], row["task_generation"], user)
             lock(db, user, 'vault_sync')
-            fresh = db.execute(
-                "SELECT version_id,entries FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
-            ).fetchone()
-            if (
-                not fresh
-                or fresh["version_id"] != row["version_id"]
-                or not any(e["id"] == row["entry_id"] and e["origin"] == row["origin"] and e["kind"] == "token" for e in fresh["entries"])
-                or current_version(db, row["scope"], lock=True) != row["version_id"]
-            ):
-                raise HTTPException(409, "Freigabe inzwischen widerrufen.")
+            scope_context(db, row)
             result = send_once(cfg, row["action"])
         state = "completed" if 200 <= result["http_status"] < 300 else "failed"
     except (OSError, ValueError, RecursionError, http.client.HTTPException, HTTPException):
@@ -397,8 +398,10 @@ def execute(identity, value, user):
         try:
             with db.transaction():
                 task_context(db, row["task_id"], row["task_generation"], user)
+                lock(db, user, 'vault_sync')
+                scope_context(db, row)
         except HTTPException:
-            # The request may have run, but an obsolete task cannot receive its reply.
+            # The action may have run, but revoked task/scope authority cannot receive its reply.
             state, result = "uncertain", None
         db.execute(
             "UPDATE vault_use_requests SET state=%s,result=%s WHERE id=%s", (state, Jsonb(result), identity)

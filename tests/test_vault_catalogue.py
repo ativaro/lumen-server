@@ -567,3 +567,200 @@ def test_catalogue_scope_query_preserves_legacy_listing_and_account_isolation(mo
         client.get("/api/vault/assistant/catalogue", params={"scope": "shared/" + str(uuid4())}).json() == []
     )
     assert client.get("/api/vault/assistant/catalogue", params={"scope": "unbounded"}).status_code == 422
+
+
+@pytest.mark.parametrize("change", ["shared_revoke", "entry_removed", "new_version", "task_cancel"])
+def test_no_new_result_publication_after_completed_authority_change(monkeypatch, change):
+    from contextlib import contextmanager
+    owner, owner_user, catalogue, entry = setup(monkeypatch)
+    client, user = owner, owner_user
+    blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"q12-opaque-transport-fixture"
+    shared_route = None
+    if change == "shared_revoke":
+        client, user = account()
+        shared = owner.post("/api/vault/shared", json={"title": "Q12 synthetic shared"})
+        shared.raise_for_status()
+        shared_route = "/api/vault/shared/" + shared.json()["id"]
+        version = str(uuid4())
+        owner.post(shared_route + f"/versions/{version}?epoch=1", content=blob).raise_for_status()
+        owner.post(shared_route + "/members", json={"email": user["email"], "role": "reader"}).raise_for_status()
+        catalogue = dict(scope="shared/" + shared.json()["id"], version_id=version, entries=[entry])
+        client.put("/api/vault/assistant/catalogue", json=catalogue).raise_for_status()
+    task = running(client, user)
+    pending = tools.invoke(task, "lumen_vault_request", dict(
+        scope=catalogue["scope"], entry_id=entry["id"], method="POST", path="/api/items",
+        body={"name": "q12 synthetic"}, reason="One synthetic action"), uuid4())
+    endpoint = "/api/vault/assistant/requests/" + str(pending["id"])
+    original = vault.connection
+    phases = 0
+    sent = []
+    changed = []
+
+    def reply(*args, **kwargs):
+        sent.append(True)
+        return 200, {"content-type": "application/json"}, b'{"private_business_marker":"Q12-synthetic-authorized-reply"}'
+
+    @contextmanager
+    def change_after_io_commit(*args, **kwargs):
+        nonlocal phases
+        phases += 1
+        after_dispatch = phases == 2
+        with original(*args, **kwargs) as db:
+            yield db
+        # The dispatch transaction and its task/catalogue/version locks are now committed.
+        # This is before execute enters its final result-publication transaction.
+        if after_dispatch:
+            assert len(sent) == 1
+            if change == "shared_revoke":
+                rotated = str(uuid4())
+                response = owner.post(
+                    shared_route + f"/versions/{rotated}?epoch=1&expected={catalogue['version_id']}&revoke={user['id']}",
+                    content=blob + b"different-opaque-ciphertext")
+                assert response.status_code == 200 and response.json()["applied"]
+                assert response.json()["version"]["epoch"] == 2
+                assert client.get(shared_route + "/versions").status_code == 404
+                assert client.get("/api/vault/assistant/catalogue").json() == []
+                changed.append("owner rotation epoch2 + reader revoked, API404")
+            elif change == "entry_removed":
+                client.put("/api/vault/assistant/catalogue", json={**catalogue, "entries": []}).raise_for_status()
+                assert client.get("/api/vault/assistant/catalogue").json()[0]["entries"] == []
+                changed.append("published entry removed, same version")
+            elif change == "new_version":
+                identity = str(uuid4())
+                response = client.post(
+                    f"/api/vault/personal/versions/{identity}?expected={catalogue['version_id']}", content=blob)
+                assert response.status_code == 200 and response.json()["applied"]
+                assert client.get("/api/vault/assistant/catalogue").json()[0]["stale"]
+                changed.append("new current version, old catalogue stale")
+            else:
+                with original() as db:
+                    db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
+                changed.append("task cancelled, existing protected control")
+
+    monkeypatch.setattr(vault.service_access, "https_request", reply)
+    monkeypatch.setattr(vault, "connection", change_after_io_commit)
+    response = client.post(endpoint + "/approve", json=credential())
+    assert response.status_code == 200, (response.text, sent, changed, phases)
+    observed = response.json()
+    assert len(sent) == 1 and len(changed) == 1
+    status_after = client.get(endpoint).status_code
+    with original() as db:
+        persisted = db.execute("SELECT state,result FROM vault_use_requests WHERE id=%s", (pending["id"],)).fetchone()
+    print(json.dumps({"case": change, "after_dispatch_change": changed,
+                      "dispatches": len(sent), "approve_state": observed["state"],
+                      "approve_result_present": observed["result"] is not None,
+                      "persisted_result_present": persisted["result"] is not None,
+                      "request_status_after": status_after}))
+    # This does not undo the remote action. It prevents a new response publication
+    # after the relevant local access/version/entry authority has changed.
+    assert observed == {"state": "uncertain", "result": None}
+    assert persisted == {"state": "uncertain", "result": None}
+    assert client.post(endpoint + "/approve", json=credential()).status_code == 409
+    assert sent == [True]
+
+
+@pytest.mark.parametrize("change", ["shared_revoke", "entry_removed", "new_version"])
+def test_scope_authority_is_locked_through_final_result_commit(monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    import threading
+    import time
+    from server import vault_shared, vault_sync
+
+    owner, owner_user, catalogue, entry = setup(monkeypatch)
+    client, user = owner, owner_user
+    blob = bytes.fromhex("03d9a29a67fb4bb501000400") + b"q12-publication-lock"
+    shared_route = None
+    if change == "shared_revoke":
+        client, user = account()
+        shared = owner.post("/api/vault/shared", json={"title": "Q12 publication lock"}).json()
+        shared_route = "/api/vault/shared/" + shared["id"]
+        version = str(uuid4())
+        owner.post(shared_route + f"/versions/{version}?epoch=1", content=blob).raise_for_status()
+        owner.post(shared_route + "/members", json={"email": user["email"], "role": "reader"}).raise_for_status()
+        catalogue = dict(scope="shared/" + shared["id"], version_id=version, entries=[entry])
+        client.put("/api/vault/assistant/catalogue", json=catalogue).raise_for_status()
+    task = running(client, user)
+    pending = tools.invoke(task, "lumen_vault_request", dict(
+        scope=catalogue["scope"], entry_id=entry["id"], method="POST", path="/api/items",
+        body={"name": "synthetic publication lock"}, reason="One synthetic action"), uuid4())
+    entered, release = threading.Event(), threading.Event()
+    pids, sent = {}, []
+    original = vault.connection
+    phases = 0
+
+    class FinalPublication:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def execute(self, query, *args, **kwargs):
+            if query.startswith("UPDATE vault_use_requests SET state=%s,result=%s"):
+                # The successful guard savepoint has already been released here.
+                pids["publication"] = self.db.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+                entered.set()
+                assert release.wait(10)
+            return self.db.execute(query, *args, **kwargs)
+
+    @contextmanager
+    def observe_vault(*args, **kwargs):
+        nonlocal phases
+        executing = threading.get_ident() == pids.get("execution_thread")
+        if executing:
+            phases += 1
+        with original(*args, **kwargs) as db:
+            if not executing and change == "entry_removed":
+                pids["mutation"] = db.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            yield FinalPublication(db) if executing and phases == 3 else db
+
+    module = vault_shared if change == "shared_revoke" else vault_sync
+    mutation_connection = module.connection
+
+    @contextmanager
+    def observe_mutation(*args, **kwargs):
+        with mutation_connection(*args, **kwargs) as db:
+            pids["mutation"] = db.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            yield db
+
+    def mutate():
+        if change == "entry_removed":
+            return client.put("/api/vault/assistant/catalogue", json={**catalogue, "entries": []})
+        if change == "new_version":
+            return client.post(f"/api/vault/personal/versions/{uuid4()}?expected={catalogue['version_id']}", content=blob)
+        return owner.post(shared_route + f"/versions/{uuid4()}?epoch=1&expected={catalogue['version_id']}&revoke={user['id']}",
+                          content=blob + b"rotated ciphertext")
+
+    def approve():
+        pids["execution_thread"] = threading.get_ident()
+        return vault.execute(pending["id"], credential(), user)
+
+    monkeypatch.setattr(vault, "connection", observe_vault)
+    if change != "entry_removed":
+        monkeypatch.setattr(module, "connection", observe_mutation)
+    monkeypatch.setattr(vault, "send_once", lambda *args: sent.append(True) or {"http_status": 200, "data": {"synthetic": True}})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        publication = pool.submit(approve)
+        if not entered.wait(5):
+            publication.result(timeout=1)
+            pytest.fail("Publication did not reach final update")
+        mutation = pool.submit(mutate)
+        try:
+            blocked = False
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not mutation.done():
+                if "mutation" in pids:
+                    with original() as db:
+                        blockers = db.execute("SELECT pg_blocking_pids(%s) pids", (pids["mutation"],)).fetchone()["pids"]
+                    if pids["publication"] in blockers:
+                        blocked = True
+                        break
+                time.sleep(0.01)
+            assert blocked, "Authority mutation must wait for the exact publication transaction"
+        finally:
+            release.set()
+        assert publication.result(timeout=5) == {"state": "completed", "result": {"http_status": 200, "data": {"synthetic": True}}}
+        mutation.result(timeout=5).raise_for_status()
+    assert sent == [True]
+    assert client.get("/api/vault/assistant/requests/" + str(pending["id"])).status_code == 404
