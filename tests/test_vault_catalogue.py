@@ -428,3 +428,113 @@ def test_revoked_task_cannot_receive_a_late_result(monkeypatch):
     with original() as db:
         row = db.execute("SELECT state,result FROM vault_use_requests WHERE id=%s", (pending["id"],)).fetchone()
     assert row == {"state": "uncertain", "result": None}
+
+
+@pytest.mark.parametrize("change", ["revoke", "capability", "account", "group"])
+def test_original_desktop_authority_is_locked_through_dispatch(monkeypatch, change):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    import threading
+    import time
+    from server import auth, devices, device_lifecycle
+
+    client, user, _, entry = setup(monkeypatch)
+    device = client.post("/api/devices", json={"name": "Synthetic locked dispatch", "capabilities": ["tasks", "vault_sync"]}).json()
+    task = running(client, user)
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *", (device["id"], task["id"])).fetchone()
+    pending = request(client, user, entry, task=task)
+    admin = None
+    if change == "account":
+        admin, administrator = account()
+        with connection() as db:
+            db.execute("UPDATE users SET admin=true WHERE id=%s", (administrator["id"],))
+    entered, release = threading.Event(), threading.Event()
+    pids, sent = {}, []
+    original = vault.connection
+    calls = 0
+
+    @contextmanager
+    def dispatch_connection(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        pids["dispatch_thread"] = threading.get_ident()
+        second = calls == 2
+        with original(*args, **kwargs) as db:
+            if second:
+                pids["dispatch"] = db.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            yield db
+
+    module = {"revoke": device_lifecycle, "capability": devices, "account": auth, "group": devices}[change]
+    mutation_connection = module.connection
+
+    @contextmanager
+    def observe_mutation(*args, **kwargs):
+        with mutation_connection(*args, **kwargs) as db:
+            if threading.get_ident() != pids.get("dispatch_thread"):
+                pids["mutation"] = db.execute("SELECT pg_backend_pid() pid").fetchone()["pid"]
+            yield db
+
+    def mutate():
+        if change == "revoke":
+            return client.delete("/api/devices/" + device["id"])
+        if change == "capability":
+            return client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]})
+        if change == "group":
+            return client.put("/api/device-groups/" + str(uuid4()), json={"name": "Synthetic concurrent group", "devices": [device["id"]]})
+        return admin.post("/api/people/" + str(user["id"]) + "/disable")
+
+    def send(*args):
+        entered.set()
+        assert release.wait(10)
+        sent.append(True)
+        return {"http_status": 200, "data": {"synthetic": True}}
+
+    monkeypatch.setattr(vault, "connection", dispatch_connection)
+    monkeypatch.setattr(module, "connection", observe_mutation)
+    monkeypatch.setattr(vault, "send_once", send)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        dispatch = pool.submit(vault.execute, pending["id"], credential(), user)
+        assert entered.wait(5)
+        mutation = pool.submit(mutate)
+        try:
+            blocked = False
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not mutation.done():
+                if "mutation" in pids:
+                    with connection() as db:
+                        blockers = db.execute("SELECT pg_blocking_pids(%s) blockers", (pids["mutation"],)).fetchone()["blockers"]
+                    if pids["dispatch"] in blockers:
+                        blocked = True
+                        break
+                threading.Event().wait(0.01)
+            assert blocked, "authority revocation committed while an old dispatch still held authority"
+            assert sent == []
+        finally:
+            release.set()
+        assert mutation.result(timeout=10).status_code == 200
+        assert dispatch.result(timeout=10)["state"] in ("completed", "uncertain")
+    assert sent == [True]
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_original_mobile_actor_needs_a_current_session(monkeypatch, expired):
+    from test_mobile_login import phone
+
+    owner, user, _, entry = setup(monkeypatch)
+    mobile = phone()
+    login = mobile.post("/api/auth/mobile/password", json={"email": user["email"], "password": "a sufficiently long test phrase"})
+    assert login.status_code == 200
+    identity = mobile.get("/api/me").json()["user"]["device_id"]
+    task = running(owner, user)
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *", (identity, task["id"])).fetchone()
+    pending = request(owner, user, entry, task=task)
+    if expired:
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=now()-interval '1 second' WHERE device_id=%s", (identity,))
+    sent = []
+    monkeypatch.setattr(vault, "send_once", lambda *a: sent.append(True) or {"http_status": 200, "data": {}})
+    reply = owner.post("/api/vault/assistant/requests/" + str(pending["id"]) + "/approve", json=credential())
+    assert reply.status_code == (403 if expired else 200), reply.text
+    assert sent == ([] if expired else [True])

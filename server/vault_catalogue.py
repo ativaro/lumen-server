@@ -133,13 +133,15 @@ def task_context(db, identity, generation, user):
         raise HTTPException(409, "Anfrage ohne gebundenen Auftrag. Bitte neu anfordern.")
     from .service_tasks import guard
     from .assistant_tools import principal, permitted, TOOLS
-    from .mobile_devices import lock
+    from psycopg.errors import InsufficientPrivilege
 
     task = guard(db, identity, user, generation, ("running", "waiting_approval", "completed"))
+    try:
+        db.execute("SELECT lumen_lock_vault_actor(%s)", (task.get("tool_device_id"),))
+    except InsufficientPrivilege:
+        raise HTTPException(403, "Die Auftragsfreigabe wurde entzogen.") from None
     caller = principal(task)
     permitted(task, TOOLS["lumen_vault_request"], caller)
-    lock(db, caller, "tasks")
-    lock(db, caller, "vault_sync")
     return task
 
 
@@ -341,13 +343,13 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
 def execute(identity, value, user):
     from .mobile_devices import lock
     with connection(user["id"]) as db:
-        lock(db, user, 'vault_sync')
         row = db.execute(
             "SELECT *,expires>now() valid FROM vault_use_requests WHERE id=%s FOR UPDATE", (identity,)
         ).fetchone()
         if not row or row["state"] != "pending" or not row["valid"]:
             raise HTTPException(409, "Anfrage abgelaufen, abgelehnt oder bereits verwendet.")
         task_context(db, row["task_id"], row["task_generation"], user)
+        lock(db, user, 'vault_sync')
         if current_version(db, row["scope"]) != row["version_id"]:
             raise HTTPException(409, "Tresor inzwischen geändert. Neue Anfrage erforderlich.")
         catalogue = db.execute(
@@ -369,8 +371,8 @@ def execute(identity, value, user):
     state = "uncertain"
     try:
         with connection(user["id"]) as db:
-            lock(db, user, 'vault_sync')
             task_context(db, row["task_id"], row["task_generation"], user)
+            lock(db, user, 'vault_sync')
             fresh = db.execute(
                 "SELECT version_id,entries FROM vault_catalogues WHERE scope=%s FOR SHARE", (row["scope"],)
             ).fetchone()
