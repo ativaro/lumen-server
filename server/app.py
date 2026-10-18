@@ -2,6 +2,7 @@ import os
 import asyncio
 import logging
 import json
+import re
 from uuid import uuid4
 from contextlib import asynccontextmanager, nullcontext
 from fastapi import FastAPI, Request, HTTPException
@@ -94,6 +95,12 @@ async def lifespan(app):
 
 app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
 
+RAW_UPLOAD = re.compile(
+    r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
+    r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
+    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+)/?"
+)
+
 
 @app.exception_handler(RequestValidationError)
 async def invalid_request(request: Request, error: RequestValidationError):
@@ -109,10 +116,11 @@ async def boundaries(request: Request, call_next):
     request_id = uuid4().hex
     try:
         # one buffered upload across API processes; increase only with measured RAM headroom.
-        media = request.headers.get("content-type", "").split(";", 1)[0]
+        media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         buffered = request.method in ("POST", "PUT") and (
             media in ("multipart/form-data", "application/octet-stream")
             or request.url.path.startswith("/backup/")
+            or RAW_UPLOAD.fullmatch(request.url.path)
         )
         from .storage import upload_slot
 

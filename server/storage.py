@@ -646,6 +646,13 @@ def collect_deleted():
         for row in db.execute(
             "SELECT target_id,key FROM storage_gc ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 10"
         ).fetchall():
+            # A publication always wins over a stale cleanup marker.
+            if db.execute(
+                "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s",
+                (row['target_id'], row['key']),
+            ).fetchone():
+                db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row['target_id'], row['key']))
+                continue
             try:
                 Objects(target(row["target_id"])).delete(row["key"])
             except HTTPException:

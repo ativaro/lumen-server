@@ -63,6 +63,29 @@ def stage(identity):
     return root / str(identity)
 
 
+def check_staging(db, additional=0):
+    """Reserve whole uploads across users, on the filesystem that holds the stage."""
+    root = stage(UUID(int=0)).parent
+    for resource in ('drive-staging', 'filesystem:' + str(root.stat().st_dev)):
+        if not db.execute(
+            'SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok', (resource,)
+        ).fetchone()['ok']:
+            raise HTTPException(503, 'Zwischenspeicher ist beschäftigt. Bitte erneut versuchen.')
+    pending = db.execute(
+        'SELECT coalesce(sum(size),0) reserved, coalesce(sum(size-received),0) remaining '
+        'FROM drive_uploads WHERE NOT completed'
+    ).fetchone()
+    stats = shutil.disk_usage(root)
+    budget = int(os.getenv('LUMEN_DRIVE_STAGE_BUDGET_BYTES', str(10 * 1024**3)))
+    reserve_bytes = int(os.getenv('LUMEN_DRIVE_STAGE_RESERVE_BYTES', str(10 * 1024**3)))
+    percent = int(os.getenv('LUMEN_DRIVE_STAGE_RESERVE_PERCENT', '10'))
+    if budget < 0 or reserve_bytes < 0 or not 0 <= percent <= 90:
+        raise HTTPException(503, 'Ungültige Zwischenspeichergrenzen. Serverkonfiguration prüfen.')
+    reserve = max(reserve_bytes, stats.total * percent // 100)
+    if pending['reserved'] + additional > budget or stats.free - pending['remaining'] - additional < reserve:
+        raise HTTPException(507, 'Zwischenspeicherreserve oder Budget erreicht. Übertragung kann später fortgesetzt werden.')
+
+
 def identity(user, workspace, request_id):
     return uuid5(principal(user), str(workspace) + ":" + str(request_id))
 
@@ -188,6 +211,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         ).fetchone()["n"]
         if count >= 128:
             raise HTTPException(409, "Bitte zuerst laufende Übertragungen abschließen oder abbrechen.")
+        check_staging(db, body.size)
         row = db.execute(
             "INSERT INTO drive_uploads(id,user_id,device_id,workspace_id,size,metadata) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
             (key, user["id"], principal(user), destination, body.size, Jsonb(metadata)),
@@ -212,9 +236,8 @@ async def append(key: UUID, request: Request, offset: int, user=Depends(upload_u
     with session(key, user) as (db, row):
         if row["completed"] or offset != row["received"] or not data or offset + len(data) > row["size"]:
             raise HTTPException(409, "Übertragungsstand neu abfragen.")
+        check_staging(db)
         path = stage(key)
-        if shutil.disk_usage(path.parent).free < len(data) + 64 * 1024**2:
-            raise HTTPException(507, "Zwischenspeicher voll. Übertragung kann später fortgesetzt werden.")
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "r+b") as stream:

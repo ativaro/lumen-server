@@ -116,9 +116,9 @@ Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und 
 
 ## Sicherungen, Kapazität und Wiederherstellung
 
-Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Das Files-Arbeitsraumlimit bleibt `LUMEN_WORKSPACE_QUOTA_BYTES` (10 GiB); dies ist ein logisches Limit, keine Anzeige der physischen Kapazität. Ein größeres Ziel erhöht es nicht automatisch.
+Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Das logische Dateilimit pro Speicher- und Rechtezuordnung bleibt aus Kompatibilitätsgründen `LUMEN_WORKSPACE_QUOTA_BYTES` (10 GiB); es bezeichnet keinen auswählbaren Arbeitsraum und zeigt keine physische Kapazität an. Ein größeres Ziel erhöht es nicht automatisch.
 
-Uploads bleiben auf 64 MiB pro Datei und 128 MiB pro Backup-Block begrenzt. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
+Direkte Datei-Uploads bleiben auf 64 MiB und Backup-Blöcke auf 128 MiB begrenzt. Größere Drive-Dateien verwenden den fortsetzbaren Upload in Abschnitten bis 4 MiB; dabei gelten weiterhin das logische Dateilimit sowie das gemeinsame Zwischen- und Zielspeicherbudget. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
 
 **Für Disaster Recovery gehören PostgreSQL einschließlich Objektkatalog, LUMEN_SECRET_KEY und alle verwendeten Speicherziele zusammen.** Externe NAS-Ordner/Buckets müssen separat gesichert werden. Das bestehende `deploy/recovery.py` kopiert die lokalen Docker-Volumes, nicht automatisch externe Speicherziele. Bei einem Restore müssen dieselben Ziele, Marker und Freigaben wieder verfügbar sein. Externe Objektdateien sind kein eigenständig lesbarer Restic-Dateisystemordner; der Server stellt sie anhand des Datenbankkatalogs bereit.
 
@@ -134,13 +134,13 @@ Optional `LUMEN_TEST_S3_KEY` und `LUMEN_TEST_S3_SECRET` setzen. Der Test erstell
 
 ## Sichtbarkeit und Belegung
 
-Speicherzweck und physisches Ziel sind unabhängig. `files.purpose` unterscheidet `user`, `context`, `note_asset` und `task_result`. Nur `user` wird in Files, dessen Papierkorb/Ordnerzähler und als Datei in der globalen Suche aufgeführt. Reader, bestehende Kontextverknüpfungen und appbezogene Downloads bleiben über ihre berechtigten Verweise erreichbar. Die Einstufung gewährt niemals zusätzliche Arbeitsraumrechte. Persönliche Anwendungsdaten werden kein gemeinsamer Systembestand.
+Speicherzweck und physisches Ziel sind unabhängig. `files.purpose` unterscheidet `user`, `context`, `note_asset` und `task_result`. Nur `user` wird in Files, dessen Papierkorb/Ordnerzähler und als Datei in der globalen Suche aufgeführt. Reader, bestehende Kontextverknüpfungen und appbezogene Downloads bleiben über ihre berechtigten Verweise erreichbar. Die Einstufung gewährt niemals zusätzliche Zugriffsrechte auf fremde Daten oder Projekte. Persönliche Anwendungsdaten werden kein gemeinsamer Systembestand.
 
 `POST /api/files/{id}/save` erzeugt eine eigenständige Nutzerkopie im Datenziel und hält ihre Herkunft mit `saved_from` fest. Wiederholte Klicks liefern dieselbe Kopie, auch wenn sie bereits umbenannt oder in den Papierkorb verschoben wurde. App-Dateien können nicht über Files umbenannt, favorisiert, verschoben oder wiederhergestellt werden. Der Export einer Erinnerung erfolgt in Lumen Wissen unter **Mehr → Als Markdown exportieren**, ohne eine interne Datei in Files anzulegen.
 
 Migration 057 ordnet unveränderte, unorganisierte Dateien mit tatsächlichem `tasks.artifact_id`-Verweis als Auftragsergebnisse ein. Notizanhänge werden nur anhand ihrer belegten Notizreferenz, Prüfsumme und deterministischen UUID erkannt. Bereits organisierte/umbenannte/favorisierte Dateien und unklare Altbestände bleiben Nutzerdateien. Insbesondere werden alte Kontextdateien nicht anhand ihres Namens geraten. Es werden weder Inhalte verschoben noch gelöscht.
 
-Unter Einstellungen wird die Belegung getrennt angezeigt: Nutzerdateien mit allen Versionen/Papierkorb; App-Dateien plus gespeicherte Wissenstexte (ohne Datenbank-Metadaten); eigener Engine-Cache im gewählten Arbeitsraum; eigene externe Backup-Blöcke. Lokale Restic-Volumes sind im API-Container nicht messbar und werden ausdrücklich als unvollständig erfasst ausgewiesen. Die Cache-Ermittlung folgt keinen Symlinks und bricht oberhalb von 10.000 Einträgen mit „Nicht ermittelbar“ ab. Anonyme Upload-/S3-Lesepuffer werden beim Schließen automatisch entfernt; bestehende Engine-Caches werden nicht während laufender Engines gelöscht. Das Arbeitsraumlimit gilt weiterhin gemeinsam für Nutzer- und App-Dateiblobs, nicht zusätzlich für PostgreSQL-Texte.
+Unter Einstellungen wird die für das angemeldete Konto sichtbare Belegung getrennt angezeigt: Nutzerdateien mit allen Versionen/Papierkorb; App-Dateien plus gespeicherte Wissenstexte (ohne Datenbank-Metadaten); eigene externe Backup-Blöcke. Freigaben auf einzelne Daten bleiben maßgeblich; es gibt keine globale Arbeitsraum-Auswahl. Der Engine-Cache wird in dieser kontoweiten Ansicht nicht ermittelt (`cache=null`); `limit=0` bedeutet hier, dass keine einzelne Zuordnung ausgewählt ist, und hebt Schreibquoten nicht auf. Lokale Restic-Volumes sind im API-Container nicht messbar und werden ausdrücklich als unvollständig erfasst ausgewiesen. Anonyme Upload-/S3-Lesepuffer werden beim Schließen automatisch entfernt; bestehende Engine-Caches werden nicht während laufender Engines gelöscht. Das kompatible logische Dateilimit gilt je Speicher- und Rechtezuordnung gemeinsam für Nutzer- und App-Dateiblobs, nicht zusätzlich für PostgreSQL-Texte.
 
 Rollback: Erst api/worker stoppen und zur letzten Version mit Storage-Unterstützung zurückkehren. Migration 057 ist additiv; ein alter Server kann die weiterhin vorhandenen Inhalte lesen, würde App-Dateien aber wieder in Files anzeigen. Die ursprüngliche Herkunft und die neuen Nutzerkopien sollten nicht durch Löschen der Spalten verloren gehen.
 
@@ -189,6 +189,42 @@ physische Freiplatzmessung. Ausfallende Ziele erhalten niemals einen lokalen Ers
 Persistierte Uploadreservierungen zählen zum Budget, auch nach einem Absturz; eine
 Wiederholung desselben Objekts ist sicher. Unbekannte Restobjekte werden nicht
 auf Verdacht gelöscht.
+
+Neue gewöhnliche Datei-Uploads erhalten vor dem Objektschreiben einen dauerhaften
+Bereinigungsmarker. Der schreibende Vorgang hält dessen Zeilensperre bis zur
+Veröffentlichung; Metadaten und Entfernen des Markers werden gemeinsam bestätigt.
+Ein Schreib-/Metadatenfehler lässt den Marker zurück, auch wenn noch kein Blob
+existiert. Die Bereinigung entfernt dann Objekt und Budgetreservierung, niemals
+eine bereits veröffentlichte Datei. Hash-/Verschlüsselungsreservierungen bleiben
+bis zur tatsächlichen Bereinigung erhalten. Ältere unzugeordnete Reservierungen
+werden weiterhin nicht anhand ihres Alters oder Dateinamens gelöscht.
+
+### Fortsetzbare Drive-Übertragungen: gemeinsamer Zwischenspeicher
+
+Noch nicht abgeschlossene Uploads liegen dauerhaft unter
+`LUMEN_DATA/drive-uploads`. Das ist ein expliziter Übertragungszwischenspeicher,
+auch wenn das endgültige Dateiziel extern liegt; es gibt keinen lokalen Ersatz
+für ein ausgefallenes Ziel. Die Aufnahme reserviert die gesamte Dateigröße über
+alle Konten/Geräte hinweg. Vor jedem Abschnitt werden Budget und verbleibende
+Reservierungen erneut gegen den freien Platz auf **diesem tatsächlichen
+Dateisystem** geprüft. Die Aufnahme und Schreibvorgänge sind pro Server/Dateisystem
+serialisiert. Unabhängige Fremdprogramme können weiterhin freien Platz verbrauchen.
+
+- `LUMEN_DRIVE_STAGE_BUDGET_BYTES`: gemeinsam höchstens 10 GiB aktive Übertragungen.
+- `LUMEN_DRIVE_STAGE_RESERVE_BYTES`: mindestens 10 GiB frei lassen.
+- `LUMEN_DRIVE_STAGE_RESERVE_PERCENT`: mindestens 10 Prozent der tatsächlichen
+  Dateisystemkapazität frei lassen; es gilt die größere der beiden Reserven.
+
+Diese Deploymentwerte sind ausdrücklich an die Größe des Datenvolumes anzupassen;
+auf kleinen dedizierten PVCs blockiert die Vorgabe sonst neue Übertragungen.
+Die Reserve schützt auch Datenbank/Engine/Logs, sofern sie dasselbe Dateisystem
+nutzen. Sie ist unabhängig vom freien Platz des externen Ziels und von dessen
+Budget. Bei zu wenig Platz bleibt der bestätigte Offset unverändert (507);
+Status, Abbrechen und bereits lesbare Dateien bleiben erreichbar. Fortsetzen ist
+nach Freigabe von Platz möglich, Abbrechen/Abschluss geben die Reservierung frei.
+Bestehende angefangene Uploads werden wegen neuer Grenzen nicht gelöscht. Ein
+Absturz nach Dateischreiben vor der Offsetbestätigung kann kurzfristig konservativ
+mehr Platz reservieren; keine Daten werden dafür verworfen.
 
 Ein gepufferter HTTP-Upload gleichzeitig (weitere erhalten 503), max. 180 Sekunden,
 ein Hintergrundauftrag als Vorgabe (`LUMEN_JOB_CONCURRENCY`, 1–4). Docker-Logs:

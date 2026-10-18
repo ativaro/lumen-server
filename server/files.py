@@ -367,7 +367,6 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
             photos = db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (workspace, folder)).fetchone()["allowed"]
     destination = storage_target(category="photos" if photos else "data")
     store = Objects(destination)
-    uploaded = False
     count = 0
     hasher = hashlib.sha256()
     try:
@@ -392,76 +391,82 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                     [str(workspace), name, str(folder), str(replaces), expected_revision, hasher.hexdigest()]
                 ).encode()
             ).hexdigest()
-            with connection(user["id"]) as db:
-                from .mobile_devices import lock as lock_mobile
-                lock_mobile(db, user, 'photos' if photo_area else 'drive')
-                if photos:
-                    photo_destination(db, workspace, folder)
-                from .drive_binding_migration import validate_upload
-                validate_upload(db,user,identity,fingerprint)
-                old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
-                if old:
-                    if old["upload_fingerprint"] != fingerprint:
-                        raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
-                    return old
-                check_quota(db, workspace, count)
-                if legacy_root:
-                    from .drive_binding_migration import validate_legacy_root
-                    validate_legacy_root(db,workspace)
-            await run_in_threadpool(store.put, str(identity), out)
-            uploaded = True
-        with connection(user["id"]) as db:
-            from .mobile_devices import lock as lock_mobile
-            lock_mobile(db, user, 'photos' if photo_area else 'drive')
-            if photos:
-                photo_destination(db, workspace, folder)
-            check_quota(db, workspace, count)
-            if legacy_root:
-                from .drive_binding_migration import validate_legacy_root
-                validate_legacy_root(db,workspace)
-            check_folder(db, workspace, folder)
-            previous = db.execute(
-                "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
-                (workspace, name, folder),
-            ).fetchone()
-            if previous and replaces != previous["id"]:
-                raise HTTPException(
-                    409, "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen."
-                )
-            if replaces and (not previous or previous["id"] != replaces):
-                raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
-            if previous and expected_revision is not None and previous["revision"] != expected_revision:
-                raise HTTPException(409, "Dateimetadaten inzwischen geändert.")
-            if previous:
-                db.execute("UPDATE files SET current=false WHERE id=%s", (previous["id"],))
-            row = db.execute(
-                "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-                (
-                    identity,
-                    workspace,
-                    user["id"],
-                    name,
-                    file.content_type or "application/octet-stream",
-                    count,
-                    hasher.hexdigest(),
-                    previous["family"] if previous else identity,
-                    previous["version"] + 1 if previous else 1,
-                    folder,
-                    destination["id"],
-                    fingerprint,
-                ),
-            ).fetchone()
-            event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
-        return row
+            def publish(source):
+                with source, connection(user["id"]) as db:
+                    from .mobile_devices import lock as lock_mobile
+                    lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                    if photos:
+                        photo_destination(db, workspace, folder)
+                    from .drive_binding_migration import validate_upload
+                    validate_upload(db,user,identity,fingerprint)
+                    old = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
+                    if old:
+                        if old["upload_fingerprint"] != fingerprint:
+                            raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
+                        return old
+                    check_quota(db, workspace, count)
+                    if legacy_root:
+                        from .drive_binding_migration import validate_legacy_root
+                        validate_legacy_root(db,workspace)
+                    # Journal before IO; keep its row locked until metadata and journal commit together.
+                    with connection() as marker:
+                        if marker.execute("SELECT 1 FROM files WHERE id=%s", (identity,)).fetchone():
+                            raise HTTPException(409, "Diese Dateikennung ist bereits belegt.")
+                        marker.execute("INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING", (destination["id"], str(identity)))
+                    db.execute("RESET ROLE")
+                    pending = db.execute("SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE", (destination["id"], str(identity))).fetchone()
+                    db.execute("SET LOCAL ROLE lumen_app")
+                    if not pending:
+                        raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
+                    store.put(str(identity), source)
+                    from .mobile_devices import lock as lock_mobile
+                    lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                    if photos:
+                        photo_destination(db, workspace, folder)
+                    check_quota(db, workspace, count)
+                    if legacy_root:
+                        from .drive_binding_migration import validate_legacy_root
+                        validate_legacy_root(db,workspace)
+                    check_folder(db, workspace, folder)
+                    previous = db.execute(
+                        "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                        (workspace, name, folder),
+                    ).fetchone()
+                    if previous and replaces != previous["id"]:
+                        raise HTTPException(
+                            409, "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen."
+                        )
+                    if replaces and (not previous or previous["id"] != replaces):
+                        raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
+                    if previous and expected_revision is not None and previous["revision"] != expected_revision:
+                        raise HTTPException(409, "Dateimetadaten inzwischen geändert.")
+                    if previous:
+                        db.execute("UPDATE files SET current=false WHERE id=%s", (previous["id"],))
+                    row = db.execute(
+                        "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                        (
+                            identity,
+                            workspace,
+                            user["id"],
+                            name,
+                            file.content_type or "application/octet-stream",
+                            count,
+                            hasher.hexdigest(),
+                            previous["family"] if previous else identity,
+                            previous["version"] + 1 if previous else 1,
+                            folder,
+                            destination["id"],
+                            fingerprint,
+                        ),
+                    ).fetchone()
+                    event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
+                    db.execute("RESET ROLE")
+                    db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (destination["id"], str(identity)))
+                return row
+
+            # The worker owns its descriptor and GC lock even if the HTTP task is cancelled.
+            return await run_in_threadpool(publish, os.fdopen(os.dup(out.fileno()), "rb"))
     except BaseException as error:
-        if uploaded:
-            try:
-                with connection() as db:
-                    committed = db.execute("SELECT 1 FROM files WHERE id=%s", (identity,)).fetchone()
-                if not committed:
-                    await run_in_threadpool(store.delete, str(identity))
-            except Exception:
-                pass  # Original failure remains visible; an unreferenced immutable blob is harmless.
         if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):
             raise HTTPException(507, "Der Zielspeicher ist voll. Es wurde keine Datei ersetzt.") from None
         raise

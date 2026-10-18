@@ -164,6 +164,7 @@ async def upload_asset(
 ):
     import re
     from .files import immutable_file
+    from starlette.concurrency import run_in_threadpool
 
     from .sync_migration import legacy_query_scope
     if note is not None:
@@ -178,7 +179,8 @@ async def upload_asset(
             raise HTTPException(413, "Notizanhänge sind auf 16 MB begrenzt.")
     if hashlib.sha256(content).hexdigest() != checksum:
         raise HTTPException(409, "Die Anhang-Prüfsumme stimmt nicht.")
-    return immutable_file(
+    return await run_in_threadpool(
+        immutable_file,
         uuid5(workspace, "note-asset:" + checksum),
         workspace,
         user,
