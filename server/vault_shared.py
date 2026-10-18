@@ -170,7 +170,7 @@ def persist_version(identity, version, body, size, digest, epoch, expected, revo
                 raise HTTPException(404, "Tresormitglied nicht gefunden.")
             db.execute("UPDATE shared_vaults SET epoch=epoch+1 WHERE id=%s", (identity,))
             epoch += 1
-        destination, key = vault_storage.store(body)
+        destination, key = vault_storage.store(body, db)
         if applied:
             db.execute(
                 "UPDATE shared_vault_versions SET current=false WHERE vault_id=%s AND current", (identity,)

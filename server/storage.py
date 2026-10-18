@@ -648,8 +648,10 @@ def collect_deleted():
         ).fetchall():
             # A publication always wins over a stale cleanup marker.
             if db.execute(
-                "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s",
-                (row['target_id'], row['key']),
+                "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s "
+                "UNION ALL SELECT 1 FROM vault_versions WHERE storage_target=%s AND object_key=%s "
+                "UNION ALL SELECT 1 FROM shared_vault_versions WHERE storage_target=%s AND object_key=%s",
+                (row['target_id'], row['key']) * 3,
             ).fetchone():
                 db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row['target_id'], row['key']))
                 continue

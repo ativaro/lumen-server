@@ -50,10 +50,24 @@ async def upload_body(request, maximum):
         yield body, size, digest.hexdigest()
 
 
-def store(body):
+def store(body, db):
     row = destination()
     key = "vault-" + uuid4().hex
+    # Reuse the file-upload journal: rollback keeps cleanup durable; commit
+    # publishes the version and removes its locked journal row atomically.
+    with connection() as marker:
+        marker.execute("INSERT INTO storage_gc(target_id,key) VALUES(%s,%s)", (row["id"], key))
+    db.execute("RESET ROLE")
+    pending = db.execute(
+        "SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE", (row["id"], key)
+    ).fetchone()
+    db.execute("SET LOCAL ROLE lumen_app")
+    if not pending:
+        raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
     Objects(row).put(key, body)
+    db.execute("RESET ROLE")
+    db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row["id"], key))
+    db.execute("SET LOCAL ROLE lumen_app")
     return row["id"], key
 
 

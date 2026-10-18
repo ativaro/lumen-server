@@ -10,6 +10,14 @@ from uuid import uuid4
 from types import SimpleNamespace
 
 
+@pytest.fixture(autouse=True)
+def data_storage(isolated_database, vault_storage):
+    # Explicit tiny destination: production's 10GiB reserve cannot fit the test tmpfs.
+    with connection() as db:
+        db.execute('UPDATE storage_targets SET budget_bytes=%s WHERE id=%s', (16 * 1024**2, vault_storage))
+        db.execute("INSERT INTO storage_classes VALUES('data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id", (vault_storage,))
+
+
 @pytest.mark.parametrize('encrypted', [False, True])
 def test_failed_new_put_is_collectable_without_losing_crypto_reservation(isolated_database, tmp_path, monkeypatch, encrypted):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))

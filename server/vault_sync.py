@@ -75,7 +75,7 @@ def persist_version(identity, body, size, digest, expected, user):
         if quota["n"] >= 200 or quota["size"] + size > 512 * 1024**2:
             raise HTTPException(413, "Tresorspeicher voll. Frühere Fassungen prüfen und gezielt entfernen.")
         applied = expected == (head["id"] if head else None)
-        destination, key = vault_storage.store(body)
+        destination, key = vault_storage.store(body, db)
         if applied:
             db.execute("UPDATE vault_versions SET current=false WHERE current")
         row = db.execute(
