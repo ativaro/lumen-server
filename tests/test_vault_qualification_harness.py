@@ -40,3 +40,16 @@ def test_run_has_enforced_memory_cpu_and_scratch_limits():
     assert resource.getrlimit(resource.RLIMIT_CORE) == (0, 0)
     stats = os.statvfs('/qualification/run')
     assert stats.f_blocks * stats.f_frsize == 1024**3
+
+
+def test_restore_tools_are_read_only_and_start_inside_resource_budget():
+    import subprocess
+    if 'LUMEN_RESTORE_NODE' not in os.environ or 'LUMEN_RESTORE_RESTIC' not in os.environ:
+        pytest.skip('Explicit restore tools were not mounted')
+    for name in ('NODE', 'RESTIC'):
+        assert os.statvfs(os.environ['LUMEN_RESTORE_' + name]).f_flag & os.ST_RDONLY
+    subprocess.run([os.environ['LUMEN_RESTORE_NODE'], '--max-old-space-size=256',
+                    '--disable-wasm-trap-handler', '-e',
+                    'if (!globalThis.crypto?.subtle) process.exit(1)'], check=True, timeout=10)
+    subprocess.run([os.environ['LUMEN_RESTORE_RESTIC'], 'version'], check=True,
+                   timeout=10, capture_output=True)

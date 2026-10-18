@@ -71,6 +71,10 @@ def inner(args):
                            (resource.RLIMIT_CORE, 0)):
         resource.setrlimit(limit, (maximum, maximum))
     env = clean_environment(run)
+    for tool in ('node', 'restic'):
+        path = Path('/qualification/tools') / tool
+        if path.is_file():
+            env['LUMEN_RESTORE_' + tool.upper()] = str(path)
     os.environ.clear()
     os.environ.update(env)
     for name in ('home', 'tmp', 'socket'):
@@ -118,6 +122,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scratch', type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument('--self-check', action='store_true')
+    parser.add_argument('--node', type=Path, help='Read-only Node binary for the synthetic restore drill')
+    parser.add_argument('--restic', type=Path, help='Read-only Restic binary for the synthetic restore drill')
+    parser.add_argument('--web-dependencies', type=Path, help='Read-only existing web node_modules for the restore drill')
     parser.add_argument('--inside', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--host-net', help=argparse.SUPPRESS)
     parser.add_argument('--host-pid', help=argparse.SUPPRESS)
@@ -148,6 +155,18 @@ def main():
                    '--ro-bind', str(venv), str(venv), '--ro-bind', str(REPO), str(REPO)]
         if (REPO / '.runtime').is_dir():
             command.extend(['--tmpfs', str(REPO / '.runtime')])
+        for name in ('node', 'restic'):
+            source = getattr(args, name)
+            if source:
+                source = source.resolve(strict=True)
+                if not source.is_file() or not os.access(source, os.X_OK):
+                    parser.error(name + ' must be an existing executable file')
+                command.extend(['--ro-bind', str(source), '/qualification/tools/' + name])
+        if args.web_dependencies:
+            modules = args.web_dependencies.resolve(strict=True)
+            if not modules.is_dir() or not (modules / 'kdbxweb/package.json').is_file():
+                parser.error('Expected existing web node_modules')
+            command.extend(['--ro-bind', str(modules), str(modules)])
         command.extend(['--perms', '0700', '--size', str(1024**3), '--tmpfs', '/qualification/run', '--chdir', str(REPO),
                         str(python), '-B', str(Path(__file__).resolve()),
                         '--inside', '--host-net', host_net, '--host-pid', host_pid])
