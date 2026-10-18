@@ -248,11 +248,21 @@ def run():
         a = native(0, 'info')
         assert a['versions'] == []
         d0 = str(uuid4())
+        d0_hash = digest((roots[0] / 'vault.kdbx').read_bytes())
+        assert a['local_hash'] == d0_hash
         uploaded = native(0, 'upload', scope=a['scope'], local_hash=a['local_hash'], id=d0, expected='')
         assert uploaded['applied'] and uploaded['head']['id'] == d0
+        assert uploaded['version']['sha256'] == uploaded['head']['sha256'] == d0_hash
         b = native(1, 'info')
-        incoming = native(1, 'download', scope=b['scope'], id=d0, sha256=uploaded['version']['sha256'])
+        incoming = native(1, 'download', scope=b['scope'], id=d0, sha256=d0_hash)
+        assert incoming['sha256'] == digest(Path(incoming['path']).read_bytes()) == d0_hash
         broker(roots[1], [['restore-sync', incoming['path'], master, incoming['sha256']]])
+        STAGE = 'D0-peer-readback'
+        # Verify the received original before any put can replace its fields.
+        initial_b = broker(roots[1], [['open', master], ['list']])[1]
+        assert len(initial_b) == 6 and initial_b[0] == identity
+        initial_fields_b = broker(roots[1], [['open', master], *[['get', identity, key] for key in expected]])[1:]
+        assert {key: value[0] for key, value in zip(expected, initial_fields_b)} == expected
         STAGE = 'CAS-conflict'
         for index, note in [(0, 'Lumen independent Desktop A'), (1, 'Lumen independent Desktop B')]:
             updated = dict(expected, Notes=note)
