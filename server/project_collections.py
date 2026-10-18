@@ -252,6 +252,19 @@ def resources(kind: Kind, query: str = Query("", max_length=200), offset: int = 
     return dict(items=[dict(row, kind=kind) for row in rows[:50]], next_offset=offset + 50 if len(rows) > 50 else None)
 
 
+def visible_item(db, item, user):
+    visible = []
+    for ref in item["attachments"]:
+        kind = "file" if ref["kind"] == "photo" else ref["kind"]
+        try:
+            grant(user, kind)
+            source = resource(db, kind, ref["id"])
+        except HTTPException:
+            source = None
+        visible.append({**ref, "title": source["title"] if source else "Inhalt nicht mehr verfügbar", "available": source is not None})
+    return {**item, "attachments": visible}
+
+
 @router.get("/resources/project-task/{identity}")
 def planned_task(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
@@ -259,6 +272,7 @@ def planned_task(identity: UUID, user=Depends(current_user)):
         if not item:
             raise HTTPException(404, "Aufgabe nicht verfügbar.")
         source = project(db, item["project_id"])
+        item = visible_item(db, item, user)
     return dict(item=item, project=public(source))
 
 

@@ -3656,5 +3656,15 @@
   "Lumen · Reparatur vorbereiten": "Lumen · Prepare a repair",
   "Fehlerbeschreibung prüfen und ergänzen. Erst der nächste Klick sendet den Auftrag an die KI.": "Review and complete the problem description. Only the next click sends it to AI.",
   "Fehlgeschlagener Schritt": "Failed step",
-  "Prüfe diesen Ablauf und schlage eine korrigierte Fassung zum Testen vor. Ursache noch ungeklärt; nicht raten. Erhalte Aufgabenziel und Bestätigung vor Schreibaktionen. Keine Rechte erweitern. Quellen und Ziele werden anschließend erneut ausdrücklich gewählt. Ergänze vor dem Absenden bei Bedarf die konkrete Fehlerbeschreibung.": "Review this workflow and propose a corrected version for testing. The cause is still unknown; do not guess. Preserve the goal and approval before writes. Do not expand permissions. Sources and destinations will be explicitly chosen again. Add the specific problem description before sending if needed."
+  "Prüfe diesen Ablauf und schlage eine korrigierte Fassung zum Testen vor. Ursache noch ungeklärt; nicht raten. Erhalte Aufgabenziel und Bestätigung vor Schreibaktionen. Keine Rechte erweitern. Quellen und Ziele werden anschließend erneut ausdrücklich gewählt. Ergänze vor dem Absenden bei Bedarf die konkrete Fehlerbeschreibung.": "Review this workflow and propose a corrected version for testing. The cause is still unknown; do not guess. Preserve the goal and approval before writes. Do not expand permissions. Sources and destinations will be explicitly chosen again. Add the specific problem description before sending if needed.",
+  "Geräteentsperrung nicht verfügbar.": "Device unlock is unavailable.",
+  "Ungültiger Tresorschlüssel.": "Invalid vault key.",
+  "Mit Face ID oder Touch ID entsperren": "Unlock with Face ID or Touch ID",
+  "Geräteentsperrung kannst du nach dem ersten Entsperren aktivieren. Deine Passphrase bleibt zur Wiederherstellung nötig.": "You can enable device unlock after unlocking once. Keep your passphrase for recovery.",
+  "Geräteentsperrung auf diesem iPhone eingerichtet. Bewahre deine Tresor-Passphrase zur Wiederherstellung auf.": "Device unlock enabled on this iPhone. Keep your vault passphrase for recovery.",
+  "Geräteentsperrung erneuern": "Renew device unlock",
+  "Face ID oder Touch ID aktivieren": "Enable Face ID or Touch ID",
+  "Geräteentsperrung entfernen": "Remove device unlock",
+  "Geräteentsperrung von diesem iPhone entfernt.": "Device unlock removed from this iPhone.",
+  "Aktiviere Face ID oder Touch ID in den iPhone-Einstellungen, um die Geräteentsperrung zu verwenden.": "Enable Face ID or Touch ID in iPhone settings to use device unlock."
 }

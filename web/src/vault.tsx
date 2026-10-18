@@ -26,6 +26,7 @@ import {
   type Version,
 } from "./vault-client";
 import type { EntrySummary } from "./vault-crypto";
+import { deviceUnlock, deviceCredential, hasDeviceUnlock } from "./vault-device-unlock";
 import { enroll, unlockPasskey, wrapperKey } from "./vault-passkey";
 import { VaultEntry } from "./vault-entry";
 import { VaultSharing, type SharedVault } from "./vault-sharing";
@@ -197,6 +198,13 @@ export function VaultBrowser({
     [hasPasskey, setHasPasskey] = useState(
       () => !!localStorage.getItem(context),
     );
+  const nativeUnlock = !persistentUnlock && hasDeviceUnlock(scope);
+  const [device, setDevice] = useState({ available: false, enrolled: false });
+  const refreshDevice = async () => {
+    if (!nativeUnlock) return;
+    const value = await deviceUnlock(userId, scope, "status", abort.current.signal) as typeof device;
+    setDevice({ available: value.available === true, enrolled: value.enrolled === true });
+  };
   const writable = shared?.role !== "reader" && storageReady;
   const lock = () => {
     operationId.current++;
@@ -249,6 +257,7 @@ export function VaultBrowser({
     abort.current = new AbortController();
     void run(async () => {
       await listVersions();
+      await refreshDevice();
     });
     return () => {
       mounted.current = false;
@@ -362,7 +371,7 @@ export function VaultBrowser({
   }
   async function unlock(
     form?: HTMLFormElement,
-    passkey = false,
+    passkey: boolean | "device" = false,
     submitted?: FormData,
   ) {
     const signal = abort.current.signal;
@@ -380,7 +389,9 @@ export function VaultBrowser({
         await w.call(
           "openCredential",
           await versionBytes(scope, latest),
-          await unlockPasskey(context, abort.current.signal),
+          passkey === "device"
+            ? deviceCredential(await deviceUnlock(userId, scope, "load", signal))
+            : await unlockPasskey(context, signal),
         );
       } else if (form) {
         const data = submitted!,
@@ -654,8 +665,13 @@ export function VaultBrowser({
                   {tr("Mit Passkey entsperren")}
                 </button>
               )}
+              {nativeUnlock && device.enrolled && versions.some((v) => v.current) && <button type="button" disabled={busy}
+                onClick={() => void run(() => unlock(undefined, "device"))}>
+                <Fingerprint size={20}/>{tr("Mit Face ID oder Touch ID entsperren")}
+              </button>}
             </form>
           )}
+          {nativeUnlock && <small>{tr("Geräteentsperrung kannst du nach dem ersten Entsperren aktivieren. Deine Passphrase bleibt zur Wiederherstellung nötig.")}</small>}
           {persistentUnlock && <small>
             {tr(
               "Face ID, Fingerabdruck oder Geräte-PIN kannst du nach dem ersten Entsperren einrichten.",
@@ -710,6 +726,21 @@ export function VaultBrowser({
                     {tr("Freigaben")}
                   </button>
                 )}
+                {nativeUnlock && <>
+                  <button disabled={busy || !device.available} onClick={() => void run(async () => {
+                    const w = current();
+                    await deviceUnlock(userId, scope, "save", abort.current.signal, await w.call("credentials"));
+                    if (worker.current !== w) return;
+                    await refreshDevice();
+                    setStatus(tr("Geräteentsperrung auf diesem iPhone eingerichtet. Bewahre deine Tresor-Passphrase zur Wiederherstellung auf."));
+                  })}><Fingerprint size={18}/>{tr(device.enrolled ? "Geräteentsperrung erneuern" : "Face ID oder Touch ID aktivieren")}</button>
+                  {device.enrolled && <button disabled={busy} onClick={() => void run(async () => {
+                    await deviceUnlock(userId, scope, "remove", abort.current.signal);
+                    await refreshDevice();
+                    setStatus(tr("Geräteentsperrung von diesem iPhone entfernt."));
+                  })}>{tr("Geräteentsperrung entfernen")}</button>}
+                  {!device.available && <small>{tr("Aktiviere Face ID oder Touch ID in den iPhone-Einstellungen, um die Geräteentsperrung zu verwenden.")}</small>}
+                </>}
                 {persistentUnlock && <button
                   disabled={busy || !window.PublicKeyCredential}
                   onClick={() =>

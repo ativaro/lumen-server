@@ -7,11 +7,11 @@ Nutzervertrag vom 11.10.2026. Quellenänderung; noch kein persönlicher Wechsel.
 - Trennen widerruft Geräte- und Backupzugriff. Das Gerät bleibt als verwaist
   sichtbar. Servergebundene Ansichten verlieren ihre Verbindung; heruntergeladene
   Originale, lokale Notizen, Projekte und Tresore werden nicht gelöscht.
-- Daten gehören dem Konto/Arbeitsraum. Der Kontoinhaber entscheidet am Server
+- Daten gehören dem Konto. Der Kontoinhaber entscheidet am Server
   über Aufbewahren, Löschen in der jeweiligen App oder Bereitstellen für Geräte.
 - Freigaben gelten für ganze Bereiche: alle Projekte, Notizen, Drive-Dateien,
   Gedächtnis, Gespräche/Ergebnisse, Tresor und Einstellungen. Sie verwenden die
-  bestehenden Gerätefähigkeiten und Arbeitsraumrechte; kein zweites Rechtesystem.
+  bestehenden Gerätefähigkeiten und individuellen Inhaltsrechte; kein zweites Rechtesystem.
   Ein Ersatz-PC wird neu gekoppelt und erhält frische Schlüssel. Mehrere Geräte
   dürfen gleichzeitig dieselben Bereiche erhalten. Keine automatische Vererbung
   oder Übertragung von Schlüsseln eines getrennten Geräts.

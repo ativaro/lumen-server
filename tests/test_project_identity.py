@@ -132,3 +132,28 @@ def test_other_project_editor_cannot_start_concurrent_private_run():
     assert editor.get("/api/tasks/" + first.json()["id"]).status_code in (403, 404)
     assert editor.post(url, json={"revision": task["revision"], "request_id": str(uuid4())}).status_code == 409
     assert editor.get(url).json() == []
+
+
+def test_private_attachment_titles_are_masked_in_every_project_item_response():
+    owner, user = account()
+    reader, person = account()
+    project = collection(owner)
+    identity = project["id"]
+    initiative = create(owner, identity, identity, "Shared plan")
+    task = create(owner, identity, initiative["id"], "Shared task", "manual")
+    note = owner.post("/api/documents", json={"title": "Private source title", "body": "Private content", "ai_allowed": True}).json()
+    task = save(owner, identity, task, attachments=[{"kind": "note", "id": note["id"], "revision": note["revision"], "mode": "reference"}]).json()
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (identity, person["id"]))
+    url = f"/api/project-collections/resources/project-task/{task['id']}"
+    def masked(response):
+        assert response.status_code == 200, response.text
+        assert "Private source title" not in response.text and "Private content" not in response.text
+        return response.json()
+    exposed = masked(reader.get(url))["item"]
+    assert not exposed["attachments"][0]["available"]
+    updated = masked(save(reader, identity, exposed, notes="Reader can edit the plan"))
+    archived = masked(reader.patch(f"/api/projects/{identity}/items/{task['id']}/archive", json={"revision": updated["revision"], "archived": True}))
+    # The owner retains access and the stored source metadata is not destroyed.
+    assert owner.get(url).json()["item"]["attachments"][0]["title"] == "Private source title"
+    assert reader.get("/api/documents/" + note["id"]).status_code in (403, 404)

@@ -10,7 +10,7 @@ from .content import personal_storage
 from .context import ContextRef, prepare
 from .db import connection
 from .jobs import NewTask, submit, public_task
-from .project_collections import project as collection, changed, linked_resources, resource, grant
+from .project_collections import project as collection, changed, linked_resources, resource, grant, visible_item
 
 router = APIRouter(prefix="/api/projects")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
@@ -180,16 +180,7 @@ def overview(project_id: UUID, user=Depends(current_user)):
             if item["kind"] in ("automation", "analysis", "research"):
                 item["automation"] = automations.get(item["id"])
             item["state"] = "completed" if item["done"] else runs.get(item["id"], {}).get("state", "open")
-            visible = []
-            for ref in item["attachments"]:
-                kind = "file" if ref["kind"] == "photo" else ref["kind"]
-                try:
-                    grant(user, kind)
-                    source = resource(db, kind, ref["id"])
-                except HTTPException:
-                    source = None
-                visible.append({**ref, "title": source["title"] if source else "Inhalt nicht mehr verfügbar", "available": source is not None})
-            item["attachments"] = visible
+            item.update(visible_item(db, item, user))
         resources = linked_resources(db, project_id, user)
     return {
         "project_id": project_id,
@@ -209,7 +200,7 @@ def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
         if body.id in items:
             saved = items[body.id]
             if all(saved[k] == v for k, v in body.model_dump().items()):
-                return saved
+                return visible_item(db, saved, user)
             raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
         if len(items) >= 1000:
             raise HTTPException(409, "Dieses Projekt hat das Limit von 1000 Einträgen erreicht.")
@@ -228,7 +219,7 @@ def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
             db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'project_task',%s)", (project_id, body.id))
             db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s", (project_id,))
         changed(db, project_id, {"id": str(body.id)})
-        return row
+        return visible_item(db, row, user)
 
 
 @router.put("/{project_id}/items/{identity}")
@@ -299,7 +290,7 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
 
         pause_related(db, project_id, identity)
         changed(db, project_id, {"id": str(identity)})
-        return row
+        return visible_item(db, row, user)
 
 
 @router.patch("/{project_id}/items/{identity}/archive")
@@ -327,7 +318,7 @@ def archive_item(project_id: UUID, identity: UUID, body: ArchiveItem, user=Depen
 
         pause_related(db, project_id, identity)
         changed(db, project_id, {"id": str(identity)})
-        return row
+        return visible_item(db, row, user)
 
 
 @router.get("/{project_id}/items/{identity}/runs")

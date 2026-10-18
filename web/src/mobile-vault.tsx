@@ -8,7 +8,7 @@ import "@fontsource/dm-sans/600.css";
 import "./style.css";
 import "./mobile-vault.css";
 
-// The mobile host supplies only an HttpOnly server session, never vault keys.
+// Session cookie stays HttpOnly; opt-in device unlock uses the narrowly scoped native Keychain bridge.
 function MobileVault() {
   useLanguage();
   const [profile, setProfile] = useState<Profile | null>(null);
