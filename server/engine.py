@@ -1,8 +1,7 @@
 """Private OpenCode processes. No desktop config, database credentials or shared sessions."""
 
+import asyncio
 import base64
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -375,6 +374,44 @@ def assistant_messages(payload):
         yield info, text
 
 
+async def _structured_response(url, password, session, payload, check, cfg, deadline=None, delete_session=False):
+    deadline = deadline or time.monotonic() + 180
+    async with httpx.AsyncClient(base_url=url, auth=("opencode", password), timeout=180) as client:
+        pending = None
+        try:
+            check()
+            pending = asyncio.create_task(client.post("/session/" + session + "/message", json=payload))
+            while True:
+                check()
+                if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
+                    raise RuntimeError("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben.")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
+                done, _ = await asyncio.wait({pending}, timeout=min(1, remaining))
+                check()
+                if done:
+                    return pending.result()
+        finally:
+            if pending is not None:
+                pending.cancel()
+            try:
+                async with asyncio.timeout(5):
+                    cleanup = [(client.post, "/abort")]
+                    if delete_session:
+                        cleanup.append((client.delete, ""))
+                    for method, suffix in cleanup:
+                        try:
+                            await method("/session/" + session + suffix, timeout=5)
+                        except httpx.HTTPError:
+                            pass
+            except TimeoutError:
+                pass  # Cleanup must not replace the original cancellation or provider error.
+            finally:
+                if pending is not None:
+                    await asyncio.gather(pending, return_exceptions=True)
+
+
 def respond(task, context, check, progress=None):
     native = task.get("_native")
     learning = task.get("_memory_learning", False)
@@ -489,80 +526,81 @@ def respond(task, context, check, progress=None):
             response = client.post("/session/" + session + "/prompt_async", json=payload)
             response.raise_for_status()
         previous = ""
-        with ThreadPoolExecutor(max_workers=1) if structured else nullcontext() as pool:
-            pending = (
-                pool.submit(client.post, "/session/" + session + "/message", json=payload, timeout=180)
-                if pool
-                else None
+        try:
+            reply = (
+                asyncio.run(
+                    _structured_response(
+                        url, password, session, payload, check, cfg, learning_deadline,
+                        delete_session=learning or task.get("_ephemeral", False),
+                    )
+                )
+                if structured else None
             )
-            try:
-                for _ in range(60 if learning else 180):
-                    if learning and time.monotonic()>=learning_deadline:raise RuntimeError("Memory extraction timed out")
-                    check()
-                    if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
-                        raise RuntimeError(
-                            "Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben."
+            for _ in range(60 if learning else 180):
+                if learning and time.monotonic()>=learning_deadline:raise RuntimeError("Memory extraction timed out")
+                check()
+                if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
+                    raise RuntimeError(
+                        "Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben."
+                    )
+                # OpenCode 1.18.34 cannot encode a persisted user format via GET
+                # messages (OutputFormatJsonSchema class). The prompt response
+                # contains only the assistant; still check cancellation each second.
+                response = reply if structured else client.get("/session/" + session + "/message")
+                response.raise_for_status()
+                messages = [response.json()] if structured else response.json()
+                if native:
+                    record_native_trace(task, messages, model)
+                for info, text in assistant_messages(messages):
+                    if info.get("error"):
+                        error = info["error"]
+                        error_name = (
+                            error.get("name", "ProviderError")
+                            if isinstance(error, dict)
+                            else "ProviderError"
                         )
-                    # OpenCode 1.18.34 cannot encode a persisted user format via GET
-                    # messages (OutputFormatJsonSchema class). The prompt response
-                    # contains only the assistant; still check cancellation each second.
-                    if pending and not pending.done():
-                        time.sleep(1)
-                        continue
-                    response = pending.result() if pending else client.get("/session/" + session + "/message")
-                    response.raise_for_status()
-                    messages = [response.json()] if pending else response.json()
-                    if native:
-                        record_native_trace(task, messages, model)
-                    for info, text in assistant_messages(messages):
-                        if info.get("error"):
-                            error = info["error"]
-                            error_name = (
-                                error.get("name", "ProviderError")
-                                if isinstance(error, dict)
-                                else "ProviderError"
-                            )
-                            safe_names = {
-                                "ProviderAuthError",
-                                "APIError",
-                                "UnknownError",
-                                "MessageAbortedError",
-                                "ContextOverflowError",
-                                "StructuredOutputError",
-                            }
-                            data = error.get("data") if isinstance(error, dict) else None
-                            code = data.get("statusCode") if isinstance(data, dict) else None
-                            label = error_name if error_name in safe_names else "ProviderError"
-                            if isinstance(code, int):
-                                label += f" HTTP {code}"
-                            raise RuntimeError(
-                                f"Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen."
-                            )
-                        if text and text != previous and progress:
-                            progress(text)
-                            previous = text
-                        if isinstance(info.get("time"), dict) and info["time"].get("completed"):
-                            if native:
-                                # Tool steps can contain completed text; only an idle session with a final finish is an answer.
-                                status = client.get("/session/status")
-                                status.raise_for_status()
-                                if (
-                                    info.get("finish") in (None, "tool-calls", "unknown")
-                                    or status.json().get(session, {}).get("type", "idle") != "idle"
-                                ):
-                                    break
-                            if "format" in payload:
-                                if not isinstance(info.get("structured"), dict):
-                                    raise RuntimeError(
-                                        "Das Modell hat kein strukturiertes Ergebnis geliefert."
-                                    )
-                                return json.dumps(info["structured"], ensure_ascii=False)
-                            if not text.strip():
-                                raise RuntimeError("Das Modell hat keine Antwort geliefert.")
-                            return text
-                    time.sleep(1)
-                raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
-            finally:
+                        safe_names = {
+                            "ProviderAuthError",
+                            "APIError",
+                            "UnknownError",
+                            "MessageAbortedError",
+                            "ContextOverflowError",
+                            "StructuredOutputError",
+                        }
+                        data = error.get("data") if isinstance(error, dict) else None
+                        code = data.get("statusCode") if isinstance(data, dict) else None
+                        label = error_name if error_name in safe_names else "ProviderError"
+                        if isinstance(code, int):
+                            label += f" HTTP {code}"
+                        raise RuntimeError(
+                            f"Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen."
+                        )
+                    if text and text != previous and progress:
+                        progress(text)
+                        previous = text
+                    if isinstance(info.get("time"), dict) and info["time"].get("completed"):
+                        if native:
+                            # Tool steps can contain completed text; only an idle session with a final finish is an answer.
+                            status = client.get("/session/status")
+                            status.raise_for_status()
+                            if (
+                                info.get("finish") in (None, "tool-calls", "unknown")
+                                or status.json().get(session, {}).get("type", "idle") != "idle"
+                            ):
+                                break
+                        if "format" in payload:
+                            if not isinstance(info.get("structured"), dict):
+                                raise RuntimeError(
+                                    "Das Modell hat kein strukturiertes Ergebnis geliefert."
+                                )
+                            return json.dumps(info["structured"], ensure_ascii=False)
+                        if not text.strip():
+                            raise RuntimeError("Das Modell hat keine Antwort geliefert.")
+                        return text
+                time.sleep(1)
+            raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
+        finally:
+            if not structured:
                 client.post("/session/" + session + "/abort")
                 if learning or task.get("_ephemeral"):client.delete("/session/" + session)
 

@@ -57,6 +57,7 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
     monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
     monkeypatch.setattr(engine, "connection", MagicMock())
     client_type = httpx.Client
+    async_client_type = httpx.AsyncClient
     for task_extra in ({"routine_id": "routine"}, {"_service_protocol": "Test service decision"}):
         for valid in (True, False):
             calls = []
@@ -96,6 +97,9 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
             monkeypatch.setattr(
                 engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
             )
+            monkeypatch.setattr(
+                engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw)
+            )
             task = dict(
                 id="test",
                 actor_id="user",
@@ -113,21 +117,27 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
 
 
 def test_pending_structured_answer_remains_cancellable(monkeypatch):
+    import asyncio
     from threading import Event
     from server import engine
 
-    started, aborted = Event(), Event()
+    started, aborted, request_cancelled = Event(), Event(), Event()
     client_type = httpx.Client
+    async_client_type = httpx.AsyncClient
 
     def handle(request):
-        if request.url.path == "/session":
-            return httpx.Response(200, json={"id": "session"})
+        assert request.url.path == "/session"
+        return httpx.Response(200, json={"id": "session"})
+
+    async def handle_async(request):
         if request.url.path.endswith("/abort"):
             aborted.set()
             return httpx.Response(200, json=True)
         started.set()
-        assert aborted.wait(5), "Cancellation must reach the engine while its prompt is pending"
-        return httpx.Response(200, json={})
+        try:
+            await asyncio.Future()  # Abort deliberately does not release this independent request.
+        finally:
+            request_cancelled.set()
 
     monkeypatch.setattr(engine, "engine", lambda *args: ("http://engine", "test"))
     monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
@@ -135,16 +145,13 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
     monkeypatch.setattr(
         engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
     )
-
-    checks = 0
+    monkeypatch.setattr(
+        engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle_async), **kw)
+    )
 
     def cancelled():
-        nonlocal checks
-        checks += 1
-        if checks == 1:
-            return  # Consent is still valid before submission.
-        assert started.wait(5)
-        raise RuntimeError("Permission revoked")
+        if started.is_set():
+            raise RuntimeError("Permission revoked")
 
     with pytest.raises(RuntimeError, match="Permission revoked"):
         engine.respond(
@@ -160,6 +167,58 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
             cancelled,
         )
     assert aborted.is_set()
+    assert request_cancelled.is_set()
+
+
+def test_structured_cancellation_closes_real_http_socket_without_releasing_response(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Event, Thread
+    import time
+    from server import engine
+
+    started, disconnected = Event(), Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path.endswith("/message"):
+                started.set()
+                self.connection.settimeout(5)
+                if self.connection.recv(1) == b"":
+                    disconnected.set()
+                return
+            body = json.dumps({"id": "session"} if self.path == "/session" else True).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, name="synthetic-engine-http")
+    thread.start()
+    monkeypatch.setattr(engine, "engine", lambda *a: (f"http://127.0.0.1:{server.server_port}", "synthetic"))
+    monkeypatch.setattr(engine, "load_config", lambda *a: {"model": "test/model"})
+    monkeypatch.setattr(engine, "connection", MagicMock())
+
+    def cancelled():
+        if started.is_set():
+            raise RuntimeError("Permission revoked")
+
+    try:
+        before = time.monotonic()
+        with pytest.raises(RuntimeError, match="Permission revoked"):
+            engine.respond(dict(id="test", actor_id="user", title="Synthetic", prompt="Synthetic",
+                                _service_protocol="Synthetic decision"), "", cancelled)
+        assert time.monotonic() - before < 4
+        assert disconnected.wait(2), "The cancelled request must close its actual HTTP socket"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+    assert not thread.is_alive()
 
 
 def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
@@ -284,6 +343,7 @@ def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
     monkeypatch.setattr(persona, "load", lambda *a: persona.DEFAULT)
     calls = []
     client_type = httpx.Client
+    async_client_type = httpx.AsyncClient
     def handle(request):
         calls.append(request)
         if request.url.path == "/session":
@@ -294,6 +354,7 @@ def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
             return httpx.Response(200, json={"info": {"role": "assistant", "time": {"completed": 1}, "structured": {"action": "answer", "text": "Welche NAS?"}}, "parts": []})
         return httpx.Response(200, json=True)
     monkeypatch.setattr(engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setattr(engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw))
     result = engine.respond(dict(id="unused",actor_id="test",workspace_id="private",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=Decision.model_json_schema()), "", lambda: None)
     assert json.loads(result)["text"] == "Welche NAS?"
     db.return_value.__enter__.return_value.execute.assert_not_called()

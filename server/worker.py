@@ -14,6 +14,8 @@ from .jobs import check_private_sources
 from .service_tasks import WaitingForService
 
 queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
+# Dispatch owns a synchronous transaction even while the worker's async pool is open.
+_dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
 
 @queue.task(name="lumen.execute")
@@ -416,6 +418,52 @@ def recover_expired(db):
     cleanup_finished(db)
 
 
+def _queue_receipt(db, task_id, generation):
+    key = f"{task_id}:{generation}"
+    matched = False
+    for job in db.execute(
+        """SELECT task_name,queueing_lock,args FROM procrastinate_jobs
+        WHERE status='todo' AND queueing_lock IN (%s,%s) ORDER BY id FOR UPDATE""",
+        (key, task_id),
+    ).fetchall():
+        args = job["args"]
+        known = (
+            job["task_name"] == "lumen.execute"
+            and isinstance(args, dict)
+            and args.get("task_id") == task_id
+            and set(args) <= {"task_id", "generation"}
+            and type(args.get("generation", 1)) is int
+            and args.get("generation", 1) > 0
+            and ("generation" in args or job["queueing_lock"] == task_id)
+        )
+        if known and args.get("generation", 1) == generation:
+            matched = True
+        elif job["queueing_lock"] == key or not known or args.get("generation", 1) >= generation:
+            return False
+    return True if matched else None
+
+
+def _enqueue(db, row):
+    task_id, generation = str(row["task_id"]), row["generation"]
+    receipt = _queue_receipt(db, task_id, generation)
+    if receipt is None:
+        try:
+            # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
+            with db.transaction():
+                _dispatch_queue.configure_task(
+                    "lumen.execute", connection=db, queueing_lock=f"{task_id}:{generation}"
+                ).defer(task_id=task_id, generation=generation)
+            receipt = True
+        except procrastinate.exceptions.AlreadyEnqueued:
+            receipt = _queue_receipt(db, task_id, generation)
+    if receipt is not True:
+        logging.warning(
+            "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation
+        )
+        return
+    db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
+
+
 async def dispatch():
     storage_tick = 0
     while True:
@@ -437,10 +485,7 @@ async def dispatch():
                 ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
             ).fetchall()
             for row in pending:
-                await execute.configure(queueing_lock=str(row["task_id"])).defer_async(
-                    task_id=str(row["task_id"]), generation=row["generation"]
-                )
-                db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
+                _enqueue(db, row)
             recover_expired(db)
         try:
             from .routines import tick

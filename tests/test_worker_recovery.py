@@ -12,13 +12,13 @@ from server.worker import recover_expired, execute
 
 
 def test_hard_worker_exit_stops_at_durable_task_boundary(tmp_path):
-    a, user = account()
-    task = a.post(
+    a, _ = account()
+    response = a.post(
         "/api/tasks",
-        json=dict(
-            workspace_id=str(user["workspace_id"]), prompt="Synthetic crash", idempotency_key=str(uuid4())
-        ),
-    ).json()
+        json=dict(prompt="Synthetic crash", idempotency_key=str(uuid4())),
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()
     marker = tmp_path / "entered"
     code = """import sys,time
 from pathlib import Path

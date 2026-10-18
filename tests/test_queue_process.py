@@ -22,11 +22,11 @@ def wait_for(check, seconds=15):
 def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_path, monkeypatch):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "2")  # This contract exercises concurrent users.
-    a, user = account()
-    body = dict(
-        workspace_id=str(user["workspace_id"]), prompt="Synthetic pause", idempotency_key=str(uuid4())
-    )
-    task = a.post("/api/tasks", json=body).json()
+    a, _ = account()
+    body = dict(prompt="Synthetic pause", idempotency_key=str(uuid4()))
+    response = a.post("/api/tasks", json=body)
+    assert response.status_code == 200, response.text
+    task = response.json()
     marker = tmp_path / "calls"
     code = """import asyncio,sys,time
 from pathlib import Path
@@ -50,17 +50,20 @@ asyncio.run(worker.main())
     worker = start()
     try:
         wait_for(marker.exists)
-        queued = a.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())}).json()
-        b, other = account()
-        independent = b.post(
+        response = a.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())})
+        assert response.status_code == 200, response.text
+        queued = response.json()
+        b, _ = account()
+        response = b.post(
             "/api/tasks",
             json=dict(
-                workspace_id=str(other["workspace_id"]),
                 prompt="Other person's report",
                 kind="summary",
                 idempotency_key=str(uuid4()),
             ),
-        ).json()
+        )
+        assert response.status_code == 200, response.text
+        independent = response.json()
         wait_for(lambda: b.get("/api/tasks/" + independent["id"]).json()["state"] == "completed")
         assert a.get("/api/tasks/" + queued["id"]).json()["state"] == "queued"
         a.post("/api/tasks/" + queued["id"] + "/cancel", json={})
@@ -78,10 +81,9 @@ asyncio.run(worker.main())
             db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (task["id"],))
         worker = start()
         wait_for(lambda: a.get("/api/tasks/" + task["id"]).json()["state"] == "interrupted")
-        routine = a.post(
+        response = a.post(
             "/api/routines",
             json=dict(
-                workspace_id=str(user["workspace_id"]),
                 name="Periodic test",
                 kind="summary",
                 trigger="interval",
@@ -89,7 +91,9 @@ asyncio.run(worker.main())
                 quiet_start=0,
                 quiet_end=0,
             ),
-        ).json()
+        )
+        assert response.status_code == 200, response.text
+        routine = response.json()
         assert (
             a.patch("/api/routines/" + routine["id"], json={"enabled": True, "revision": 1}).status_code
             == 200
