@@ -125,6 +125,65 @@ def test_target_boundary_and_redaction_do_not_corrupt_json(monkeypatch):
             broker.Operation(id="x", title="x", path=path)
 
 
+@pytest.mark.parametrize("uppercase", [False, True], ids=["lowercase", "uppercase"])
+def test_redacts_finite_hex_forms_without_corrupting_json(uppercase):
+    cfg = {"token_secret": SECRET, "token_id": "synthetic-service-id", "prefix": "Token"}
+    combined = cfg["token_id"] + ":" + SECRET
+    for secret in (SECRET, cfg["token_id"], combined, "Bearer " + SECRET, "Token " + combined):
+        encoded = secret.encode().hex()
+        if uppercase:
+            encoded = encoded.upper()
+        value = {encoded: ["before " + encoded + " after", 17, True, None],
+                 "public": "public control".encode().hex()}
+        assert broker.redact(value, cfg) == {
+            "[redacted]": ["before [redacted] after", 17, True, None],
+            "public": "public control".encode().hex(),
+        }
+
+
+def test_hex_service_reply_is_redacted_before_task_history(monkeypatch, caplog):
+    import json
+    from server import worker
+
+    owner, user, service = setup_service(monkeypatch, always=True)
+    lower, upper = SECRET.encode().hex(), SECRET.encode().hex().upper()
+    reply = {"raw": SECRET, "lower": lower, "upper": upper,
+             "nested": {lower: [upper]}, "public": {"count": 3, "enabled": True}}
+    requests = []
+
+    def transport(parsed, method, path, body, headers):
+        requests.append((method, path))
+        assert headers["Authorization"] == "Bearer " + SECRET
+        return 200, {"content-type": "application/json"}, json.dumps(reply).encode()
+
+    # Preserve real send()/JSON parsing/redaction; isolate only the wire transport.
+    monkeypatch.setattr(broker, "https_request", transport)
+    prompts = []
+
+    def respond(task, context, *args):
+        prompts.append(task["_service_protocol"] + context)
+        if len(prompts) == 1:
+            return json.dumps({"action": "call", "service_id": service["id"], "operation": "status"})
+        return json.dumps({"action": "answer", "text": "Synthetic service completed."})
+
+    monkeypatch.setattr(worker, "respond", respond)
+    task = owner.post("/api/tasks", json={"prompt": "Read the synthetic status",
+                      "service_ids": [service["id"]], "idempotency_key": str(uuid4())}).json()
+    worker.execute(task["id"])
+    response = owner.get("/api/tasks/" + task["id"])
+    assert response.json()["state"] == "completed"
+    assert requests == [("GET", "/api/status")] and len(prompts) == 2
+    expected = {"raw": "[redacted]", "lower": "[redacted]", "upper": "[redacted]",
+                "nested": {"[redacted]": ["[redacted]"]}, "public": {"count": 3, "enabled": True}}
+    with connection() as db:
+        calls = db.execute("SELECT result FROM service_calls WHERE task_id=%s", (task["id"],)).fetchall()
+    assert [call["result"] for call in calls] == [expected]
+    for value in (SECRET, lower, upper):
+        assert all(value not in prompt for prompt in prompts)
+        assert value not in response.text and value not in caplog.text
+    assert "[redacted]" in prompts[1]
+
+
 def test_admin_origin_validation_secret_errors_and_device_revocation(monkeypatch):
     owner, user, config = setup_service(monkeypatch)
     assert owner.post("/api/services/origins", json={"origin": "https://new.test"}).status_code == 403
@@ -217,7 +276,8 @@ def test_real_tls_no_redirect_bounded_response_and_hostname_verification(monkeyp
                 self.wfile.write(
                     b"x" * (1024 * 1024 + 1)
                     if self.path == "/big"
-                    else ('{"value":"' + SECRET + '","ok":true}').encode()
+                    else ('{"value":"' + SECRET + '","hex_lower":"' + SECRET.encode().hex()
+                          + '","hex_upper":"' + SECRET.encode().hex().upper() + '","ok":true}').encode()
                 )
             except (BrokenPipeError, ConnectionResetError):
                 pass
@@ -243,7 +303,8 @@ def test_real_tls_no_redirect_bounded_response_and_hostname_verification(monkeyp
     }
     try:
         status, value = broker.send(cfg, {"method": "GET", "path": "/status"}, {})
-        assert status == 200 and value == {"value": "[redacted]", "ok": True}
+        assert status == 200 and value == {"value": "[redacted]", "hex_lower": "[redacted]",
+                                           "hex_upper": "[redacted]", "ok": True}
         assert received == [("/status", "Bearer " + SECRET)]
         for path in ("/redirect", "/big"):
             with pytest.raises(ValueError):

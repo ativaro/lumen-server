@@ -342,7 +342,8 @@ def redact(value, cfg):
         cfg.get("prefix", "Token") + " " + combined,
     ):
         if secret:
-            forms.extend((secret, base64.b64encode(secret.encode()).decode(), quote(secret, safe="")))
+            forms.extend((secret, base64.b64encode(secret.encode()).decode(), quote(secret, safe=""),
+                          secret.encode().hex(), secret.encode().hex().upper()))
 
     pattern = (
         re.compile("|".join(re.escape(s) for s in sorted(set(forms), key=len, reverse=True)))
