@@ -5,6 +5,8 @@ async page => {
   page.setDefaultTimeout(6000);
   await page.unrouteAll({behavior:'wait'});
   const errors = [], writes = [], reads = [];
+  const fontResponses = [];
+  page.on('response', response => { if (/dm-sans.*\.woff2(?:$|\?)/.test(response.url())) fontResponses.push({url:response.url(),status:response.status()}); });
   let holdRename = null;
   page.on('pageerror', e => errors.push(e.message));
   const assert = (ok, message) => { if (!ok) throw Error(message); };
@@ -54,6 +56,11 @@ async page => {
   await drive.getByRole('button',{name:/^Workshopnotizen.md/}).click();
   await drive.locator('.lf-inspector h2').getByText('Workshopnotizen.md',{exact:true}).waitFor();
   await page.evaluate(()=>document.fonts.ready);
+  const fonts = await page.evaluate(async () => {
+    await Promise.all([400,500,600].map(weight=>document.fonts.load(weight+' 14px "DM Sans"')));
+    return [400,500,600].every(weight=>document.fonts.check(weight+' 14px "DM Sans"'));
+  });
+  assert(fonts&&fontResponses.length>=3&&fontResponses.every(r=>r.status===200),'real DM Sans must load with HTTP 200');
   await page.screenshot({path:'output/playwright/drive-'+phase+'-graphite-wide.png'});
   await page.evaluate(()=>{document.documentElement.dataset.theme='atelier';});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
@@ -62,7 +69,7 @@ async page => {
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');
   await page.evaluate(()=>{document.documentElement.dataset.theme='graphite';});
   await settleTheme();
-  if(phase==='before') return {phase,passed:true};
+  if(phase==='before') return {phase,passed:true,fonts,fontResponses};
   const menu=page.getByRole('menu');
   await row('Workshopnotizen.md').click({button:'right'}); await menu.waitFor();
   assert(await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).count()===1,'properties reachable');
@@ -178,5 +185,5 @@ async page => {
   await page.screenshot({path:'output/playwright/drive-after-atelier-en-small.png'});
   await page.keyboard.press('Escape'); await page.setViewportSize({width:1440,height:1200});
   assert(!errors.length,'runtime errors '+errors.join('; '));
-  return {passed:true,phase,themes:4,widths:[320,390,768,1440],languages:['de','en'],synthetic:true,backend:'mocked',writes:writes.length,checks:['exact-target','keyboard','focus','outside-close','rights','CAS','busy','favorite','trash-restore','single-move','batch','small-properties','share-in-properties','resize','versions','activity','bounds'],errors};
+  return {passed:true,phase,fonts,fontResponses,themes:4,widths:[320,390,768,1440],languages:['de','en'],synthetic:true,backend:'mocked',writes:writes.length,checks:['exact-target','keyboard','focus','outside-close','rights','CAS','busy','favorite','trash-restore','single-move','batch','small-properties','share-in-properties','resize','versions','activity','bounds'],errors};
 }
