@@ -11,12 +11,12 @@ import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
-export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task";
-type Resource = { id: string; title: string; kind?: string; task_kind?: string; archived?: boolean; state?: string; done?: boolean; revision?: number };
+export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task" | "folder" | "url";
+type Resource = { id: string; title: string; url?: string; kind?: string; task_kind?: string; archived?: boolean; state?: string; done?: boolean; revision?: number };
 export type ProjectReference = { created?: string; kind: ResourceKind; resource_id: string; available: boolean; resource: Resource | null };
 type Detail = { project: Project; links: ProjectReference[]; next_offset: number | null };
 type Page<T> = { items: T[]; next_offset: number | null };
-const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe" };
+const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe", folder:"Drive-Ordner", url:"Weblink" };
 
 export function ProjectCollections({ initialId, onSelect, onDirty, openResource, openPlanning, openQuestion }: {
   openQuestion: (task:Task)=>void;
@@ -35,6 +35,9 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [refresh, setRefresh] = useState(0);
   const [draft, setDraft] = useState<Project | null>(null), [creating, setCreating] = useState(false);
   const [picking, setPicking] = useState(false), [kind, setKind] = useState<ResourceKind>("file"), [term, setTerm] = useState("");
+  const [webLink,setWebLink] = useState({id:crypto.randomUUID(),title:"",url:""});
+  const [folder,setFolder] = useState<Resource|null>(null),[folderFiles,setFolderFiles] = useState<{id:string;title:string;revision:number;reason:string}[]>([]),[folderNext,setFolderNext] = useState<number|null>(null);
+  const folderDialog=useRef<HTMLDialogElement>(null),folderRequest=useRef<AbortController|null>(null);
   const [pickView,setPickView] = useState<JournalView>("journal");
   const [resources, setResources] = useState<Resource[]>([]), [resourceNext, setResourceNext] = useState<number | null>(null);
   const editor = useRef<HTMLDialogElement>(null), picker = useRef<HTMLDialogElement>(null);
@@ -44,8 +47,15 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   const editable = writable && !data?.project.archived;
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || question.trim() || membersDirty)); return () => onDirty(false); }, [draft, question, membersDirty, onDirty]);
-  useEffect(() => { setQuestion(""); setView("journal"); setTrash(null); }, [selected]);
+  useEffect(() => { onDirty(Boolean(draft || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, question, membersDirty, picking, kind, webLink, onDirty]);
+  useEffect(() => { setQuestion(""); setView("journal"); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected]);
+  useEffect(()=>{
+    if(!folder){folderDialog.current?.close();return;}
+    folderDialog.current?.showModal();setFolderFiles([]);setFolderNext(null);
+    const controller=new AbortController();folderRequest.current=controller;
+    void api<{items:typeof folderFiles;next_offset:number|null}>(`/context/folders/${folder.id}/sources?revision=${folder.revision}`,undefined,undefined,controller.signal).then(value=>{if(!controller.signal.aborted){setFolderFiles(value.items);setFolderNext(value.next_offset);}}).catch(error=>{if(!controller.signal.aborted)setError(error.message);});
+    return()=>controller.abort();
+  },[folder]);
   useEffect(() => { if (draft) editor.current?.showModal(); else editor.current?.close(); }, [Boolean(draft)]);
   useEffect(() => { if (picking) picker.current?.showModal(); else picker.current?.close(); }, [picking]);
   useEffect(() => {
@@ -124,6 +134,19 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     await api(`/project-collections/${data.project.id}/links`, { ...ref, revision: data.project.revision }, remove ? "DELETE" : "POST");
     setPicking(false); setRefresh(x => x + 1);
   }
+  async function addWebLink() {
+    if(!data)return;
+    const request=detailRequest.current;
+    try { await api(`/project-collections/${data.project.id}/web-links`,{...webLink,revision:data.project.revision}); }
+    catch(error){if(request===detailRequest.current&&!request?.signal.aborted)throw error;return;}
+    if(request!==detailRequest.current||request?.signal.aborted)return;
+    setWebLink({id:crypto.randomUUID(),title:"",url:""});setPicking(false);setRefresh(value=>value+1);
+  }
+  async function moreFolderFiles(){
+    const request=folderRequest.current;if(!folder||folderNext===null||!request||request.signal.aborted)return;
+    const value=await api<{items:typeof folderFiles;next_offset:number|null}>(`/context/folders/${folder.id}/sources?revision=${folder.revision}&offset=${folderNext}`,undefined,undefined,request.signal);
+    if(!request.signal.aborted){setFolderFiles(old=>[...old,...value.items]);setFolderNext(value.next_offset);}
+  }
   function closeEditor() { if (!busy && confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setDraft(null); }
 
   function selectProject(id: string) {
@@ -174,7 +197,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
-            open={ref => void action(() => openResource(ref.kind,ref.resource_id))}
+            open={ref => ref.kind==="folder" ? setFolder(ref.resource) : ref.kind!=="url" && void action(() => openResource(ref.kind,ref.resource_id))}
             unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>
 
         </>}
@@ -199,6 +222,12 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     <dialog ref={picker} className="lp-editor" aria-label={tr("Inhalt zuordnen")} onCancel={e => { if (busy) e.preventDefault(); else setPicking(false); }}>
       <div className="lp-detail-body"><header className="lpc-heading"><h2>{tr("Inhalt zuordnen")}</h2><button disabled={busy} aria-label={tr("Schließen")} onClick={() => setPicking(false)}><X size={18}/></button></header>
         <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{assignable[pickView].map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>
+        {kind==="url"&&<form onSubmit={event=>{event.preventDefault();void action(addWebLink);}}>
+          <label>{tr("Titel")}<input required maxLength={200} value={webLink.title} onChange={event=>setWebLink(old=>({...old,title:event.target.value}))}/></label>
+          <label>URL<input type="url" required maxLength={4096} value={webLink.url} onChange={event=>setWebLink(old=>({...old,url:event.target.value}))}/></label>
+          <p className="muted">{tr("Der Link wird gespeichert. Sein Inhalt wird dabei nicht geladen oder als KI-Quelle gelesen.")}</p>
+          <button disabled={busy||!webLink.title.trim()||!webLink.url} type="submit">{tr("Weblink hinzufügen")}</button>
+        </form>}
         <input type="search" aria-label={tr("Inhalte suchen")} placeholder={tr("Inhalte suchen …")} value={term} onChange={e => setTerm(e.target.value)}/>
         {error && <p role="alert" className="error">{error}</p>}
         {resources.filter(r => r.kind === kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && ref.resource_id === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
@@ -206,6 +235,15 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         {!searching && !resources.length && <p className="muted">{tr("Keine passenden Inhalte gefunden.")}</p>}
         {resourceNext !== null && <button disabled={busy || searching} onClick={() => void action(moreResources)}>{tr("Weitere Inhalte")}</button>}
       </div>
+    </dialog>
+    <dialog ref={folderDialog} className="lp-editor" aria-label={tr("Verknüpfter Drive-Ordner")} onCancel={()=>setFolder(null)}>
+      <form onSubmit={event=>event.preventDefault()}>
+      <h2>{folder?.title}</h2><p>{tr("Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.")}</p>
+      {error&&<p className="error" role="alert">{error}</p>}
+      {folderFiles.map(file=><button type="button" className="lp-resource" key={file.id} onClick={()=>void action(()=>openResource("file",file.id))}><span>{file.title}<small>{tr(file.reason||"Als Quelle verfügbar")}</small></span></button>)}
+      {folderNext!==null&&<button type="button" disabled={busy} onClick={()=>void action(moreFolderFiles)}>{tr("Weitere Inhalte")}</button>}
+      <footer className="lp-editor-actions"><button type="button" onClick={()=>setFolder(null)}>{tr("Schließen")}</button></footer>
+      </form>
     </dialog>
   </div>;
 }

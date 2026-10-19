@@ -3,11 +3,11 @@ import { tr, locale } from "./i18n";
 import type { Project, ProjectReference, ResourceKind } from "./project-collections";
 
 export type JournalView = "journal" | "material" | "conversations" | "results" | "tasks";
-const labels: Record<ResourceKind,string> = {file:"Datei",note:"Notiz",conversation:"Gespräch",task:"Auftrag",project_task:"Geplante Aufgabe"};
+const labels: Record<ResourceKind,string> = {file:"Datei",note:"Notiz",conversation:"Gespräch",task:"Auftrag",project_task:"Geplante Aufgabe",folder:"Drive-Ordner",url:"Weblink"};
 const tabs: [JournalView,string][] = [["journal","Projektjournal"],["material","Quellen"],["conversations","Gespräche"],["results","Analysen & Recherchen"],["tasks","Aufgaben"]];
 export const resultKinds = ["analysis","research","summary","photo_analyze"];
 export const assignable: Record<JournalView, ResourceKind[]> = {
-  journal: ["file","note","conversation","task","project_task"], material: ["file","note"],
+  journal: ["file","note","conversation","task","project_task","folder","url"], material: ["file","note","folder","url"],
   conversations: ["conversation"], results: ["project_task","task"], tasks: ["task","project_task"],
 };
 const analysis = (r:ProjectReference) => r.available && ["task","project_task"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
@@ -22,14 +22,14 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
   const available=links.filter(r=>r.available);
   const tasks=available.filter(r=>["task","project_task"].includes(r.kind));
   const pending=tasks.filter(r=>!r.resource?.done&&!r.resource?.archived&&!["done","succeeded","completed","cancelled","failed"].includes(r.resource?.state||""));
-  const shown=links.filter(r=>view==="journal" || view==="material"&&["file","note"].includes(r.kind) || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
+  const shown=links.filter(r=>view==="journal" || view==="material"&&["file","note","folder","url"].includes(r.kind) || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
   function entry(ref:ProjectReference,timeline=false) {
     const type=ref.resource?.kind==="research"?"Recherche":analysis(ref)?"Analyse":labels[ref.kind];
     return <div className={timeline?"lpj-entry":"lpc-reference"} key={ref.kind+ref.resource_id}>
       {timeline&&<time dateTime={ref.created}>{stamp(ref.created)}</time>}
       <div className={timeline?"lpj-entry-body":"lpj-resource-body"}>
         {timeline&&<small className="lpj-eyebrow">{tr(type)} · {tr("Zugeordnet")}</small>}
-        <button className="lp-resource" disabled={!ref.available||busy} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>
+        {ref.kind==="url"&&ref.available&&/^https?:\/\//.test(ref.resource?.url||"")?<a className="lp-resource" href={ref.resource!.url} target="_blank" rel="noopener noreferrer"><span><strong>{ref.resource!.title}</strong><small>{tr("Weblink · Inhalt nicht automatisch gelesen")}</small></span></a>:<button className="lp-resource" disabled={!ref.available||busy} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>}
         {editable&&<button className="lpj-unlink" disabled={busy} aria-label={tr("Zuordnung entfernen")} title={tr("Nur diese Zuordnung entfernen; Original behalten")} onClick={()=>unlink(ref)}><X size={14}/></button>}
       </div>
     </div>;
