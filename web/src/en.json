@@ -3677,5 +3677,12 @@
   "DEINE DATEIEN": "YOUR FILES",
   "Belegter Speicher": "Storage used",
   "Arbeitsschritte": "Work steps",
-  "Zur neuesten Nachricht": "Jump to latest message"
+  "Zur neuesten Nachricht": "Jump to latest message",
+  "Tag hinzufügen": "Add tag",
+  "Tag entfernen": "Remove tag",
+  "Tagesnotiz": "Daily note",
+  "Aus Vorlage": "From template",
+  "Gliederung": "Outline",
+  "Noch keine Überschriften": "No headings yet",
+  "Übernehmen": "Apply"
 }
