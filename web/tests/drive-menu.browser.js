@@ -3,6 +3,7 @@ async page => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Private loopback only');
   page.setDefaultTimeout(6000);
+  await page.goto('about:blank');
   await page.unrouteAll({behavior:'wait'});
   const errors = [], writes = [], reads = [], capabilityReads = [];
   const capabilityBehavior = new Map();
