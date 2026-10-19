@@ -3707,5 +3707,8 @@
   "Die Quellenprüfung passt nicht mehr zur gewählten Datei.": "The source check no longer matches the selected file.",
   "Öffnet einen Entwurf. Du sendest selbst.": "Opens a draft. You send it yourself.",
   "Für dieses Dateiformat ist kein Lumen-Text verfügbar.": "No Lumen text source is available for this format.",
-  "Dateiformat wird geprüft …": "Checking file format…"
+  "Dateiformat wird geprüft …": "Checking file format…",
+  "Teilen": "Share",
+  "Die Kontextdatei ist nicht mehr freigegeben.": "The context file is no longer shared with you.",
+  "Die Dateiversion stimmt nicht überein.": "The file version no longer matches."
 }

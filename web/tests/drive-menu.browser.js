@@ -254,6 +254,7 @@ async page => {
   await page.setViewportSize({width:390,height:844});
   await row('Umbenannt.md').getByRole('button',{name:/^Actions for/}).click();
   await menu.getByRole('menuitem',{name:'Summarize with Lumen',exact:true}).waitFor();
+  await menu.getByRole('menuitem',{name:'Share',exact:true}).waitFor();
   await menu.getByText('Opens a draft. You send it yourself.',{exact:true}).waitFor();
   await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-menu.png'});
   await menu.getByRole('menuitem',{name:'Properties',exact:true}).click();
