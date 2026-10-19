@@ -174,7 +174,13 @@ def task_sources(db, task):
     kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
     required = {'translate'} if task.get('kind') == 'text_transform' else {'media'} if task.get('kind') in AUDIO_KINDS else set()
     required |= {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
-    required |= {'notes' if a['kind'] == 'note' else 'drive' for a in task['attachments']}
+    areas={'note':'notes','file':'drive','conversation':'tasks'}
+    if any(a['kind'] not in areas for a in task['attachments']):
+        raise HTTPException(403,'Unbekannte Kontextart für dieses mobile Gerät.')
+    required |= {areas[a['kind']] for a in task['attachments']}
+    from .context import read
+    for ref in task['attachments']:
+        if ref['kind']=='conversation' and ref['mode']=='reference':read(db,ref,metadata_only=True,destination=task.get('workspace_id'))
     files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
     if task.get('media_file'):
         files.append(task['media_file'])
