@@ -3719,5 +3719,6 @@
   "Dieser Durchlauf gehört zu einer früheren gespeicherten Fassung.": "This run belongs to an earlier saved version.",
   "Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.": "Finish the active operation first. The entry stays in your collection.",
   "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.": "The Code entry is in Trash. Restore it first.",
-  "KI-Schritt fehlgeschlagen oder gestoppt.": "AI step failed or was stopped."
+  "KI-Schritt fehlgeschlagen oder gestoppt.": "AI step failed or was stopped.",
+  "Diese Funktion unterstützt derzeit nur Notizen und Dateien. Bitte eine dieser Quellen auswählen.": "This function currently supports notes and files only. Please select one of these sources."
 }

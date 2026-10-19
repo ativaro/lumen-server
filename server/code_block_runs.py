@@ -15,11 +15,17 @@ router=APIRouter(prefix='/api/code-library')
 TERMINAL=('completed','cancelled')
 
 
+def source_ref(value):
+    from .context import ContextRef
+    if value.get('kind') not in ('note','file'):
+        raise HTTPException(422,'Diese Funktion unterstützt derzeit nur Notizen und Dateien. Bitte eine dieser Quellen auswählen.')
+    return ContextRef(**value).model_dump(mode='json')
+
+
 def configured(plan):
     for n in plan['nodes']:
         if n['kind']=='read_file':
-            from .context import ContextRef
-            ContextRef.model_validate_json(n['config'])
+            source_ref(json.loads(n['config']))
         elif n['kind']=='ai' and not n['config'].strip():raise ValueError('Bitte den KI-Auftrag beschreiben.')
         elif n['kind']=='save_file':
             from .files import FolderName
@@ -42,9 +48,9 @@ def check_sources(db,plan,user,destination=None):
 
 
 def source(db,ref,user,destination=None,metadata_only=False):
-    from .context import ContextRef,read,ensure_audience
+    from .context import read,ensure_audience
     from .files import file_record,open_content
-    ref=ContextRef(**ref).model_dump(mode='json')
+    ref=source_ref(ref)
     if ref['kind']=='file':
         row=file_record(UUID(ref['id']),user)
         if row['mime']=='application/pdf':
@@ -142,7 +148,7 @@ def action(db,run,node,step,user):
         # Every selected source must be readable by every recipient of this project.
         for n in value['plan']['nodes']:
             if n['kind']=='read_file':
-                ref=json.loads(n['config']);table='documents' if ref['kind']=='note' else 'files'
+                ref=source_ref(json.loads(n['config']));table={'note':'documents','file':'files'}[ref['kind']]
                 row=db.execute('SELECT workspace_id FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
                 if not row:raise HTTPException(403,'Quelle nicht mehr freigegeben.')
                 members=db.execute('SELECT user_id FROM project_collection_members WHERE project_id=%s UNION SELECT owner_id AS user_id FROM project_collections WHERE id=%s',(project,project)).fetchall()

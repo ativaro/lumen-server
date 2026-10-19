@@ -62,15 +62,23 @@ def public(row, detail=True):
     return item
 
 
-def lock_entries(db, identities, routine_ids=()):
-    snapshots=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id',(list(identities),)).fetchall()
-    bound=sorted(set(routine_ids)|{r['definition']['routine_id'] for r in snapshots if r['definition'].get('routine_id')})
+def lock_routines(db, identities):
     # The scheduler takes Routine then Entry; every Code writer uses that order.
-    if bound:db.execute('SELECT id FROM routines WHERE id::text=ANY(%s) AND user_id=lumen_uid() ORDER BY id FOR UPDATE',(bound,)).fetchall()
+    if identities:db.execute('SELECT id FROM routines WHERE id::text=ANY(%s) AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project ORDER BY id FOR UPDATE',(sorted(identities),)).fetchall()
+
+
+def locked_entries(db, identities, bound):
     rows=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(list(identities),)).fetchall()
     if any(r['definition'].get('routine_id') and r['definition']['routine_id'] not in bound for r in rows):
         raise HTTPException(409,'Routine inzwischen geändert. Bitte neu laden.')
     return rows
+
+
+def lock_entries(db, identities, routine_ids=()):
+    snapshots=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id',(list(identities),)).fetchall()
+    bound=set(routine_ids)|{r['definition']['routine_id'] for r in snapshots if r['definition'].get('routine_id')}
+    lock_routines(db,bound)
+    return locked_entries(db,identities,bound)
 
 
 def record(db, identity, lock=False, routine_ids=()):
@@ -111,15 +119,27 @@ def check_archive(db, item, proposed, user):
     if active:raise HTTPException(409,'Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.')
 
 
-def check_task_entry(db, identity):
-    rows=db.execute("""WITH RECURSIVE lineage AS (SELECT id,rerun_of,routine_id,idempotency_key,actor_id FROM tasks WHERE id=%s
-        UNION SELECT t.id,t.rerun_of,t.routine_id,t.idempotency_key,t.actor_id FROM tasks t JOIN lineage l ON t.id=l.rerun_of)
-        SELECT e.id,ARRAY(SELECT routine_id::text FROM lineage WHERE routine_id IS NOT NULL) AS routine_ids
+TASK_LINEAGE='''WITH RECURSIVE lineage AS (SELECT id,rerun_of,routine_id,idempotency_key,actor_id FROM tasks WHERE id=%s
+    UNION SELECT t.id,t.rerun_of,t.routine_id,t.idempotency_key,t.actor_id FROM tasks t JOIN lineage l ON t.id=l.rerun_of)'''
+
+
+def task_entries(db, identity):
+    return db.execute(TASK_LINEAGE+"""
+        SELECT e.id,e.definition
         FROM code_library e WHERE EXISTS (SELECT 1 FROM lineage l WHERE
           l.id=e.last_task OR l.routine_id::text=e.definition->>'routine_id' OR
           (l.actor_id=e.owner_id AND l.idempotency_key LIKE ANY(ARRAY['code:'||e.id||':%%','app-change:'||e.id||':%%','tool-test:'||e.id||':%%','block-proposal:'||e.id||':%%'])) OR
           l.id::text IN (SELECT s->>'task_id' FROM code_block_runs b,LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=e.id))""",(identity,)).fetchall()
-    if rows and any(r['archived'] for r in lock_entries(db,[r['id'] for r in rows],rows[0]['routine_ids'])):
+
+
+def check_task_entry(db, identity):
+    rows=task_entries(db,identity)
+    bound={r['definition']['routine_id'] for r in rows if r['definition'].get('routine_id')}
+    bound.update(r['routine_id'] for r in db.execute(TASK_LINEAGE+' SELECT DISTINCT routine_id::text FROM lineage WHERE routine_id IS NOT NULL',(identity,)).fetchall())
+    lock_routines(db,bound)
+    # A standalone routine may have gained its first Code binding while we waited.
+    rows=task_entries(db,identity)
+    if any(r['archived'] for r in locked_entries(db,[r['id'] for r in rows],bound)):
         raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
 
 
