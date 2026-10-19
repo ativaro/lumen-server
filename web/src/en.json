@@ -3681,5 +3681,8 @@
   "Für dieses Dateiformat ist kein Lumen-Text verfügbar.": "No Lumen text source is available for this format.",
   "Dateiformat wird geprüft …": "Checking file format…",
   "Dieser Dateityp ist nicht als Textquelle unterstützt.": "This file type is not supported as a text source.",
-  "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format."
+  "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format.",
+  "Teilen": "Share",
+  "Die Kontextdatei ist nicht mehr freigegeben.": "The context file is no longer shared with you.",
+  "Die Dateiversion stimmt nicht überein.": "The file version no longer matches."
 }
