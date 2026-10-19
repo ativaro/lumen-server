@@ -45,7 +45,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
   useEffect(() => { onDirty(Boolean(draft || question.trim() || membersDirty)); return () => onDirty(false); }, [draft, question, membersDirty, onDirty]);
-  useEffect(() => { setQuestion(""); setView("journal"); }, [selected]);
+  useEffect(() => { setQuestion(""); setView("journal"); setTrash(null); }, [selected]);
   useEffect(() => { if (draft) editor.current?.showModal(); else editor.current?.close(); }, [Boolean(draft)]);
   useEffect(() => { if (picking) picker.current?.showModal(); else picker.current?.close(); }, [picking]);
   useEffect(() => {
@@ -105,10 +105,17 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   }
   async function archiveProject() {
     if (!trash) return;
-    const saved = await api<Project>("/project-collections/" + trash.id, {
-      revision: trash.revision, title: trash.title, notes: trash.notes, archived: !trash.archived,
-    }, "PUT");
-    setTrash(null); setSelected(saved.id); setRefresh(x => x + 1);
+    const request = detailRequest.current;
+    try {
+      await api<Project>("/project-collections/" + trash.id, {
+        revision: trash.revision, title: trash.title, notes: trash.notes, archived: !trash.archived,
+      }, "PUT");
+    } catch (error) {
+      if (request === detailRequest.current && !request?.signal.aborted) throw error;
+      return;
+    }
+    if (request !== detailRequest.current || request?.signal.aborted) return;
+    setTrash(null); setRefresh(x => x + 1);
   }
   async function changeLink(ref: Pick<ProjectReference, "kind" | "resource_id">, remove = false) {
     if (!data) return;

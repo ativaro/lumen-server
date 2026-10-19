@@ -68,9 +68,11 @@ async page => {
         assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow '+theme+language+width);
         const font=await page.evaluate(()=>({family:getComputedStyle(document.body).fontFamily,loaded:[...document.fonts].filter(face=>face.family.includes('DM Sans')&&face.status==='loaded').length,check:document.fonts.check('14px "DM Sans"'),window:getComputedStyle(document.documentElement).getPropertyValue('--window')}));
         assert(font.family.includes('DM Sans')&&font.loaded>0&&font.check,'Original DM Sans font not loaded');
+        const tokens=await page.evaluate(()=>{const root=getComputedStyle(document.documentElement),project=getComputedStyle(document.querySelector('.lpc-page'));return ['--text','--muted','--accent','--line'].map(name=>({name,root:root.getPropertyValue(name).trim(),project:project.getPropertyValue(name).trim()}));});
+        assert(phase==='before'||tokens.every(token=>token.root===token.project),'Project overrides central theme '+theme);
         const path='output/playwright/project-parity/'+phase+'-'+theme+'-'+language+'-'+width+'.png';
         await page.screenshot({path,fullPage:true});
-        matrix.push({theme,language,width,font,path});
+        matrix.push({theme,language,width,font,tokens,path});
       }
     }
   }
