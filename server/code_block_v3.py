@@ -227,7 +227,7 @@ def _shape(plan, minimum, maximum):
         identities.add(node['id'])
         if (index == 0) != (node['kind'] == 'manual'):
             raise ValueError('Der erste und einzige Start ist manuell.')
-    if len(json.dumps(plan)) > 30000:
+    if len(json.dumps(plan, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 30000:
         raise ValueError('Ablauf ist zu groß.')
     return nodes
 
@@ -261,6 +261,10 @@ def validate(value: dict) -> dict:
         elif kind == 'choose':
             for case in choose_config(node)['cases']:
                 condition(case['when'], available(nodes, index))
-    if flatten(tree(value)) != value:
+    # Graph order is exact; JSON spelling of control configs is language-specific.
+    def comparable(node):
+        return {**node, 'config': config(node)} if node['kind'] in ('choose', 'for_each') else node
+
+    if [comparable(n) for n in flatten(tree(value))['nodes']] != [comparable(n) for n in nodes]:
         raise ValueError('Die Reihenfolge der Wege passt nicht zum Ablauf.')
     return copy.deepcopy(value)

@@ -52,7 +52,7 @@ def validate(value, available=None, depth=0):
             raise ValueError('Vergleichstext mit höchstens 2.000 Zeichen eingeben.')
     else:
         raise ValueError('Ungültige Bedingungsfelder.')
-    if len(json.dumps(value)) > 12000:
+    if len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 12000:
         raise ValueError('Bedingung ist zu groß.')
     return value
 
