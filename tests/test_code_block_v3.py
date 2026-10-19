@@ -112,6 +112,27 @@ class Drafts(unittest.TestCase):
             with self.subTest(source=source):
                 with self.assertRaises(ValueError): validate(plan(source))
 
+    def test_clock_timezone_is_optional_validated_and_never_added_implicitly(self):
+        clock = dict(kind='weekly', time='08:00', date='2026-10-19', days=[0], month_day=1, minutes=60)
+        original = plan({'kind': 'text', 'trigger': {'kind': 'clock', 'clock': clock}})
+        self.assertEqual(validate(original), original)
+        self.assertNotIn('timezone', config(validate(original)['nodes'][0])['trigger'])
+        for timezone in ('Europe/Zurich', 'America/New_York', 'UTC'):
+            with self.subTest(timezone=timezone):
+                value = plan({'kind': 'text', 'trigger': {'kind': 'clock', 'clock': clock, 'timezone': timezone}})
+                self.assertEqual(validate(value), value)
+
+    def test_invalid_clock_timezones_and_timezone_on_change_triggers_are_rejected(self):
+        clock = dict(kind='weekly', time='08:00', date='2026-10-19', days=[0], month_day=1, minutes=60)
+        for timezone in ('Unknown/Timezone', '', None, 42, True, [], {}, 'UTC\n', 'UTC\x7f', 'UTC\x85', 'x' * 81):
+            with self.subTest(timezone=timezone):
+                with self.assertRaises(ValueError):
+                    validate(plan({'kind': 'text', 'trigger': {'kind': 'clock', 'clock': clock, 'timezone': timezone}}))
+        for kind in ('file', 'project'):
+            with self.subTest(kind=kind):
+                with self.assertRaises(ValueError):
+                    validate(plan({'kind': kind, 'trigger': {'kind': kind, 'timezone': 'UTC'}}))
+
 
 class Structure(unittest.TestCase):
     def test_branches_and_loops_roundtrip_with_matching_end(self):
