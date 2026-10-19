@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Archive,
+  Trash2,
   ArrowUpRight,
   CheckCircle2,
   ChevronRight,
@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { api, states, type Task } from "./api";
+import { ProjectTrash } from "./project-trash";
 import type { Project } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { PhotoPicker, PhotoMaterial, type PhotoRef } from "./photo-material";
@@ -92,6 +93,7 @@ export function Projects({
   const [editor, setEditor] = useState<Editor | null>(initialId ? (taskOnlyClose ? "edit" : "material") : null);
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
+  const [trashItem, setTrashItem] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -275,17 +277,18 @@ export function Projects({
     }
   }
   async function archive() {
-    if (!draft || !saved) return;
+    if (!trashItem) return;
     setBusy(true);
     setError("");
     try {
       const result = await api<Item>(
-        `/projects/${project.id}/items/${draft.id}/archive`,
-        { revision: saved.revision, archived: !saved.archived },
+        `/projects/${project.id}/items/${trashItem.id}/archive`,
+        { revision: trashItem.revision, archived: !trashItem.archived },
         "PATCH",
       );
       setDraft(result);
       setDirty(false);
+      setTrashItem(null);
       setArchived(true);
       setRefreshKey((value) => value + 1);
     } catch (e) {
@@ -371,7 +374,7 @@ export function Projects({
         </label>
         <label className="lp-check">
           <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
-          {tr("Archiv anzeigen")}
+          {tr("Papierkorb anzeigen")}
         </label>
       </div>
       <div className="lp-project-context">
@@ -435,13 +438,13 @@ export function Projects({
                   <h2>{draft.title}</h2>
                   {(
                     <button
-                      className="lp-icon"
-                      aria-label={tr(saved?.archived ? "Wiederherstellen" : "Archivieren")}
-                      title={tr(saved?.archived ? "Wiederherstellen" : "Archivieren")}
+                      className="lp-trash-action"
+                      aria-label={tr(saved?.archived ? "Wiederherstellen" : "In den Papierkorb")}
+                      title={tr(saved?.archived ? "Wiederherstellen" : "In den Papierkorb")}
                       disabled={readOnly || busy || dirty || (!saved?.archived && locked)}
-                      onClick={archive}
+                      onClick={() => { if (saved) { setError(""); setTrashItem({...saved}); } }}
                     >
-                      {saved?.archived ? <RotateCcw size={18} /> : <Archive size={18} />}
+                      {saved?.archived ? <RotateCcw size={18} /> : <Trash2 size={18} />}{tr(saved?.archived ? "Wiederherstellen" : "In den Papierkorb")}
                     </button>
                   )}
                 </div>
@@ -798,6 +801,8 @@ export function Projects({
           </form>
         )}
       </dialog>
+      <ProjectTrash open={!!trashItem} restoring={!!trashItem?.archived} title={trashItem?.title || ""} busy={busy} error={error}
+        cancel={() => setTrashItem(null)} submit={() => void archive()}/>
     </div>
   );
 }

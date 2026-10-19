@@ -3685,5 +3685,13 @@
   "Gliederung": "Outline",
   "Noch keine Überschriften": "No headings yet",
   "Übernehmen": "Apply",
-  "Tags werden aktualisiert …": "Updating tags …"
+  "Tags werden aktualisiert …": "Updating tags …",
+  "Lumen Projekte · Wiederherstellen": "Lumen Projects · Restore",
+  "Lumen Projekte · Papierkorb": "Lumen Projects · Trash",
+  "Originale und Zuordnungen bleiben erhalten. Automatische Starts werden nicht aktiviert.": "Originals and links are preserved. Automatic starts are not enabled.",
+  "Originaldateien, Gespräche, Ergebnisse und Zuordnungen bleiben erhalten. Laufende Aufgaben müssen zuerst beendet werden.": "Original files, conversations, results and links are preserved. Running tasks must be finished first.",
+  "Im Papierkorb": "In trash",
+  "Der Projektpapierkorb ist leer.": "The project trash is empty.",
+  "Im Papierkorb – Originalinhalte bleiben erhalten.": "In trash – original contents are preserved.",
+  "Papierkorb anzeigen": "Show trash"
 }
