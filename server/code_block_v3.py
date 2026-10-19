@@ -6,6 +6,7 @@ sources, current permissions and the saved revision before any execution.
 import copy
 import json
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from .code_conditions import validate as condition
 
 MAX_LOOP_ITEMS = 20
@@ -85,9 +86,17 @@ def source(value):
             raise ValueError('Einen verfügbaren Auslöser wählen.')
         if trigger['kind'] == 'clock':
             from .code_clock import validate as clock_validate
-            if set(trigger) != {'kind', 'clock'}:
+            if not {'kind', 'clock'} <= set(trigger) <= {'kind', 'clock', 'timezone'}:
                 raise ValueError('Ungültige Auslöserfelder.')
             clock_validate(trigger['clock'])
+            if 'timezone' in trigger:
+                zone = trigger['timezone']
+                if not isinstance(zone, str) or not 1 <= len(zone) <= 80 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in zone):
+                    raise ValueError('Ungültige Zeitzone.')
+                try:
+                    ZoneInfo(zone)
+                except (ValueError, ZoneInfoNotFoundError):
+                    raise ValueError('Ungültige Zeitzone.') from None
             if trigger['clock']['kind'] == 'manual':
                 raise ValueError('Für einen Zeitplan eine Wiederholung wählen.')
         else:
