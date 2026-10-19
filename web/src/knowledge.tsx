@@ -54,6 +54,7 @@ export function Documents({
   initial: { id: string; kind: string } | null;
 }) {
   const kind = mode;
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [account, setAccount] = useState<{can_create: boolean} | null>(null);
   const [docs, setDocs] = useState<Doc[]>([]),
     [doc, setDoc] = useState<Doc | null>(null),
@@ -205,7 +206,7 @@ export function Documents({
   return (
     <>
       <PageTitle
-        eyebrow={tr("GEDANKEN, DIE BLEIBEN")}
+        eyebrow={kind === "memory" ? tr("GEDANKEN, DIE BLEIBEN") : ""}
         title={tr(kind === "memory" ? "Lumen Gedächtnis" : "Lumen Notes")}
       />
       {kind === "memory" && <><MemoryPreferences /><details className="card"><summary>{tr("Suche und Leistung")}</summary><MemorySearchStatus /></details></>}
@@ -216,9 +217,14 @@ export function Documents({
             changed={() => { setDoc(null); load(); }} />}
       <div className="knowledge-workspace">
         <nav
-          className="knowledge-navigation"
+          className={"knowledge-navigation" + (collectionsOpen ? " is-open" : "")}
           aria-label={tr("Bereiche und Sammlungen")}
         >
+          {kind === "note" && <button className="knowledge-collections-toggle" aria-expanded={collectionsOpen}
+            aria-controls="note-collections" onClick={() => setCollectionsOpen(open => !open)}>
+            <Folder size={16}/>{tr("Sammlungen")}
+          </button>}
+          <div id={kind === "note" ? "note-collections" : undefined} className="knowledge-collections">
           <div className="knowledge-areas">
             <span className="knowledge-caption">{kind === "memory" ? <Brain size={17} /> : <BookOpen size={17} />} {tr(kind === "memory" ? "Was Lumen über dich weiß" : "Meine Notizen")}</span>
           </div>
@@ -364,6 +370,7 @@ export function Documents({
                 {tr("Leere Sammlung entfernen")}
               </button>
             )}
+          </div>
         </nav>
         <section
           className="knowledge-notes"
@@ -473,6 +480,7 @@ export function Documents({
                 : tr("Geöffnete Erinnerung")
             }
           >
+            <div className="knowledge-note-heading">
             <div className="knowledge-editor-heading">
               <span className="knowledge-location">
                 {kind === "memory"
@@ -504,6 +512,7 @@ export function Documents({
               </select>}
               <details
                 className="knowledge-more"
+                name={kind === "note" ? "note-header-actions" : undefined}
                 key={"actions:" + doc.id}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
@@ -585,13 +594,14 @@ export function Documents({
                 setDirty(true);
               }}
             />
-            {kind === "note" && <NoteTagsEditor key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
-            <p className="knowledge-timestamp muted">
+            {kind === "note" && <NoteTagsEditor compact key={doc.id} value={doc.body} readOnly={readOnly || busy} onChange={body => { setDoc({...doc, body}); setDirty(true); }}/>}
+            </div>
+            {kind === "memory" && <p className="knowledge-timestamp muted">
               {tr("Geändert: ")}
               <time dateTime={doc.updated}>
                 {new Date(doc.updated).toLocaleString(locale())}
               </time>
-            </p>
+            </p>}
             {!dirty && <NoteConnections key={"connections:" + doc.id} id={doc.id} revision={doc.revision}/>}
             <NoteEditor key={"editor:" + doc.id}
               value={doc.body}
@@ -621,6 +631,12 @@ export function Documents({
                   ? tr("Ungespeicherte Änderungen")
                   : tr("Gespeichert · Version ") + doc.revision}
               </span>
+            {kind === "note" && <p className="knowledge-timestamp muted">
+              {tr("Geändert: ")}
+              <time dateTime={doc.updated}>
+                {new Date(doc.updated).toLocaleString(locale())}
+              </time>
+            </p>}
               <button
                 className="primary"
                 disabled={readOnly || busy || !dirty || !doc.title.trim()}

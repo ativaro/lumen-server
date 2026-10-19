@@ -3667,5 +3667,12 @@
   "Geräteentsperrung entfernen": "Remove device unlock",
   "Geräteentsperrung von diesem iPhone entfernt.": "Device unlock removed from this iPhone.",
   "Aktiviere Face ID oder Touch ID in den iPhone-Einstellungen, um die Geräteentsperrung zu verwenden.": "Enable Face ID or Touch ID in iPhone settings to use device unlock.",
-  "Noch keine Arbeitsschritte.": "No work steps yet."
+  "Noch keine Arbeitsschritte.": "No work steps yet.",
+  "Tag hinzufügen": "Add tag",
+  "Tag entfernen": "Remove tag",
+  "Tagesnotiz": "Daily note",
+  "Aus Vorlage": "From template",
+  "Gliederung": "Outline",
+  "Noch keine Überschriften": "No headings yet",
+  "Übernehmen": "Apply"
 }
