@@ -253,6 +253,9 @@ async page => {
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
   await page.setViewportSize({width:390,height:844});
   await row('Umbenannt.md').getByRole('button',{name:/^Actions for/}).click();
+  await menu.getByRole('menuitem',{name:'Summarize with Lumen',exact:true}).waitFor();
+  await menu.getByText('Opens a draft. You send it yourself.',{exact:true}).waitFor();
+  await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-menu.png'});
   await menu.getByRole('menuitem',{name:'Properties',exact:true}).click();
   await page.getByRole('dialog',{name:'Properties',exact:true}).waitFor();
   await page.getByRole('dialog',{name:'Properties',exact:true}).locator('.lf-preview pre').getByText('Bewusst ausgewählte synthetische Workshopnotiz.',{exact:true}).waitFor();
