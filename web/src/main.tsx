@@ -634,7 +634,7 @@ function App() {
       <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
             {nav.map(([id, name, icon]) => {
               const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
-                || id === "note" && page === "memory" || id === "projects" && page === "household";
+                || id === "projects" && page === "household";
               return <button key={id} aria-current={active ? "page" : undefined} onClick={() => {
                 if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); setNavigationOpen(false); }
                 else go(id);
@@ -676,10 +676,6 @@ function App() {
               </button>
             </div>
           )}
-          {["note", "memory"].includes(page) && <nav className="panorama-local" aria-label={tr("Notes und Gedächtnis")}>
-            <button aria-current={page === "note" ? "page" : undefined} onClick={() => go("note")}>{tr("Notizen")}</button>
-            <button aria-current={page === "memory" ? "page" : undefined} onClick={() => go("memory")}>{tr("Gedächtnis")}</button>
-          </nav>}
           {page === "home" && (
             <Dashboard
 
