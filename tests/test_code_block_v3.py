@@ -175,9 +175,50 @@ class Structure(unittest.TestCase):
         value = flatten([node('manual', {'kind': 'text'}), choice])
         self.assertEqual(validate(value), value)
         value['nodes'][1]['config'] = json.dumps(config(value['nodes'][1]))
-        with self.assertRaises(ValueError): validate(value)
+        self.assertEqual(validate(value), value)
         value = flatten([node('manual', {'kind': 'text'}), choice]); value['nodes'][1:] = reversed(value['nodes'][1:])
         with self.assertRaises(ValueError): validate(value)
+
+    def test_compact_javascript_number_configs_keep_their_original_bytes(self):
+        for number in ('1e-7', '0.000001', '1.0', '1'):
+            with self.subTest(number=number):
+                raw = '{"cases":[{"when":{"field":"size","op":"less","value":' + number + '},"nodes":[]}],"otherwise":[]}'
+                value = plan({'kind': 'file', 'ref': None}, node('choose', raw), node('notify'))
+                before = copy.deepcopy(value)
+                accepted = validate(value)
+                self.assertEqual(accepted, before)
+                self.assertEqual(value, before)
+                self.assertEqual(accepted['nodes'][1]['config'].encode(), raw.encode())
+
+    def test_loop_control_json_accepts_spacing_without_rewriting_or_loosening_keys(self):
+        repeat = node('for_each'); repeat.update(steps=[node('notify')], end=node('end_each', repeat['id']))
+        value = flatten([node('manual', {'kind': 'text'}), repeat])
+        value['nodes'][1]['config'] = json.dumps(config(value['nodes'][1]), indent=2)
+        self.assertEqual(validate(value), value)
+        for kind in ('for_each', 'choose'):
+            bad = copy.deepcopy(value) if kind == 'for_each' else plan(None, node('choose', {'cases': [{'when': {'field': 'text', 'op': 'exists', 'value': True}, 'nodes': []}], 'otherwise': []}))
+            extra = config(bad['nodes'][1]); extra['unexpected'] = True
+            bad['nodes'][1]['config'] = encoded(extra)
+            with self.assertRaises(ValueError): validate(bad)
+
+    def test_plan_budget_is_compact_utf8_bytes_with_exact_boundary(self):
+        unicode_input = plan({'kind': 'text', 'text': 'ä' * 8000}, node('notify'))
+        self.assertGreater(len(json.dumps(unicode_input)), 30000)
+        self.assertEqual(validate(unicode_input), unicode_input)
+        value = plan(None, node('ai', '🙂' * 2900), node('ai', '🙂' * 2900), node('ai'))
+        used = len(encoded(value).encode('utf-8'))
+        value['nodes'][-1]['config'] = 'a' * (30000 - used)
+        self.assertEqual(len(encoded(value).encode('utf-8')), 30000)
+        self.assertEqual(validate(value), value)
+        value['nodes'][-1]['config'] += 'a'
+        with self.assertRaises(ValueError): validate(value)
+
+    def test_version_two_parser_ids_and_config_bytes_remain_unchanged(self):
+        from server.code_blocks import parse as legacy_parse
+        value = {'version': 2, 'nodes': [node('manual'), node('ai', '  Älterer Auftrag\n\t  ')]}
+        original = copy.deepcopy(value)
+        self.assertEqual(legacy_parse(value), original)
+        self.assertEqual(value, original)
 
     def test_case_limit_and_excessive_json_nesting_fail_as_validation(self):
         choice = node('choose', {'cases': [{'when': {'field': 'text', 'op': 'exists', 'value': True},

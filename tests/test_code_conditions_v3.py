@@ -1,5 +1,6 @@
 """Pure condition contracts; run with unittest without database fixtures."""
 import copy
+import json
 import math
 import unittest
 
@@ -115,6 +116,18 @@ class ConditionsV3Test(unittest.TestCase):
             validate(leaf(value='x' * 2001))
         with self.assertRaises(ValueError):
             validate({'all': [leaf(value='x' * 1500)] * 8})
+
+    def test_condition_budget_counts_compact_utf8_bytes_at_the_boundary(self):
+        wire = lambda value: json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        value = {'all': [leaf(value='ä' * 2000), leaf(value='ä' * 2000), leaf(value='')]}
+        remaining = 12000 - len(wire(value))
+        value['all'][-1]['value'] = 'ä' * (remaining // 2) + 'a' * (remaining % 2)
+        self.assertLessEqual(len(value['all'][-1]['value']), 2000)
+        self.assertEqual(len(wire(value)), 12000)
+        self.assertIs(validate(value), value)
+        value['all'][-1]['value'] += 'a'
+        self.assertEqual(len(wire(value)), 12001)
+        with self.assertRaises(ValueError): validate(value)
 
     def test_validation_and_evaluation_preserve_inputs(self):
         value = {'all': [leaf(), leaf('success', value=True)]}
