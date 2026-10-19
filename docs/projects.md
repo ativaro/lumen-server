@@ -14,7 +14,7 @@ als einzelne Aufträge erhalten. Der Aufgabentyp Automation wiederholt Analyse
 oder Recherche direkt im Projekt über den vorhandenen Server-Zeitgeber.
 
 Abnahme: Hierarchie anlegen und nach Neuladen bearbeiten; Notizen/Material auf
-allen Ebenen; Leser können nichts ändern; fremde Arbeitsräume bleiben gesperrt;
+allen Ebenen; Leser können nichts ändern; ursprüngliche Rechte- und Speichergrenzen bleiben erhalten;
 veraltete Revisionen verlieren keine Änderungen; Abhängigkeiten dürfen keine
 Zyklen enthalten; archivierte Einträge und aktive Aufgaben sind geschützt;
 Start und Zuordnung zum Verlauf erfolgen in einer Transaktion. Fehler lassen
