@@ -139,3 +139,62 @@ lokale und geteilte Projekte werden bewusst verbunden. Beide Seiten verwenden
 stabile IDs und Revisionsvergleiche. Gleichzeitige Änderungen bleiben als Konflikt
 erhalten. Pausieren behält lokale Kopien, aktiviert aber keine lokale Ausführung
 servergebundener Automationen. Details/Grenzen: [Drive und Desktopabgleich](drive-sync.md).
+
+### Explizite Dokument- und Gesprächsquellen
+
+Projektfragen und der gemeinsame Kontextwähler verwenden `server/context.py`.
+Notizen müssen für KI freigegeben sein. Dateien verwenden einen gemeinsamen
+Textleser: UTF-8-Text/Markdown/JSON/CSV, DOCX/PPTX/XLSX und ihre Makrovarianten
+(nur gespeicherter Text), PDF mit Textebene. Absätze, Folien, Tabellenzellen und
+PDF-Seiten werden beschriftet. Datei-ID, Version und SHA-256 werden als Beleg
+mitgeführt. Makros, Formeln und externe Beziehungen werden nie ausgeführt.
+Bilder ohne OCR, eingebettete Bild-/Diagramminhalte und allgemeine Binärformate
+werden dadurch nicht zu Textquellen. Ein darstellbares Dokument ist nicht
+zwangsläufig vollständig als Text erschlossen.
+
+`POST /api/context/capability` prüft ausschließlich Metadaten, aktuelle Rechte,
+Version, Typ und Größe (`readable:null`). Erst `/api/context/preview` liest Text;
+Fehler wegen fehlender Textebene, Verschlüsselung, Übergröße oder beschädigtem
+Archiv werden sichtbar zurückgegeben. `/api/context/sources` paginiert die
+aktuell verfügbaren Quellen. Die bestehenden vier ContextRef-Felder
+`id,kind,revision,mode` bleiben erhalten; zusätzlich ist `kind:conversation`
+möglich. Dabei ist `id` die ausdrücklich gewählte abgeschlossene Task-/Turn-ID,
+nicht die ID eines ganzen Verlaufs. Der Beitrag enthält die Originalfrage und
+als frühere KI-Analyse gekennzeichnete Antwort, mit Rollenbeleg und Digest.
+`tasks.context_revision` wird auch dann erhöht, wenn Fortschrittsausgaben Text
+ändern, ohne die bisherige Task-Operationsrevision zu erhöhen.
+
+Rechte, Empfängerkreis, KI-Freigabe und Quellversion werden vor und nach dem
+Lesen geprüft. Projektmitgliedschaft gibt keinen Zugriff auf private Verläufe.
+Referenzen bleiben revisionsgebunden; ausdrücklich bestätigte Kopien behalten
+wie bisher ihre gespeicherte Fassung. Pro Auswahl höchstens20 Quellen und
+60.000 Textzeichen. Dokumentparser laufen ohne Dienstzugangsdaten in getrennten
+Prozessen:8 Sekunden Wandzeit,5 Sekunden CPU; Office384MiB RAM,64MiB Archiv,
+10.000 ZIP-Einträge,8MiB je XML-Teil und32MiB XML insgesamt; PDF512MiB RAM,
+10MiB und100 Seiten. Nur ein schwerer Parser pro Datenbank läuft gleichzeitig.
+Eine Auswahl beginnt nach14 Sekunden keine weitere Quelle (ein bereits
+laufender Parser hat höchstens8 weitere Sekunden). Kein neuer Index oder
+Embeddingdienst wird eingeführt; Inhalte werden aus der gewählten Fassung gelesen.
+
+### Dauerhaft verknüpfte Drive-Ordner und Weblinks
+
+Quellen können auf Drive-Ordner verweisen. Nur vorhandene autorisierte
+Drive-UUIDs sind erlaubt, keine lokalen Pfade. Die Verknüpfung bleibt bestehen;
+bei der nächsten Auswahl erscheinen aktuelle Dateien einschließlich Unterordnern
+(bis32 Ebenen), die für jede Frage ausdrücklich einzeln gewählt werden.
+`GET /api/context/folders/{id}/sources?revision=N` liefert paginierte Datei-Refs
+und Fähigkeiten, keinen Inhalt. Neue Dateien werden einem früheren Auftrag
+nicht still hinzugefügt. Verschobene, entzogene oder geänderte Quellen müssen
+neu ausgewählt werden.
+
+`POST /api/project-collections/{id}/web-links` speichert UUID, Titel und einen
+HTTP-/HTTPS-Link ohne Zugangsdaten. Hinzufügen lädt nichts aus dem Netz; ein
+Weblink allein ist kein gelesener KI-Beleg. Diese Materialien behalten ihre
+Originalrechte. Entfernen einer Zuordnung löscht keine Quelldatei.
+
+Alte `/bridge/projects/{id}`-Clients sehen weiterhin exakt die fünf früheren
+Linkarten und `{kind,resource_id}`. Ihr Bulk-Replace bearbeitet ausschließlich
+diese Menge; neue Ordner-/Weblink-Zuordnungen bleiben erhalten. Der gemeinsame
+Revisionsvergleich schützt konkurrierende Änderungen; identische Wiederholungen
+erhöhen die Revision nicht. Neue Quellen benötigen Migration115; Code- und
+Drive-Verbraucher werden im gemeinsamen Integrationskandidaten geprüft.

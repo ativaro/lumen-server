@@ -1,14 +1,15 @@
 import { tr } from "./i18n";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Paperclip, X } from "lucide-react";
 import { api } from "./api";
 export type Attachment = {
   id: string;
-  kind: "note" | "file";
+  kind: "note" | "file" | "conversation";
   revision: number;
   mode: "reference" | "copy";
   title: string;
 };
+type Source = Attachment & {supported: boolean; reason: string};
 export function ContextPicker({
   value,
   change,
@@ -17,41 +18,36 @@ export function ContextPicker({
   change: (value: Attachment[]) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [rows, setRows] = useState<Attachment[]>([]),
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const [rows, setRows] = useState<Source[]>([]),
+    [next, setNext] = useState<number | null>(null),
     [selected, setSelected] = useState<(Attachment & { text: string }) | null>(
       null,
     ),
     [mode, setMode] = useState<"reference" | "copy">("reference"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
-  async function open() {
-    dialog.current?.showModal();
+  function close() {
+    request.current?.abort();
+    dialog.current?.close();
+  }
+  async function load(offset = 0) {
+    request.current?.abort();
+    const controller = new AbortController(); request.current = controller;
     setError("");
     setSelected(null);
     setBusy(true);
     try {
-      const [notes, files] = await Promise.all([
-        api("/documents?kind=note&ai_only=true"),
-        api("/files"),
-      ]);
-      setRows([
-        ...notes.map((n: any) => ({
-          id: n.id,
-          kind: "note",
-          title: n.title,
-          revision: n.revision,
-        })),
-        ...files.map((f: any) => ({
-          id: f.id,
-          kind: "file",
-          title: f.name,
-          revision: f.version,
-        })),
-      ]);
+      const page = await api<{items: Source[]; next_offset: number | null}>(`/context/sources?offset=${offset}`, undefined, undefined, controller.signal);
+      if (!controller.signal.aborted) {
+        setRows(old => offset ? [...old, ...page.items] : page.items);
+        setNext(page.next_offset);
+      }
     } catch (e) {
-      setError((e as Error).message);
+      if (!controller.signal.aborted) setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   return (
@@ -60,18 +56,18 @@ export function ContextPicker({
         type="button"
         className="composer-tool"
         aria-label={tr("Kontext anhängen")}
-        onClick={open}
+        onClick={() => { dialog.current?.showModal(); void load(); }}
       >
         <Paperclip size={20} />
         {value.length > 0 && <small>{value.length}</small>}
       </button>
-      <dialog ref={dialog} className="context-dialog">
+      <dialog ref={dialog} className="context-dialog" onCancel={close}>
         <div className="section-title">
           <h2>{tr("Kontext für Lumen")}</h2>
           <button
             type="button"
             aria-label={tr("Kontext schließen")}
-            onClick={() => dialog.current?.close()}
+            onClick={close}
           >
             <X />
           </button>
@@ -106,38 +102,37 @@ export function ContextPicker({
           </p>
         )}
         <label>
-          {tr("Notiz oder Textdatei")}
+          {tr("Notiz, Dokument oder Gesprächsbeitrag")}
           <select
             disabled={busy}
-            value={selected?.id || ""}
+            value={selected ? selected.kind+":"+selected.id : ""}
             onChange={async (e) => {
-              const row = rows.find((r) => r.id === e.target.value);
+              const row = rows.find((r) => r.kind+":"+r.id === e.target.value);
               setSelected(null);
               if (!row) return;
+              request.current?.abort();
+              const controller = new AbortController(); request.current = controller;
               setBusy(true);
               setError("");
               try {
-                setSelected(
-                  await api("/context/preview", {
-                    ...row,
-                    mode,
-                  }),
-                );
+                const preview = await api<Attachment & {text: string}>("/context/preview", {id:row.id, kind:row.kind, revision:row.revision, mode}, undefined, controller.signal);
+                if (!controller.signal.aborted) setSelected(preview);
               } catch (e) {
-                setError((e as Error).message);
+                if (!controller.signal.aborted) setError((e as Error).message);
               } finally {
-                setBusy(false);
+                if (!controller.signal.aborted) setBusy(false);
               }
             }}
           >
             <option value="">{tr("Auswählen …")}</option>
             {rows.map((row) => (
-              <option key={row.id} value={row.id}>
-                {row.kind === "file" ? "Drive" : tr("Notes")} · {row.title}
+              <option key={row.kind+":"+row.id} value={row.kind+":"+row.id} disabled={!row.supported}>
+                {row.kind === "file" ? "Lumen Drive" : row.kind === "conversation" ? tr("Gesprächsbeitrag") : "Lumen Notes"} · {row.title}{row.reason ? " · "+tr(row.reason) : ""}
               </option>
             ))}
           </select>
         </label>
+        {next !== null && <button type="button" disabled={busy} onClick={() => void load(next)}>{tr("Weitere Inhalte")}</button>}
         {selected && (
           <>
             <pre className="context-excerpt">{selected.text}</pre>
@@ -172,7 +167,7 @@ export function ContextPicker({
               disabled={value.length >= 20}
               onClick={() => {
                 change([
-                  ...value.filter((v) => v.id !== selected.id),
+                  ...value.filter((v) => v.id !== selected.id || v.kind !== selected.kind),
                   {
                     id: selected.id,
                     kind: selected.kind,
@@ -181,7 +176,7 @@ export function ContextPicker({
                     mode,
                   },
                 ]);
-                dialog.current?.close();
+                close();
               }}
             >
               {tr("Diesen Kontext hinzufügen")}

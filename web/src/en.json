@@ -3677,5 +3677,15 @@
   "Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.": "Finish the active operation first. The entry stays in your collection.",
   "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.": "The Code entry is in Trash. Restore it first.",
   "KI-Schritt fehlgeschlagen oder gestoppt.": "AI step failed or was stopped.",
-  "Diese Funktion unterstützt derzeit nur Notizen und Dateien. Bitte eine dieser Quellen auswählen.": "This function currently supports notes and files only. Please select one of these sources."
+  "Diese Funktion unterstützt derzeit nur Notizen und Dateien. Bitte eine dieser Quellen auswählen.": "This function currently supports notes and files only. Please select one of these sources.",
+  "Notiz, Dokument oder Gesprächsbeitrag": "Note, document or conversation turn",
+  "Gesprächsbeitrag": "Conversation turn",
+  "Drive-Ordner": "Drive folder",
+  "Weblink · Inhalt nicht automatisch gelesen": "Web link · content not read automatically",
+  "Der Link wird gespeichert. Sein Inhalt wird dabei nicht geladen oder als KI-Quelle gelesen.": "The link is saved. Its content is not fetched or read as an AI source.",
+  "Verknüpfter Drive-Ordner": "Linked Drive folder",
+  "Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.": "The folder stays linked. New files appear the next time you select sources; choose the files explicitly for each question.",
+  "Frühere KI-Analyse, kein unabhängiger Originalbeleg": "Earlier AI analysis, not independent original evidence",
+  "Dieser Dateityp ist nicht als Textquelle unterstützt.": "This file type is not supported as a text source.",
+  "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format."
 }
