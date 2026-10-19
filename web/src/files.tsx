@@ -1,6 +1,6 @@
 import { uploadDrive } from "./drive-upload";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
@@ -19,6 +19,36 @@ const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/js
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
 const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
 const url = (f: FileRow) => "/api/files/" + f.id + "/content";
+type MenuTarget = { id: string; opener: HTMLElement; x: number; y: number };
+
+function FileMenu({ target, close, children }: { target: MenuTarget; close: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current!;
+    target.opener.focus({ preventScroll: true });
+    node.showPopover();
+    const position = () => {
+      const rect = node.getBoundingClientRect();
+      node.style.left = Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)) + "px";
+      node.style.top = Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) + "px";
+    };
+    position(); window.addEventListener("resize", position);
+    node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    return () => { window.removeEventListener("resize", position); if (node.matches(":popover-open")) node.hidePopover(); };
+  }, [target]);
+  return <div ref={ref} popover="auto" className="lf-menu" role="menu" aria-label={tr("Dateiaktionen")}
+    onToggle={event => { if (event.newState === "closed") close(); }}
+    onClick={event => { if ((event.target as HTMLElement).closest('[role="menuitem"]')) { ref.current?.hidePopover(); close(); } }}
+    onKeyDown={event => {
+      if (event.key === "Tab") { ref.current?.hidePopover(); close(); return; }
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const items = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+      const current = items.indexOf(document.activeElement as HTMLElement);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus();
+    }}>{children}</div>;
+}
 
 export function Files({ initialId, openReader, openPhotos, summarize }: {
   canCreate: boolean; action: (fn: () => Promise<unknown>) => Promise<void>; initialId?: string;
@@ -37,6 +67,10 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
   const [text, setText] = useState(""), [detailsError, setDetailsError] = useState("");
   const [modal, setModal] = useState(""), [value, setValue] = useState(""), [members, setMembers] = useState<Member[]>([]);
   const [parentChoice, setParentChoice] = useState("");
+  const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [compactInspector, setCompactInspector] = useState(() => matchMedia("(max-width:900px)").matches);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const inspector = useRef<HTMLElement>(null), inspectorDialog = useRef<HTMLDialogElement>(null), inspectorOpener = useRef<HTMLElement | null>(null);
   const [pending, setPending] = useState<{ file: File; previous: FileRow } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null), picker = useRef<HTMLInputElement>(null);
   const sourceSelection = useCallback(() => {}, []);
@@ -45,6 +79,7 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
   const missingFolder = folderRequested && !currentFolder;
   const writable = folderRequested ? currentFolder?.can_write === true : account?.can_create === true;
   const selectedWritable = selected?.can_write === true;
+  const menuFile = menu ? [...files, ...trash].find(f => f.id === menu.id) : null;
   const checkedWritable = checked.length > 0 && files.concat(trash).filter(f => checked.includes(f.id)).every(f => f.can_write);
   const [destinations, setDestinations] = useState<FolderRow[]>([]);
   useEffect(() => {
@@ -115,13 +150,38 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
     return () => c.abort();
   }, [selected?.id, selected?.revision]);
   useEffect(() => { if (modal) dialog.current?.showModal(); else dialog.current?.close(); }, [modal]);
+  useEffect(() => {
+    const c = new AbortController(); setMembers([]);
+    if (modal === "share" && selected) api<Member[]>("/files/" + selected.id + "/access", undefined, undefined, c.signal)
+      .then(rows => { if (!c.signal.aborted) setMembers(rows); }).catch(e => { if (!c.signal.aborted) setError(e.message); });
+    return () => c.abort();
+  }, [modal, selected?.id]);
+  useEffect(() => {
+    const media = matchMedia("(max-width:900px)"), change = () => setCompactInspector(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
+  useEffect(() => {
+    if (compactInspector && inspectorOpen) inspectorDialog.current?.showModal();
+    else inspectorDialog.current?.close();
+  }, [compactInspector, inspectorOpen]);
   async function run(fn: () => Promise<void>) {
     if (busy) return;
     setBusy(true); setError(""); setNotice("");
     try { await fn(); } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  function changeScope(next: string) { setScope(next); setChecked([]); setSelected(null); setQ(""); setFilter("all"); setError(""); setPending(null); }
+  function changeScope(next: string) { setMenu(null); setInspectorOpen(false); setScope(next); setChecked([]); setSelected(null); setQ(""); setFilter("all"); setError(""); setPending(null); }
+  function openMenu(f: FileRow, opener: HTMLElement, x?: number, y?: number) {
+    if (busy) return;
+    const rect = opener.getBoundingClientRect();
+    setSelected(f); setMenu({ id: f.id, opener, x: x ?? rect.left, y: y ?? rect.bottom + 4 });
+  }
+  function properties(f: FileRow, opener: HTMLElement) {
+    inspectorOpener.current = opener; setSelected(f); setTab("details");
+    if (compactInspector) setInspectorOpen(true);
+    else requestAnimationFrame(() => { inspector.current?.focus({ preventScroll: true }); inspector.current?.scrollIntoView({ block: "nearest" }); });
+  }
   async function edit(f: FileRow, changes: Partial<FileRow>) {
     return api<FileRow>("/files/" + f.id, { name: f.name, folder_id: f.folder_id, trashed: f.trashed, revision: f.revision, ...changes }, "PATCH");
   }
@@ -160,15 +220,49 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
     const previous = matching.find(f => f.folder_id === (currentFolder?.id ?? null));
     if (previous) setPending({ file, previous }); else await upload(file);
   }
-  function show(kind: string) {
-    setError(""); setNotice(""); setValue(kind === "edit-folder" ? currentFolder?.name ?? "" : kind === "rename" ? selected?.name ?? "" : kind === "move" ? selected?.folder_id ?? "" : ""); setParentChoice(kind === "edit-folder" ? currentFolder?.parent_id ?? "" : currentFolder?.id ?? ""); setModal(kind);
-    if (kind === "share") { setMembers([]); void api<Member[]>("/files/" + selected?.id + "/access").then(setMembers).catch(e => setError(e.message)); }
+  function show(kind: string, file = selected) {
+    if (file) setSelected(file);
+    setError(""); setNotice(""); setValue(kind === "edit-folder" ? currentFolder?.name ?? "" : kind === "rename" ? file?.name ?? "" : kind === "move" ? file?.folder_id ?? "" : ""); setParentChoice(kind === "edit-folder" ? currentFolder?.parent_id ?? "" : currentFolder?.id ?? ""); setModal(kind);
   }
   const moving = modal === "move" || modal === "move-many";
   const moveFolders = destinations;
   const parentFolders = destinations.filter(f => f.id !== (modal === "edit-folder" ? currentFolder?.id : undefined));
   const modalWritable = moving ? (modal === "move-many" ? checkedWritable : selectedWritable) : modal === "rename" ? selectedWritable : writable;
   const labels: Record<string, string> = { "file.created": "Dateiversion hochgeladen", "file.updated": "Name oder Ordner geändert", "file.trashed": "In Papierkorb verschoben", "file.restored": "Aus Papierkorb wiederhergestellt" };
+  const fileActions = (f: FileRow, opener: HTMLElement) => <>
+    <div className="lf-menu-caption">{f.name}</div>
+    {!f.trashed && <><button role="menuitem" onClick={() => photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id)}>{photoInLibrary(f) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(f) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>
+      {photoInLibrary(f) && <button role="menuitem" onClick={() => openReader(f.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>}</>}
+    <a role="menuitem" href={url(f)}><Download size={17}/>{tr("Herunterladen")}</a>
+    {!f.trashed && textFile(f) && <button role="menuitem" onClick={() => summarize({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name})}><Sparkles size={17}/>{tr("Mit Lumen zusammenfassen")}</button>}
+    <hr/>
+    {!f.trashed && <>
+      <button role="menuitem" disabled={busy} onClick={() => show("share", f)}><Share2 size={17}/>{tr("Teilen")}</button>
+      <button role="menuitem" disabled={busy} onClick={() => run(async () => { await api("/files/" + f.id + "/favorite", {favorite:!f.favorite}, "PUT"); await load(); })}><Star size={17}/>{tr(f.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen")}</button>
+      {f.can_write && <><button role="menuitem" disabled={busy} onClick={() => show("rename", f)}><Pencil size={17}/>{tr("Umbenennen")}</button><button role="menuitem" disabled={busy} onClick={() => show("move", f)}><Folder size={17}/>{tr("Verschieben")}</button></>}
+    </>}
+    {f.can_write && <button role="menuitem" disabled={busy} onClick={() => run(async () => { await edit(f,{trashed:!f.trashed}); await load(); })}>{f.trashed ? <RotateCcw size={17}/> : <Trash2 size={17}/>}{tr(f.trashed ? "Wiederherstellen" : "In Papierkorb")}</button>}
+    <hr/><button role="menuitem" onClick={() => properties(f,opener)}><Info size={17}/>{tr("Eigenschaften")}</button>
+  </>;
+  const inspectorContent = <>
+        <div className="lf-inspecttitle">{tr("DATEI-EINBLICK")}{selected && <button aria-label={tr("Vorschau schließen")} onClick={() => compactInspector ? setInspectorOpen(false) : setSelected(null)}><X size={15}/></button>}</div>
+        {selected && scope !== "sources" ? <>
+          <div className="lf-preview">{imageFile(selected) ? <img src={url(selected) + "?preview=true"} alt={selected.name}/> : textFile(selected) ? <pre>{text || tr("Textvorschau wird geladen …")}</pre> : <div className="lf-document"><FileText size={48} strokeWidth={1}/><strong>{selected.name.split(".").pop()?.toUpperCase()}</strong>{selected.mime === "application/pdf" && <button onClick={() => openReader(selected.id)}>{tr("In Reader öffnen")}<ExternalLink size={13}/></button>}</div>}</div>
+          <h2>{selected.name}</h2><p className="lf-small">{bytes(selected.size)} · {tr("Version")} {selected.version}</p>
+          <div className="lf-fileactions">
+            {selected.trashed ? <button className="primary" disabled={!selectedWritable || busy} onClick={() => run(async () => { await edit(selected, {trashed:false}); await load(); })}><RotateCcw size={16}/>{tr("Wiederherstellen")}</button> : <button className="primary" onClick={() => photoInLibrary(selected) ? openPhotos(selected.id) : openReader(selected.id)}>{photoInLibrary(selected) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(selected) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>}
+            <a href={url(selected)} aria-label={tr("Herunterladen")}><Download size={17}/></a>
+            <button aria-label={tr("Aktionen für") + " " + selected.name} aria-haspopup="menu" disabled={busy} onClick={e => openMenu(selected,e.currentTarget)}><MoreHorizontal size={19}/></button>
+          </div>
+          <div className="lf-tabs">{[["details", "Details"], ["versions", "Versionen"], ["activity", "Aktivität"]].map(([id, name]) => <button key={id} aria-pressed={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>
+          {detailsError && <p className="error" role="alert">{detailsError}</p>}
+          {tab === "details" && <dl><dt>{tr("Speicherort")}</dt><dd>{folders.find(f => f.id === selected.folder_id)?.name ?? tr("Alle Dateien")}</dd><dt>{tr("Zugriff")}</dt><dd>{tr(selected.can_write ? "Du kannst bearbeiten" : "Du kannst ansehen")}</dd><dt>{tr("Typ")}</dt><dd>{selected.mime}</dd><dt>{tr("Erstellt")}</dt><dd>{date(selected.created)}</dd><dt>{tr("Geändert")}</dt><dd>{date(selected.updated)}</dd></dl>}
+          {tab === "versions" && <div className="lf-versions">{versions.map(v => <div key={v.id}><strong>{tr("Version")} {v.version} {v.current && "· " + tr("Aktuell")}</strong><small>{new Date(v.created).toLocaleString(locale())} · {bytes(v.size)}</small><a href={url(v)}>{tr("Herunterladen")}</a>{!v.current && selectedWritable && !selected.trashed && <button disabled={busy} onClick={() => run(async () => { const head = versions.find(x => x.current); if (!head) throw Error(tr("Bitte neu laden.")); const restored = await api<FileRow>("/files/" + v.id + "/restore?replaces=" + head.id, {}); await load(); setSelected(restored); setNotice(tr("Ältere Fassung als neue Version wiederhergestellt.")); })}>{tr("Als neue Fassung")}</button>}</div>)}</div>}
+          {tab === "activity" && <div className="lf-activity">{events.map((e, i) => <div key={i}><span>{tr(labels[e.kind] ?? "Datei geändert")}</span><small>{new Date(e.created).toLocaleString(locale())}</small></div>)}{!events.length && <p className="lf-small">{tr("Noch keine Aktivitäten aufgezeichnet.")}</p>}</div>}
+
+        </> : <div className="lf-empty"><FileText size={38}/><h3>{tr("Ein Blick genügt.")}</h3><p>{tr("Wähle eine Datei für Vorschau, Details und Versionen.")}</p></div>}
+  </>;
+  const actionMenu = menu && menuFile && <FileMenu target={menu} close={() => setMenu(old => old === menu ? null : old)}>{fileActions(menuFile,menu.opener)}</FileMenu>;
   return <section className="lf-shell" aria-label="Lumen Drive">
     <header className="lf-header"><div className="lf-brand"><span className="lf-mark" />LUMEN <small>DRIVE</small></div><label className="lf-search"><Search size={17}/><input aria-label={tr("Dateien durchsuchen")} placeholder={tr("Dateinamen suchen …")} value={q} onChange={e => setQ(e.target.value)}/></label><span className="lf-space"><span className="dot"/>{tr("Deine Dateien")}</span></header>
     <div className="lf-layout">
@@ -191,32 +285,20 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
           <div className="lf-toolbar">{[["all", "Alle"], ["docs", "Dokumente"], ["images", "Bilder"]].map(([id, name]) => <button key={id} className={filter === id ? "active" : ""} onClick={() => setFilter(id)}>{tr(name)}</button>)}<button disabled={busy || !rows.length} onClick={() => setChecked(rows.map(f => f.id))}>{tr("Alle auswählen")}</button><select aria-label={tr("Dateien sortieren")} value={sort} onChange={e => setSort(e.target.value)}><option value="updated">{tr("Zuletzt geändert")}</option><option value="name">{tr("Name")}</option><option value="size">{tr("Größe")}</option></select><button aria-label={tr("Listenansicht")} aria-pressed={view === "list"} onClick={() => setView("list")}><List size={17}/></button><button aria-label={tr("Kachelansicht")} aria-pressed={view === "grid"} onClick={() => setView("grid")}><LayoutGrid size={17}/></button></div>
           {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button><button disabled={!checkedWritable || busy || scope === "trash"} onClick={() => show("move-many")}><Folder size={14}/> {tr("Verschieben")}</button><button disabled={busy} onClick={() => setChecked([])}>{tr("Aufheben")}</button></div>}
           {view === "list" && <div className="lf-tablehead"><span/><span>{tr("Name")}</span><span>{tr("Geändert")}</span><span>{tr("Größe")}</span><span/></div>}
-          <div className={view === "grid" ? "lf-files lf-grid" : "lf-files"}>{rows.map(f => <div key={f.id} className={selected?.id === f.id ? "lf-row selected" : "lf-row"}>
+          <div className={view === "grid" ? "lf-files lf-grid" : "lf-files"}>{rows.map(f => <div key={f.id} className={selected?.id === f.id ? "lf-row selected" : "lf-row"}
+            onContextMenu={e => { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!,e.clientX,e.clientY); }}
+            onKeyDown={e => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!); } }}>
             <input type="checkbox" aria-label={f.name + " " + tr("auswählen")} checked={checked.includes(f.id)} onChange={e => setChecked(ids => e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id))}/>
-            <button className="lf-filebutton" onClick={() => setSelected(f)} onDoubleClick={() => photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id)} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
-            <button className="lf-star" aria-label={tr(f.favorite ? "Aus Favoriten entfernen" : "Zu Favoriten hinzufügen") + ": " + f.name} aria-pressed={!!f.favorite} disabled={busy} onClick={() => run(async () => { await api("/files/" + f.id + "/favorite", { favorite: !f.favorite }, "PUT"); await load(); })}><Star size={15} fill={f.favorite ? "currentColor" : "none"}/></button>
+            <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
+            <button className="lf-more" aria-label={tr("Aktionen für") + " " + f.name} aria-haspopup="menu" aria-expanded={menu?.id === f.id} disabled={busy} onClick={e => openMenu(f,e.currentTarget)}><MoreHorizontal size={19}/></button>
           </div>)}</div>
           {!loaded ? <p role="status">{tr("Dateien werden geladen …")}</p> : !rows.length && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : "Platz für deine Dateien")}</h3><p>{tr("Dateien hochladen oder hier ablegen.")}</p>{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
         </>}
       </div>
-      <aside className="lf-inspector" aria-label={tr("Datei-Einblick")}>
-        <div className="lf-inspecttitle">{tr("DATEI-EINBLICK")}{selected && <button aria-label={tr("Vorschau schließen")} onClick={() => setSelected(null)}><X size={15}/></button>}</div>
-        {selected && scope !== "sources" ? <>
-          <div className="lf-preview">{imageFile(selected) ? <img src={url(selected) + "?preview=true"} alt={selected.name}/> : textFile(selected) ? <pre>{text || tr("Textvorschau wird geladen …")}</pre> : <div className="lf-document"><FileText size={48} strokeWidth={1}/><strong>{selected.name.split(".").pop()?.toUpperCase()}</strong>{selected.mime === "application/pdf" && <button onClick={() => openReader(selected.id)}>{tr("In Reader öffnen")}<ExternalLink size={13}/></button>}</div>}</div>
-          <h2>{selected.name}</h2><p className="lf-small">{bytes(selected.size)} · {tr("Version")} {selected.version}</p>
-          {photoInLibrary(selected) && <button className="primary lf-open-reader" onClick={() => openPhotos(selected.id)}><Image size={17}/>{tr("In Photos öffnen")}</button>}
-          <button className={(photoInLibrary(selected) ? "secondary" : "primary") + " lf-open-reader"} onClick={() => openReader(selected.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>
-          <div className="lf-fileactions"><button className="primary" onClick={() => show("share")}><Share2 size={15}/>{tr("Teilen")}</button><button aria-label={tr("Umbenennen")} disabled={!selectedWritable || busy} onClick={() => show("rename")}><Pencil size={16}/></button><a href={url(selected)} aria-label={tr("Herunterladen")}><Download size={17}/></a><button aria-label={tr("Verschieben")} disabled={!selectedWritable || busy} onClick={() => show("move")}><Folder size={16}/></button></div>
-          {selected.trashed && <button className="secondary" disabled={!selectedWritable || busy} onClick={() => run(async () => { await edit(selected, { trashed: false }); await load(); })}><RotateCcw size={15}/>{tr("Wiederherstellen")}</button>}
-          <div className="lf-tabs">{[["details", "Details"], ["versions", "Versionen"], ["activity", "Aktivität"]].map(([id, name]) => <button key={id} aria-pressed={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>
-          {detailsError && <p className="error" role="alert">{detailsError}</p>}
-          {tab === "details" && <dl><dt>{tr("Speicherort")}</dt><dd>{folders.find(f => f.id === selected.folder_id)?.name ?? tr("Alle Dateien")}</dd><dt>{tr("Zugriff")}</dt><dd>{tr(selected.can_write ? "Du kannst bearbeiten" : "Du kannst ansehen")}</dd><dt>{tr("Typ")}</dt><dd>{selected.mime}</dd><dt>{tr("Erstellt")}</dt><dd>{date(selected.created)}</dd><dt>{tr("Geändert")}</dt><dd>{date(selected.updated)}</dd></dl>}
-          {tab === "versions" && <div className="lf-versions">{versions.map(v => <div key={v.id}><strong>{tr("Version")} {v.version} {v.current && "· " + tr("Aktuell")}</strong><small>{new Date(v.created).toLocaleString(locale())} · {bytes(v.size)}</small><a href={url(v)}>{tr("Herunterladen")}</a>{!v.current && selectedWritable && !selected.trashed && <button disabled={busy} onClick={() => run(async () => { const head = versions.find(x => x.current); if (!head) throw Error(tr("Bitte neu laden.")); const restored = await api<FileRow>("/files/" + v.id + "/restore?replaces=" + head.id, {}); await load(); setSelected(restored); setNotice(tr("Ältere Fassung als neue Version wiederhergestellt.")); })}>{tr("Als neue Fassung")}</button>}</div>)}</div>}
-          {tab === "activity" && <div className="lf-activity">{events.map((e, i) => <div key={i}><span>{tr(labels[e.kind] ?? "Datei geändert")}</span><small>{new Date(e.created).toLocaleString(locale())}</small></div>)}{!events.length && <p className="lf-small">{tr("Noch keine Aktivitäten aufgezeichnet.")}</p>}</div>}
-          {!selected.trashed && textFile(selected) && <div className="lf-assistant"><button onClick={() => summarize({ id: selected.id, kind: "file", revision: selected.version, mode: "reference", title: selected.name })}><Sparkles size={16}/>{tr("Mit Lumen zusammenfassen")}</button><p>{tr("Die Datei wird an einen neuen Entwurf angehängt. Du startest die Anfrage selbst.")}</p></div>}
-        </> : <div className="lf-empty"><FileText size={38}/><h3>{tr("Ein Blick genügt.")}</h3><p>{tr("Wähle eine Datei für Vorschau, Details und Versionen.")}</p></div>}
-      </aside>
+      {!compactInspector && <aside ref={inspector} tabIndex={-1} className="lf-inspector" aria-label={tr("Datei-Einblick")}>{inspectorContent}</aside>}
+      <dialog ref={inspectorDialog} className="lf-dialog lf-details-dialog" aria-label={tr("Eigenschaften")} onClose={() => { setInspectorOpen(false); inspectorOpener.current?.focus({preventScroll:true}); }}>{compactInspector && <div className="lf-inspector">{inspectorContent}</div>}{compactInspector && inspectorOpen && actionMenu}</dialog>
     </div>
+    {!(compactInspector && inspectorOpen) && actionMenu}
     <dialog ref={dialog} className="lf-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-label={tr(modal === "share" ? "Datei teilen" : modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}>
       <form onSubmit={e => { e.preventDefault(); void run(async () => { if (modal === "folder") { if (!writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar.")); const f = await api<FolderRow>("/file-folders", { name: value, parent_id: parentChoice || null }); await load(); setScope(f.id); } else if (modal === "edit-folder" && currentFolder) { await api("/file-folders/"+currentFolder.id,{name:value,parent_id:parentChoice || null,revision:currentFolder.revision},"PATCH"); await load(); } else if (modal === "move-many") { await batchMove(); } else if (selected) { await edit(selected, modal === "move" ? { folder_id: value || null } : { name: value }); await load(); } setModal(""); }); }}>
         <div className="lf-dialogtitle"><h2>{tr(modal === "share" ? "Datei teilen" : modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}</h2><button type="button" disabled={busy} aria-label={tr("Schließen")} onClick={() => setModal("")}><X size={18}/></button></div>
