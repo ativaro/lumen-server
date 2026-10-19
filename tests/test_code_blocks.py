@@ -75,6 +75,17 @@ def test_new_common_source_kind_has_explicit_legacy_capability_error():
         assert 'nur Notizen und Dateien' in failure.value.detail
 
 
+@pytest.mark.parametrize('ref',[[],None,1,True,'note'])
+def test_non_object_source_config_returns_422_without_writes(ref):
+    client,user=account();item=make(client,[('manual',''),('read_file',json.dumps(ref)),('notify','')]);base='/api/code-library/'+item['id']
+    assert client.post(base+'/block-preview',json={'revision':1}).status_code==422
+    assert client.post(base+'/block-runs',json={'revision':1,'idempotency_key':uuid4().hex}).status_code==422
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) AS n FROM code_block_runs').fetchone()['n']==0
+        assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==0
+        assert db.execute('SELECT count(*) AS n FROM documents').fetchone()['n']==0
+
+
 def test_pdf_source_real_output_and_shared_project_fence(monkeypatch,tmp_path):
     import io
     from pypdf import PdfWriter

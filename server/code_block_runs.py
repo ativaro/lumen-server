@@ -17,6 +17,7 @@ TERMINAL=('completed','cancelled')
 
 def source_ref(value):
     from .context import ContextRef
+    if not isinstance(value,dict):raise ValueError('Ungültige Quellenreferenz.')
     if value.get('kind') not in ('note','file'):
         raise HTTPException(422,'Diese Funktion unterstützt derzeit nur Notizen und Dateien. Bitte eine dieser Quellen auswählen.')
     return ContextRef(**value).model_dump(mode='json')
