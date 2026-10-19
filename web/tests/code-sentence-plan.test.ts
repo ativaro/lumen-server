@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import {flatten,tree,newSentence,sentenceError,makeNode,patchTree,type SentencePlan} from '../src/code-sentence-plan.ts';
+
+const fresh=newSentence();
+assert.equal(fresh.version,3);
+assert.deepEqual(JSON.parse(fresh.nodes[0].config),{kind:'text',text:''});
+assert.equal(fresh.nodes.length,1);
+assert.ok(sentenceError(fresh),'empty draft cannot save');
+const legacy:SentencePlan={version:2,nodes:[{id:'1'.repeat(32),kind:'manual',title:'Alter Start',config:''},{id:'2'.repeat(32),kind:'ai',title:'Alte Aufgabe',config:'  Original\n\tText  '}]};
+assert.equal(JSON.stringify(flatten(tree(legacy),2)),JSON.stringify(legacy),'v2 IDs and config bytes roundtrip');
+const start=fresh.nodes[0],choose=makeNode('choose'),loop=makeNode('for_each'),action=makeNode('notify');
+choose.cases![0].steps=[loop];loop.steps=[action];
+const nested=flatten([start,choose]);
+assert.deepEqual(flatten(tree(nested)),nested,'nested choose and loop roundtrip');
+assert.equal(nested.nodes[1].kind,'choose');
+assert.equal(nested.nodes[2].kind,'for_each');
+assert.equal(nested.nodes[4].kind,'end_each');
+const edited=flatten(patchTree(tree(nested),action.id,n=>({...n,title:'Neuer Name'})));
+assert.equal(edited.nodes[3].title,'Neuer Name');
+assert.equal(nested.nodes[3].title,'Mich informieren','no mutation');
+const removed=flatten(patchTree(tree(nested),loop.id,()=>null));
+assert.deepEqual(removed.nodes.map(n=>n.kind),['manual','choose'],'remove subtree including loop end');
+assert.ok(sentenceError(removed),'controls are not a genuine action');
+assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:[choose.id]}],otherwise:[]})}]}),'cycle');
+assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:['f'.repeat(32)]}],otherwise:[]})}]}),'unknown child');
+assert.throws(()=>tree({version:3,nodes:[start,{...loop,config:JSON.stringify({nodes:[],end:start.id})}]}),'wrong loop end');
+console.log('code-sentence-plan: 17 assertions passed');
