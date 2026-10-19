@@ -37,7 +37,7 @@ await page.getByRole('button',{name:'Speichern',exact:true}).waitFor();
 assert(await page.getByRole('button',{name:'Speichern',exact:true}).isDisabled(),'Open stays clean');
 assert(!/\*\*|tags:|\[ \]/.test(await text.innerText()),'Readable without source syntax');
 await text.click();await page.keyboard.press('ControlOrMeta+End');await page.waitForFunction(()=>{const e=document.querySelector('.note-rich-text');return e.editor.state.selection.from===e.editor.view.posAtDOM(getSelection().anchorNode,getSelection().anchorOffset)});assert(await page.evaluate(()=>getSelection()?.anchorNode?.textContent)==='Prüfen','Caret after End: '+await page.evaluate(()=>JSON.stringify({text:getSelection()?.anchorNode?.textContent,offset:getSelection()?.anchorOffset})));await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.keyboard.type('Neue Zeile');
-await page.keyboard.press('Home');await page.keyboard.press('Shift+End');await page.getByRole('button',{name:'Fett',exact:true}).click();
+await page.keyboard.press('Home');await page.keyboard.press('Shift+End');await page.waitForFunction(()=>{const editor=document.querySelector('.note-rich-text')?.editor,selection=editor?.state.selection;return String(getSelection())==='Neue Zeile'&&selection&&editor.state.doc.textBetween(selection.from,selection.to)==='Neue Zeile'});await page.getByRole('button',{name:'Fett',exact:true}).click();
 if ('PHASE' !== 'before') await page.locator('.note-tag-entry summary').click();
 await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill('Neu');await page.getByRole('button',{name:'Hinzufügen',exact:true}).click();
 await page.getByRole('button',{name:'Tag entfernen: Neu',exact:true}).waitFor();
