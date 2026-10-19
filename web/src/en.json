@@ -3703,5 +3703,9 @@
   "Der Ordner bleibt verknüpft. Neue Dateien erscheinen bei der nächsten Quellenwahl; für jede Frage wählst du die Dateien ausdrücklich aus.": "The folder stays linked. New files appear the next time you select sources; choose the files explicitly for each question.",
   "Frühere KI-Analyse, kein unabhängiger Originalbeleg": "Earlier AI analysis, not independent original evidence",
   "Dieser Dateityp ist nicht als Textquelle unterstützt.": "This file type is not supported as a text source.",
-  "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format."
+  "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format.",
+  "Die Quellenprüfung passt nicht mehr zur gewählten Datei.": "The source check no longer matches the selected file.",
+  "Öffnet einen Entwurf. Du sendest selbst.": "Opens a draft. You send it yourself.",
+  "Für dieses Dateiformat ist kein Lumen-Text verfügbar.": "No Lumen text source is available for this format.",
+  "Dateiformat wird geprüft …": "Checking file format…"
 }

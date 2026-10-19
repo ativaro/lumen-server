@@ -4,7 +4,8 @@ async page => {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Private loopback only');
   page.setDefaultTimeout(6000);
   await page.unrouteAll({behavior:'wait'});
-  const errors = [], writes = [], reads = [];
+  const errors = [], writes = [], reads = [], capabilityReads = [];
+  const capabilityBehavior = new Map();
   const fontResponses = [];
   page.on('response', response => { if (/dm-sans.*\.woff2(?:$|\?)/.test(response.url())) fontResponses.push({url:response.url(),status:response.status()}); });
   let holdRename = null;
@@ -13,11 +14,23 @@ async page => {
   const settleTheme = () => page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))); });
   const now = '2026-10-19T10:00:00Z';
   const file = (id, name, mime, can_write = true, folder_id = null) => ({id, family:id, name, mime, can_write, folder_id, size:400, version:2, revision:3, current:true, trashed:false, favorite:false, created:now, updated:now});
-  let files = [file('text-a','Workshopnotizen.md','text/markdown'), file('text-b','Zweite Notiz mit einem längeren Namen.md','text/markdown'), file('pdf','Raumplan.pdf','application/pdf',false), file('photo','Bergreise.jpg','image/jpeg',true,'pictures'), file('unknown','Archiv.bin','application/octet-stream')];
+  let files = [file('text-a','Workshopnotizen.md','text/markdown'), file('text-b','Zweite Notiz mit einem längeren Namen.md','text/markdown'), file('pdf','Raumplan.pdf','application/pdf',false), file('office','Angebote.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document'), file('photo','Bergreise.jpg','image/jpeg',true,'pictures'), file('unknown','Archiv.bin','application/octet-stream')];
   const folders = [{id:'pictures',name:'Reisefotos',parent_id:null,revision:1,trashed:false,can_write:true,count:1}];
   await page.route('**/api/**', async route => {
     const req=route.request(), u=new URL(req.url()), p=u.pathname, method=req.method();
     reads.push(p);
+    if(p==='/api/context/capability') {
+      const ref=req.postDataJSON();
+      assert(method==='POST'&&req.headers()['x-lumen-csrf']==='drive-fixture','capability CSRF');
+      assert(Object.keys(ref).sort().join(',')==='id,kind,mode,revision'&&ref.kind==='file'&&ref.mode==='reference','exact four-field capability ref, no title');
+      capabilityReads.push(ref);
+      const behavior=capabilityBehavior.get(ref.id), f=files.find(f=>f.id===ref.id);
+      if(behavior?.delay) await behavior.delay;
+      if(behavior?.offline) return route.abort('failed');
+      if(behavior?.status) return route.fulfill({status:behavior.status,json:{detail:behavior.reason}});
+      const format=ref.id==='pdf'?'pdf':ref.id==='office'?'docx':ref.id.startsWith('text-')?'text':'';
+      return route.fulfill({json:{...ref,...behavior?.ref,title:f.name,supported:!!format,readable:null,format,limits:{bytes:1000000,characters:60000,pages:format==='pdf'?100:null},reason:format?'':'Dieser Dateityp ist nicht als Textquelle unterstützt.'}});
+    }
     if (method !== 'GET') {
       assert(req.headers()['x-lumen-csrf']==='drive-fixture','CSRF retained');
       const body=req.postDataJSON(); writes.push({p,method,body});
@@ -61,17 +74,21 @@ async page => {
     return [400,500,600].every(weight=>document.fonts.check(weight+' 14px "DM Sans"'));
   });
   assert(fonts&&fontResponses.length>=3&&fontResponses.every(r=>r.status===200),'real DM Sans must load with HTTP 200');
-  await page.screenshot({path:'output/playwright/drive-'+phase+'-graphite-wide.png'});
+  await page.screenshot({path:'output/playwright/drive-capability-'+phase+'-graphite-wide.png'});
   await page.evaluate(()=>{document.documentElement.dataset.theme='atelier';});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('en');
   await settleTheme();
-  await page.screenshot({path:'output/playwright/drive-'+phase+'-atelier-en-wide.png'});
+  await page.screenshot({path:'output/playwright/drive-capability-'+phase+'-atelier-en-wide.png'});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');
   await page.evaluate(()=>{document.documentElement.dataset.theme='graphite';});
   await settleTheme();
   if(phase==='before') return {phase,passed:true,fonts,fontResponses};
   const menu=page.getByRole('menu');
-  await row('Workshopnotizen.md').click({button:'right'}); await menu.waitFor();
+  const contentBefore=reads.filter(p=>p.endsWith('/content')).length;
+  const firstCapability=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability');
+  await row('Workshopnotizen.md').click({button:'right'}); await menu.waitFor(); await firstCapability;
+  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  assert(reads.filter(p=>p.endsWith('/content')).length===contentBefore&&!reads.some(p=>p==='/api/context/preview'),'capability has no content/preview side effect');
   assert(await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).count()===1,'properties reachable');
   assert((await menu.getByRole('menuitem').allTextContents()).at(-1)==='Eigenschaften','properties last');
   assert(await menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true}).count()===1,'supported explicit summary');
@@ -118,7 +135,8 @@ async page => {
   await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
   assert(await menu.getByRole('menuitem',{name:'Umbenennen',exact:true}).count()===0,'read-only mutation hidden');
   assert(await menu.getByRole('menuitem',{name:'In Papierkorb',exact:true}).count()===0,'read-only trash hidden');
-  assert(await menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true}).count()===0,'no unsupported PDF summary');
+  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  assert(await menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true}).isEnabled(),'PDF uses common metadata capability');
   await page.keyboard.press('Escape');
   await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await menu.getByRole('menuitem',{name:'In Papierkorb',exact:true}).click();
   await drive.getByRole('button',{name:/^Papierkorb/}).click(); await row('Workshopnotizen.md').waitFor();
@@ -148,7 +166,7 @@ async page => {
   const properties=page.getByRole('dialog',{name:'Eigenschaften',exact:true}); await properties.waitFor();
   await properties.getByRole('button',{name:'Versionen',exact:true}).click(); await properties.getByText('Version 1',{exact:true}).waitFor();
   await properties.getByRole('button',{name:'Aktivität',exact:true}).click(); await properties.getByText('Dateiversion hochgeladen',{exact:true}).waitFor();
-  await page.screenshot({path:'output/playwright/drive-after-graphite-small.png'});
+  await page.screenshot({path:'output/playwright/drive-capability-after-graphite-small.png'});
   await properties.getByRole('button',{name:/^Aktionen für/}).click(); await menu.waitFor();
   await menu.getByRole('menuitem',{name:'Teilen',exact:true}).click();
   const share=page.getByRole('dialog',{name:'Datei teilen',exact:true}); await share.getByText('Synthetic Drive',{exact:true}).waitFor();
@@ -160,6 +178,59 @@ async page => {
   await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).click(); await properties.waitFor();
   await page.keyboard.press('Escape'); await properties.waitFor({state:'hidden'});
   assert(await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).evaluate(e=>e===document.activeElement),'dialog returns to exact opener');
+  // Capability is metadata-only; its reply never grants access or starts a task.
+  const capabilityContentBefore=reads.filter(p=>p.endsWith('/content')).length;
+  const summary=menu.getByRole('menuitem',{name:'Mit Lumen zusammenfassen',exact:true});
+  await row('Angebote.docx').getByRole('button',{name:/^Aktionen für/}).click();
+  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  assert(await summary.isEnabled(),'Office uses common capability'); await page.keyboard.press('Escape');
+  await row('Archiv.bin').getByRole('button',{name:/^Aktionen für/}).click();
+  await menu.getByText('Dieser Dateityp ist nicht als Textquelle unterstützt.',{exact:true}).waitFor();
+  assert(await summary.isDisabled(),'unsupported format fails closed'); await page.keyboard.press('Escape');
+  for(const status of [403,409]) {
+    capabilityBehavior.set('pdf',{status,reason:'Quellenprüfung '+status});
+    await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
+    await menu.getByText('Quellenprüfung '+status,{exact:true}).waitFor(); assert(await summary.isDisabled(),'HTTP '+status+' fails closed'); await page.keyboard.press('Escape');
+  }
+  capabilityBehavior.set('pdf',{offline:true}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
+  await menu.locator('#drive-source-capability').filter({hasText:/Failed to fetch/}).waitFor(); assert(await summary.isDisabled(),'offline fails closed'); await page.keyboard.press('Escape');
+  capabilityBehavior.set('pdf',{ref:{id:'not-the-current-file'}}); await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click();
+  await menu.getByText('Die Quellenprüfung passt nicht mehr zur gewählten Datei.',{exact:true}).waitFor(); assert(await summary.isDisabled(),'wrong ref fails closed'); await page.keyboard.press('Escape');
+  capabilityBehavior.delete('pdf');
+  let releaseCapability;
+  capabilityBehavior.set('text-a',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
+  const delayed=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='text-a');
+  await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await delayed;
+  assert(await summary.isDisabled(),'pending probe cannot send');
+  await row('Raumplan.pdf').click({button:'right'}); await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  releaseCapability(); capabilityBehavior.delete('text-a');
+  await menu.getByText('Raumplan.pdf',{exact:true}).waitFor(); assert(await summary.isEnabled(),'late A cannot replace current B'); await page.keyboard.press('Escape');
+  assert(reads.filter(p=>p.endsWith('/content')).length===capabilityContentBefore,'menus do not read selected or alternate file contents');
+  await page.setViewportSize({width:1440,height:1200});
+  capabilityBehavior.set('pdf',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
+  const oldVersionProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='pdf');
+  await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click(); await oldVersionProbe;
+  const oldReply=releaseCapability; capabilityBehavior.delete('pdf');
+  files.find(f=>f.id==='pdf').version++; files.find(f=>f.id==='pdf').revision++;
+  await drive.getByRole('button',{name:'Aktualisieren',exact:true}).click(); await menu.waitFor({state:'hidden'});
+  const newVersionProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='pdf'&&req.postDataJSON().revision===3);
+  await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click(); await newVersionProbe;
+  await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;}); oldReply();
+  assert(await summary.isEnabled(),'old version reply cannot replace current version'); await page.keyboard.press('Escape');
+  capabilityBehavior.set('pdf',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
+  const scopeProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='pdf');
+  await row('Raumplan.pdf').getByRole('button',{name:/^Aktionen für/}).click(); await scopeProbe;
+  await drive.getByRole('button',{name:'Favoriten',exact:true}).click(); releaseCapability();capabilityBehavior.delete('pdf');
+  assert(await menu.count()===0,'scope change retires pending menu');
+  await drive.getByRole('button',{name:'Meine Dateien',exact:true}).click(); await row('Umbenannt.md').waitFor();
+  capabilityBehavior.set('text-a',{delay:new Promise(resolve=>{releaseCapability=resolve;})});
+  const unmountProbe=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/context/capability'&&req.postDataJSON().id==='text-a');
+  await row('Workshopnotizen.md').getByRole('button',{name:/^Aktionen für/}).click(); await unmountProbe;
+  await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Gespräche',exact:true}).click();
+  releaseCapability();capabilityBehavior.delete('text-a');
+  assert(await menu.count()===0,'unmounted source cannot retain menu');
+  await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Drive',exact:true}).click(); await row('Umbenannt.md').waitFor();
+  assert(await menu.count()===0,'unmount reply cannot reopen menu');
   // Every theme, language and viewport uses actual app tokens, including menus near a viewport edge.
   const themes={graphite:'#222529',glass:'#20343f',atelier:'#f2efe8',midnight:'#10151f'};
   for(const [theme,color] of Object.entries(themes)) {
@@ -168,11 +239,13 @@ async page => {
       await page.setViewportSize({width,height:844});
       await row('Umbenannt.md').getByRole('button',{name:/^Aktionen für/}).click();
       await settleTheme();
+      await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+      await page.waitForFunction(()=>{const menu=document.querySelector('.lf-menu'),r=menu?.getBoundingClientRect();return r&&r.x>=0&&r.y>=0&&r.right<=innerWidth+1&&r.bottom<=innerHeight;});
       const bounds=await menu.boundingBox(); assert(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=width+1&&bounds.y+bounds.height<=844,'menu fits '+theme+'/'+width);
       assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no horizontal overflow '+theme+'/'+width);
       assert(await page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--window').trim())===color,'theme '+theme);
       assert(await menu.getByRole('menuitem',{name:'Eigenschaften',exact:true}).evaluate(e=>e.scrollWidth<=e.clientWidth+1),'full property label');
-      if(theme==='graphite'&&width===1440) await page.screenshot({path:'output/playwright/drive-after-graphite-menu.png'});
+      if(theme==='graphite'&&width===1440) await page.screenshot({path:'output/playwright/drive-capability-after-graphite-menu.png'});
       await page.keyboard.press('Escape');
     }
   }
@@ -182,8 +255,16 @@ async page => {
   await row('Umbenannt.md').getByRole('button',{name:/^Actions for/}).click();
   await menu.getByRole('menuitem',{name:'Properties',exact:true}).click();
   await page.getByRole('dialog',{name:'Properties',exact:true}).waitFor();
-  await page.screenshot({path:'output/playwright/drive-after-atelier-en-small.png'});
+  await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-small.png'});
   await page.keyboard.press('Escape'); await page.setViewportSize({width:1440,height:1200});
+  await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');
+  await row('Angebote.docx').getByRole('button',{name:/^Aktionen für/}).click(); await page.waitForFunction(()=>{const button=document.querySelector('[aria-describedby="drive-source-capability"]');return button&&!button.disabled;});
+  await summary.click();
+  await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).waitFor();
+  assert((await page.getByRole('textbox',{name:'Nachricht an Lumen',exact:true}).inputValue()).includes('Bitte fasse diese Datei zusammen.'),'explicit source opens unsent draft');
+  assert(!writes.some(w=>w.p==='/api/tasks'||w.p.endsWith('/questions'))&&!reads.some(p=>p==='/api/context/preview'),'capability and explicit draft do not execute or preview source');
+  await page.getByRole('button',{name:'Kontext anhängen',exact:true}).click();
+  await page.getByText('Angebote.docx · Verknüpfung · Version 2',{exact:true}).waitFor();
   assert(!errors.length,'runtime errors '+errors.join('; '));
-  return {passed:true,phase,fonts,fontResponses,themes:4,widths:[320,390,768,1440],languages:['de','en'],synthetic:true,backend:'mocked',writes:writes.length,checks:['exact-target','keyboard','focus','outside-close','rights','CAS','busy','favorite','trash-restore','single-move','batch','small-properties','share-in-properties','resize','versions','activity','bounds'],errors};
+  return {passed:true,phase,fonts,fontResponses,themes:4,widths:[320,390,768,1440],languages:['de','en'],synthetic:true,backend:'mocked',writes:writes.length,capabilityReads:capabilityReads.length,checks:['exact-target','keyboard','focus','outside-close','rights','CAS','busy','favorite','trash-restore','single-move','batch','small-properties','share-in-properties','resize','versions','activity','bounds','capability-four-fields','metadata-only','PDF-Office-text','unsupported','403-409-offline','mismatched-ref','late-A-B','version-scope-change','unmount','unsent-draft'],errors};
 }

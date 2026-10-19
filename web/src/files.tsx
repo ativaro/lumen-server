@@ -6,6 +6,7 @@ import { tr, locale } from "./i18n";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
 import { Sources } from "./sources";
 import type { Attachment } from "./context-picker";
+import { sourceCapability, type SourceCapability } from "./context-source";
 import "./files.css";
 
 type FileRow = { can_write: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
@@ -32,9 +33,10 @@ function FileMenu({ target, close, children }: { target: MenuTarget; close: () =
       node.style.left = Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)) + "px";
       node.style.top = Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) + "px";
     };
+    const observer = new ResizeObserver(position); observer.observe(node);
     position(); window.addEventListener("resize", position);
     node.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus();
-    return () => { window.removeEventListener("resize", position); if (node.matches(":popover-open")) node.hidePopover(); };
+    return () => { observer.disconnect(); window.removeEventListener("resize", position); if (node.matches(":popover-open")) node.hidePopover(); };
   }, [target]);
   return <div ref={ref} popover="auto" className="lf-menu" role="menu" aria-label={tr("Dateiaktionen")}
     onToggle={event => { if (event.newState === "closed") close(); }}
@@ -68,6 +70,7 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
   const [modal, setModal] = useState(""), [value, setValue] = useState(""), [members, setMembers] = useState<Member[]>([]);
   const [parentChoice, setParentChoice] = useState("");
   const [menu, setMenu] = useState<MenuTarget | null>(null);
+  const [capability, setCapability] = useState<{ key: string; value?: SourceCapability; error?: string } | null>(null);
   const [compactInspector, setCompactInspector] = useState(() => matchMedia("(max-width:900px)").matches);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const inspector = useRef<HTMLElement>(null), inspectorDialog = useRef<HTMLDialogElement>(null), inspectorOpener = useRef<HTMLElement | null>(null);
@@ -80,6 +83,13 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
   const writable = folderRequested ? currentFolder?.can_write === true : account?.can_create === true;
   const selectedWritable = selected?.can_write === true;
   const menuFile = menu ? [...files, ...trash].find(f => f.id === menu.id) : null;
+  const capabilityKey = menuFile && !menuFile.trashed ? JSON.stringify([scope, menuFile.id, menuFile.version, menuFile.revision]) : "";
+  const currentCapability = capability?.key === capabilityKey ? capability : null;
+  let capabilityHint = "Dateiformat wird geprüft …";
+  if (currentCapability?.error) capabilityHint = currentCapability.error;
+  else if (currentCapability?.value) capabilityHint = currentCapability.value.supported
+    ? "Öffnet einen Entwurf. Du sendest selbst."
+    : currentCapability.value.reason || "Für dieses Dateiformat ist kein Lumen-Text verfügbar.";
   const checkedWritable = checked.length > 0 && files.concat(trash).filter(f => checked.includes(f.id)).every(f => f.can_write);
   const [destinations, setDestinations] = useState<FolderRow[]>([]);
   useEffect(() => {
@@ -137,7 +147,18 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
     return () => { c.abort(); window.clearInterval(timer); };
   }, [busy, modal, pending]);
   useEffect(() => { setChecked([]); }, [q, filter]);
-  useEffect(() => { if (initialId) setSelected(files.find(f => f.id === initialId) ?? null); }, [initialId]);
+  useEffect(() => { setMenu(null); if (initialId) setSelected(files.find(f => f.id === initialId) ?? null); }, [initialId]);
+  useEffect(() => {
+    setCapability(null);
+    if (!menuFile || !capabilityKey) return;
+    const c = new AbortController(), ref: Attachment = {id:menuFile.id,kind:"file",revision:menuFile.version,mode:"reference",title:menuFile.name};
+    void sourceCapability(ref,c.signal).then(value => {
+      if (c.signal.aborted) return;
+      if (value.id !== ref.id || value.kind !== ref.kind || value.revision !== ref.revision || value.mode !== ref.mode) throw Error(tr("Die Quellenprüfung passt nicht mehr zur gewählten Datei."));
+      setCapability({key:capabilityKey,value});
+    }).catch(error => { if (!c.signal.aborted) setCapability({key:capabilityKey,error:(error as Error).message}); });
+    return () => c.abort();
+  }, [capabilityKey]);
   useEffect(() => {
     const c = new AbortController(); setVersions([]); setEvents([]); setText(""); setDetailsError("");
     if (selected) {
@@ -175,7 +196,7 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
   function openMenu(f: FileRow, opener: HTMLElement, x?: number, y?: number) {
     if (busy) return;
     const rect = opener.getBoundingClientRect();
-    setSelected(f); setMenu({ id: f.id, opener, x: x ?? rect.left, y: y ?? rect.bottom + 4 });
+    setMenu({ id: f.id, opener, x: x ?? rect.left, y: y ?? rect.bottom + 4 });
   }
   function properties(f: FileRow, opener: HTMLElement) {
     inspectorOpener.current = opener; setSelected(f); setTab("details");
@@ -234,7 +255,9 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
     {!f.trashed && <><button role="menuitem" onClick={() => photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id)}>{photoInLibrary(f) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(f) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>
       {photoInLibrary(f) && <button role="menuitem" onClick={() => openReader(f.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>}</>}
     <a role="menuitem" href={url(f)}><Download size={17}/>{tr("Herunterladen")}</a>
-    {!f.trashed && textFile(f) && <button role="menuitem" onClick={() => summarize({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name})}><Sparkles size={17}/>{tr("Mit Lumen zusammenfassen")}</button>}
+    {!f.trashed && <button role="menuitem" aria-label={tr("Mit Lumen zusammenfassen")} aria-describedby="drive-source-capability" disabled={busy || currentCapability?.value?.supported !== true} onClick={() => {
+      if (currentCapability?.value?.supported === true) summarize({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name});
+    }}><Sparkles size={17}/><span>{tr("Mit Lumen zusammenfassen")}<small id="drive-source-capability">{tr(capabilityHint)}</small></span></button>}
     <hr/>
     {!f.trashed && <>
       <button role="menuitem" disabled={busy} onClick={() => show("share", f)}><Share2 size={17}/>{tr("Teilen")}</button>
