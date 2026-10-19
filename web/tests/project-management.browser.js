@@ -37,13 +37,16 @@ async page => {
     }
     await route.fulfill({json:data});
   });
+  await page.setViewportSize({width:1440,height:960});
   await page.goto(origin+'/?app=projects&project='+id);
-  const content = page.getByRole('article',{name:'Projektinhalt',exact:true});
+  const content = page.locator('.lpc-detail>article');
   await content.getByRole('heading',{name:project.title,exact:true}).waitFor();
+  await page.evaluate(()=>document.documentElement.dataset.theme='graphite');
   const before=writes.length;
   if (phase === 'after') {
   await content.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
   let dialog=page.getByRole('dialog',{name:'Lumen Projekte · Papierkorb',exact:true});
+  await page.screenshot({path:'output/playwright/project-parity/after-dialog-graphite-de-1440.png',fullPage:true});
   assert(await dialog.getByRole('button',{name:'Abbrechen',exact:true}).evaluate(element=>element===document.activeElement),'Cancel is not the default focus');
   await page.keyboard.press('Escape');
   assert(writes.length===before&&!project.archived,'Escape changed project');
@@ -73,6 +76,14 @@ async page => {
         const path='output/playwright/project-parity/'+phase+'-'+theme+'-'+language+'-'+width+'.png';
         await page.screenshot({path,fullPage:true});
         matrix.push({theme,language,width,font,tokens,path});
+        if(phase==='after'&&theme==='atelier'&&language==='en'&&width===390){
+          await content.getByRole('button',{name:'Move to trash',exact:true}).click();
+          const modal=page.getByRole('dialog',{name:'Lumen Projects · Trash',exact:true});
+          await modal.waitFor();await page.screenshot({path:'output/playwright/project-parity/after-dialog-atelier-en-390.png',fullPage:true});
+          const visible=await modal.getByRole('button',{name:'Move to trash',exact:true}).boundingBox();
+          assert(visible&&visible.x>=0&&visible.x+visible.width<=390&&visible.y+visible.height<=960,'Confirmation action clipped');
+          await modal.getByRole('button',{name:'Cancel',exact:true}).click();await modal.waitFor({state:'hidden'});
+        }
       }
     }
   }
