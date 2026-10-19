@@ -34,19 +34,26 @@ export function NoteTagsEditor({ value, readOnly, onChange, compact = false }: {
       }
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
-  const form = <form className="inline-actions" onSubmit={e => { e.preventDefault(); void change("add", tag); }}>
+  function cancelDraft() {
+    if (busy) return;
+    setTag(""); setError("");
+    if (entry.current) entry.current.open = false;
+    entry.current?.querySelector("summary")?.focus();
+  }
+  const form = <form className="inline-actions" aria-busy={busy} onSubmit={e => { e.preventDefault(); void change("add", tag); }}>
     <input aria-label={tr("Tag hinzufügen")} placeholder={tr("Tag hinzufügen")} value={tag} maxLength={200} disabled={busy} onChange={e => setTag(e.target.value)}/>
     <button type="submit" disabled={busy || !tag.trim()}>{tr("Hinzufügen")}</button>
-    {compact && <button type="button" onClick={() => { if (entry.current) entry.current.open = false; entry.current?.querySelector("summary")?.focus(); }}>{tr("Abbrechen")}</button>}
+    {compact && <button type="button" disabled={busy} onClick={cancelDraft}>{tr("Abbrechen")}</button>}
+    {busy && <span role="status">{tr("Tags werden aktualisiert …")}</span>}
   </form>;
   return <div className="note-tags-editor" aria-label={tr("Tags")}>
     <div className="inline-actions">{tags.map(value => <span className="note-tag" key={value}><span className="note-tag-label" title={value}>#{value}</span>
       {!readOnly && <button type="button" disabled={busy} aria-label={tr("Tag entfernen") + ": " + value} onClick={() => void change("remove", value)}>×</button>}</span>)}
       {!readOnly && (compact ? <details ref={entry} className="note-tag-entry" name="note-header-actions"
         onToggle={e => { if (e.currentTarget.open) e.currentTarget.querySelector("input")?.focus(); }}
-        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
-        onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); e.currentTarget.open = false; e.currentTarget.querySelector("summary")?.focus(); } }}>
-        <summary><Plus size={15}/>{tr("Tag hinzufügen")}</summary>{form}
+        onBlur={e => { if (!busy && !e.currentTarget.contains(e.relatedTarget)) e.currentTarget.open = false; }}
+        onKeyDown={e => { if (e.key === "Escape") { e.preventDefault(); cancelDraft(); } }}>
+        <summary aria-disabled={busy} onClick={e => { if (busy) e.preventDefault(); }}><Plus size={15}/>{tr("Tag hinzufügen")}</summary>{form}
       </details> : form)}
     </div>
     {error && <p role="alert">{error}</p>}

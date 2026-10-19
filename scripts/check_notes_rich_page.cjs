@@ -8,7 +8,7 @@ const assert=(ok,label)=>{if(!ok)throw Error(label)},errors=[],writes=[],fontRes
 page.on('pageerror',e=>errors.push(e.message));
 page.on('response',response=>{if(/\.woff2?(?:\?|$)/.test(response.url()))fontResponses.push({path:new URL(response.url()).pathname,status:response.status()});});
 const blank={can_write:true,revision:1,kind:'note',collection:'',confirmed:false,ai_allowed:false,ai_override:null,updated:'2026-10-19T10:00:00Z'};
-let docs=[{...blank,id:'note-a',title:'Schreibprobe',body:'---\ntags: [Test]\n---\n# Willkommen\n\nDirekt **formatiert** schreiben.\n\n- [ ] Prüfen\n'},{...blank,id:'note-b',title:'Zweite Notiz',body:'Anderer Inhalt'}],conflict=false,revoked=false,holdTag=false,pendingTag=null;
+let docs=[{...blank,id:'note-a',title:'Schreibprobe',body:'---\ntags: [Test]\n---\n# Willkommen\n\nDirekt **formatiert** schreiben.\n\n- [ ] Prüfen\n'},{...blank,id:'note-b',title:'Zweite Notiz',body:'Anderer Inhalt'}],conflict=false,revoked=false,holdTag=false,pendingTag=null,tagAdds=0;
 await page.route('**/api/**',async route=>{
  const req=route.request(),path=new URL(req.url()).pathname,method=req.method();let value=[];
  if(method!=='GET')writes.push({path,method});
@@ -21,8 +21,7 @@ await page.route('**/api/**',async route=>{
  if(path==='/api/documents')value=docs;
  if(path==='/api/note-drafts/tags'){
   const b=req.postDataJSON(), match=b.body.match(/^tags: \[([^\]]*)\]/m),tags=match?match[1].split(',').map(t=>t.trim()).filter(Boolean):[];value={tags};
-  if(b.action==='add' && holdTag){pendingTag=()=>route.fulfill({json:{tags:['Denied'],body:b.body+'\n#Denied'}});return;}
-  if(b.action==='add'){const next=[...new Set([...tags,b.tag])];value={tags:next,body:match?b.body.replace(match[0],'tags: ['+next.join(', ')+']'):'---\n tags: ['+next.join(', ')+']\n---\n'+b.body};}
+  if(b.action==='add'){tagAdds++;const next=[...new Set([...tags,b.tag])];value={tags:next,body:match?b.body.replace(match[0],'tags: ['+next.join(', ')+']'):'---\ntags: ['+next.join(', ')+']\n---\n'+b.body};if(holdTag){pendingTag=()=>route.fulfill({json:value});return;}}
  }
  const match=path.match(/^\/api\/documents\/(note-[ab])$/);
  if(match){let d=docs.find(n=>n.id===match[1]);if(method==='PATCH'){
@@ -90,8 +89,26 @@ if ('PHASE' !== 'before') {
  await page.keyboard.press('Escape');assert(await tag.evaluate(e=>e===document.activeElement),'Tag Escape restores focus');
  await tag.press('Enter');await more.click();assert(!await page.locator('.note-tag-entry').evaluate(e=>e.open),'Only one header panel open');
  await more.press('Escape');assert(await more.evaluate(e=>e===document.activeElement),'More Escape focus');
+ const addsBeforeCancel=tagAdds;
+ await tag.click();await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill('Verwerfen');
+ await page.getByRole('button',{name:'Abbrechen',exact:true}).click();await tag.click();
+ assert(await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).inputValue()==='','Before submit Cancel discards input');
+ await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill('Auch-verwerfen');await page.keyboard.press('Escape');await tag.click();
+ assert(await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).inputValue()==='' && tagAdds===addsBeforeCancel,'Before submit Escape discards without request');
+ holdTag=true;pendingTag=null;
+ await page.getByRole('textbox',{name:'Tag hinzufügen',exact:true}).fill('Verzoegert');await page.getByRole('button',{name:'Hinzufügen',exact:true}).click();
+ for(let i=0;!pendingTag && i<100;i++)await page.waitForTimeout(10);
+ assert(pendingTag,'Successful tag request deferred');
+ assert(await page.getByRole('button',{name:'Abbrechen',exact:true}).isDisabled(),'In-flight Cancel disabled');
+ await page.keyboard.press('Escape');assert(await page.locator('.note-tag-entry').evaluate(e=>e.open),'In-flight Escape does not cancel/close');
+ assert(tagAdds===addsBeforeCancel+1,'Exactly one Add request in flight');
+ await page.screenshot({animations:'disabled',path:'output/playwright/tag-pending-1280x800.png'});
+ await pendingTag();holdTag=false;pendingTag=null;
+ await page.getByRole('button',{name:'Tag entfernen: Verzoegert',exact:true}).waitFor();
+ assert(await page.getByRole('button',{name:'Tag entfernen: Verzoegert',exact:true}).count()===1 && tagAdds===addsBeforeCancel+1,'Late success adopted once');
  await page.getByRole('button',{name:'Speichern',exact:true}).click();
  await page.getByText('Gespeichert · Version 3',{exact:true}).waitFor();
+ assert(docs[0].body.split('Verzoegert').length===2,'Deferred tag saved once');
  for(let i=0;i<8;i++) {
   await page.getByRole('button',{name:i%2===0?/Zweite Notiz/:/Schreibprobe/}).click();
   await page.locator('.note-tag-entry summary').click();
@@ -141,7 +158,7 @@ if ('PHASE' !== 'before') {
  await page.getByRole('button',{name:'Speichern',exact:true}).scrollIntoViewIfNeeded();
  await page.screenshot({animations:'disabled',path:'output/playwright/many-tags-1280x800.png'});
  docs[0]={...docs[0],revision:docs[0].revision+1,body:normalBody};await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
- await page.waitForFunction(()=>document.querySelectorAll('.note-tag').length===3);
+ await page.waitForFunction(()=>document.querySelectorAll('.note-tag').length===4);
  await text.getByText('Absatz 79 · langer synthetischer Inhalt.',{exact:true}).click();await page.keyboard.press('ControlOrMeta+End');await page.keyboard.type(' Private draft');
  const revision=docs[0].revision;revoked=true;
  await page.getByRole('button',{name:'Speichern',exact:true}).click();
