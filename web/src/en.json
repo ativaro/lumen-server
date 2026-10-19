@@ -3667,5 +3667,14 @@
   "Geräteentsperrung entfernen": "Remove device unlock",
   "Geräteentsperrung von diesem iPhone entfernt.": "Device unlock removed from this iPhone.",
   "Aktiviere Face ID oder Touch ID in den iPhone-Einstellungen, um die Geräteentsperrung zu verwenden.": "Enable Face ID or Touch ID in iPhone settings to use device unlock.",
-  "Noch keine Arbeitsschritte.": "No work steps yet."
+  "Noch keine Arbeitsschritte.": "No work steps yet.",
+  "Der Eintrag kehrt in die Sammlung zurück. Automatische Starts bleiben pausiert.": "The entry returns to your collection. Automatic starts remain paused.",
+  "Originaldateien und bisherige Ergebnisse bleiben erhalten. Du kannst den Eintrag im Papierkorb wiederherstellen.": "Original files and previous results are preserved. You can restore the entry from Trash.",
+  "Der Notizinhalt kommt aus der Eingabe des Durchlaufs oder dem Ergebnis des vorherigen Schritts. Hier legst du nur den Titel fest.": "The note content comes from the run input or the previous step’s result. Only set the title here.",
+  "Ein Testlauf legt keine Notiz an. Erst Starten speichert sie in Lumen Notes.": "A test run does not create a note. Start saves it in Lumen Notes.",
+  "Einträge im Papierkorb lassen sich wiederherstellen.": "Entries in Trash can be restored.",
+  "Dieser Durchlauf gehört zu einer früheren gespeicherten Fassung.": "This run belongs to an earlier saved version.",
+  "Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.": "Finish the active operation first. The entry stays in your collection.",
+  "Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.": "The Code entry is in Trash. Restore it first.",
+  "KI-Schritt fehlgeschlagen oder gestoppt.": "AI step failed or was stopped."
 }

@@ -62,9 +62,20 @@ def public(row, detail=True):
     return item
 
 
-def record(db, identity, lock=False):
+def lock_entries(db, identities, routine_ids=()):
+    snapshots=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id',(list(identities),)).fetchall()
+    bound=sorted(set(routine_ids)|{r['definition']['routine_id'] for r in snapshots if r['definition'].get('routine_id')})
+    # The scheduler takes Routine then Entry; every Code writer uses that order.
+    if bound:db.execute('SELECT id FROM routines WHERE id::text=ANY(%s) AND user_id=lumen_uid() ORDER BY id FOR UPDATE',(bound,)).fetchall()
+    rows=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(list(identities),)).fetchall()
+    if any(r['definition'].get('routine_id') and r['definition']['routine_id'] not in bound for r in rows):
+        raise HTTPException(409,'Routine inzwischen geändert. Bitte neu laden.')
+    return rows
+
+
+def record(db, identity, lock=False, routine_ids=()):
     if lock:
-        row = db.execute('SELECT * FROM code_library WHERE id=%s FOR UPDATE', (identity,)).fetchone()
+        rows=lock_entries(db,[identity],routine_ids);row=rows[0] if rows else None
     else:
         row = db.execute(SELECT + ' WHERE e.id=%s', (identity,)).fetchone()
     if not row: raise HTTPException(404, 'Sammlungseintrag nicht gefunden.')
@@ -84,6 +95,32 @@ def routine(db, identity, user):
     row = db.execute('SELECT * FROM routines WHERE id=%s AND user_id=%s AND project_item_id IS NULL AND NOT watch_project FOR UPDATE', (identity, user['id'])).fetchone()
     if not row: raise HTTPException(404, 'Die eigene Routine ist nicht mehr verfügbar.')
     return row
+
+
+def check_archive(db, item, proposed, user):
+    bound=sorted({d.get('routine_id') for d in (item['definition'],proposed) if d.get('routine_id')})
+    active=db.execute("""WITH RECURSIVE referenced(id) AS (SELECT id FROM tasks WHERE
+        (id=%s OR (actor_id=%s AND idempotency_key LIKE ANY(%s)) OR routine_id::text=ANY(%s) OR
+         id::text IN (SELECT s->>'task_id' FROM code_block_runs b,
+             LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=%s))
+        UNION SELECT t.id FROM tasks t JOIN referenced r ON t.rerun_of=r.id)
+        SELECT 1 FROM tasks t JOIN referenced r ON r.id=t.id
+        WHERE t.state IN ('queued','running','waiting_approval','waiting_device','device_running','pause_requested') LIMIT 1""",
+        (item['last_task'],user['id'],[prefix+':'+str(item['id'])+':%' for prefix in ('code','app-change','tool-test','block-proposal')],bound,item['id'])).fetchone()
+    active=active or db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state IN ('running','waiting_approval') LIMIT 1",(item['id'],)).fetchone()
+    if active:raise HTTPException(409,'Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.')
+
+
+def check_task_entry(db, identity):
+    rows=db.execute("""WITH RECURSIVE lineage AS (SELECT id,rerun_of,routine_id,idempotency_key,actor_id FROM tasks WHERE id=%s
+        UNION SELECT t.id,t.rerun_of,t.routine_id,t.idempotency_key,t.actor_id FROM tasks t JOIN lineage l ON t.id=l.rerun_of)
+        SELECT e.id,ARRAY(SELECT routine_id::text FROM lineage WHERE routine_id IS NOT NULL) AS routine_ids
+        FROM code_library e WHERE EXISTS (SELECT 1 FROM lineage l WHERE
+          l.id=e.last_task OR l.routine_id::text=e.definition->>'routine_id' OR
+          (l.actor_id=e.owner_id AND l.idempotency_key LIKE ANY(ARRAY['code:'||e.id||':%%','app-change:'||e.id||':%%','tool-test:'||e.id||':%%','block-proposal:'||e.id||':%%'])) OR
+          l.id::text IN (SELECT s->>'task_id' FROM code_block_runs b,LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=e.id))""",(identity,)).fetchall()
+    if rows and any(r['archived'] for r in lock_entries(db,[r['id'] for r in rows],rows[0]['routine_ids'])):
+        raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
 
 
 @router.get('')
@@ -154,9 +191,12 @@ def details(identity: UUID, user=Depends(current_user)):
 @router.put('/{identity}')
 def edit(identity: UUID, body: Edit, user=Depends(current_user)):
     with connection(user['id']) as db:
-        old = record(db, identity, True)
+        entries=lock_entries(db,[identity,*[a.id for a in body.adopt]],[body.definition['routine_id']] if body.definition.get('routine_id') else [])
+        old=next((row for row in entries if row['id']==identity),None)
+        if old is None:raise HTTPException(404,'Sammlungseintrag nicht gefunden.')
         if old['revision'] != body.revision: raise HTTPException(409, 'Eintrag inzwischen geändert. Bitte neu laden.')
         if old['kind'] != body.kind: raise HTTPException(422, 'Die Eintragsart bleibt erhalten.')
+        if (body.archived and not old['archived']) or old['definition'].get('routine_id')!=body.definition.get('routine_id'):check_archive(db,old,body.definition,user)
         if old['definition'].get('flow') and (not body.definition.get('flow') or old['definition'].get('routine_id')!=body.definition.get('routine_id')):
             raise HTTPException(422,'Die verknüpfte Routine eines Ablaufs bleibt erhalten.')
         if old['definition'].get('flow') and body.definition.get('flow') and __import__('json').loads(old['definition']['flow']).get('version')!=__import__('json').loads(body.definition['flow']).get('version'):raise HTTPException(409,'Routinen und manuelle Bausteine bleiben getrennte Abläufe.')
@@ -182,7 +222,7 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')!=2 and (body.definition.get('flow')!=old['definition'].get('flow') or body.title!=old['title']):
             from .code_flow_execution import configure
             body.definition['routine_id']=str(configure(db,body,user,old['definition'].get('routine_id')))
-        if body.archived:
+        if body.archived or old['archived']:
             for bound in {old['definition'].get('routine_id'), body.definition.get('routine_id')} - {None, ''}:
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s AND user_id=%s AND project_item_id IS NULL AND NOT watch_project AND enabled', (UUID(bound), user['id']))
         if old['kind']=='app' and old['definition'].get('html')!=body.definition.get('html'):

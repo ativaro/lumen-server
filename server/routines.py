@@ -106,6 +106,8 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
         if r["revision"] != body.revision:
             raise HTTPException(409, "Routine inzwischen geändert. Bitte neu laden.")
         if body.enabled:
+            entries=db.execute("SELECT archived FROM code_library WHERE definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(str(identity),)).fetchall()
+            if any(e['archived'] for e in entries):raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
             validate_sources(db, r["source_ids"], destination=r["workspace_id"])
         if body.enabled and r["kind"] == "household_check":
             from .household import check_device
@@ -251,6 +253,9 @@ def tick(now=None):
             (now,),
         ).fetchall()
         for r in rows:
+            entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
+            if any(e['archived'] for e in entries):
+                db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s',(r['id'],));continue
             # fixed 24 automated runs/user/day ceiling; expose budgets when multi-tenant quotas are introduced.
             count = db.execute(
                 "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL AND created>now()-interval '24 hours'",

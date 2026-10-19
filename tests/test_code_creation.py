@@ -54,6 +54,11 @@ def test_real_worker_outputs_once_and_rejects_changed_plan(monkeypatch,tmp_path)
     with connection(user['id']) as db:assert not db.execute('SELECT * FROM documents WHERE source_task=%s',(task2['id'],)).fetchall()
     task3=a.post(url+'/runs',json={'idempotency_key':uuid4().hex}).json()
     body={k:entry[k] for k in ('kind','title','description','definition','project_id','revision')};body['archived']=True
+    before=a.get(url).json();routine=a.get('/api/routines').json()
+    assert a.put(url,json=body).status_code==409
+    assert a.get(url).json()==before and a.get('/api/routines').json()==routine
+    assert a.get('/api/tasks/'+task3['id']).json()['state']=='queued'
+    assert a.post('/api/tasks/'+task3['id']+'/cancel').status_code==200
     assert a.put(url,json=body).status_code==200
     execute(task3['id'])
     with connection(user['id']) as db:assert not db.execute('SELECT * FROM documents WHERE source_task=%s',(task3['id'],)).fetchall()

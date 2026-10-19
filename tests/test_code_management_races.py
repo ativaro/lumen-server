@@ -1,0 +1,152 @@
+"""Real PostgreSQL interleavings over the public Code, task and clock paths."""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime,timedelta,timezone
+from threading import Event
+from threading import Barrier,get_ident
+from uuid import uuid4
+import pytest
+from psycopg.types.json import Jsonb
+from test_auth import account
+from test_code_library import make
+from test_code_management import payload
+from server.db import connection
+
+pytestmark=pytest.mark.usefixtures('isolated_database')
+
+
+def interleave(monkeypatch,module,name,first,second):
+    ready,release,started=Event(),Event(),Event();original=getattr(module,name)
+    def hold(*args,**kwargs):
+        result=original(*args,**kwargs);ready.set()
+        assert release.wait(5),'private race was not released'
+        return result
+    monkeypatch.setattr(module,name,hold)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one=pool.submit(first)
+        try:
+            assert ready.wait(5),'first operation did not acquire its locks'
+            def other():started.set();return second()
+            two=pool.submit(other);assert started.wait(5)
+        finally:release.set()
+        return one.result(timeout=8),two.result(timeout=8)
+
+
+@pytest.mark.parametrize('archive_first',[True,False])
+def test_archive_and_rerun_have_one_order_and_never_cancel(monkeypatch,archive_first):
+    from server import code_library
+    client,user=account();entry=make(client);base='/api/code-library/'+entry['id']
+    task=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
+    with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+    archive=lambda:client.put(base,json=payload(entry,archived=True))
+    rerun=lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())})
+    if archive_first:
+        one,two=interleave(monkeypatch,code_library,'check_archive',archive,rerun)
+    else:one,two=interleave(monkeypatch,code_library,'check_task_entry',rerun,archive)
+    assert one.status_code==200,one.text
+    assert two.status_code==409,two.text
+    assert client.get(base).json()['archived']==archive_first
+    assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
+    if not archive_first:assert client.get('/api/tasks/'+one.json()['id']).json()['state']=='queued'
+
+
+@pytest.mark.parametrize('archive_first',[True,False])
+def test_archive_and_enable_keep_clock_paused(monkeypatch,archive_first):
+    from server import code_library,routines
+    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read'}).json()
+    entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
+    archive=lambda:client.put(base,json=payload(entry,archived=True))
+    enable=lambda:client.patch('/api/routines/'+clock['id'],json={'revision':clock['revision'],'enabled':True})
+    if archive_first:
+        one,two=interleave(monkeypatch,code_library,'check_archive',archive,enable)
+        assert two.status_code==409,two.text
+    else:
+        one,two=interleave(monkeypatch,routines,'validate_sources',enable,archive)
+        assert two.status_code==200,two.text
+    assert one.status_code==200,one.text
+    assert client.get(base).json()['archived']
+    assert not client.get('/api/routines').json()[0]['enabled']
+
+
+@pytest.mark.parametrize('rebind',[False,True])
+def test_real_scheduler_start_wins_before_archive_or_rebind(monkeypatch,rebind):
+    from server import routines
+    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
+    entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
+    replacement=client.post('/api/routines',json={'name':'Other clock','kind':'assistant','prompt':'Read'}).json()
+    now=datetime.now(timezone.utc)
+    with connection() as db:
+        db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
+    change=payload(entry,definition={'routine_id':replacement['id']}) if rebind else payload(entry,archived=True)
+    _,response=interleave(monkeypatch,routines,'next_time',lambda:routines.tick(now),lambda:client.put(base,json=change))
+    assert response.status_code==409,response.text
+    current=client.get(base).json();assert not current['archived']
+    assert current['definition']==entry['definition']
+    task=client.get('/api/tasks/'+current['last_task']).json()
+    assert task['routine_id']==clock['id'] and task['state']=='queued'
+
+
+def test_archive_wins_before_real_scheduler_tick(monkeypatch):
+    from server import code_library,routines
+    client,user=account();clock=client.post('/api/routines',json={'name':'Clock','kind':'assistant','prompt':'Read','quiet_start':0,'quiet_end':0}).json()
+    entry=make(client,'automation',definition={'routine_id':clock['id']});base='/api/code-library/'+entry['id']
+    now=datetime.now(timezone.utc)
+    with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s,code_plan=%s WHERE id=%s',(now-timedelta(minutes=1),Jsonb({'fixture':True}),clock['id']))
+    archived,_=interleave(monkeypatch,code_library,'check_archive',lambda:client.put(base,json=payload(entry,archived=True)),lambda:routines.tick(now))
+    assert archived.status_code==200,archived.text
+    routines.tick(now)
+    with connection() as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks WHERE routine_id=%s',(clock['id'],)).fetchone()['n']==0
+        assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==0
+
+
+def simultaneous(monkeypatch,first,second):
+    from server import code_library
+    ready=Barrier(2);threads=set();original=code_library.lock_entries
+    def synchronized(*args,**kwargs):
+        thread=get_ident()
+        if thread not in threads:threads.add(thread);ready.wait(timeout=5)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(code_library,'lock_entries',synchronized)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        one=pool.submit(first);two=pool.submit(second)
+        return one.result(timeout=8),two.result(timeout=8)
+
+
+def test_adopt_and_rebind_lock_complete_oppositely_ordered_sets(monkeypatch):
+    import json
+    from uuid import UUID
+    from test_code_creation import plan
+    client,user=account();tool=make(client)
+    flow=plan();flow['steps'][0].update(tool_id=tool['id'],tool_revision=1)
+    targets=[make(client,'automation',definition={'flow':json.dumps(flow)}) for _ in range(2)]
+    targets.sort(key=lambda e:e['definition']['routine_id'],reverse=True)
+    # Entry order A1<A2 deliberately opposes routine order R1>R2.
+    with connection() as db:
+        for n,target in enumerate(targets,1):
+            identity=str(UUID(int=n));db.execute('UPDATE code_library SET id=%s WHERE id=%s',(identity,target['id']));target['id']=identity
+    first,second=targets;r1=first['definition']['routine_id'];r2=second['definition']['routine_id']
+    linked=make(client,'automation',definition={'routine_id':r2})
+    adopt=payload(tool,definition={'prompt':'New reviewed instruction'},adopt=[{'id':e['id'],'revision':e['revision']} for e in targets])
+    a,b=simultaneous(monkeypatch,lambda:client.put('/api/code-library/'+tool['id'],json=adopt),lambda:client.put('/api/code-library/'+linked['id'],json=payload(linked,definition={'routine_id':r1})))
+    assert a.status_code==200,a.text
+    assert b.status_code==200,b.text
+    for target in targets:
+        flow=json.loads(client.get('/api/code-library/'+target['id']).json()['definition']['flow'])
+        assert flow['steps'][0]['tool_revision']==2
+        assert flow['steps'][0]['prompt']=='New reviewed instruction'
+
+
+def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkeypatch):
+    client,user=account()
+    clocks=[client.post('/api/routines',json={'name':name,'kind':'assistant','prompt':'Synthetic'}).json() for name in ('A','B')]
+    clocks.sort(key=lambda c:c['id']);r1,r2=clocks
+    entry=make(client,'automation',definition={'routine_id':r1['id']});base='/api/code-library/'+entry['id']
+    task=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
+    with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+    rebound=client.put(base,json=payload(entry,definition={'routine_id':r2['id']}));assert rebound.status_code==200,rebound.text
+    entry=rebound.json()
+    a,b=simultaneous(monkeypatch,lambda:client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())}),lambda:client.put(base,json=payload(entry,definition={'routine_id':r1['id']})))
+    assert a.status_code==200,a.text
+    assert b.status_code in (200,409),b.text
+    assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
+    assert client.get('/api/tasks/'+a.json()['id']).json()['state']=='queued'

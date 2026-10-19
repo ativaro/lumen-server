@@ -72,6 +72,10 @@ def test_real_task_idempotency_new_inputs_and_adoption():
     second = a.post(url+'/runs', json={'idempotency_key':uuid4().hex}).json()
     assert second['id'] != task['id']
     edited = a.put(url,json={**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}, 'archived':True})
+    assert edited.status_code == 409
+    assert a.get('/api/tasks/'+second['id']).json()['state']=='queued'
+    assert a.post('/api/tasks/'+second['id']+'/cancel').status_code==200
+    edited = a.put(url,json={**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')}, 'archived':True})
     assert edited.status_code == 200
     assert a.post(url+'/runs', json=request).status_code == 409
     assert a.get(url+'/preview').status_code == 409
