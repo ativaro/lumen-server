@@ -45,6 +45,12 @@ def resource(db, row, user):
         if found:
             documents = set(found['context_ids']) | {UUID(str(a['id'])) for a in found['attachments'] if a['kind'] == 'note'}
             files = {UUID(str(a['id'])) for a in found['attachments'] if a['kind'] == 'file'}
+            turns = [a for a in found['attachments'] if a['kind'] == 'conversation' and a['mode']=='reference']
+            try:
+                from .context import read
+                for ref in turns:read(db,ref,metadata_only=True)
+            except HTTPException:
+                return None
             if found.get('media_file'):
                 files.add(found['media_file'])
             if documents and len(db.execute('SELECT id FROM documents WHERE id=ANY(%s::uuid[]) AND NOT deleted', (list(documents),)).fetchall()) != len(documents):

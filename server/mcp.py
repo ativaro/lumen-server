@@ -399,9 +399,9 @@ def lumen_server_project_unlink(project_id: str, revision: int, kind: str, resou
 
 @server.tool()
 def lumen_server_project_resources(kind: str, query: str = "", offset: int = 0) -> dict:
-    """Find accessible file, note, conversation, task or project_task references by title. Metadata only, with next_offset pagination. Requires the source capability as well as projects."""
+    """Find accessible file, note, conversation, task, project_task, folder or url references by title. Metadata only, with next_offset pagination. Requires the source capability as well as projects."""
     from .project_collections import paired, resources
-    if kind not in ("file", "note", "conversation", "task", "project_task") or len(query) > 200 or not 0 <= offset <= 5000:
+    if kind not in ("file", "note", "conversation", "task", "project_task", "folder", "url") or len(query) > 200 or not 0 <= offset <= 5000:
         raise ValueError("Invalid resource query")
     return jsonable_encoder(resources(kind, query, offset, paired(caller.get())))
 

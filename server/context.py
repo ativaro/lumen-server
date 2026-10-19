@@ -1,9 +1,10 @@
 """Explicit task context: revision-bound references or user-confirmed snapshots."""
 
 import hashlib
+from time import monotonic
 from typing import Literal
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
@@ -14,7 +15,7 @@ router = APIRouter(prefix="/api")
 
 class ContextRef(BaseModel):
     id: UUID
-    kind: Literal["note", "file"]
+    kind: Literal["note", "file", "conversation"]
     revision: int = Field(ge=1)
     mode: Literal["reference", "copy"] = "reference"
 
@@ -52,6 +53,10 @@ def ensure_audience(db, storage_ids, destination):
 
 
 def read(db, ref, *, metadata_only=False, destination=None):
+    if ref['kind'] == 'conversation':
+        return conversation(db, ref, metadata_only=metadata_only, destination=destination)
+    if ref['kind'] not in ('note', 'file'):
+        raise HTTPException(422, 'Unbekannte Kontextart. Bitte die Quelle erneut auswählen.')
     if ref["kind"] == "note":
         row = db.execute(
             "SELECT id,workspace_id,title,body,revision,ai_allowed FROM documents WHERE id=%s AND kind='note' AND NOT deleted",
@@ -68,28 +73,60 @@ def read(db, ref, *, metadata_only=False, destination=None):
             raise HTTPException(409, "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen.")
         if len(row["body"]) > 60000:
             raise HTTPException(413, "Maximal 60.000 Zeichen pro Kontext.")
-        return dict(title=row["title"], text=row["body"])
+        current=db.execute("SELECT revision,ai_allowed,workspace_id FROM documents WHERE id=%s AND kind='note' AND NOT deleted",(ref['id'],)).fetchone()
+        if not current or not current['ai_allowed'] or current['revision']!=ref['revision'] or current['workspace_id']!=row['workspace_id']:
+            raise HTTPException(409,'Die Kontextnotiz wurde geändert oder ist nicht mehr für Lumen freigegeben.')
+        ensure_audience(db,[current['workspace_id']],destination)
+        return dict(title=row["title"], text="" if metadata_only else row["body"])
     row = db.execute("SELECT * FROM files WHERE id=%s AND NOT trashed", (ref["id"],)).fetchone()
     if not row:
         raise HTTPException(404, "Die Kontextdatei ist nicht mehr freigegeben.")
     ensure_audience(db, [row["workspace_id"]], destination)
     if row["version"] != ref["revision"]:
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
-    if (
-        row["mime"] not in ("text/plain", "text/markdown", "application/json", "text/csv")
-        or row["size"] > 60000
-    ):
-        raise HTTPException(400, "Als Gesprächskontext sind Text, Markdown, JSON und CSV bis 60 KB möglich.")
+    from .resource_text import capability, extract
+    supported=capability(row)
+    if not supported['supported']:
+        raise HTTPException(400,supported['reason'])
     if metadata_only:
         return dict(title=row["name"], text="")
+    if supported['format']!='text' and not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('lumen:document-parser',0)) AS ok").fetchone()['ok']:
+        raise HTTPException(503,'Der Dokumentleser ist beschäftigt. Bitte später erneut versuchen.')
     try:
         with open_content(row["id"]) as source:
-            data = source.read(60001)
+            data = source.read(supported['limits']['bytes']+1)
         if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Version überein.")
-        return dict(title=row["name"], text=data.decode("utf-8"))
+        value=extract(data,supported['format'])
+        current=db.execute('SELECT version,sha256,size,workspace_id FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
+        if not current or any(current[key]!=row[key] for key in ('version','sha256','size','workspace_id')):
+            raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
+        ensure_audience(db,[current['workspace_id']],destination)
+        result=dict(title=row['name'],text=value)
+        if supported['format']!='text':
+            result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'])
+        return result
     except (OSError, UnicodeError):
         raise HTTPException(409, "Die Kontextdatei kann nicht gelesen werden.") from None
+
+
+def conversation(db, ref, *, metadata_only=False, destination=None):
+    row=db.execute("SELECT id,workspace_id,conversation_id,title,state,context_revision,substr(prompt,1,60001) AS prompt,substr(result,1,60001) AS result FROM tasks WHERE id=%s AND kind='assistant' AND NOT dismissed AND state='completed'",(ref['id'],)).fetchone()
+    if not row:
+        raise HTTPException(404,'Der ausgewählte abgeschlossene Gesprächsbeitrag ist nicht mehr freigegeben.')
+    ensure_audience(db,[row['workspace_id']],destination)
+    if row['context_revision']!=ref['revision']:
+        raise HTTPException(409,'Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.')
+    question=row['prompt'];answer=row['result'] or ''
+    value='User question:\n'+question+'\n\nEarlier AI analysis (not independent original evidence):\n'+answer
+    if len(value)>60000:
+        raise HTTPException(413,'Maximal 60.000 Zeichen pro Gesprächsbeitrag.')
+    current=db.execute("SELECT workspace_id,context_revision FROM tasks WHERE id=%s AND kind='assistant' AND NOT dismissed AND state='completed'",(ref['id'],)).fetchone()
+    if not current or current['context_revision']!=ref['revision'] or current['workspace_id']!=row['workspace_id']:
+        raise HTTPException(409,'Der Gesprächsbeitrag wurde geändert oder entzogen.')
+    ensure_audience(db,[current['workspace_id']],destination)
+    return dict(title=row['title'],text='' if metadata_only else value,
+                evidence=dict(task_id=str(row['id']),conversation_id=str(row['conversation_id']),roles=['user','assistant'],revision=row['context_revision'],sha256=hashlib.sha256(value.encode()).hexdigest(),previous_ai_analysis=True))
 
 
 def sources(db, identities, *, destination=None):
@@ -118,14 +155,17 @@ def sources(db, identities, *, destination=None):
 def prepare(db, refs, *, destination=None):
     result = []
     total = 0
+    deadline = monotonic() + 14
     for ref in refs:
+        if monotonic() > deadline:
+            raise HTTPException(504, 'Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.')
         value = ref.model_dump(mode="json")
         content = read(db, value, destination=destination)
         total += len(content["text"])
         if total > 60000:
             raise HTTPException(413, "Die gewählten Inhalte überschreiten 60.000 Zeichen.")
         result.append(
-            {**value, "title": content["title"], **({"text": content["text"]} if ref.mode == "copy" else {})}
+            {**value, "title": content["title"], **({"evidence": content['evidence']} if 'evidence' in content else {}), **({"text": content["text"]} if ref.mode == "copy" else {})}
         )
     return result
 
@@ -137,13 +177,89 @@ def validate(db, refs, *, destination=None):
 
 
 def text(db, refs, *, destination=None):
-    return "\n\n".join(
-        item["title"] + "\n" + item["text"]
-        for item in (read(db, ref, destination=destination) if ref["mode"] == "reference" else ref for ref in refs)
-    )
+    parts = []
+    total = 0
+    deadline = monotonic() + 14
+    for ref in refs:
+        if monotonic() > deadline:
+            raise HTTPException(504, 'Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.')
+        item = read(db, ref, destination=destination) if ref['mode'] == 'reference' else ref
+        total += len(item['text'])
+        if total > 60000:
+            raise HTTPException(413, 'Die gewählten Inhalte überschreiten 60.000 Zeichen.')
+        header = item['title']
+        if evidence := item.get('evidence'):
+            if evidence.get('previous_ai_analysis'):
+                header += f"\nEarlier AI analysis; task {evidence['task_id']}, conversation {evidence['conversation_id']}, roles user/assistant, revision {evidence['revision']}, SHA-256 {evidence['sha256']}"
+            else:
+                header += f"\nFile {evidence['file_id']}, version {evidence['version']}, SHA-256 {evidence['sha256']}"
+        parts.append(header + '\n' + item['text'])
+    return '\n\n'.join(parts)
 
 
 @router.post("/context/preview")
 def preview(body: ContextRef, user=Depends(current_user)):
     with connection(user["id"]) as db:
         return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"))}
+
+
+@router.post('/context/capability')
+def source_capability(body: ContextRef,user=Depends(current_user)):
+    ref=body.model_dump(mode='json')
+    with connection(user['id']) as db:
+        return source_metadata(db,ref)
+
+
+def source_metadata(db,ref):
+    if ref['kind']=='file':
+        row=db.execute('SELECT * FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
+        if not row:raise HTTPException(404,'Die Kontextdatei ist nicht mehr freigegeben.')
+        if row['version']!=ref['revision']:raise HTTPException(409,'Die Dateiversion stimmt nicht überein.')
+        from .resource_text import capability
+        return dict(**ref,title=row['name'],**capability(row))
+    value=read(db,ref,metadata_only=True)
+    return dict(**ref,title=value['title'],supported=True,readable=None,format=ref['kind'],limits=dict(characters=60000),reason='')
+
+
+@router.get('/context/sources')
+def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
+    with connection(user['id']) as db:
+        rows=db.execute("""SELECT * FROM (
+          SELECT id,title,'note' AS kind,revision,updated FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted
+          UNION ALL SELECT id,name,'file',version,updated FROM files WHERE purpose='user' AND current AND NOT trashed
+          UNION ALL SELECT id,title,'conversation',context_revision,updated FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed
+        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(offset,)).fetchall()
+        items=[]
+        for row in rows[:100]:
+            ref=dict(id=str(row['id']),kind=row['kind'],revision=row['revision'],mode='reference')
+            try:items.append(source_metadata(db,ref))
+            except HTTPException as error:
+                if error.status_code not in (403,404):
+                    items.append(dict(**ref,title=row['title'],supported=False,readable=None,format=row['kind'],limits={},reason=str(error.detail)))
+        return dict(items=items,next_offset=offset+100 if len(rows)>100 else None)
+
+
+# Only existing, visible Drive identities; a folder never becomes a ContextRef.
+FOLDER_TREE = """WITH RECURSIVE source_folders AS (
+ SELECT id,workspace_id,1 AS depth FROM file_folders WHERE id=ANY(%s::uuid[]) AND NOT trashed
+ UNION SELECT child.id,child.workspace_id,parent.depth+1 FROM file_folders child
+ JOIN source_folders parent ON child.parent_id=parent.id AND child.workspace_id=parent.workspace_id
+ WHERE NOT child.trashed AND parent.depth<32
+) """
+
+
+@router.get('/context/folders/{identity}/sources')
+def folder_sources(identity:UUID,revision:int=Query(ge=1),offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
+    with connection(user['id']) as db:
+        folder=db.execute('SELECT id,name,revision FROM file_folders WHERE id=%s AND NOT trashed',(identity,)).fetchone()
+        if not folder:raise HTTPException(404,'Der Drive-Ordner ist nicht mehr freigegeben.')
+        if folder['revision']!=revision:raise HTTPException(409,'Der Drive-Ordner wurde geändert. Bitte erneut auswählen.')
+        rows=db.execute(FOLDER_TREE+"""SELECT DISTINCT f.id,f.name,f.version FROM files f JOIN source_folders d
+          ON f.folder_id=d.id AND f.workspace_id=d.workspace_id WHERE f.purpose='user' AND f.current AND NOT f.trashed
+          ORDER BY f.name,f.id LIMIT 101 OFFSET %s""",([identity],offset)).fetchall()
+        items=[]
+        for row in rows[:100]:
+            try:items.append(source_metadata(db,dict(id=str(row['id']),kind='file',revision=row['version'],mode='reference')))
+            except HTTPException as error:
+                if error.status_code not in (403,404):raise
+        return dict(folder=folder,items=items,next_offset=offset+100 if len(rows)>100 else None)

@@ -1,6 +1,7 @@
 """Paired project clients use the same project operations as the web UI."""
 
 from uuid import UUID
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from . import projects, project_collections as collections, jobs, task_control
 from pydantic import BaseModel, Field
@@ -8,6 +9,8 @@ from .db import connection
 from .devices import device_user, require
 
 router = APIRouter(prefix="/bridge/projects")
+LegacyKind = Literal['file','note','conversation','task','project_task']
+LEGACY_KINDS = ['file','note','conversation','task','project_task']
 
 
 class CreateProject(BaseModel):
@@ -44,13 +47,13 @@ def snapshot(project_id: UUID, user=Depends(device_user)):
     data = projects.overview(project_id, user)
     with connection(user['id']) as db:
         collection = collections.project(db, project_id)
-        links = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s ORDER BY kind,resource_id', (project_id,)).fetchall()
+        links = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind=ANY(%s) ORDER BY kind,resource_id', (project_id,LEGACY_KINDS)).fetchall()
     return dict(project_id=project_id, role=role, project=data['project'], items=data['items'],
                 links=links, collection_revision=collection['revision'])
 
 
 class Reference(BaseModel):
-    kind: collections.Kind
+    kind: LegacyKind
     resource_id: UUID
 
 
@@ -65,7 +68,7 @@ def replace_links(project_id: UUID, body: References, user=Depends(device_user))
     desired = {(r.kind, r.resource_id) for r in body.links}
     with connection(user['id']) as db:
         current = collections.project(db, project_id, True)
-        rows = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s', (project_id,)).fetchall()
+        rows = db.execute('SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind=ANY(%s)', (project_id,LEGACY_KINDS)).fetchall()
         before = {(r['kind'], r['resource_id']) for r in rows}
         if desired == before:
             return dict(revision=current['revision'], links=rows)
