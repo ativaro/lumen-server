@@ -3,8 +3,10 @@
 Die Desktop-Ansicht ist das Vorbild: Projekte → Vorhaben → Aufgaben, mit einer
 Navigation links, Aufgaben in der Mitte und einem Detailbereich rechts.
 
-Ein bestehender Server-Arbeitsraum bleibt ein Projekt und seine Zugriffsgrenze.
-Notizen, Dateien und bisherige Aufträge bleiben erhalten. Projekt, Vorhaben und
+Lumen-Projekte sind Sammlungen vorhandener Inhalte, keine Arbeitsräume und keine
+neue Zugriffsgrenze. Bestehende technische Speicher-/ACL-Identitäten bleiben als
+Kompatibilität erhalten; Projektmitgliedschaft erteilt keinen Zugriff auf private
+Originale. Notizen, Dateien und bisherige Aufträge bleiben erhalten. Projekt, Vorhaben und
 Aufgabe bekommen eigene Notizen und ausdrücklich ausgewähltes Material.
 Aufgaben unterstützen Ziel, Abhängigkeiten, manuelle Erledigung sowie Analyse-
 und Rechercheaufträge über den bestehenden Server-Worker. Ergebnisse bleiben
@@ -20,7 +22,9 @@ Entwürfe stehen. Tastatur, Deutsch/Englisch und schmale Ansichten werden geprü
 
 ## Umsetzung
 
-- Migration `054_projects.sql`: Arbeitsräume bleiben Projekte; Vorhaben und
+- Die historische Migration `054_projects.sql` verwendete Speicher-IDs; das heutige
+  Collection-Modell (`102_project_collections.sql`, `105_project_identity.sql`)
+  trennt Projektidentität und Rechte von diesen technischen Alt-IDs. Vorhaben und
   Aufgaben erhalten eigene stabile IDs, Revisionen und ein wiederherstellbares
   Archiv. Es werden keine vorhandenen Inhalte verschoben oder gelöscht.
 - `/api/projects/{workspace}` bleibt für bestehende Aufrufer kompatibel.

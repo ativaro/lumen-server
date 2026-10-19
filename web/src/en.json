@@ -3667,5 +3667,13 @@
   "Geräteentsperrung entfernen": "Remove device unlock",
   "Geräteentsperrung von diesem iPhone entfernt.": "Device unlock removed from this iPhone.",
   "Aktiviere Face ID oder Touch ID in den iPhone-Einstellungen, um die Geräteentsperrung zu verwenden.": "Enable Face ID or Touch ID in iPhone settings to use device unlock.",
-  "Noch keine Arbeitsschritte.": "No work steps yet."
+  "Noch keine Arbeitsschritte.": "No work steps yet.",
+  "Lumen Projekte · Wiederherstellen": "Lumen Projects · Restore",
+  "Lumen Projekte · Papierkorb": "Lumen Projects · Trash",
+  "Originale und Zuordnungen bleiben erhalten. Automatische Starts werden nicht aktiviert.": "Originals and links are preserved. Automatic starts are not enabled.",
+  "Originaldateien, Gespräche, Ergebnisse und Zuordnungen bleiben erhalten. Laufende Aufgaben müssen zuerst beendet werden.": "Original files, conversations, results and links are preserved. Running tasks must be finished first.",
+  "Im Papierkorb": "In trash",
+  "Der Projektpapierkorb ist leer.": "The project trash is empty.",
+  "Im Papierkorb – Originalinhalte bleiben erhalten.": "In trash – original contents are preserved.",
+  "Papierkorb anzeigen": "Show trash"
 }

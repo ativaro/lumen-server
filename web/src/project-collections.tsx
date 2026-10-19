@@ -8,6 +8,7 @@ import "./project-collections.css";
 import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
 import { ProjectQuestion } from "./project-question";
 import { ProjectMembers } from "./project-members";
+import { ProjectTrash } from "./project-trash";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
 export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task";
@@ -24,6 +25,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
   const [asking,setAsking] = useState(false);
+  const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
   const [view,setView] = useState<JournalView>("journal");
   const [members,setMembers] = useState(false),[membersDirty,setMembersDirty] = useState(false);
@@ -101,6 +103,13 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
       : { revision: draft.revision, title: draft.title, notes: draft.notes, archived: draft.archived }, creating ? "POST" : "PUT");
     setSelected(saved.id); onSelect(saved.id); setDraft(null); setRefresh(x => x + 1);
   }
+  async function archiveProject() {
+    if (!trash) return;
+    const saved = await api<Project>("/project-collections/" + trash.id, {
+      revision: trash.revision, title: trash.title, notes: trash.notes, archived: !trash.archived,
+    }, "PUT");
+    setTrash(null); setSelected(saved.id); setRefresh(x => x + 1);
+  }
   async function changeLink(ref: Pick<ProjectReference, "kind" | "resource_id">, remove = false) {
     if (!data) return;
     if (!remove && (!picking || !editable || !assignable[pickView].includes(ref.kind) ||
@@ -129,7 +138,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         <label className="lp-search"><Search size={18}/><input type="search" aria-label={tr("Projekte suchen")} placeholder={tr("Projekte suchen …")} value={query} onChange={e => setQuery(e.target.value)}/></label>
         <div className="lpc-filters" aria-label={tr("Projektfilter")}>
           <button aria-pressed={!archived} onClick={() => setArchived(false)}>{tr("Aktiv")}</button>
-          <button aria-pressed={archived} onClick={() => setArchived(true)}>{tr("Archiv")}</button>
+          <button aria-pressed={archived} onClick={() => setArchived(true)}>{tr("Papierkorb")}</button>
         </div>
       </div>
       {loading && <p className="muted" role="status">{tr("Projekte werden geladen …")}</p>}
@@ -137,10 +146,10 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         {visible.map(p => <button key={p.id} className="lpc-project-card" aria-label={p.title} onClick={() => selectProject(p.id)}>
           <span className="lpc-card-top"><span className="lpc-project-icon"><FolderOpen size={21}/></span><time dateTime={p.updated}>{updated(p.updated)}</time></span>
           <strong>{p.title}</strong><span className="lpc-card-description">{p.notes || tr("Quellen, Gespräche und Aufgaben an einem Ort sammeln.")}</span>
-          <span className="lpc-card-footer"><span>{tr(p.archived ? "Archiviert" : "Projekt öffnen")}</span><ArrowRight size={17}/></span>
+          <span className="lpc-card-footer"><span>{tr(p.archived ? "Im Papierkorb" : "Projekt öffnen")}</span><ArrowRight size={17}/></span>
         </button>)}
       </nav>
-      {!loading && !visible.length && <p className="lpc-empty">{tr(archived ? "Noch keine archivierten Projekte." : query ? "Keine passenden Projekte gefunden." : "Lege dein erstes Projekt an und sammle alles, was dazugehört.")}</p>}
+      {!loading && !visible.length && <p className="lpc-empty">{tr(archived ? "Der Projektpapierkorb ist leer." : query ? "Keine passenden Projekte gefunden." : "Lege dein erstes Projekt an und sammle alles, was dazugehört.")}</p>}
       {next !== null && <button disabled={busy || loading} onClick={() => void action(moreProjects)}>{tr("Weitere Projekte")}</button>}
       {!!visible.length && <section className="lpc-recent" aria-label={tr("Zuletzt bearbeitet")}>
         <header><h2>{tr("Zuletzt bearbeitet")}</h2><span>{tr("Deine Projekte im Blick")}</span></header>
@@ -156,6 +165,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
             busy={busy} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={setView}
             ask={() => setAsking(true)}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
+            archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
             open={ref => void action(() => openResource(ref.kind,ref.resource_id))}
             unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>
@@ -169,7 +179,6 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
       {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>
         <label>{tr("Name")}<input autoFocus required maxLength={160} value={draft.title} disabled={busy} onChange={e => setDraft({ ...draft, title:e.target.value })}/></label>
         <label>{tr("Notizen")}<textarea rows={8} maxLength={12000} value={draft.notes} disabled={busy} onChange={e => setDraft({ ...draft, notes:e.target.value })}/></label>
-        {!creating && <label className="lp-check"><input type="checkbox" checked={draft.archived} disabled={busy} onChange={e => setDraft({ ...draft, archived:e.target.checked })}/>{tr("Projekt archivieren – Originalinhalte behalten")}</label>}
         {error && <p role="alert" className="error">{error}{!creating && <button type="button" disabled={busy} onClick={() => {
           if (confirm(tr("Ungespeicherte Änderungen verwerfen?"))) void action(async () => {
             const latest = await api<Detail>("/project-collections/" + draft.id); setDraft(latest.project); setRefresh(x => x + 1);
@@ -178,6 +187,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         <footer className="lp-editor-actions"><button type="button" disabled={busy} onClick={closeEditor}>{tr("Abbrechen")}</button><button disabled={busy || !draft.title.trim()}>{tr("Speichern")}</button></footer>
       </form>}
     </dialog>
+    <ProjectTrash open={!!trash} restoring={!!trash?.archived} title={trash?.title || ""} busy={busy} error={error}
+      cancel={() => setTrash(null)} submit={() => void action(archiveProject)}/>
     <dialog ref={picker} className="lp-editor" aria-label={tr("Inhalt zuordnen")} onCancel={e => { if (busy) e.preventDefault(); else setPicking(false); }}>
       <div className="lp-detail-body"><header className="lpc-heading"><h2>{tr("Inhalt zuordnen")}</h2><button disabled={busy} aria-label={tr("Schließen")} onClick={() => setPicking(false)}><X size={18}/></button></header>
         <label>{tr("Art")}<select value={kind} disabled={busy} onChange={e => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setSearching(true); setKind(e.target.value as ResourceKind); }}>{assignable[pickView].map(key => <option key={key} value={key}>{tr(names[key])}</option>)}</select></label>

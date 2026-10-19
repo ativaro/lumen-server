@@ -13,9 +13,9 @@ export const assignable: Record<JournalView, ResourceKind[]> = {
 const analysis = (r:ProjectReference) => r.available && ["task","project_task"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
 const stamp = (value?:string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}) : "";
 
-export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,pick,open,unlink,more}: {
+export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,archive,pick,open,unlink,more}: {
   project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
-  question:string;setQuestion:(value:string)=>void;ask:()=>void;edit:()=>void;
+  question:string;setQuestion:(value:string)=>void;ask:()=>void;edit:()=>void;archive:()=>void;
   view:JournalView;setView:(value:JournalView)=>void;
   pick:(kind?:ResourceKind)=>void;open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
 }) {
@@ -35,8 +35,8 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
     </div>;
   }
   return <>
-    <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h2>{project.title}</h2></div>{project.role!=="reader"&&<button onClick={edit}>{tr("Bearbeiten")}</button>}</header>
-    {project.archived&&<p className="muted">{tr("Archiviert – Originalinhalte bleiben erhalten.")}</p>}
+    <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h2>{project.title}</h2></div>{project.role!=="reader"&&<><button disabled={busy||project.archived} onClick={edit}>{tr("Bearbeiten")}</button><button disabled={busy||!!question.trim()} onClick={archive}>{tr(project.archived?"Wiederherstellen":"In den Papierkorb")}</button></>}</header>
+    {project.archived&&<p className="muted">{tr("Im Papierkorb – Originalinhalte bleiben erhalten.")}</p>}
     <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
     <div className="lpj-layout">
       <section className="lpj-main" aria-label={tr("Projektverlauf")}>

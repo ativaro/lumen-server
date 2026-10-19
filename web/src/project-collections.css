@@ -37,6 +37,8 @@
 .lpj-resource-body>.lp-resource { flex:1; }
 .lpj-entry-body .lpj-unlink { position:absolute;right:0;top:20px;padding:5px; }
 .lpj-aside { border-left:1px solid var(--line);padding-left:24px; }
+.lpc-heading { flex-wrap:wrap; }
+.lpc-heading>div { flex:1;min-width:min(100%,240px); }
 .lpj-aside h3 { font-size:13px;margin:0 0 12px; }
 .lpj-aside p { color:var(--muted);font-size:12px;line-height:1.7; }
 .lpj-composer { background:var(--soft);border:1px solid var(--accent);border-radius:10px;padding:12px;margin:18px 0; }
