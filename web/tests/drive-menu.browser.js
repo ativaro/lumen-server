@@ -255,6 +255,7 @@ async page => {
   await row('Umbenannt.md').getByRole('button',{name:/^Actions for/}).click();
   await menu.getByRole('menuitem',{name:'Properties',exact:true}).click();
   await page.getByRole('dialog',{name:'Properties',exact:true}).waitFor();
+  await page.getByRole('dialog',{name:'Properties',exact:true}).locator('.lf-preview pre').getByText('Bewusst ausgewählte synthetische Workshopnotiz.',{exact:true}).waitFor();
   await page.screenshot({path:'output/playwright/drive-capability-after-atelier-en-small.png'});
   await page.keyboard.press('Escape'); await page.setViewportSize({width:1440,height:1200});
   await page.getByRole('combobox',{name:'Sprache / Language',exact:true}).selectOption('de');
