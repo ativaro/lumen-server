@@ -21,7 +21,27 @@ assert.equal(nested.nodes[3].title,'Mich informieren','no mutation');
 const removed=flatten(patchTree(tree(nested),loop.id,()=>null));
 assert.deepEqual(removed.nodes.map(n=>n.kind),['manual','choose'],'remove subtree including loop end');
 assert.ok(sentenceError(removed),'controls are not a genuine action');
+const textCondition=makeNode('condition');textCondition.config=JSON.stringify({field:'text',op:'contains',value:'Rechnung'});
+assert.equal(sentenceError(flatten([start,textCondition,makeNode('notify')])),'','typed text comparison is valid');
+textCondition.config=JSON.stringify({field:'text',op:'contains',value:true});
+assert.ok(sentenceError(flatten([start,textCondition,makeNode('notify')])),'text comparison rejects boolean');
 assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:[choose.id]}],otherwise:[]})}]}),'cycle');
 assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:['f'.repeat(32)]}],otherwise:[]})}]}),'unknown child');
 assert.throws(()=>tree({version:3,nodes:[start,{...loop,config:JSON.stringify({nodes:[],end:start.id})}]}),'wrong loop end');
-console.log('code-sentence-plan: 17 assertions passed');
+assert.throws(()=>tree({version:3,nodes:[start,{...choose,config:JSON.stringify({cases:[{when:{field:'text',op:'contains',value:''},nodes:[]}],otherwise:[],extra:true})}]}),'unknown path config fields rejected');
+const emptyAction=makeNode('ai'),unbound={...start,config:JSON.stringify({kind:'file',ref:null})};
+assert.equal(sentenceError(flatten([unbound,emptyAction])),'','unbound sources and instructions remain editable drafts');
+const invalidRef={...start,config:JSON.stringify({kind:'file',ref:{id:'not-a-uuid',kind:'file',revision:1,mode:'reference'}})};
+assert.equal(sentenceError(flatten([invalidRef,emptyAction])),'Ungültige Quellenreferenz.');
+const validRef={id:'30000000-0000-4000-8000-000000000001',kind:'conversation',revision:4,mode:'reference'};
+assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:validRef})},emptyAction])),'','shared conversation ref');
+assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:{...validRef,path:'/private'}})},emptyAction])),'Ungültige Quellenreferenz.','no extra path fields');
+assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(8000)})},emptyAction])),'','Unicode uses compact UTF8 byte budget');
+assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(8000)})},{...emptyAction,config:'ä'.repeat(9000)}])),'Ablauf ist zu groß.','combined compact UTF8 budget');
+for(const number of ['1e-07','1e-06','1.0']){
+ const control={id:'a'.repeat(32),kind:'choose',title:'Zahlenweg',config:'{"cases":[{"when":{"field":"hour","op":"less","value":'+number+'},"nodes":["'+action.id+'"]}],"otherwise":[]}'};
+ const plan:SentencePlan={version:3,nodes:[start,control,action]};
+ assert.equal(sentenceError(plan),'','valid exponent '+number);
+ assert.equal(flatten(patchTree(tree(plan),action.id,n=>({...n,title:'Unabhängige Änderung'}))).nodes[1].config,control.config,'unrelated edit preserves original numeric bytes '+number);
+}
+console.log('code-sentence-plan: all assertions passed');
