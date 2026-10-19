@@ -101,12 +101,12 @@ def test_archive_wins_before_real_scheduler_tick(monkeypatch):
 
 def simultaneous(monkeypatch,first,second):
     from server import code_library
-    ready=Barrier(2);threads=set();original=code_library.lock_entries
+    ready=Barrier(2);threads=set();original=code_library.lock_routines
     def synchronized(*args,**kwargs):
         thread=get_ident()
         if thread not in threads:threads.add(thread);ready.wait(timeout=5)
         return original(*args,**kwargs)
-    monkeypatch.setattr(code_library,'lock_entries',synchronized)
+    monkeypatch.setattr(code_library,'lock_routines',synchronized)
     with ThreadPoolExecutor(max_workers=2) as pool:
         one=pool.submit(first);two=pool.submit(second)
         return one.result(timeout=8),two.result(timeout=8)
@@ -150,3 +150,50 @@ def test_historical_routine_rerun_and_reverse_rebind_share_one_lock_order(monkey
     assert b.status_code in (200,409),b.text
     assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
     assert client.get('/api/tasks/'+a.json()['id']).json()['state']=='queued'
+
+
+def test_empty_entry_lookup_is_rechecked_after_historical_routine_lock(monkeypatch):
+    from contextlib import contextmanager
+    from server import routines,task_control
+    client,user=account()
+    first=client.post('/api/routines',json={'name':'Standalone','kind':'summary','quiet_start':0,'quiet_end':0}).json()
+    second=client.post('/api/routines',json={'name':'Current binding','kind':'summary'}).json()
+    entry=make(client,'automation',definition={'routine_id':second['id']});base='/api/code-library/'+entry['id']
+    now=datetime.now(timezone.utc)
+    with connection() as db:db.execute('UPDATE routines SET enabled=true,next_run=%s WHERE id=%s',(now-timedelta(minutes=1),first['id']))
+    routines.tick(now)
+    with connection() as db:
+        task=db.execute("UPDATE tasks SET state='completed' WHERE routine_id=%s RETURNING *",(first['id'],)).fetchone()
+    ready,release=Event(),Event();original=task_control.connection
+    class Cursor:
+        def __init__(self,cursor):self.cursor=cursor
+        def fetchall(self):
+            rows=self.cursor.fetchall()
+            if not rows and not ready.is_set():
+                ready.set();assert release.wait(5),'empty lookup race not released'
+            return rows
+        def __getattr__(self,key):return getattr(self.cursor,key)
+    class DB:
+        def __init__(self,db):self.db=db
+        def execute(self,query,*args,**kwargs):
+            cursor=self.db.execute(query,*args,**kwargs)
+            # Gate the real empty ownership query, before any later routine lock.
+            return Cursor(cursor) if 'SELECT e.id' in query and 'FROM code_library e' in query else cursor
+        def __getattr__(self,key):return getattr(self.db,key)
+    @contextmanager
+    def controlled(*args,**kwargs):
+        with original(*args,**kwargs) as db:yield DB(db)
+    monkeypatch.setattr(task_control,'connection',controlled)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending=pool.submit(lambda:client.post('/api/tasks/'+str(task['id'])+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())}))
+        try:
+            assert ready.wait(5),'empty ownership read did not occur'
+            archived=client.put(base,json=payload(entry,definition={'routine_id':first['id']},archived=True))
+            assert archived.status_code==200,archived.text
+            with connection() as db:before=db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']
+        finally:release.set()
+        response=pending.result(timeout=8)
+    assert response.status_code==409,response.text
+    assert client.get(base).json()['archived']
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    with connection() as db:assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==before
