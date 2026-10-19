@@ -28,6 +28,8 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
     access(user, task["workspace_id"], True)
     digest = hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
     with connection(user["id"]) as db:
+        from .code_library import check_task_entry
+        check_task_entry(db,identity)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",

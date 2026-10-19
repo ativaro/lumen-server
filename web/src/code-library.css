@@ -33,7 +33,7 @@
 .lc-actions button,.lc-run button { padding:9px 12px; }
 .lc-import { display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap; }
 .lc-import input { width:215px;font-size:11px; }
-.lc-entry-title { font-family:Georgia,serif;font-weight:400;font-size:30px;margin-bottom:24px;overflow-wrap:anywhere; }
+.lc-page .lc-entry-title { font-family:inherit;font-weight:500;font-size:26px;margin-bottom:24px;overflow-wrap:anywhere; }
 .lc-detail-layout { display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,310px);gap:32px; }
 .lc-detail-layout label,.lc-dialog label { display:flex;flex-direction:column;gap:8px;font-size:12px;margin:16px 0; }
 .lc-detail-layout input,.lc-detail-layout textarea,.lc-detail-layout select { width:100%; }
@@ -104,3 +104,15 @@
 .lc-check-result{padding-block:1rem;border-top:1px solid var(--line)}
 .lc-check-result h3{margin:0 0 .5rem}
 .lc-check-result pre{max-height:16rem;overflow:auto;white-space:pre-wrap}
+
+/* Code uses the shared Panorama surfaces for every secondary action. */
+.lc-page .lc-quiet{white-space:normal}
+.lc-row .lc-quiet{flex-shrink:0;padding:9px}.lc-row .lc-quiet span{display:none}
+.lc-page .lc-filters select{appearance:none;border-radius:calc(var(--radius) * .7);padding-inline-end:28px;background-color:var(--surface);background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;background-size:5px 5px;background-repeat:no-repeat}
+.lc-run-error{white-space:pre-wrap;overflow-wrap:anywhere}.lc-row .error{max-width:200px}
+
+.lc-kind small{max-width:100%;overflow-wrap:anywhere}
+
+.lc-page dialog.lc-code-trash{max-width:650px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);padding:24px}
+.lc-code-trash::backdrop{background:rgb(0 0 0 / .32)}
+.lc-code-trash h2{margin:0 0 12px;font-family:inherit;font-size:22px;font-weight:500}

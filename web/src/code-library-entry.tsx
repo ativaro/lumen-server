@@ -6,6 +6,7 @@ import { ContextPicker, type Attachment } from "./context-picker";
 import { editBody, Guide, type Entry, type Project } from "./code-library";
 import {FlowEditor,FlowSummary,flowPrompt,type Flow} from "./code-flow-editor";
 import { TemplateReview } from "./code-library-template";
+import {CodeTrashAction} from "./code-management";
 type Routine = {id:string;name:string;revision:number;enabled:boolean};
 export function CodeEntry({editRoutine,editTool,entry,projects,onDirty,back,openTask,go}:{editRoutine?:(mode:"routine"|"clock")=>void;editTool?:()=>void;entry:Entry;projects:Project[];onDirty:(value:boolean)=>void;back:()=>void;openTask:(task:Task)=>void;go:(page:string)=>void}){
   const [draft,setDraft]=useState(entry),[saved,setSaved]=useState(entry),[dirty,setDirty]=useState(false),[input,setInput]=useState("");
@@ -28,7 +29,7 @@ export function CodeEntry({editRoutine,editTool,entry,projects,onDirty,back,open
   const flow:Flow|null=draft.definition.flow&&!blocks?JSON.parse(draft.definition.flow):null;
   const bound=routines.find(v=>v.id===draft.definition.routine_id);
   return <div className="lc-detail">
-    <div className="lc-actions"><button disabled={busy} onClick={()=>{if(canLeave())back();}}><ArrowLeft size={16}/>{tr("Zur Sammlung")}</button><button disabled={busy} aria-pressed={draft.favorite} onClick={()=>void action(async()=>{await save({favorite:!draft.favorite});})}><Star size={16} fill={draft.favorite?"currentColor":"none"}/>{tr("Favorit")}</button><button disabled={busy} onClick={()=>void action(async()=>{await save({archived:!draft.archived});back();})}>{tr(draft.archived?"Wiederherstellen":"Archivieren")}</button></div>
+    <div className="lc-actions"><button disabled={busy} onClick={()=>{if(canLeave())back();}}><ArrowLeft size={16}/>{tr("Zur Sammlung")}</button><button disabled={busy} aria-pressed={draft.favorite} onClick={()=>void action(async()=>{await save({favorite:!draft.favorite});})}><Star size={16} fill={draft.favorite?"currentColor":"none"}/>{tr("Favorit")}</button><CodeTrashAction entry={saved} disabled={busy} before={canLeave} changed={back}/></div>
     {draft.kind==="tool"&&!draft.archived&&editTool&&<button className="primary" disabled={busy} onClick={()=>{if(canLeave())editTool();}}>{tr("Bearbeiten")}</button>}
     {draft.kind==="automation"&&!blocks&&draft.definition.flow&&!draft.archived&&editRoutine&&<div className="lc-actions"><button onClick={()=>{if(canLeave())editRoutine("routine");}}>{tr("Routine bearbeiten")}</button><button onClick={()=>{if(canLeave())editRoutine("clock");}}>{tr("Zeitplan bearbeiten")}</button></div>}
     <Guide kind={draft.kind}/>

@@ -26,6 +26,8 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     access(user, old["workspace_id"], True)
     key = f"rerun:{identity}:{body.request_id}"
     with connection(user["id"]) as db:
+        from .code_library import check_task_entry
+        check_task_entry(db,identity)
         if old["project_item_id"]:
             from .projects import locked_items
 
