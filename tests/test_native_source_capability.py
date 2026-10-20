@@ -43,7 +43,7 @@ def test_existing_pdf_and_office_use_central_metadata_without_parsing(source, mo
 
 
 def test_missing_old_foreign_and_deleted_versions_fail_closed(source):
-    _, user, _, native, row, ref = source
+    owner, user, _, native, row, ref = source
     _, stranger = account()
     foreign = immutable_file(uuid4(), stranger['workspace_id'], stranger, 'Foreign.pdf', b'private', 'application/pdf')
     for identity in (str(uuid4()), str(foreign['id'])):
@@ -52,6 +52,7 @@ def test_missing_old_foreign_and_deleted_versions_fail_closed(source):
     with connection() as db:
         db.execute('UPDATE files SET current=false WHERE id=%s', (row['id'],))
     assert native.post(PATH, json=ref).status_code == 404
+    assert owner.post('/api/context/capability', json=ref).status_code == 200
     with connection() as db:
         db.execute('UPDATE files SET current=true,trashed=true WHERE id=%s', (row['id'],))
     assert native.post(PATH, json=ref).status_code == 404
@@ -108,7 +109,7 @@ def test_read_only_member_can_query_capability_without_write_rights(source):
     assert reader.patch('/api/files/' + ref['id'],json=dict(name='No write',revision=1)).status_code == 403
 
 
-def test_current_version_change_between_selection_and_metadata_is_rejected(source, monkeypatch):
+def test_replacement_before_metadata_snapshot_is_not_current(source, monkeypatch):
     from threading import Event, Thread
     from server import native_conversations
     _, _, _, native, row, ref = source
@@ -116,7 +117,7 @@ def test_current_version_change_between_selection_and_metadata_is_rejected(sourc
     started, committed = Event(), Event()
     checkpoints = []
     threads = []
-    def between_checks(db, value):
+    def before_snapshot(db, value, **kwargs):
         def replace():
             started.set()
             with connection() as writer:
@@ -125,13 +126,26 @@ def test_current_version_change_between_selection_and_metadata_is_rejected(sourc
         thread = Thread(target=replace);threads.append(thread);thread.start()
         assert started.wait(1)
         checkpoints.append(committed.wait(.15))
-        return original(db,value)
-    monkeypatch.setattr(native_conversations,'source_metadata',between_checks)
+        return original(db,value,**kwargs)
+    monkeypatch.setattr(native_conversations,'source_metadata',before_snapshot)
     try:
         response = native.post(PATH, json=ref)
-        assert response.status_code == 409, response.text
+        assert response.status_code == 404, response.text
         assert checkpoints == [True], 'The replacement must commit before metadata is read'
     finally:
         for thread in threads:thread.join(2)
     assert committed.is_set()
     assert native.post(PATH, json=ref).status_code == 404
+
+
+def test_replacement_after_metadata_snapshot_preserves_that_snapshot(source, monkeypatch):
+    from server import resource_text
+    _, _, _, native, row, ref = source
+    original=resource_text.capability
+    def after_snapshot(value):
+        with connection() as db:db.execute('UPDATE files SET current=false WHERE id=%s',(row['id'],))
+        return original(value)
+    monkeypatch.setattr(resource_text,'capability',after_snapshot)
+    response=native.post(PATH,json=ref)
+    assert response.status_code == 200 and response.json()['supported'] is True
+    assert native.post(PATH,json=ref).status_code == 404
