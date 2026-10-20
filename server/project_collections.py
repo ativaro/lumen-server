@@ -61,7 +61,7 @@ def paired(user=Depends(device_user)):
 
 def grant(user, kind):
     if "device_id" in user:
-        require(user, {"file": "drive", "note": "notes", "conversation": "tasks",
+        require(user, {"file": "drive", "photo": "photos", "note": "notes", "conversation": "tasks",
                        "task": "tasks", "project_task": "projects", "folder": "drive", "url": "projects"}[kind])
 
 
@@ -153,6 +153,8 @@ def add_web_link(identity:UUID,body:WebLink,user=Depends(current_user)):
     from .content import personal_storage
     storage=personal_storage(user)
     with connection(user['id']) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         current=project(db,identity,True)
         saved=db.execute('SELECT * FROM project_web_links WHERE id=%s',(body.id,)).fetchone()
         if saved:
@@ -188,6 +190,8 @@ def paired_create(body: Create, user=Depends(paired)):
 @router.post("")
 def create(body: Create, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         saved = db.execute("SELECT *,lumen_collection_role(id) AS role FROM project_collections WHERE id=%s", (body.id,)).fetchone()
         if saved:
             if saved["owner_id"] == user["id"] and saved["title"] == body.title and saved["notes"] == body.notes:
@@ -228,6 +232,8 @@ def paired_edit(identity: UUID, body: Edit, user=Depends(paired)):
 @router.put("/{identity}")
 def edit(identity: UUID, body: Edit, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         old = project(db, identity, True, body.revision)
         row = db.execute("UPDATE project_collections SET title=%s,notes=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *", (body.title, body.notes, body.archived, identity)).fetchone()
         from .projects import locked_items, idle, latest_runs
@@ -265,6 +271,8 @@ def unlink(identity: UUID, body: Link, user=Depends(current_user)):
 
 def change_link(identity, body, user, remove=False):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         old = project(db, identity, True, body.revision)
         if old["archived"]:
             raise HTTPException(409, "Projekt ist archiviert.")
@@ -309,7 +317,7 @@ def visible_item(db, item, user):
     for ref in item["attachments"]:
         kind = "file" if ref["kind"] == "photo" else ref["kind"]
         try:
-            grant(user, kind)
+            grant(user, ref['kind'])
             if kind == 'conversation':
                 from .context import source_metadata
                 source = source_metadata(db, {key: ref[key] for key in ('id','kind','revision','mode')})
@@ -346,6 +354,8 @@ def members(identity: UUID, user=Depends(current_user)):
 @router.put("/{identity}/members")
 def set_member(identity: UUID, body: Member, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         info = project(db, identity, write=True, revision=body.revision)
         if info["role"] != "manager":
             raise HTTPException(403, "Nur Projektverwalter dürfen Mitglieder ändern.")
@@ -364,6 +374,8 @@ def set_member(identity: UUID, body: Member, user=Depends(current_user)):
 @router.delete("/{identity}/members/{member}")
 def remove_member(identity: UUID, member: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         info = project(db, identity, write=True, revision=revision)
         if info["role"] != "manager":
             raise HTTPException(403, "Nur Projektverwalter dürfen Mitglieder ändern.")
