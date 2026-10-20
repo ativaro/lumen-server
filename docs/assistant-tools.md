@@ -12,7 +12,7 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | --- | --- |
 | Notes | Search/browse and read explicitly AI-approved notes; propose a revision-checked edit for review |
 | Memory | Browse confirmed memories; propose a new memory for explicit approval |
-| Drive | Search names/metadata with authenticated open/download links, inspect versions, read an explicitly attached text snapshot/reference |
+| Drive | Search names/metadata with authenticated links, inspect versions, read current permitted PDF/Office/text files by ID; explicit attachments retain selected versions/snapshots |
 | Projects | Read explicit project collections; create requested initiatives and task drafts without starting them |
 | Tasks | Inspect recent titles, status and timestamps |
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
@@ -65,15 +65,24 @@ The relative `/?app=reader&file=<id>` route opens the existing Lumen Reader
 `/api/files/<id>/content` is the authenticated download, not a public share.
 Neither URL contains credentials or reads file contents into the model. The
 current session and file permissions are checked again when opening it; a task
-attachment is not needed for a user to open a file. Model-side text reading keeps
-its existing attachment and format restrictions.
+attachment is not needed to open or read a currently permitted Drive document.
+`lumen_files_read` uses the same bounded document reader as explicit context:
+PDF/Office location labels and source hashes, up to 60,000 extracted characters.
+The native MCP catalogue exposes the same tool. Discovery is not a permission grant;
+current user-file status, rights and conversation audience are checked before the
+result is returned and before tool-derived history is reused. Explicit attachments
+retain their selected version or user-confirmed copy and existing artifacts grant.
+Unattached reads additionally require the connected device's current Drive grant;
+revoking it also blocks reuse of those read receipts. Project chats keep their
+separate project-source tool and cannot use this reader to widen their horizon.
 
 ## Deliberate boundaries
 
 No arbitrary shell, Docker administration, desktop filesystem paths, unrestricted
 network requests, vault-password access, automatic software install/update, sending
-mail or calendar writes without approval. Other file contents must be explicitly
-attached. Mail bodies, calendar event reading, PDF extraction, media processing and
+mail or calendar writes without approval. Internal app files, locked/secret files,
+trash and unselected historical Drive versions are not opened by the new current-file
+path. Unsupported document formats fail visibly. Mail bodies, calendar event reading, media processing and
 arbitrary desktop-app control are not silently enabled by these tools. Their existing
 app/MCP flows and consent requirements remain separate.
 
