@@ -58,6 +58,13 @@ def get_source(identity: UUID, revision: int = Query(ge=1), repo_revision: int |
         return source(db, identity, revision, user, repo_revision)
 
 
+@router.get('/{identity}/coding-result')
+def get_result(identity: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
+    from .code_project_results import latest
+    with connection(user['id']) as db:
+        return latest(db,identity,revision,user)
+
+
 def initialize(identity, body, user):
     with connection(user['id']) as db:
         lock(db, user, 'code')

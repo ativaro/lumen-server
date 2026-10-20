@@ -499,6 +499,8 @@ def file_record(identity, user):
                 row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
+    from .code_project_results import file_access
+    file_access(identity, user)
     return row
 
 
@@ -658,9 +660,11 @@ def immutable_file(
     *,
     purpose="user",
     saved_from=None,
+    transaction=None,
+    encrypt=False,
 ):
     """Bytes or a seekable stream; identical identity/content is a receipt replay."""
-    if purpose not in ("user", "context", "note_asset"):
+    if purpose not in ("user", "context", "note_asset", "task_result"):
         raise ValueError("Invalid file purpose")
     access(user, workspace, True)
     source = io.BytesIO(content) if isinstance(content, bytes) else content
@@ -669,7 +673,7 @@ def immutable_file(
     source.seek(0)
     digest = hashlib.file_digest(source, "sha256").hexdigest()
     source.seek(0)
-    with connection(user["id"]) as db:
+    with (nullcontext(transaction) if transaction is not None else connection(user["id"])) as db:
         check_quota(db, workspace, 0)
         previous = db.execute(
             "SELECT * FROM files WHERE id=%s AND workspace_id=%s", (identity, workspace)
@@ -680,7 +684,10 @@ def immutable_file(
             return previous
         check_quota(db, workspace, size)
         destination = storage_target(category="data" if purpose == "user" else "app_data")
-        Objects(destination).put(str(identity), source)
+        if purpose == 'task_result':
+            from .storage import dedicated
+            destination = dedicated(destination)
+        Objects(destination).put(str(identity), source, encrypt=encrypt)
         row = db.execute(
             "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (

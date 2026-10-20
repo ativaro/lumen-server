@@ -83,6 +83,8 @@ def authorize(request, user):
     required = None
     if path in ('/api/code-library/coding/capabilities', '/api/code-library/{identity}/source'):
         required = 'code'
+    elif path == '/api/code-library/{identity}/coding-result' and method == 'GET':
+        area(user,'artifacts'); required = 'code'
     elif method == 'POST' and path == '/api/code-library/{identity}/runs':
         with connection(user['id']) as db:
             item = db.execute('SELECT kind FROM code_library WHERE id=%s', (object_id(request),)).fetchone()
