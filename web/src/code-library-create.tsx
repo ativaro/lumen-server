@@ -11,9 +11,9 @@ const choices={tool:{title:"Werkzeug",text:"Einen Auftrag mit neuen Eingaben wie
 type Draft={title:string;prompt:string;project_id:string;idea:string;blocks:SentencePlan;modified?:boolean};
 const routine=()=>{const plan=newRoutine();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title),config:n.kind==="ai"?tr(n.config):n.config}))};};
 const blank=():Draft=>({title:"",prompt:"",project_id:"",idea:"",blocks:newSentence()});
-export function NewCreation({projects,close,create,busy,onDirty}:{projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
-  const [touched,setTouched]=useState(false),[goal,setGoal]=useState(""),[goalFirst,setGoalFirst]=useState(true);
-  const [kind,setKind]=useState<CreationKind|null>(null),[review,setReview]=useState(false),[error,setError]=useState("");
+export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{initialKind?:CreationKind;projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
+  const [touched,setTouched]=useState(false),[goal,setGoal]=useState(""),[goalFirst,setGoalFirst]=useState(!initialKind);
+  const [kind,setKind]=useState<CreationKind|null>(initialKind||null),[review,setReview]=useState(false),[error,setError]=useState("");
   const [drafts,setDrafts]=useState<Record<CreationKind,Draft>>(()=>({tool:blank(),routine:{...blank(),blocks:routine()},automation:blank(),code:blank()}));
   const dirty=!!goal.trim()||touched||Object.values(drafts).some(d=>!!(d.title||d.prompt));
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);

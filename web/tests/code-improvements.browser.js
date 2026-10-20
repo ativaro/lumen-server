@@ -7,7 +7,7 @@ async page=>{
   const me=await(await fetch('/api/me')).json();if(!me.user.email.endsWith('@test.invalid'))throw Error('Synthetic user required');
   const send=async(path,body)=>{const r=await fetch('/api'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Lumen-CSRF':me.user.csrf},body:JSON.stringify(body)});if(!r.ok)throw Error(path+': '+r.status);return r.json();};
   const html='<!doctype html><meta name="viewport" content="width=device-width"><style>body{font:16px system-ui;padding:20px;color:#25362f;background:#f9fbf8}input,textarea{display:block;margin:8px 0 20px;padding:8px;max-width:90%;box-sizing:border-box}output{display:block;padding:12px;background:#e9f1e9}textarea{width:90%;height:90px}</style><h1>Preischeck</h1><label>Preis <input id="amount" type="number" value="2"></label><label>Dokument <textarea id="document"></textarea></label><output id="total"></output><script>oninput=()=>total.textContent="Ergebnis: "+Number(amount.value)*2;oninput()</script>';
-  const app=await send('/code-library',{kind:'app',title:'Browser Preischeck',definition:{html}});
+  const app=await send('/code-library/import',{format:'lumen-tool/1',kind:'app',title:'Browser Preischeck',description:'',definition:{html}});
   const note=await send('/documents',{title:'Ausgewählte Browserquelle',body:'Bewusst ausgewählter Text',ai_allowed:true});
   return {app:app.id,note:note.id,html};
  });

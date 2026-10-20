@@ -6,7 +6,7 @@ async page=>{
  const id=await page.evaluate(async()=>{
   const me=await(await fetch('/api/me')).json();if(!me.user.email.endsWith('@test.invalid'))throw Error('Synthetic account required');
   const html='<!doctype html><html><style>body{font:16px system-ui;padding:24px;color:#25362f;background:#f9fbf8}input{padding:10px;width:100%;max-width:200px;box-sizing:border-box}output{display:block;margin-top:24px;padding:16px;background:#e9f1e9;border-radius:8px}</style><h1>Preisvergleich</h1><label>Preis <input id="amount" value="120"></label><output id="total"></output><script>oninput=()=>document.querySelector("#total").textContent="Ergebnis: "+Number(document.querySelector("#amount").value)*2;oninput()</script></html>';
-  const r=await fetch('/api/code-library',{method:'POST',headers:{'Content-Type':'application/json','X-Lumen-CSRF':me.user.csrf},body:JSON.stringify({kind:'app',title:'Preisvergleich',description:'Vergleiche deine Angebote mit eigenen Zahlen.',definition:{html}})});if(!r.ok)throw Error('Fixture creation failed');return(await r.json()).id;
+  const r=await fetch('/api/code-library/import',{method:'POST',headers:{'Content-Type':'application/json','X-Lumen-CSRF':me.user.csrf},body:JSON.stringify({format:'lumen-tool/1',kind:'app',title:'Preisvergleich',description:'Vergleiche deine Angebote mit eigenen Zahlen.',definition:{html}})});if(!r.ok)throw Error('Fixture creation failed');return(await r.json()).id;
  });
  await page.goto(origin+'/?app=code&entry='+id);await page.getByRole('button',{name:'Bearbeiten',exact:true}).waitFor();
  await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
