@@ -2,15 +2,19 @@
 
 import json
 import re
+import hashlib
+import io
+from datetime import date
 from email.utils import parseaddr
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from urllib.parse import quote
 from pathlib import PurePosixPath
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
 from .content import access, personal_storage
@@ -20,6 +24,119 @@ from . import mail_transport
 from types import SimpleNamespace
 
 router = APIRouter(prefix="/api/inbox")
+
+
+class InboxTaskCreate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    operation_id: UUID
+    title: str = Field(min_length=1,max_length=300)
+    body: str = Field(default='',max_length=12000)
+    due: date | None = None
+
+    @model_validator(mode='after')
+    def valid(self):
+        self.title=self.title.strip()
+        if not self.title or '\0' in self.title+self.body or len(self.body.encode())>48000:
+            raise ValueError('Ungültiger Aufgabeninhalt.')
+        return self
+
+
+class InboxTaskEdit(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: int = Field(ge=1)
+    done: bool
+    trashed: bool
+
+
+def task_lock(db,user):
+    scoped(user)
+    try:db.execute('SELECT lumen_lock_inbox_task(%s)',(user.get('device_id'),))
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Die Inbox-Freigabe wurde entzogen.') from None
+
+
+def task_metadata(row):
+    return {k:row[k] for k in ('id','operation_id','title','due','done','trashed','state','revision','created','updated')}
+
+
+def task_record(db,identity):
+    row=db.execute('SELECT * FROM inbox_tasks WHERE id=%s FOR UPDATE',(identity,)).fetchone()
+    if not row:raise HTTPException(404,'Inbox-Aufgabe nicht gefunden.')
+    return row
+
+
+@router.post('/tasks')
+def create_inbox_task(body:InboxTaskCreate,user=Depends(current_user)):
+    from . import storage
+    content=body.body.encode()
+    signature=hashlib.sha256(json.dumps(body.model_dump(mode='json',exclude={'operation_id'}),sort_keys=True).encode()).hexdigest()
+    identity=uuid5(user['id'],'inbox-task:'+str(body.operation_id))
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-tasks:'+str(user['id']),))
+        row=db.execute('SELECT * FROM inbox_tasks WHERE id=%s FOR UPDATE',(identity,)).fetchone()
+        if row:
+            if row['fingerprint']!=signature:raise HTTPException(409,'Diese Aufgabenkennung wurde bereits anders verwendet.')
+            if row['state']=='ready':return task_metadata(row)
+        else:
+            if db.execute('SELECT count(*) n FROM inbox_tasks').fetchone()['n']>=500:
+                raise HTTPException(507,'Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen.')
+            with storage.storage_errors():destination=storage.dedicated(storage.target(category='app_data'))
+            row=db.execute('''INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+                (identity,user['id'],body.operation_id,signature,body.title,body.due,destination['id'],'inbox-'+identity.hex,len(content),hashlib.sha256(content).hexdigest())).fetchone()
+    # Commit the original target/hash before object I/O, as with existing object reservations.
+    with storage.storage_errors():
+        destination=storage.dedicated(storage.target(row['body_target']))
+        storage.Objects(destination).put(row['body_key'],io.BytesIO(content))
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        current=task_record(db,identity)
+        if current['state']=='pending':
+            current=db.execute("UPDATE inbox_tasks SET state='ready',updated=now() WHERE id=%s RETURNING *",(identity,)).fetchone()
+        return task_metadata(current)
+
+
+@router.get('/tasks')
+def inbox_tasks(trash:bool=False,offset:int=Query(0,ge=0,le=500),user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        rows=db.execute('SELECT * FROM inbox_tasks WHERE trashed=%s ORDER BY created DESC,id LIMIT 101 OFFSET %s',(trash,offset)).fetchall()
+        return dict(items=[task_metadata(r) for r in rows[:100]],next=offset+100 if len(rows)>100 else None)
+
+
+@router.get('/tasks/{identity}')
+def inbox_task(identity:UUID,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        return task_metadata(task_record(db,identity))
+
+
+@router.get('/tasks/{identity}/content')
+def inbox_task_content(identity:UUID,user=Depends(current_user)):
+    from . import storage
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        row=task_record(db,identity)
+        if row['state']!='ready':raise HTTPException(409,'Die Anlage ist unvollständig. Mit dem ursprünglichen Inhalt erneut versuchen.')
+    with storage.storage_errors(),storage.Objects(storage.target(row['body_target'])).open(row['body_key']) as stream:
+        raw=stream.read(row['body_size']+1)
+        if len(raw)!=row['body_size'] or hashlib.sha256(raw).hexdigest()!=row['body_sha256']:
+            raise HTTPException(503,'Der Aufgabeninhalt konnte nicht geprüft werden.')
+        body=raw.decode()
+    with connection(user['id']) as db:task_lock(db,user)
+    return {'body':body}
+
+
+@router.patch('/tasks/{identity}')
+def edit_inbox_task(identity:UUID,body:InboxTaskEdit,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        row=task_record(db,identity)
+        if row['revision']!=body.revision:raise HTTPException(409,'Die Aufgabe wurde inzwischen geändert. Bitte neu laden.')
+        if row['state']!='ready' and body.done:raise HTTPException(409,'Die Anlage ist noch nicht abgeschlossen.')
+        row=db.execute('UPDATE inbox_tasks SET done=%s,trashed=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(body.done,body.trashed,identity)).fetchone()
+        return task_metadata(row)
 
 
 class Target(BaseModel):
