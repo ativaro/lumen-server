@@ -83,7 +83,8 @@ def test_typed_prompt_fits_existing_task_budget_at_max_description_length():
     client,user=account();item=entry(client,plan(None,node('notify')));url='/api/code-library/'+item['id']+'/block-proposal'
     body={'request':request,'idempotency_key':uuid4().hex}
     response=client.post(url,json=body);assert response.status_code==200,response.text
-    task=response.json();assert client.post(url,json=body).json()['id']==task['id']
+    task=response.json();assert task['title']==request[:100]
+    assert client.post(url,json=body).json()['id']==task['id']
     assert client.post(url,json={**body,'request':'other description'}).status_code==409
     with connection(user['id']) as db:
         stored=db.execute('SELECT prompt,tools_enabled FROM tasks WHERE id=%s',(task['id'],)).fetchone()
@@ -147,3 +148,13 @@ def test_proposal_key_cannot_replay_a_different_task_kind(transport):
         if transport=='digest':db.execute('UPDATE tasks SET prompt=%s WHERE id=%s',(compiled,task['id']))
     assert client.post('/api/code-library/'+item['id']+'/block-proposal',json={'request':description,'idempotency_key':key}).status_code==409
     with connection(user['id']) as db:assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==1
+
+
+def test_new_proposal_title_uses_description_and_replay_keeps_custom_title():
+    client,user=account();item=entry(client,plan(None,node('notify')));url='/api/code-library/'+item['id']+'/block-proposal'
+    body={'request':'  Neue Dateien prüfen und als Notiz speichern  ','idempotency_key':uuid4().hex}
+    response=client.post(url,json=body);assert response.status_code==200,response.text;task=response.json()
+    assert task['title']==body['request'].strip()
+    with connection(user['id']) as db:db.execute('UPDATE tasks SET title=%s WHERE id=%s',('Eigener Titel',task['id']))
+    replay=client.post(url,json=body);assert replay.status_code==200,replay.text
+    assert replay.json()['id']==task['id'] and replay.json()['title']=='Eigener Titel'
