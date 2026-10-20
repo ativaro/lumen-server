@@ -21,12 +21,12 @@ export function makeNode(kind:string):TreeNode{
 export const newSentence=():SentencePlan=>({version:3,nodes:[makeNode('manual')]});
 export function sourceWithKind(value:Record<string,any>,kind:string):Record<string,any>{
  const next:Record<string,any>=value.kind===kind?{...value}:kind==='file'?{kind,ref:null}:kind==='project'?{kind,project_id:'',revision:0}:{kind,text:''};
- if(value.trigger?.kind==='clock'||value.trigger?.kind===kind)next.trigger=structuredClone(value.trigger);
+ if(value.trigger?.kind==='clock'||value.trigger?.kind===kind||value.trigger?.kind==='folder'&&kind==='file')next.trigger=structuredClone(value.trigger);
  else delete next.trigger;
  return next;
 }
 export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
- const next=trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):{...value};
+ const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):{...value};
  if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
  return next;
 }
@@ -63,6 +63,8 @@ function source(v:any){
    if(!('clock' in t)||Object.keys(t).some(k=>!['kind','clock','timezone'].includes(k)))throw Error('Ungültige Auslöserfelder.');
    const c=t.clock;if(!objectValue(c)||!exact(c,['kind','time','date','days','month_day','minutes'])||!['once','daily','weekly','monthly','interval'].includes(c.kind)||typeof c.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time)||!validDate(c.date)||!Array.isArray(c.days)||c.days.length>7||c.days.some((d:any)=>!Number.isInteger(d)||d<0||d>6)||c.kind==='weekly'&&!c.days.length||!Number.isInteger(c.month_day)||c.month_day<1||c.month_day>31||!Number.isInteger(c.minutes)||c.minutes<15||c.minutes>525600)throw Error('Ungültiger Zeitplan.');
    if('timezone' in t){if(typeof t.timezone!=='string'||!t.timezone||t.timezone.length>80||/[\x00-\x1f\x7f-\x9f]/.test(t.timezone)||/^[+-]/.test(t.timezone))throw Error('Ungültige Zeitzone.');try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
+  }else if(t.kind==='folder'){
+   if(!exact(t,['kind','folder_id','revision'])||v.kind!=='file'||typeof t.folder_id!=='string'||!Number.isInteger(t.revision)||t.revision<0||(t.folder_id?!uuid(t.folder_id)||t.revision<1:t.revision!==0)||v.ref&&v.ref.kind!=='file')throw Error('Einen Drive-Ordner mit seiner Fassung auswählen.');
   }else if(!['file','project'].includes(t.kind)||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');
  }
 }

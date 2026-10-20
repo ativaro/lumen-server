@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import {makeNode,sentenceError,sourceWithKind,sourceWithTrigger} from '../src/code-sentence-plan.ts';
+const folder={kind:'folder',folder_id:'11111111-1111-4111-8111-111111111111',revision:3};
+const ref={kind:'file',id:'22222222-2222-4222-8222-222222222222',revision:7,mode:'reference'};
+const check=(source:object)=>sentenceError({version:3,nodes:[{...makeNode('manual'),config:JSON.stringify(source)},makeNode('notify')]});
+assert.equal(check({kind:'file',ref,trigger:folder}),'', 'a real versioned folder/file binding is structurally valid');
+assert.equal(check({kind:'file',ref:null,trigger:{kind:'folder',folder_id:'',revision:0}}),'','unbound model output stays a draft');
+for(const invalid of [{...folder,revision:0},{...folder,revision:1.5},{...folder,folder_id:''},{...folder,folder_id:'/tmp/private'},{...folder,path:'/tmp/private'},{kind:'folder',folder_id:'',revision:1}])assert.notEqual(check({kind:'file',ref:null,trigger:invalid}),'');
+assert.notEqual(check({kind:'file',ref:{...ref,kind:'note'},trigger:folder}),'');
+assert.notEqual(check({kind:'text',text:'not a file',trigger:folder}),'');
+assert.deepEqual(sourceWithTrigger({kind:'file',ref},folder),{kind:'file',ref:null,trigger:folder},'choosing an observed folder requires consciously selecting its test file');
+assert.deepEqual(sourceWithKind({kind:'file',ref,trigger:folder},'file'),{kind:'file',ref,trigger:folder});
+assert.deepEqual(sourceWithKind({kind:'file',ref,trigger:folder},'text'),{kind:'text',text:''});
+console.log('Folder IDs/revisions and file-kind bindings validated; no local paths or fake bound test source.');
