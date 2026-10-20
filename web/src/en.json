@@ -3983,5 +3983,20 @@
   "Bitte einen Drive-Ordner auswählen.": "Please select a Drive folder.",
   "Der Drive-Ordner ist nicht mehr freigegeben.": "The Drive folder is no longer accessible.",
   "Der Drive-Ordner wurde geändert. Bitte erneut auswählen und testen.": "The Drive folder has changed. Please select it again and test.",
-  "Die ausgewählte Datei gehört nicht mehr in dieser Fassung zum Drive-Ordner.": "This revision of the selected file is no longer in the Drive folder."
+  "Die ausgewählte Datei gehört nicht mehr in dieser Fassung zum Drive-Ordner.": "This revision of the selected file is no longer in the Drive folder.",
+  "Dein Ziel wurde geändert. Der frühere Vorschlag wird nicht übernommen.": "Your goal has changed. The earlier proposal will not be applied.",
+  "Kein Entwurf erstellt. Dein Ziel und deine Bausteine bleiben erhalten.": "No draft was created. Your goal and blocks are preserved.",
+  "Automation aus einem Ziel entwerfen": "Draft an automation from a goal",
+  "Entwurf vorschlagen": "Suggest a draft",
+  "Ergebnis erneut laden": "Reload result",
+  "Beschreibe Auslöser und Ergebnis oder stelle die Bausteine selbst zusammen. Ein neuer Vorschlag ersetzt den Entwurf nur, wenn du ihn währenddessen nicht änderst.": "Describe the trigger and result, or assemble the blocks yourself. A new proposal replaces the draft only if you leave it unchanged while waiting.",
+  "Nur diese Beschreibung geht an deine eingerichtete KI. Quellen und Ziele wählst du danach. Vorschlagen und Speichern führen den Ablauf nicht aus.": "Only this description is sent to your configured AI. You select sources and destinations afterwards. Suggesting and saving do not run the flow.",
+  "Lumen entwirft Auslöser und Bausteine …": "Lumen is drafting the trigger and blocks …",
+  "Vorschlag wird gestoppt …": "Stopping proposal …",
+  "Der Entwurf ist bereit. Prüfe und bearbeite jetzt die Bausteine.": "The draft is ready. Review and edit the blocks now.",
+  "Vorschlag nicht übernommen. Dein Entwurf bleibt erhalten.": "Proposal not applied. Your draft is preserved.",
+  "Dein Entwurf wurde geändert. Der frühere Vorschlag wird nicht übernommen.": "Your draft has changed. The earlier proposal will not be applied.",
+  "Automation entwerfen": "Draft automation",
+  "Dieser Vorschlag gehört nicht zur Neuanlage.": "This proposal does not belong to a new automation.",
+  "Entwurf-ID wurde bereits anders verwendet.": "This draft ID was already used with different content."
 }
