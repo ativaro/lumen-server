@@ -8,9 +8,9 @@ def proposal(goal):
         raise ValueError("Beschreibe dein Ziel mit höchstens 8.000 Zeichen.")
     return (
         "Empfiehl die passende Art eines Lumen-Helfers für das Ziel. Antworte nur als JSON "
-        '{"kind":"app|tool|automation|code","title":"Name","prompt":"Auftrag",'
+        '{"kind":"tool|routine|automation|code","title":"Name","prompt":"Auftrag",'
         '"reason":"kurze Begründung","checks":["konkret prüfbares Ergebnis"]}. '
-        "app: eigenständige offline HTML-Oberfläche; tool: wiederverwendbare KI-Anweisung; "
+        "routine: wiederkehrende feste Schritte mit optionalem Zeitplan; tool: wiederverwendbare KI-Anweisung; "
         "automation: ausdrücklich gewählte Quellen und geprüfte Aktionen; "
         "code: bestehende Software entwickeln oder reparieren. Keine Werkzeuge benutzen, "
         "nichts ausführen, keine Zugriffe oder Zeitpläne freigeben. Keine erfundenen Quellen, "
@@ -30,7 +30,7 @@ def parse(text):
         raise ValueError("Kein gültiger Vorschlag. Erneut versuchen oder selbst auswählen.") from None
     if not isinstance(value, dict) or set(value) != {"kind", "title", "prompt", "reason", "checks"}:
         raise ValueError("Kein gültiger Vorschlag. Erneut versuchen oder selbst auswählen.")
-    if not isinstance(value["kind"], str) or value["kind"] not in ("app", "tool", "automation", "code"):
+    if not isinstance(value["kind"], str) or value["kind"] not in ("tool", "routine", "automation", "code"):
         raise ValueError("Unbekannte Erstellungsart.")
     for key, limit in (("title", 160), ("prompt", 4000), ("reason", 1000)):
         if (

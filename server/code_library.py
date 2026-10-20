@@ -48,7 +48,12 @@ class Edit(Entry):
     adopt: list[Adoption] = Field(default_factory=list,max_length=100)
 
 
-SELECT = '''SELECT e.*,t.state AS task_state,r.enabled AS routine_enabled,
+ROUTINE = """e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR
+ (coalesce(nullif(e.definition->>'flow','')::jsonb->>'version','') NOT IN ('2','3') AND
+ (nullif(e.definition->>'flow','') IS NOT NULL OR nullif(e.definition->>'routine_id','') IS NOT NULL)))"""
+
+SELECT = f'''SELECT e.*,CASE WHEN {ROUTINE} THEN 'routine' ELSE NULL END AS editor,
+ t.state AS task_state,r.enabled AS routine_enabled,
  coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','') IN ('2','3') AS manual_blocks,
  (SELECT b.state FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1) AS block_state,
  CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN
@@ -153,10 +158,15 @@ def check_task_entry(db, identity):
 def listing(query: str = Query(default='', max_length=200), kind: str = '', project_id: str | None = None,
             favorite: bool = False, archived: bool = False, attention: bool = False,
             sort: Literal['recent', 'name', 'kind'] = 'recent', offset: int = Query(default=0, ge=0),
+            editor: Literal['', 'routine', 'automation'] = '', include_legacy: bool = True,
             user=Depends(current_user)):
     if kind and kind not in ('app', 'tool', 'automation', 'code'): raise HTTPException(422, 'Unbekannte Eintragsart.')
     conditions = ['e.archived=%s']; args = [archived]
     if kind: conditions.append('e.kind=%s'); args.append(kind)
+    if editor:
+        if kind not in ('', 'automation'):raise HTTPException(422, 'Dieser Editor gehört zu Abläufen.')
+        conditions.append('('+ROUTINE+')' if editor=='routine' else "(e.kind='automation' AND NOT ("+ROUTINE+'))')
+    if not include_legacy:conditions.append("e.kind<>'app'")
     if project_id == '': conditions.append('e.project_id IS NULL')
     elif project_id is not None:
         try: identity = UUID(project_id)
@@ -180,13 +190,15 @@ def create(body: Entry, user=Depends(current_user)):
     return public(row)
 
 
-def insert_entry(db,body,user,identity=None):
+def insert_entry(db,body,user,identity=None,*,legacy_import=False):
     if identity is not None:
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-draft:'+str(identity),))
         old=db.execute('SELECT * FROM code_library WHERE id=%s',(identity,)).fetchone()
         if old:
             if any(old[key]!=value for key,value in body.model_dump().items()):raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
             return old
+    if body.kind=='app' and not legacy_import:
+        raise HTTPException(422,'Neue kleine Apps werden nicht mehr angelegt. Bestehende Apps bleiben verfügbar.')
     bindings(db,body,user)
     if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version') not in (2,3):
         from .code_flow_execution import configure
@@ -202,7 +214,12 @@ def insert_entry(db,body,user,identity=None):
 def import_entry(body: dict, user=Depends(current_user)):
     try: item = import_template(body)
     except ValueError as error: raise HTTPException(422, str(error))
-    return create(Entry(**item), user)
+    entry=Entry(**item)
+    if entry.kind=='app':
+        # Explicit template import preserves legacy data recovery, not normal app creation.
+        with connection(user['id']) as db:row=insert_entry(db,entry,user,legacy_import=True)
+        return public(row)
+    return create(entry, user)
 
 
 @router.post('/from-task/{identity}')
