@@ -3904,5 +3904,15 @@
   "Du verbindest feste Schritte mit einer Eingabe und einem optionalen Zeitplan. Erst prüfen, dann freigeben. Für Bedingungen und Verzweigungen wählst du Automation.": "Combine fixed steps with an input and an optional schedule. Review before enabling. Choose Automation for conditions and branches.",
   "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis.": "Lumen summarises your selected source every morning and shows you the result.",
   "Test & Ergebnis": "Test & result",
-  "Ablauf": "Workflow"
+  "Ablauf": "Workflow",
+  "mit Titel": "with title",
+  "im Projekt": "in project",
+  "für": "for",
+  "in": "in",
+  "aus": "from",
+  "wenn": "if",
+  "Sekunden": "seconds",
+  "Technische Details": "Technical details",
+  "Auf Knopfdruck": "On demand",
+  "Noch kein Testlauf": "No test run yet"
 }
