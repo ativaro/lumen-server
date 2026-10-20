@@ -3925,5 +3925,7 @@
   "Sekunden": "seconds",
   "Technische Details": "Technical details",
   "Auf Knopfdruck": "On demand",
-  "Noch kein Testlauf": "No test run yet"
+  "Noch kein Testlauf": "No test run yet",
+  "Feste Schritte, Quellen und Zeitplan zusammenstellen.": "Put together fixed steps, sources and a schedule.",
+  "Auslöser, optionale Bedingungen und Aktionen.": "Triggers, optional conditions and actions."
 }
