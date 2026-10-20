@@ -40,6 +40,16 @@ assert.equal(sentenceError(legacyRef),'','legacy source may omit the default ref
 const changedLegacyRef=flatten(patchTree(tree(legacyRef),legacyRef.nodes[1].id,n=>({...n,title:'Geänderter Titel'})),2);
 assert.equal(changedLegacyRef.nodes[1].config,legacyRef.nodes[1].config,'legacy three-field ref bytes preserved');
 assert.equal(sentenceError(changedLegacyRef),'','unrelated legacy title edit stays valid');
+const legacyPdf={version:2,nodes:[legacy.nodes[0],makeNode('ai'),makeNode('if_pdf')]} as SentencePlan;
+assert.ok(sentenceError(legacyPdf),'legacy PDF branch needs an earlier reader and later notification');
+const legacyWithPdf={version:2,nodes:[legacy.nodes[0],{...makeNode('read_file'),config:legacyRef.nodes[1].config},makeNode('if_pdf'),makeNode('notify')]} as SentencePlan;
+assert.equal(sentenceError(legacyWithPdf),'','valid legacy PDF branch');
+assert.ok(sentenceError({...legacyWithPdf,nodes:legacyWithPdf.nodes.filter(n=>n.kind!=='read_file')}),'removing reader breaks legacy PDF branch');
+assert.ok(sentenceError({...legacyWithPdf,nodes:legacyWithPdf.nodes.filter(n=>n.kind!=='notify')}),'removing notification breaks legacy PDF branch');
+assert.ok(sentenceError({...legacyWithPdf,nodes:[legacyWithPdf.nodes[0],legacyWithPdf.nodes[2],legacyWithPdf.nodes[1],legacyWithPdf.nodes[3]]}),'reordering reader breaks legacy PDF branch');
+const legacyUnicode={version:2,nodes:[legacy.nodes[0],{...makeNode('ai'),config:'ä'.repeat(4000)},{...makeNode('ai'),config:'ä'.repeat(4000)}]} as SentencePlan;
+assert.equal(sentenceError(legacyUnicode),'Ablauf ist zu groß.','legacy keeps the original ASCII escaped budget');
+assert.equal(sentenceError({version:2,nodes:[legacy.nodes[0],makeNode('if_pdf'),{...makeNode('read_file'),config:'{'}]}),'Ungültige Bausteineinstellung.','raw config errors take precedence over temporary PDF dependency errors');
 assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:validRef})},emptyAction])),'','shared conversation ref');
 assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'file',ref:{...validRef,path:'/private'}})},emptyAction])),'Ungültige Quellenreferenz.','no extra path fields');
 assert.equal(sentenceError(flatten([{...start,config:JSON.stringify({kind:'text',text:'ä'.repeat(8000)})},emptyAction])),'','Unicode uses compact UTF8 byte budget');

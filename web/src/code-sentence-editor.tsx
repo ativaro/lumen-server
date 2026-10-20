@@ -5,7 +5,7 @@ import {tr,useLanguage} from './i18n';
 import {ClockEditor,defaultClock} from './code-clock-editor';
 import {newFlow,type Flow} from './code-flow-editor';
 import {sourceCapability,type SourceCapability} from './context-source';
-import {available,config,defaultCondition,fields,flatten,makeNode,names,newSentence as newPlan,operators,patchTree,sentenceError as planError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
+import {available,config,defaultCondition,fields,flatten,legacyPdfError,makeNode,names,newSentence as newPlan,operators,patchTree,sentenceError as planError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
 import './code-sentence-editor.css';
 export const newSentence=():SentencePlan=>{const plan=newPlan();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title)}))};};
 export const sentenceError=(plan:SentencePlan)=>tr(planError(plan));
@@ -36,6 +36,7 @@ function ConditionEditor({value,change,keys,depth=0}:{value:Condition;change:(v:
 
 function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefined;change:(v:Record<string,any>|undefined)=>void;onPending:(v:boolean)=>void}){
  const [rows,setRows]=useState<SourceCapability[]>([]),[offset,setOffset]=useState<number|null>(0),[loading,setLoading]=useState(false),[error,setError]=useState(''),[selection,setSelection]=useState<SourceCapability|null>(null);
+ const refKey=(ref:Record<string,any>)=>[ref.kind,ref.id,ref.revision,ref.mode===undefined?'reference':ref.mode].join(':');
  const catalog=useRef<AbortController|null>(null),checking=useRef<AbortController|null>(null),live=useRef(true),generation=useRef(0);
  useEffect(()=>{live.current=true;void load(0);return()=>{live.current=false;generation.current++;catalog.current?.abort();checking.current?.abort();};},[]);
  async function load(next:number){
@@ -44,7 +45,7 @@ function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefin
   catch(e){if(!c.signal.aborted&&live.current)setError((e as Error).message);}finally{if(!c.signal.aborted&&live.current)setLoading(false);}
  }
  async function select(key:string){
-  checking.current?.abort();const token=++generation.current;setSelection(null);setError('');change(undefined);const row=rows.find(r=>r.kind+':'+r.id===key);if(!row){onPending(false);return;}
+  checking.current?.abort();const token=++generation.current;setSelection(null);setError('');change(undefined);const row=rows.find(r=>refKey(r)===key);if(!row){onPending(false);return;}
   const c=new AbortController();checking.current=c;onPending(true);
   try{const checked=await sourceCapability(row,c.signal);if(c.signal.aborted||!live.current||token!==generation.current)return;
    if(!checked.supported){setError(checked.reason||tr('Diese Quelle kann nicht gelesen werden.'));return;}
@@ -52,8 +53,8 @@ function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefin
    setSelection(checked);change({id:row.id,kind:row.kind,revision:row.revision,mode:row.mode});onPending(false);
   }catch(e){if(!c.signal.aborted&&live.current&&token===generation.current)setError((e as Error).message);}
  }
- const selected=value?value.kind+':'+value.id:'';
- return <section className="ls-source"><label>{tr('Ausgewählte Quelle')}<select value={selected} onChange={e=>void select(e.target.value)}><option value="">{tr('Quelle auswählen')}</option>{value&&!rows.some(r=>r.kind+':'+r.id===selected)&&<option value={selected}>{value.kind} · {tr('Fassung')} {value.revision}</option>}{rows.map(r=><option key={r.kind+':'+r.id} value={r.kind+':'+r.id} disabled={!r.supported}>{r.title} · {r.kind} · v{r.revision}{r.supported?'':' · '+r.reason}</option>)}</select></label>
+ const selected=value?refKey(value):'';
+ return <section className="ls-source"><label>{tr('Ausgewählte Quelle')}<select value={selected} onChange={e=>void select(e.target.value)}><option value="">{tr('Quelle auswählen')}</option>{value&&!rows.some(r=>refKey(r)===selected)&&<option value={selected}>{value.kind} · {tr('Fassung')} {value.revision}</option>}{rows.map(r=><option key={refKey(r)} value={refKey(r)} disabled={!r.supported}>{r.title} · {r.kind} · v{r.revision}{r.supported?'':' · '+r.reason}</option>)}</select></label>
  {selection&&<p role="status">{selection.title} · {tr('Fassung')} {selection.revision} · {selection.format}</p>}
  {loading&&<p role="status">{tr('Quellen werden geladen …')}</p>}{offset!==null&&<button type="button" disabled={loading} onClick={()=>void load(offset)}>{tr('Weitere Quellen laden')}</button>}{error&&<p role="alert" className="error">{error}<button type="button" disabled={loading} onClick={()=>void load(0)}>{tr('Neu laden')}</button></p>}
  <p className="muted">{tr('Nur diese ausdrücklich gewählte Fassung wird verwendet. Änderungen oder entzogene Rechte erfordern eine neue Auswahl.')}</p></section>;
@@ -106,7 +107,7 @@ export function SentenceBuilder({value,change,projects,disabled=false}:{value:Se
  }
  function apply(){
   if(!draft||pending||disabled)return;const next=draft.original?patchTree(items,draft.original,()=>draft.node):append(items,draft.destination!,draft.node),plan=flatten(next,value.version),issue=planError(plan);
-  if(issue&&issue!=='Bitte eine Aktion ergänzen.'){setError(tr(issue));return;}
+  if(issue&&issue!=='Bitte eine Aktion ergänzen.'&&!(value.version===2&&issue===legacyPdfError)){setError(tr(issue));return;}
   publish(next);close();
  }
  function renderList(list:TreeNode[],destination:Destination={},depth=0){return <ol className="ls-steps">{list.map((n,i)=><li className="ls-step" key={n.id}>
@@ -116,10 +117,10 @@ export function SentenceBuilder({value,change,projects,disabled=false}:{value:Se
   {n.kind==='choose'&&<div className="ls-branches">{n.cases!.map((c,j)=><section key={j}><button className="ls-condition-chip" type="button" disabled={disabled} onClick={()=>open(n)}>{tr('falls')} {conditionLabel(c.when)}</button>{renderList(c.steps,{parent:n.id,branch:j},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:j})}><Plus size={16}/>{tr('Aktion in diesem Weg ergänzen')}</button></section>)}<section><p>{tr('sonst')}</p>{renderList(n.otherwise!,{parent:n.id,branch:'otherwise'},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:'otherwise'})}><Plus size={16}/>{tr('Aktion im Sonst-Weg ergänzen')}</button></section></div>}
   {n.kind==='for_each'&&<div className="ls-branches"><p className="muted">{tr('Für höchstens 20 Textzeilen · höchstens 1.000 Schritte pro Durchlauf.')}</p>{renderList(n.steps!,{parent:n.id},depth+1)}<button type="button" className="ls-add" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id})}><Plus size={16}/>{tr('Aktion in der Wiederholung ergänzen')}</button></div>}
  </li>)}</ol>;}
- const current=draft?.node,c=current?object(current):{},index=current?value.nodes.findIndex(n=>n.id===current.id):-1,parentIndex=draft?.destination?.parent?value.nodes.findIndex(n=>n.id===draft.destination!.parent):-1,keys=available(value,index<0?(parentIndex<0?value.nodes.length:parentIndex+1):index);
- if(parentIndex>=0&&value.nodes[parentIndex].kind==='for_each'){if(!keys.includes('item'))keys.push('item');if(!keys.includes('item_index'))keys.push('item_index');}
+ const current=draft?.node,c=current?object(current):{},fieldPlan=current&&draft?.destination?flatten(append(items,draft.destination,current),value.version):value,index=current?fieldPlan.nodes.findIndex(n=>n.id===current.id):-1,keys=available(fieldPlan,index<0?fieldPlan.nodes.length:index);
  return <section className="ls-builder" aria-label={tr('Lebendiger Satz')}><h2>{tr('Dein Ablauf in einem Satz')}</h2><p className="muted">{tr('Jeder hervorgehobene Satzteil ist bearbeitbar. Änderungen gelten erst nach dem Speichern.')}</p>
  {malformed?<p role="alert" className="error">{tr(malformed)}</p>:<><div className="ls-sentence">{renderList(items)}{items.length===1&&<p className="ls-empty">{tr('soll Lumen')} <button type="button" className="ls-chip" disabled={disabled} onClick={()=>add()}><Plus size={19}/>{tr('eine Aktion ausführen')}</button>.</p>}</div><button type="button" className="ls-add" disabled={disabled||value.nodes.length>=(value.version===2?14:60)} onClick={()=>add()}><Plus size={18}/>{tr('Aktion ergänzen')}</button></>}
+ {value.version===2&&planError(value)===legacyPdfError&&<p className="error" role="status">{tr(legacyPdfError)}</p>}
  {value.version===2&&<p className="muted">{tr('Vorhandener Ablauf · Version 2. Kennungen und Einstellungen bleiben erhalten.')}</p>}
  <dialog className="ls-dialog" ref={dialog} aria-labelledby="ls-dialog-title" onCancel={e=>{e.preventDefault();close();}}>{current&&<><header><h2 id="ls-dialog-title">{tr(current.kind==='manual'?'Lumen · Start bearbeiten':draft.original?'Lumen · Aktion bearbeiten':'Lumen · Aktion ergänzen')}</h2><button type="button" onClick={close} aria-label={tr('Schließen')}><X size={20}/></button></header><form onSubmit={e=>{e.preventDefault();apply();}}>
  <fieldset disabled={disabled}><label>{tr('Name')}<input value={current.title} maxLength={160} required onChange={e=>update({...current,title:e.target.value})}/></label>

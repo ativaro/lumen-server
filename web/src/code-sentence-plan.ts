@@ -3,6 +3,7 @@ export type SentencePlan={version:2|3;nodes:Node[]};
 export type Project={id:string;title:string};
 export type Condition={all:Condition[]}|{any:Condition[]}|{not:Condition}|{field:string;op:string;value:string|number|boolean};
 export type TreeNode=Node&{steps?:TreeNode[];end?:Node;cases?:{when:Condition;steps:TreeNode[]}[];otherwise?:TreeNode[]};
+export const legacyPdfError='Wenn PDF braucht zuerst Datei lesen und danach Mich informieren für den Sonst-Pfad.';
 
 export const names:Record<string,string>={manual:'Manuell starten',read_file:'Datei lesen',if_pdf:'Wenn PDF / Sonst',ai:'KI befragen',condition:'Bedingung prüfen',choose:'Einen Weg wählen',ai_check:'Mit KI prüfen',for_each:'Textzeilen durchlaufen',end_each:'Wiederholung beenden',delay:'Warten',filter_text:'Text filtern',project_note:'Projekt ergänzen',approval:'Auf Bestätigung warten',save_file:'Datei speichern',save_note:'Notiz speichern',create_task:'Aufgabe erstellen',notify:'Mich informieren'};
 export const fields:Record<string,[string,'text'|'number'|'boolean']>={item:['Aktuelle Textzeile','text'],item_index:['Elementnummer','number'],text:['Text','text'],filename:['Dateiname','text'],extension:['Dateityp','text'],size:['Dateigröße in Bytes','number'],sender:['Absender','text'],subject:['Betreff','text'],has_attachment:['Anhang vorhanden','boolean'],project_id:['Projektkennung','text'],project_status:['Projektstatus','text'],weekday:['Wochentag (0 = Montag)','number'],hour:['Stunde','number'],result:['Ergebnistext','text'],matched:['KI-Prüfung trifft zu','boolean'],success:['Vorheriger Schritt erfolgreich','boolean']};
@@ -39,6 +40,13 @@ function source(v:any){
  }
 }
 const jsonBytes=(v:unknown)=>new TextEncoder().encode(JSON.stringify(v)).length;
+// v2 retains the existing server's ASCII escapes and separator spaces.
+function legacyJSON(v:unknown):string{
+ if(typeof v==='string')return JSON.stringify(v).replace(/[\x7f-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
+ if(Array.isArray(v))return '['+v.map(legacyJSON).join(', ')+']';
+ if(v&&typeof v==='object')return '{'+Object.entries(v).map(([k,value])=>legacyJSON(k)+': '+legacyJSON(value)).join(', ')+'}';
+ return JSON.stringify(v)!;
+}
 function same(a:any,b:any):boolean{if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;return Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&same(a[k],b[k]));}
 function controlConfig(previous:string,next:Record<string,any>){try{if(same(JSON.parse(previous),next))return previous;}catch{}return JSON.stringify(next);}
 
@@ -103,7 +111,7 @@ function conditionError(c:Condition,keys:string[],depth=0):boolean{
 }
 export function sentenceError(plan:SentencePlan):string{
  if(!plan.nodes.length)return 'Bitte eine Aktion ergänzen.';
- if(plan.nodes.length>(plan.version===2?14:60)||jsonBytes(plan)>30000)return 'Ablauf ist zu groß.';
+ if(plan.nodes.length>(plan.version===2?14:60)||(plan.version===2?legacyJSON(plan).length:jsonBytes(plan))>30000)return 'Ablauf ist zu groß.';
  const ids=new Set<string>();
  for(const [i,n] of plan.nodes.entries()){
   if(!/^[0-9a-f]{32}$/.test(n.id)||ids.has(n.id)||!n.title.trim()||[...n.title].length>160||!names[n.kind]||[...n.config].length>(plan.version===2?4096:12000)||n.title.includes('\0')||n.config.includes('\0')||plan.version===2&&!['manual','read_file','if_pdf','ai','approval','save_file','save_note','create_task','notify'].includes(n.kind))return 'Ungültiger Baustein.';ids.add(n.id);
@@ -119,6 +127,7 @@ export function sentenceError(plan:SentencePlan):string{
    if(n.kind==='choose'&&config(n).cases.some((c:any)=>conditionError(c.when,available(plan,i))))return 'Bitte die Bedingung prüfen.';
   }catch(e){return (e as Error).message;}
  }
+ if(plan.version===2&&plan.nodes.some((n,i)=>n.kind==='if_pdf'&&(!plan.nodes.slice(0,i).some(n=>n.kind==='read_file')||!plan.nodes.slice(i+1).some(n=>n.kind==='notify'))))return legacyPdfError;
  try{const canonical=flatten(tree(plan),plan.version);if(canonical.nodes.some((n,i)=>Object.keys(n).some(key=>n[key as keyof Node]!==plan.nodes[i][key as keyof Node])))return 'Die Reihenfolge der Wege passt nicht zum Ablauf.';}catch(e){return (e as Error).message;}
  return plan.nodes.length<2?'Bitte eine Aktion ergänzen.':'';
 }
