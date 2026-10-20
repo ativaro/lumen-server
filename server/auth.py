@@ -40,7 +40,10 @@ def current_user(request: Request):
     ):
         raise HTTPException(403, "Ungültige Sitzungsbestätigung. Bitte neu laden.")
     if row['device_id']:
-        from .mobile_devices import authorize
+        if row['device_kind'] == 'desktop':
+            from .desktop_app_session import authorize
+        else:
+            from .mobile_devices import authorize
         row['admin'] = False
         authorize(request, row)
     else:
@@ -128,7 +131,7 @@ def login(body: Login, request: Request, response: Response):
 @router.post("/auth/logout")
 def logout(request: Request, response: Response, user=Depends(current_user)):
     with connection() as db:
-        if user.get('device_id'):
+        if user.get('device_kind') == 'mobile':
             db.execute('UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s', (user['device_id'], user['id']))
         db.execute(
             "DELETE FROM sessions WHERE token_hash=%s", (digest(request.cookies.get("lumen_session", "")),)

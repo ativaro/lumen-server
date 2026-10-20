@@ -16,6 +16,7 @@ from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
+from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
@@ -171,6 +172,8 @@ app.include_router(engine_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
+app.include_router(desktop_app_session_router)
+app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
