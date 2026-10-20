@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Copy,
   Eye,
@@ -21,6 +21,7 @@ const labels: Record<string, string> = {
   Notes: "Notizen",
   LumenCollection: "Sammlung",
 };
+type Reveal = { timer?: ReturnType<typeof setTimeout> };
 export function VaultEntry({
   id,
   worker,
@@ -53,6 +54,15 @@ export function VaultEntry({
     [shown, setShown] = useState<string[]>([]),
     [copied, setCopied] = useState(""),
     [meta, setMeta] = useState({ modified: "", history: 0 });
+  const reveals = useRef(new Map<string, Reveal>());
+  useEffect(() => {
+    setShown([]);
+    const pending = reveals.current;
+    return () => {
+      for (const request of pending.values()) clearTimeout(request.timer);
+      pending.clear();
+    };
+  }, [id, worker, editing]);
   useEffect(() => {
     let live = true;
     if (id !== "new")
@@ -93,18 +103,30 @@ export function VaultEntry({
       setError(tr("Kopieren wurde vom Browser nicht erlaubt."));
     }
   };
+  function hide(key: string) {
+    const request = reveals.current.get(key);
+    if (!request) return;
+    clearTimeout(request.timer);
+    reveals.current.delete(key);
+    setShown(keys => keys.filter(k => k !== key));
+    if (!editing) setFields(fields => ({...fields, [key]: "••••••••••••"}));
+  }
   async function reveal(key: string) {
+    if (reveals.current.has(key)) { hide(key); return; }
+    const request: Reveal = {};
+    reveals.current.set(key, request);
     try {
-      const visible = shown.includes(key);
-      if (!editing)
-        setFields({
-          ...fields,
-          [key]: visible
-            ? "••••••••••••"
-            : await worker.call<string>("field", id, key),
-        });
-      setShown(visible ? shown.filter((k) => k !== key) : [...shown, key]);
+      const value = !editing ? await worker.call<string>("field", id, key) : undefined;
+      if (reveals.current.get(key) !== request) return;
+      if (value !== undefined)
+        setFields(fields => ({...fields, [key]: value}));
+      setShown(keys => [...keys, key]);
+      request.timer = setTimeout(() => {
+        if (reveals.current.get(key) === request) hide(key);
+      }, 10000);
     } catch {
+      if (reveals.current.get(key) !== request) return;
+      reveals.current.delete(key);
       setError(tr("Eintrag konnte nicht geladen werden."));
     }
   }
