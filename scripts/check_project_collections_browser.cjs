@@ -95,7 +95,7 @@ await content.getByRole('heading',{name:'Reise planen',exact:true}).waitFor();
 await content.getByRole('button',{name:'Inhalt zuordnen',exact:true}).click();
 const dialog=page.getByRole('dialog',{name:'Inhalt zuordnen',exact:true});
 await dialog.getByRole('button',{name:'Schließen',exact:true}).click();
-for(const [tab,kinds] of [['Quellen',['file','note']],['Gespräche',['conversation']],['Analysen & Recherchen',['project_task','task']],['Aufgaben',['task','project_task']],['Projektjournal',['file','note','conversation','task','project_task']]]){
+for(const [tab,kinds] of [['Quellen',['file','note','folder','url']],['Gespräche',['conversation']],['Analysen & Recherchen',['project_task','task']],['Aufgaben',['task','project_task']],['Projektjournal',['file','note','conversation','task','project_task','folder','url']]]){
  await content.getByRole('button',{name:tab,exact:true}).click();
  assert(await content.getByRole('button',{name:'Lumen Drive · Dateien',exact:true}).count()===(kinds.includes('file')?1:0),'Wrong Drive shortcut '+tab);
  assert(await content.getByRole('button',{name:'Lumen · Gespräche',exact:true}).count()===(kinds.includes('conversation')?1:0),'Wrong conversation shortcut '+tab);
@@ -198,14 +198,10 @@ await content.getByRole('heading',{name:'Haus gestalten',exact:true}).waitFor();
 assert(await content.getByRole('button',{name:'Analysen & Recherchen',exact:true}).getAttribute('aria-current')==='page','Refresh reset chosen journal tab');
 assert(await content.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).inputValue()==='Welche Fragen sind offen?','Refresh lost question draft');
 await content.getByRole('button',{name:'Projektjournal',exact:true}).click();
-await content.getByRole('button',{name:'Quellen auswählen',exact:true}).click();
-const questionDialog=page.getByRole('dialog',{name:'Frage mit Projektquellen',exact:true});
-await questionDialog.getByRole('checkbox').check();
-assert(!writes.some(w=>w.path.endsWith('/questions')||w.path==='/api/tasks'),'Selecting sources executed a task');
-await questionDialog.getByRole('button',{name:'Mit Quellen fragen',exact:true}).click();
-await questionDialog.waitFor({state:'hidden'});
+await content.getByRole('button',{name:'Frage senden',exact:true}).click();
 const sent=writes.filter(w=>w.path.endsWith('/questions'));
-assert(sent.length===1 && sent[0].body.sources[0].id==='note-journal' && sent[0].body.question==='Welche Fragen sind offen?','Question lost selected source or submitted twice');
+assert(sent.length===1 && sent[0].body.project_chat===true && sent[0].body.sources.length===0 && sent[0].body.question==='Welche Fragen sind offen?','Project question was not sent directly or was submitted twice');
+assert(await page.getByRole('dialog',{name:'Frage mit Projektquellen',exact:true}).count()===0,'Question opened obsolete source picker');
 await page.getByRole('region',{name:'Letzte Gespräche',exact:true}).getByRole('button',{name:'Berechtigtes Gespräch',exact:false}).click();
 await page.locator('.conversation-transcript p').filter({hasText:/^Vertrauliche Testantwort$/}).waitFor();
 await page.waitForResponse(response=>new URL(response.url()).pathname==='/api/tasks/task-journal').catch(()=>{throw Error('Selected task refresh absent: '+requests.slice(-20).map(url=>url.pathname+url.search).join(', '));});

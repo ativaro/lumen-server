@@ -1,4 +1,5 @@
 {
+  "Stelle Fragen zu diesem Projekt. Lumen nutzt seine freigegebenen Quellen. Ohne Bearbeitungsrecht bleibt das Gespräch privat und wird hier nicht zugeordnet.": "Ask questions about this project. Lumen uses its permitted sources. Without edit permission, the conversation stays private and is not linked here.",
   "Angehalten": "Paused",
   "Wird angehalten": "Stopping",
   "Wartet": "Waiting",
@@ -3894,5 +3895,9 @@
   "Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.": "The suggestion does not belong to this saved revision.",
   "Der Vorschlag ist noch nicht erfolgreich abgeschlossen.": "The suggestion has not completed successfully yet.",
   "Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.": "The suggestion is not a valid step-based workflow. Refine the description.",
-  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling."
+  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling.",
+  "Stelle Fragen zu diesem Projekt. Lumen nutzt seine freigegebenen Quellen; das Gespräch bleibt dem Projekt zugeordnet.": "Ask about this project. Lumen uses its permitted sources; the conversation stays linked to the project.",
+  "Frage wird gesendet …": "Sending question …",
+  "Frage senden": "Send question",
+  "Projektgespräch": "Project conversation"
 }
