@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Boxes, Code2, Plus, Star, Wrench, Workflow } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
@@ -7,7 +7,7 @@ import help from "./code-library-help.json";
 import { TemplateReview } from "./code-library-template";
 import { CodeEntry } from "./code-library-entry";
 import {CodeProject} from "./code-project";
-import {BlockEditor} from "./code-block-editor";
+import {BlockEditor,type BlockDraft} from "./code-block-editor";
 import { RoutineEditor } from "./code-routine-editor";
 import { ToolEditor } from "./code-tool-editor";
 import { AppEditor } from "./code-app-editor";
@@ -16,10 +16,11 @@ import "./code-library.css";
 import {CodeTrashAction} from "./code-management";
 
 export type Kind = "app" | "tool" | "automation" | "code";
-export type Entry = { id:string; kind:Kind; title:string; description:string; definition:Record<string,string>; project_id:string|null; favorite:boolean; archived:boolean; revision:number; last_task:string|null; task_state?:string|null; has_content?:boolean; routine_enabled?:boolean|null;manual_blocks?:boolean;block_state?:string|null };
+export type Entry = { id:string; kind:Kind; title:string; description:string; definition:Record<string,string>; project_id:string|null; favorite:boolean; archived:boolean; revision:number; last_task:string|null; task_state?:string|null; has_content?:boolean; routine_enabled?:boolean|null;manual_blocks?:boolean;block_trigger_enabled?:boolean|null;block_state?:string|null };
 export type Project = {id:string;title:string};
 export const names: Record<Kind,string> = {app:"Kleine Apps",tool:"Werkzeuge",automation:"Automationen",code:"Code-Projekte"};
-export const entryStatus = (item:Entry) => item.archived ? "Archiviert" : item.manual_blocks ? ({running:"Läuft",paused:"Pausiert",completed:"Abgeschlossen",failed:"Fehlgeschlagen",cancelled:"Abgebrochen",waiting_approval:"Wartet auf Bestätigung"}[item.block_state||""]||"Bereit") : item.last_task && !item.task_state ? "Auftrag nicht mehr verfügbar" : item.task_state ? states[item.task_state] || item.task_state : item.kind === "automation" ? item.routine_enabled ? "Aktiv" : "Pausiert" : item.has_content ? "Bereit" : "Entwurf";
+const blockStates:Record<string,string>={running:"Läuft",paused:"Pausiert",completed:"Abgeschlossen",failed:"Fehlgeschlagen",cancelled:"Abgebrochen",waiting_approval:"Wartet auf Bestätigung"};
+export const entryStatus = (item:Entry) => item.archived ? "Archiviert" : item.block_trigger_enabled!=null ? tr(item.block_trigger_enabled?"Aktiv":"Pausiert")+(blockStates[item.block_state||""]?" · "+tr(blockStates[item.block_state||""]):"") : item.manual_blocks ? blockStates[item.block_state||""]||"Bereit" : item.last_task && !item.task_state ? "Auftrag nicht mehr verfügbar" : item.task_state ? states[item.task_state] || item.task_state : item.kind === "automation" ? item.routine_enabled ? "Aktiv" : "Pausiert" : item.has_content ? "Bereit" : "Entwurf";
 export function Guide({kind}:{kind?:Kind}) {
   return <details className="lc-help"><summary>{tr(kind ? "Was macht dieser Eintrag?" : "Was kann ich mit Lumen machen?")}</summary>
     <div>{help.filter(item=>!kind || item.key===kind).map(item=><details className="lc-help-topic" key={item.key}><summary><strong>{tr(item.title)}</strong><small>{tr(item.subtitle)}</small></summary><p>{tr(item.body)}</p><p className="muted"><strong>{tr("Beispiel:")}</strong> {tr(item.example)}</p></details>)}</div>
@@ -30,7 +31,10 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   const [rows,setRows]=useState<Entry[]>([]),[projects,setProjects]=useState<Project[]>([]),[next,setNext]=useState<number|null>(null),[entry,setEntry]=useState<Entry|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[creating,setCreating]=useState(false);
   const [selectedId,setSelectedId]=useState<string|null>(null);
-  const list=useRef<HTMLDivElement>(null);
+  const list=useRef<HTMLDivElement>(null),blockDrafts=useRef(new Map<string,BlockDraft>()),dirtyReporter=useRef(onDirty);
+  dirtyReporter.current=onDirty;
+  const draftDirty=useCallback((value:boolean)=>onDirty(value||blockDrafts.current.size>0),[onDirty]);
+  useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(blockDrafts.current.size){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>{window.removeEventListener('beforeunload',warn);blockDrafts.current.clear();dirtyReporter.current(false);};},[]);
   const [details,setDetails]=useState(false),[editingTool,setEditingTool]=useState(false),[editingRoutine,setEditingRoutine]=useState<false|"routine"|"clock">(false);
   const [imported,setImported]=useState<object|null>(null);
   const request=useRef<AbortController|null>(null),pending=useRef(false),heading=useRef<HTMLHeadingElement>(null);
@@ -56,7 +60,7 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   },[initialId]);
   useEffect(()=>{heading.current?.focus();},[entry?.id]);
   useEffect(()=>{setSelectedId(old=>rows.some(r=>r.id===old)?old:rows[0]?.id||null);},[rows]);
-  const isBlocks=entry?.kind==="automation"&&entry.definition.flow&&JSON.parse(entry.definition.flow).version===2&&!entry.archived;
+  const isBlocks=entry?.kind==="automation"&&entry.definition.flow&&[2,3].includes(JSON.parse(entry.definition.flow).version);
   const selected=rows.find(r=>r.id===selectedId)||null;
   async function favorite(item:Entry){const full=await api<Entry>("/code-library/"+item.id);await api("/code-library/"+item.id,editBody(full,{favorite:!full.favorite}),"PUT");setRefresh(v=>v+1);}
   function moveSelection(event:React.KeyboardEvent){if(!(event.target as HTMLElement).closest('[data-select-entry]'))return;const index=rows.findIndex(r=>r.id===selectedId);let next=index;
@@ -64,11 +68,11 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
     event.preventDefault();if(rows[next]){setSelectedId(rows[next].id);list.current?.querySelectorAll<HTMLButtonElement>('[data-select-entry]')[next]?.focus();}}
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
   function back(){setEditingTool(false);setEditingRoutine(false);setDetails(false);setEntry(null);onSelect(null);setRefresh(v=>v+1);}
-  if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation projects={projects} close={()=>setCreating(false)} onDirty={onDirty} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/></section>;
+  if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation projects={projects} close={()=>setCreating(false)} onDirty={draftDirty} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/></section>;
   return <section className="lc-page">
     {!(entry&&(entry.kind==="app"&&!entry.archived&&!details||editingTool||editingRoutine||isBlocks||entry.kind==="code"&&!details&&!entry.archived))&&<PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr("Meine Sammlung")}><button className="primary" onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr("Neu erstellen")}</button></PageTitle>}
     {error&&<p className="error" role="alert">{error}</p>}
-    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry&&entry.kind==="code"&&!details&&!entry.archived ? <CodeProject key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} openTask={openTask} onDirty={onDirty}/> : entry&&isBlocks ? <BlockEditor key={entry.revision} entry={entry} projects={projects} back={back} saved={setEntry} onDirty={onDirty}/> : entry&&editingRoutine ? <RoutineEditor key={entry.revision} entry={entry} clockFirst={editingRoutine==="clock"} back={()=>setEditingRoutine(false)} saved={e=>{setEntry(e);}} onDirty={onDirty}/> : entry&&editingTool ? <ToolEditor entry={entry} back={()=>setEditingTool(false)} saved={e=>{setEntry(e);setEditingTool(false);setEditingRoutine(false);}} onDirty={onDirty}/> : entry&&entry.kind==="app"&&!entry.archived&&!details ? <AppEditor key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} onDirty={onDirty}/> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} editRoutine={mode=>setEditingRoutine(mode)} editTool={()=>setEditingTool(true)} entry={entry} projects={projects} onDirty={onDirty} back={back} openTask={openTask} go={go}/></> : <>
+    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry&&entry.kind==="code"&&!details&&!entry.archived ? <CodeProject key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} openTask={openTask} onDirty={draftDirty}/> : entry&&isBlocks ? <BlockEditor key={entry.id+':'+entry.revision} entry={entry} projects={projects} drafts={blockDrafts.current} back={back} saved={setEntry} onDirty={draftDirty}/> : entry&&editingRoutine ? <RoutineEditor key={entry.id+':'+entry.revision} entry={entry} clockFirst={editingRoutine==="clock"} back={()=>setEditingRoutine(false)} saved={e=>{setEntry(e);}} onDirty={draftDirty}/> : entry&&editingTool ? <ToolEditor entry={entry} back={()=>setEditingTool(false)} saved={e=>{setEntry(e);setEditingTool(false);setEditingRoutine(false);}} onDirty={draftDirty}/> : entry&&entry.kind==="app"&&!entry.archived&&!details ? <AppEditor key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} onDirty={draftDirty}/> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} editRoutine={mode=>setEditingRoutine(mode)} editTool={()=>setEditingTool(true)} entry={entry} projects={projects} onDirty={draftDirty} back={back} openTask={openTask} go={go}/></> : <>
     <p className="lc-intro">{tr("Deine Apps, Werkzeuge und Abläufe – bereit für den nächsten Einsatz.")}</p>
     <div className="lc-layout"><nav className="lc-categories" aria-label={tr("Sammlungsbereiche")}>{[["all","Alle Einträge"],["favorites","Favoriten"],...Object.entries(names),["attention","Braucht dich"],["archive","Papierkorb"]].map(([key,label])=><button key={key} aria-current={category===key?"page":undefined} onClick={()=>setCategory(key)}>{tr(label)}</button>)}
       <button onClick={()=>go("projects")}>{tr("Projekt im Blick")} <ArrowRight size={14}/></button><button onClick={()=>go("settings")}>{tr("Eigene Dienste")} <ArrowRight size={14}/></button>
