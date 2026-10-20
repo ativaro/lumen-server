@@ -205,3 +205,8 @@
   .panorama .server-nav { padding: 8px; gap: 4px; }
   .panorama .server-nav .brandmark { width: 28px; height: 28px; }
 }
+
+/* One server app in the native host; the app keeps its own content navigation. */
+.panorama.embedded-app .main { display: block; min-height: 100dvh; }
+.panorama.embedded-app .content { max-width: none; min-height: 100dvh; padding: 24px; }
+@media(max-width:760px) { .panorama.embedded-app .content { padding: 16px; } }

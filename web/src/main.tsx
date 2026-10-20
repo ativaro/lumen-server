@@ -1,4 +1,4 @@
-import { readAppRoute, useAppHistory } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { AppIcon } from "./app-icon";
@@ -255,10 +255,13 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
     </main>
   );
 }
+type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string } };
 function App() {
+  const [desktop] = useState(isDesktopPresentation);
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [pendingInvitation, setPendingInvitation] = useState(() => invitationToken(location.hash));
+  const [pendingInvitation, setPendingInvitation] = useState(() => desktop ? "" : invitationToken(location.hash));
   useEffect(() => {
+    if (desktop) return;
     function captureInvitation() {
       const token = invitationToken(location.hash);
       if (token) setPendingInvitation(token);
@@ -269,7 +272,7 @@ function App() {
     captureInvitation();
     window.addEventListener("hashchange", captureInvitation);
     return () => window.removeEventListener("hashchange", captureInvitation);
-  }, []);
+  }, [desktop]);
   const conversationVersionRef = useRef(0);
   const [unlockedVault, setUnlockedVault] = useState<string | null>(null);
   const [conversationVersion, setConversationVersion] = useState(0);
@@ -283,7 +286,7 @@ function App() {
   const [readerVisited, setReaderVisited] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
-  const [profile, setProfile] = useState<Profile | null>(null),
+  const [profile, setProfile] = useState<AppProfile | null>(null),
     [loading, setLoading] = useState(true),
     [page, setPage] = useState(readAppRoute().page),
     [tasks, setTasks] = useState<Task[]>([]),
@@ -306,7 +309,7 @@ function App() {
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
     setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
   }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) || !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
-  useAccountPreferences(profile?.user.id);
+  useAccountPreferences(desktop ? undefined : profile?.user.id);
   useEffect(() => {
     let active = true;
     if (!profile || selected?.project_context || prompt.trim().length < 2) {
@@ -352,9 +355,13 @@ function App() {
   }
   async function load() {
     try {
-      const p = await api<Profile>("/me");
+      const p = await api<AppProfile>("/me");
+      if (desktop && (!p.user.desktop_app || p.user.desktop_app !== desktopSessionApp(readAppRoute().page))) {
+        setProfile(null); setCsrf(""); return;
+      }
       setCsrf(p.user.csrf);
       setProfile(p);
+      if (desktop) return;
       const requestedTask=new URLSearchParams(location.search).get("task");
       const requestedDocument=new URLSearchParams(location.search).get("document");
       if (requestedDocument && /^[0-9a-f-]{36}$/i.test(requestedDocument)) {
@@ -391,6 +398,26 @@ function App() {
     }
   }
   useEffect(() => {
+    if (!desktop || !profile) return;
+    const controller = new AbortController();
+    let active = true;
+    const updates = refreshQueue(async () => {
+      try {
+        const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
+        if (!active) return;
+        if (value.user.id !== profile.user.id || value.user.desktop_app !== profile.user.desktop_app) { setProfile(null); setCsrf(""); return; }
+        setProfile(value); setConnected(true);
+      } catch (e) {
+        if (!active) return;
+        if ([401, 403].includes((e as {status?: number}).status || 0)) { setProfile(null); setCsrf(""); }
+        else setConnected(false);
+      }
+    });
+    const timer = setInterval(updates.request, 4000);
+    return () => { active = false; updates.dispose(); controller.abort(); clearInterval(timer); };
+  }, [desktop, profile?.user.id]);
+  useEffect(() => {
+    if (desktop) return;
     let active = true;
     const controller = new AbortController();
     const updates = refreshQueue(() => {
@@ -459,7 +486,7 @@ function App() {
         events.close();
       };
     }
-  }, [profile?.user.id, taskLimit]);
+  }, [desktop, profile?.user.id, taskLimit]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -542,6 +569,11 @@ function App() {
         <p>{tr("Lumen wird geladen …")}</p>
       </div>
     );
+  if (desktop && (!profile || !isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page))) return <main className="auth"><section className="auth-form">
+    <Logo /><h1>Lumen</h1>
+    <p role="alert">{tr(!isDesktopApp(page) || profile ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
+    {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}
+  </section></main>;
   if (!profile) return <Auth key={pendingInvitation} token={pendingInvitation} done={() => { setPendingInvitation(""); void load(); }} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
@@ -552,12 +584,12 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
-      <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />
+    <div className={"shell panorama " + (desktop ? "embedded-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+      {!desktop && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
-      <header className="server-nav">
+      {!desktop && <><header className="server-nav">
         <button className="panorama-menu" aria-label={tr("Apps öffnen")}
           aria-expanded={navigationOpen} aria-controls="panorama-navigation"
           onClick={() => setNavigationOpen(v => !v)}><Grid2X2 size={20}/></button>
@@ -640,9 +672,9 @@ function App() {
                 else go(id);
               }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
             })}
-          </nav>
+          </nav></>}
       <div className="main">
-        <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
+        {!desktop && <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
 
           {["conversations", "reader", "translate"].includes(page) && <div className="panorama-recent">
             <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
@@ -654,7 +686,7 @@ function App() {
             <button onClick={() => go("devices")} aria-current={page === "devices" ? "page" : undefined}><Monitor size={17}/>{tr("Geräte")}</button>
             <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Alle Tasks · Diagnose")}</button>
           </footer>
-        </aside>
+        </aside>}
         <main
           id="main-content"
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
@@ -705,12 +737,12 @@ function App() {
               <AppCatalog go={go} />
             </>
           )}
-          {["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
+          {!desktop && ["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
             <button aria-current={page === "reader" ? "page" : undefined} onClick={() => { setReaderOrigin("conversations"); setPage("reader"); }}>{tr("Reader")}</button>
             <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
           </nav>}
-          {["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
+          {!desktop && ["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
             <ConversationPage
               key={profile.user.id}
 
@@ -932,7 +964,7 @@ function App() {
               onDirty={setUnsaved}
             />
           )}
-          {(["projects", "household"].includes(page)) && (
+          {!desktop && (["projects", "household"].includes(page)) && (
             <nav className="inline-actions" aria-label={tr("Projekt-Inhalte")}>
               <button aria-current={page === "projects" ? "page" : undefined} onClick={() => go("projects")}>{tr("Projekte")}</button>
               <button aria-current={page === "household" ? "page" : undefined} onClick={() => go("household")}>{tr("Geräte & Verträge")}</button>
@@ -950,7 +982,7 @@ function App() {
             />
           )}
           {["conversations", "reader", "translate"].includes(page) && <div key={"translation:" + profile.user.id} hidden={page !== "translate"}>
-            <button className="secondary" onClick={() => setPage("conversations")}>{tr("Zurück zum Gespräch")}</button>
+            {!desktop && <button className="secondary" onClick={() => setPage("conversations")}>{tr("Zurück zum Gespräch")}</button>}
             <Translate
               key={profile.user.id}
               canCreate={canCreate}
@@ -1020,7 +1052,7 @@ function App() {
             />
           )}
         </main>
-        <footer className="statusbar">
+        {!desktop && <footer className="statusbar">
           <span>
             <i className={connected && workerReady ? "dot" : "dot warning"} />
             {connected
@@ -1033,7 +1065,7 @@ function App() {
             L U M E N <span className="footer-divider">|</span>
             {tr("Mehr Freiheit für deine Daten.")}
           </span>
-        </footer>
+        </footer>}
       </div>
     </div>
   );
