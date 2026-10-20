@@ -3914,5 +3914,9 @@
   "Sekunden": "seconds",
   "Technische Details": "Technical details",
   "Auf Knopfdruck": "On demand",
-  "Noch kein Testlauf": "No test run yet"
+  "Noch kein Testlauf": "No test run yet",
+  "Werkzeug erstellen": "Create tool",
+  "Routine erstellen": "Create routine",
+  "Automation erstellen": "Create automation",
+  "Code-Projekt erstellen": "Create code project"
 }

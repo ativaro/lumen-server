@@ -27,6 +27,20 @@ async page => {
  await page.goto(new URL('/tests/code-catalog.html',page.url()).href);
  const nav=page.getByRole('navigation',{name:'Sammlungsbereiche'});
  await nav.waitFor();
+ for(const [category,title,cta,formTitle] of [['Werkzeuge','Werkzeuge','Werkzeug erstellen','Werkzeug'],['Zeitpläne & Routinen','Zeitpläne & Routinen','Routine erstellen','Zeitpläne & Routinen'],['Automationen','Automationen','Automation erstellen','Automation'],['Code-Projekte','Code-Projekte','Code-Projekt erstellen','Code im Projekt']]){
+  await nav.getByRole('button',{name:category,exact:true}).click();
+  check(await page.getByRole('heading',{name:title,exact:true}).count()===1,'Category header follows '+category);
+  await page.getByRole('button',{name:cta,exact:true}).click();
+  await page.getByRole('heading',{name:formTitle,exact:true}).waitFor();
+  check(await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).count()===0,'Category creation opens directly in '+category);
+  check(await page.locator('.lc-create-choices').count()===0,'No mandatory type selection after '+category);
+  await page.getByRole('button',{name:'Schließen',exact:true}).click();
+ }
+ await nav.getByRole('button',{name:'Bestehende Apps',exact:true}).click();
+ check(await page.getByRole('heading',{name:'Bestehende Apps',exact:true}).count()===1,'Legacy app category has an explicit heading');
+ check(await page.getByRole('button',{name:/erstellen/}).count()===0,'Legacy apps offer no creation CTA');
+ await nav.getByRole('button',{name:'Alle Einträge',exact:true}).click();
+
  await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
  await page.getByRole('button',{name:'Selbst auswählen',exact:true}).click();
  const choices=page.locator('.lc-create-choices');
@@ -126,5 +140,5 @@ async page => {
  await page.getByRole('heading',{name:'Routine bearbeiten',exact:true}).waitFor();
  check(await page.getByRole('button',{name:'Zeitplan',exact:true}).count()===1,'Legacy version1 keeps its existing routine editor');
  check(errors.length===0,'No browser errors');
- return {passed:true,syntheticApi:true,normalCreationPaths:4,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,legacyV1:true,writes:writes.length,errors};
+ return {passed:true,syntheticApi:true,normalCreationPaths:4,directCategoryCreation:true,categoryHeaders:true,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,legacyV1:true,writes:writes.length,errors};
 }
