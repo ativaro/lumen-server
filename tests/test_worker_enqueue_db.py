@@ -48,7 +48,7 @@ def dispatch_once(monkeypatch):
     async def stop(*args):
         raise Stopped()
 
-    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=stop))
+    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=stop, to_thread=asyncio.to_thread))
     monkeypatch.setattr(worker, "recover_expired", lambda db: None)
     monkeypatch.setattr(routines, "tick", lambda: None)
     monkeypatch.setattr(device_schedules, "tick", lambda: None)
