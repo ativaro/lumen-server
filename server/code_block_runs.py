@@ -224,6 +224,24 @@ class Proposal(BaseModel):
     idempotency_key:str=Field(min_length=1,max_length=80)
 
 
+def typed_proposal_task(db,prompt,key,description,user):
+    previous=db.execute('SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],key)).fetchone()
+    if previous:
+        prompt=previous['prompt']
+        if previous['kind']!='text_transform' or not prompt.startswith('Erstelle einen bearbeitbaren Lumen-Ablauf. ') or prompt.partition('\nBeschreibung:\n')[2]!=description:
+            raise HTTPException(409,'Auftrags-ID wurde bereits anders verwendet.')
+        # Replay pre-envelope tasks through submit's original hash guard, even after catalogue changes.
+        if len(prompt)<=20000:
+            try:return submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
+            except HTTPException as error:
+                if error.status_code!=409:raise
+    envelope='Lumen Ablaufvorschlag '+hashlib.sha256(prompt.encode()).hexdigest()
+    task=submit(TaskRequest(kind='text_transform',prompt=envelope,idempotency_key=key),user,transaction=db)
+    if not previous:
+        task=db.execute('UPDATE tasks SET prompt=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,task['id'])).fetchone()
+    return task
+
+
 @router.post('/{identity}/block-proposal')
 def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
     from .code_blocks import CATALOG,LEGACY_KINDS
@@ -235,12 +253,11 @@ def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
             from .code_block_proposals import prompt as typed_prompt
             prompt=typed_prompt(body.request)
             key='block-proposal:'+str(identity)+':'+str(item['revision'])+':'+hashlib.sha256(body.idempotency_key.encode()).hexdigest()
+            task=typed_proposal_task(db,prompt,key,body.request,user)
         else:
             prompt='Erstelle einen manuellen Lumen-Ablauf aus zwei bis vierzehn Bausteinen. Antworte nur als JSON {"nodes":[{"kind":"manual","title":"Start","config":""},...]}. Erster und einziger Start manual. Nur folgende Arten: '+json.dumps({kind:CATALOG[kind] for kind in sorted(LEGACY_KINDS)},ensure_ascii=False)+'. config darf nur bei ai die Arbeitsanweisung enthalten; alle anderen config leer. if_pdf benötigt vorher read_file und später notify. Keine unbekannten Fähigkeiten erfinden. Beschreibung:\n'+body.request
             key='block-proposal:'+str(identity)+':'+body.idempotency_key
-        # Match the existing block-AI envelope: full schemas do not consume the public input budget.
-        task=submit(TaskRequest(kind='text_transform',prompt='Lumen Ablaufvorschlag '+hashlib.sha256(prompt.encode()).hexdigest(),idempotency_key=key),user,transaction=db)
-        task=db.execute('UPDATE tasks SET prompt=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,task['id'])).fetchone()
+            task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
         db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s',(task['id'],identity))
         return public_task(task)
 
