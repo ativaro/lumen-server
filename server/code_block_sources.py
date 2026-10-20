@@ -24,6 +24,7 @@ def references(plan):
 def configured(plan):
     value=source_shape(config(plan['nodes'][0]))
     if value['kind']=='file' and not value.get('ref'):raise ValueError('Bitte eine Quelle auswählen.')
+    if value.get('trigger',{}).get('kind')=='folder' and not value['trigger']['folder_id']:raise ValueError('Bitte einen Drive-Ordner auswählen.')
     if value['kind']=='project' and (not value.get('project_id') or not value.get('revision')):raise ValueError('Bitte eine Projektfassung auswählen.')
     for node in plan['nodes']:
         kind=node['kind']
@@ -41,6 +42,21 @@ def configured(plan):
             if set(target)!={'project_id','parent_id'}:raise ValueError('Bitte ein Vorhaben im Zielprojekt auswählen.')
             UUID(target['project_id']);UUID(target['parent_id'])
     return plan
+
+
+def folder_binding(db,source):
+    chosen=source.get('trigger',{})
+    if chosen.get('kind')!='folder':return None
+    row=db.execute('SELECT id,workspace_id,revision FROM file_folders WHERE id=%s AND NOT trashed',(UUID(chosen['folder_id']),)).fetchone()
+    if not row:raise HTTPException(404,'Der Drive-Ordner ist nicht mehr freigegeben.')
+    if row['revision']!=chosen['revision']:raise HTTPException(409,'Der Drive-Ordner wurde geändert. Bitte erneut auswählen und testen.')
+    return row
+
+
+def folder_file(db,folder,ref):
+    row=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=%s AND workspace_id=%s AND folder_id=%s AND purpose='user' AND current AND NOT trashed",(UUID(ref['id']),folder['workspace_id'],folder['id'])).fetchone()
+    if not row or row['version']!=ref['revision']:raise HTTPException(409,'Die ausgewählte Datei gehört nicht mehr in dieser Fassung zum Drive-Ordner.')
+    return dict(id=str(row['id']),family=str(row['family']),revision=row['version'],file_revision=row['revision'],sha256=row['sha256'])
 
 
 def project_value(db,ref,*,write=False,revisions=None):
@@ -93,6 +109,8 @@ def device_grants(user,plan):
 
 def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=None):
     device_grants(user,plan)
+    source=config(plan['nodes'][0]);folder=folder_binding(db,source)
+    if folder:folder_file(db,folder,source['ref'])
     for ref in references(plan):read(db,ref,metadata_only=True,destination=destination)
     projects={}
     for node in plan['nodes']:

@@ -82,7 +82,7 @@ def source(value):
         project_ref({k: value[k] for k in ('project_id', 'revision') if k in value})
     if 'trigger' in value:
         trigger = value['trigger']
-        if not isinstance(trigger, dict) or trigger.get('kind') not in ('clock', 'file', 'project'):
+        if not isinstance(trigger, dict) or trigger.get('kind') not in ('clock', 'file', 'project', 'folder'):
             raise ValueError('Einen verfügbaren Auslöser wählen.')
         if trigger['kind'] == 'clock':
             from .code_clock import validate as clock_validate
@@ -99,6 +99,19 @@ def source(value):
                     raise ValueError('Ungültige Zeitzone.') from None
             if trigger['clock']['kind'] == 'manual':
                 raise ValueError('Für einen Zeitplan eine Wiederholung wählen.')
+        elif trigger['kind'] == 'folder':
+            if (set(trigger) != {'kind', 'folder_id', 'revision'} or kind != 'file'
+                    or not isinstance(trigger['folder_id'], str) or type(trigger['revision']) is not int
+                    or trigger['revision'] < 0):
+                raise ValueError('Einen Drive-Ordner mit seiner Fassung auswählen.')
+            if trigger['folder_id']:
+                UUID(trigger['folder_id'])
+                if trigger['revision'] < 1:
+                    raise ValueError('Einen Drive-Ordner mit seiner Fassung auswählen.')
+            elif trigger['revision'] != 0:
+                raise ValueError('Einen Drive-Ordner mit seiner Fassung auswählen.')
+            if value.get('ref') is not None and value['ref']['kind'] != 'file':
+                raise ValueError('Eine Testdatei aus dem Drive-Ordner auswählen.')
         else:
             if set(trigger) != {'kind'} or kind != trigger['kind']:
                 raise ValueError('Auslöser und Eingabequelle passen nicht zusammen.')
