@@ -11,6 +11,25 @@ from test_code_block_v3 import node, plan
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
 
+def test_ui_catalogue_is_the_same_declarative_contract_as_model_tools():
+    from server.code_blocks import capabilities
+    from server.code_block_proposals import prompt
+    client, _ = account()
+    value = client.get('/api/code-library/capabilities')
+    assert value.status_code == 200, value.text
+    catalog = value.json()
+    assert catalog == capabilities()
+    assert catalog['triggers']['file'] == {'kind': 'file'}
+    assert catalog['source_config_examples']['file'] == {'kind': 'file', 'ref': None}
+    assert catalog['source_config_examples']['project']['revision'] == 0
+    for kind in ('read_file', 'filter_text', 'ai', 'ai_check', 'choose', 'for_each',
+                 'delay', 'approval', 'save_file', 'save_note', 'create_task', 'project_note', 'notify'):
+        assert catalog['kinds'][kind]['description']
+        assert kind in catalog['config_examples']
+    assert json.dumps(catalog['kinds'], ensure_ascii=False, separators=(',', ':')) in prompt('A user-chosen goal')
+    assert client.get('/api/code-library').json()['items'] == []
+
+
 def routine():
     clock = dict(kind='weekly', time='08:30', date='2030-01-01', days=[0, 1, 2, 3, 4],
                  month_day=1, minutes=60)
