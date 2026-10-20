@@ -8,7 +8,7 @@ import ideas from "./code-creation-ideas.json";
 import {GoalEntry,type Recommendation} from "./code-goal";
 
 const choices={tool:{title:"Werkzeug",text:"Einen Auftrag mit neuen Eingaben wiederverwenden.",icon:WandSparkles},routine:{title:"Zeitpläne & Routinen",text:"Mehrere feste Schritte, die manuell oder nach Zeitplan starten.",icon:Clock3},automation:{title:"Automation",text:"Einen Auslöser mit Aktionen verbinden.",icon:Workflow},code:{title:"Code im Projekt",text:"Im Chat entwickeln und Änderungen daneben prüfen.",icon:Code2}};
-type Draft={title:string;prompt:string;project_id:string;idea:string;blocks:SentencePlan};
+type Draft={title:string;prompt:string;project_id:string;idea:string;blocks:SentencePlan;modified?:boolean};
 const routine=()=>{const plan=newRoutine();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title),config:n.kind==="ai"?tr(n.config):n.config}))};};
 const blank=():Draft=>({title:"",prompt:"",project_id:"",idea:"",blocks:newSentence()});
 export function NewCreation({projects,close,create,busy,onDirty}:{projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
@@ -19,10 +19,10 @@ export function NewCreation({projects,close,create,busy,onDirty}:{projects:Proje
   useEffect(()=>{onDirty(dirty);return()=>onDirty(false);},[dirty,onDirty]);
   useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue="";}};window.addEventListener("beforeunload",warn);return()=>window.removeEventListener("beforeunload",warn);},[dirty]);
   const draft=kind?drafts[kind]:null;
-  function change(value:Partial<Draft>){setTouched(true);if(kind)setDrafts(old=>({...old,[kind]:{...old[kind],...value}}));setError("");}
+  function change(value:Partial<Draft>){setTouched(true);if(kind)setDrafts(old=>({...old,[kind]:{...old[kind],...value,modified:true}}));setError("");}
   function leave(){if(!dirty||confirm(tr("Erstellung schließen und den ungespeicherten Entwurf verwerfen?")))close();}
   function select(value:CreationKind){setGoalFirst(false);setKind(value);setReview(false);setError("");setDrafts(old=>old[value].prompt?old:{...old,[value]:{...old[value],prompt:goal}});}
-  function recommended(p:Recommendation){if((drafts[p.kind].title||drafts[p.kind].prompt)&&!confirm(tr("Den bisherigen Auftrag durch diesen Vorschlag ersetzen?")))return;setDrafts(old=>({...old,[p.kind]:{...old[p.kind],title:p.title,prompt:p.prompt+'\n\n'+tr('Daran prüfen wir das Ergebnis')+':\n'+p.checks.map(c=>'• '+c).join('\n'),...(p.kind==='routine'?{blocks:{...old.routine.blocks,nodes:old.routine.blocks.nodes.map(n=>n.kind==='ai'?{...n,config:p.prompt}:n)}}:{})}}));select(p.kind);}
+  function recommended(p:Recommendation){if((drafts[p.kind].title||drafts[p.kind].prompt||p.kind==='routine'&&drafts.routine.modified)&&!confirm(tr("Den bisherigen Auftrag durch diesen Vorschlag ersetzen?")))return;setDrafts(old=>({...old,[p.kind]:{...old[p.kind],title:p.title,prompt:p.prompt+'\n\n'+tr('Daran prüfen wir das Ergebnis')+':\n'+p.checks.map(c=>'• '+c).join('\n'),...(p.kind==='routine'?{blocks:{...old.routine.blocks,nodes:old.routine.blocks.nodes.map(n=>n.kind==='ai'?{...n,config:p.prompt}:n)}}:{})}}));select(p.kind);}
   function check(){if((kind==="automation"||kind==="routine")&&draft){const problem=kind==="routine"?tr(routineError(draft.blocks)):sentenceError(draft.blocks);if(problem){setError(problem);return;}setReview(true);return;}if(!draft?.prompt.trim()){setError(tr("Beschreibe kurz, was Lumen für dich erledigen soll."));return;}setReview(true);}
   const idea=ideas.find(i=>i.id===draft?.idea&&tr(i.prompt)===draft?.prompt);
   return <section className="lc-create" aria-label={tr("Neu erstellen")}>
