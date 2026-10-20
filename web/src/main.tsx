@@ -309,7 +309,7 @@ function App() {
   useAccountPreferences(profile?.user.id);
   useEffect(() => {
     let active = true;
-    if (!profile || prompt.trim().length < 2) {
+    if (!profile || selected?.project_context || prompt.trim().length < 2) {
       setMatches([]);
       return;
     }
@@ -329,7 +329,7 @@ function App() {
       active = false;
       clearTimeout(timer);
     };
-  }, [profile?.user.id, prompt]);
+  }, [profile?.user.id, prompt, selected?.project_context?.id]);
   useEffect(() => {
     setAttachments([]);
     setSelected(null);
@@ -726,6 +726,7 @@ function App() {
                 key={conversationVersion}
 
                 parent={selected?.id}
+                projectContext={selected?.project_context}
                 initialPersona={selected?.persona_choice ?? ""}
                 attachments={attachments}
                 setAttachments={setAttachments}
@@ -962,6 +963,7 @@ function App() {
           {page === "projects" && <>
             {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections initialId={jump?.kind === "project" ? jump.id : undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               openPlanning={project => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask({project}); }}
+              beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
               openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
               openResource={async (kind: ResourceKind, id: string) => {
                 if (kind === "project_task") {
@@ -1039,6 +1041,7 @@ function App() {
 function Composer({
   label,
   parent,
+  projectContext,
   initialPersona = "",
   attachments,
   setAttachments,
@@ -1049,6 +1052,7 @@ function Composer({
 }: {
   label?: string;
   parent?: string;
+  projectContext?: Task['project_context'];
   initialPersona?: string;
   attachments: Attachment[];
   setAttachments: (value: Attachment[]) => void;
@@ -1064,6 +1068,7 @@ function Composer({
   }, [parent, initialPersona]);
   return (
     <>
+      {projectContext&&<p className="muted">{tr("Projektgespräch")}: {projectContext.title}</p>}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -1090,14 +1095,14 @@ function Composer({
             }
           }}
         />
-        <span inert={voiceBusy}>
+        {!projectContext&&<span inert={voiceBusy}>
           <ContextPicker
             value={attachments}
             change={setAttachments}
           />
-        </span>
+        </span>}
         <Dictation
-          attachments={attachments}
+          attachments={projectContext?[]:attachments}
           parent={parent}
           disabled={busy}
           onBusy={setVoiceBusy}

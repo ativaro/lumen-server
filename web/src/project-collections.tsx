@@ -6,7 +6,6 @@ import { PageTitle } from "./ui";
 import "./projects.css";
 import "./project-collections.css";
 import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
-import { ProjectQuestion } from "./project-question";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
 
@@ -18,13 +17,14 @@ type Detail = { project: Project; links: ProjectReference[]; next_offset: number
 type Page<T> = { items: T[]; next_offset: number | null };
 const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe", folder:"Drive-Ordner", url:"Weblink" };
 
-export function ProjectCollections({ initialId, onSelect, onDirty, openResource, openPlanning, openQuestion }: {
+export function ProjectCollections({ initialId, onSelect, onDirty, openResource, openPlanning, openQuestion, beforeQuestion=()=>true }: {
   openQuestion: (task:Task)=>void;
+  beforeQuestion?:()=>boolean;
   openPlanning: (project: Project) => void;
   initialId?: string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
-  const [asking,setAsking] = useState(false);
+  const questionRequest = useRef<{project:string;revision:number;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
   const [view,setView] = useState<JournalView>("journal");
@@ -105,6 +105,21 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     if (!request || request.signal.aborted || resourceNext === null) return;
     const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
     if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
+  }
+  async function sendQuestion() {
+    if(!data||busy||!question.trim()||!beforeQuestion())return;
+    const request=detailRequest.current, project=data.project, text=question.trim();
+    let submission=questionRequest.current;
+    if(!submission||submission.project!==project.id||submission.revision!==project.revision||submission.question!==text) {
+      submission={project:project.id,revision:project.revision,question:text,id:crypto.randomUUID()};questionRequest.current=submission;
+    }
+    setBusy(true);setError("");
+    try {
+      const result=await api<{task:Task}>(`/project-collections/${project.id}/questions`,{request_id:submission.id,revision:project.revision,question:text,project_chat:true,sources:[]});
+      if(request!==detailRequest.current||request?.signal.aborted)return;
+      setQuestion("");questionRequest.current=null;openQuestion(result.task);
+    }catch(error){if(request===detailRequest.current&&!request?.signal.aborted)setError((error as Error).message);}
+    finally{setBusy(false);}
   }
   async function save() {
     if (!draft) return;
@@ -193,7 +208,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
           {data.project.role === "manager" && <button onClick={() => setMembers(true)}>{tr("Projektmitglieder")}</button>}
           <ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
             busy={busy} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={setView}
-            ask={() => setAsking(true)}
+            ask={() => void sendQuestion()}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
@@ -203,7 +218,6 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         </>}
       </article>
     </div>}
-    {asking && data && <ProjectQuestion project={data.project} question={question} close={()=>setAsking(false)} opened={task=>{setAsking(false);setQuestion("");openQuestion(task);}}/>}
     {members && <ProjectMembers projectId={selected} close={()=>setMembers(false)} changed={()=>setRefresh(x=>x+1)} onDirty={setMembersDirty}/>}
     <dialog ref={editor} className="lp-editor" aria-label={tr(creating ? "Neues Projekt" : "Projekt bearbeiten")} onCancel={e => { e.preventDefault(); closeEditor(); }}>
       {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>
