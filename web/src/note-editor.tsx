@@ -16,6 +16,7 @@ export function NoteEditor({value, readOnly, onChange}: {
   const [link, setLink] = useState<string | null>(null);
   const [error, setError] = useState("");
   const editor = useEditor({
+    injectCSS: false,
     extensions: noteExtensions(),
     shouldRerenderOnTransaction: true,
     editorProps: {attributes: {class: "note-rich-text markdown", role: "textbox", "aria-multiline": "true", "aria-label": tr("Notiztext")}},
