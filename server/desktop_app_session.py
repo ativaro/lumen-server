@@ -123,6 +123,10 @@ def authorize(request, user):
         return
     if (request.method, path) == ('GET', '/api/me'):
         return
+    if app == 'projects' and (request.method, path) == (
+        'POST', '/api/project-collections/{project_id}/source-preview'
+    ):
+        return  # The reader checks project membership, source grants and exact versions.
     if app != 'notes':
         reads = {
             'projects': {'/api/project-collections', '/api/project-collections/{identity}',
