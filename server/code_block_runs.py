@@ -2,7 +2,7 @@
 import hashlib
 import json
 from uuid import UUID,uuid4,uuid5
-from fastapi import APIRouter,Depends,HTTPException
+from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,ConfigDict,Field
 from psycopg.types.json import Jsonb
 from .auth import current_user
@@ -226,15 +226,37 @@ class Proposal(BaseModel):
 
 @router.post('/{identity}/block-proposal')
 def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
-    from .code_blocks import CATALOG
+    from .code_blocks import CATALOG,LEGACY_KINDS
     from .jobs import public_task
     with connection(user['id']) as db:
         item=record(db,identity,True)
         if item['kind']!='automation' or item['archived']:raise HTTPException(409,'Automation nicht verfügbar.')
-        prompt='Erstelle einen manuellen Lumen-Ablauf aus zwei bis vierzehn Bausteinen. Antworte nur als JSON {"nodes":[{"kind":"manual","title":"Start","config":""},...]}. Erster und einziger Start manual. Nur folgende Arten: '+json.dumps(CATALOG,ensure_ascii=False)+'. config darf nur bei ai die Arbeitsanweisung enthalten; alle anderen config leer. if_pdf benötigt vorher read_file und später notify. Keine unbekannten Fähigkeiten erfinden. Beschreibung:\n'+body.request
-        task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key='block-proposal:'+str(identity)+':'+body.idempotency_key),user,transaction=db)
+        if json.loads(item['definition'].get('flow','{}')).get('version')==3:
+            from .code_block_proposals import prompt as typed_prompt
+            prompt=typed_prompt(body.request)
+            key='block-proposal:'+str(identity)+':'+str(item['revision'])+':'+hashlib.sha256(body.idempotency_key.encode()).hexdigest()
+        else:
+            prompt='Erstelle einen manuellen Lumen-Ablauf aus zwei bis vierzehn Bausteinen. Antworte nur als JSON {"nodes":[{"kind":"manual","title":"Start","config":""},...]}. Erster und einziger Start manual. Nur folgende Arten: '+json.dumps({kind:CATALOG[kind] for kind in sorted(LEGACY_KINDS)},ensure_ascii=False)+'. config darf nur bei ai die Arbeitsanweisung enthalten; alle anderen config leer. if_pdf benötigt vorher read_file und später notify. Keine unbekannten Fähigkeiten erfinden. Beschreibung:\n'+body.request
+            key='block-proposal:'+str(identity)+':'+body.idempotency_key
+        task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
         db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s',(task['id'],identity))
         return public_task(task)
+
+
+@router.get('/{identity}/block-proposal/{task_id}')
+def proposal_draft(identity:UUID,task_id:UUID,revision:int=Query(ge=1),user=Depends(current_user)):
+    from .jobs import get_task
+    from .code_block_proposals import generated
+    with connection(user['id']) as db:
+        item=record(db,identity)
+        if item['kind']!='automation' or item['archived'] or item['revision']!=revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
+        if json.loads(item['definition'].get('flow','{}')).get('version')!=3:raise HTTPException(422,'Diesen Vorschlag im bestehenden Ablaufeditor übernehmen.')
+        task=get_task(task_id,user)
+        prefix='block-proposal:'+str(identity)+':'+str(revision)+':'
+        if str(task['actor_id'])!=str(user['id']) or task['kind']!='text_transform' or not task['idempotency_key'].startswith(prefix):raise HTTPException(409,'Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.')
+        if task['state']!='completed':raise HTTPException(409,'Der Vorschlag ist noch nicht erfolgreich abgeschlossen.')
+        try:return generated(task['result'] or '')
+        except (ValueError,TypeError,KeyError):raise HTTPException(422,'Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.') from None
 
 
 class PreviewPlan(BaseModel):
