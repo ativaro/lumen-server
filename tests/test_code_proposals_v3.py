@@ -14,6 +14,18 @@ def candidate():
     return plan({'kind':'file','ref':ref},node('read_file',ref),node('ai','Summarize'),node('project_note',project),node('create_task',{'project_id':project['project_id'],'parent_id':str(uuid4())}),node('save_note','Result'))
 
 
+def test_generated_folder_ids_and_test_file_require_conscious_reselection():
+    from server.code_block_proposals import generated
+    from server.code_blocks import capabilities
+    folder=str(uuid4());file=str(uuid4())
+    raw=plan({'kind':'file','ref':{'kind':'file','id':file,'revision':2},'trigger':{'kind':'folder','folder_id':folder,'revision':9}},node('notify'))
+    value=generated(json.dumps(raw))
+    assert json.loads(value['nodes'][0]['config'])=={'kind':'file','ref':None,'trigger':{'kind':'folder','folder_id':'','revision':0}}
+    assert folder not in json.dumps(value) and file not in json.dumps(value)
+    from server.code_block_proposals import prompt
+    assert json.dumps(capabilities(),ensure_ascii=False,separators=(',',':')) in prompt('My folder workflow')
+
+
 def test_typed_proposal_returns_only_valid_unbound_draft_and_binds_exact_revision(monkeypatch):
     from server.worker import execute
     from test_code_management import payload
