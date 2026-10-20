@@ -1,6 +1,6 @@
 """Private reusable definitions; execution stays in the existing task engine."""
 from typing import Literal
-from uuid import UUID,uuid4
+from uuid import UUID,uuid4,uuid5
 from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -184,9 +184,10 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
 
 
 @router.post('')
-def create(body: Entry, user=Depends(current_user)):
+def create(body: Entry, user=Depends(current_user), operation_id: UUID | None = None):
     with connection(user['id']) as db:
-        row=insert_entry(db,body,user)
+        if operation_id is not None:bindings(db,body,user)
+        row=insert_entry(db,body,user,uuid5(user['id'],'code-create:'+str(operation_id)) if operation_id is not None else None)
     return public(row)
 
 
