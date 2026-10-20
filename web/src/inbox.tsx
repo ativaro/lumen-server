@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Mail,
   Plus,
@@ -75,6 +75,7 @@ export function Inbox({
     [folders, setFolders] = useState<{ id: string; name: string }[]>([]),
     [folderLimit, setFolderLimit] = useState(false);
   const [calendarDirty, setCalendarDirty] = useState(false);
+  const [taskDirty, setTaskDirty] = useState(false);
   const [compose, setCompose] = useState({
     id: crypto.randomUUID(),
     recipients: "",
@@ -82,7 +83,7 @@ export function Inbox({
     body: "",
   });
   const dirty =
-    calendarDirty || !!(compose.recipients || compose.subject || compose.body);
+    calendarDirty || taskDirty || !!(compose.recipients || compose.subject || compose.body);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (dirty) {
@@ -158,10 +159,10 @@ export function Inbox({
     <>
       <PageTitle
         eyebrow="LUMEN INBOX"
-        title={tr("Deine Post. In deinem Bereich.")}
+        title={tr(view === "tasks" ? "Deine Aufgaben. In deiner Inbox." : "Deine Post. In deinem Bereich.")}
       />
       <div className="inbox-toolbar">
-        {view !== "calendar" && (
+        {view !== "calendar" && view !== "tasks" && (
           <label>
             {tr("Mailkonto")}
             <select
@@ -183,19 +184,20 @@ export function Inbox({
             ["mail", "Posteingang"],
             ["drafts", "Entwürfe"],
             ["calendar", "Kalender"],
+            ["tasks", "Aufgaben"],
             ["accounts", "Konten"],
           ].map(([id, title]) => (
             <button
               key={id}
               aria-pressed={view === id}
-              disabled={calendarDirty || busy}
+              disabled={calendarDirty || taskDirty || busy}
               onClick={() => setView(id)}
             >
               {tr(title)}
             </button>
           ))}
         </div>
-        {view !== "calendar" && (
+        {view !== "calendar" && view !== "tasks" && (
           <button
             className="primary"
             disabled={!account || busy}
@@ -218,6 +220,7 @@ export function Inbox({
       {view === "calendar" && (
         <CalendarView canCreate={canCreate} onDirty={setCalendarDirty} />
       )}
+      {view === "tasks" && <InboxTasks canCreate={canCreate} onDirty={setTaskDirty}/>}
       {view === "mail" && (
         <div className="inbox-columns">
           <section className="panel inbox-list">
@@ -790,4 +793,83 @@ export function Inbox({
       )}
     </>
   );
+}
+
+type InboxTask = {id:string;operation_id:string;title:string;due:string|null;done:boolean;trashed:boolean;state:'pending'|'ready';revision:number};
+const emptyTask = () => ({operation_id:crypto.randomUUID(),title:'',body:'',due:''});
+
+function InboxTasks({canCreate,onDirty}:{canCreate:boolean;onDirty:(value:boolean)=>void}) {
+  const [rows,setRows]=useState<InboxTask[]>([]),[next,setNext]=useState<number|null>(null),[trash,setTrash]=useState(false);
+  const [selected,setSelected]=useState<InboxTask|null>(null),[body,setBody]=useState(''),[bodyError,setBodyError]=useState(''),[reading,setReading]=useState(false),[reload,setReload]=useState(0);
+  const [creating,setCreating]=useState(false),[draft,setDraft]=useState(emptyTask),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const alive=useRef(true),pending=useRef(false);
+  const dirty=creating&&!!(draft.title||draft.body||draft.due);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
+  async function act(fn:()=>Promise<void>){
+    if(pending.current)return;pending.current=true;setBusy(true);setError('');
+    try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}
+    finally{pending.current=false;if(alive.current)setBusy(false);}
+  }
+  async function load(value=trash,offset=0){
+    const page=await api<{items:InboxTask[];next:number|null}>('/inbox/tasks?trash='+value+'&offset='+offset);
+    if(!alive.current)return;
+    setTrash(value);setRows(old=>offset?[...old,...page.items]:page.items);setNext(page.next);
+    if(!offset)setSelected(old=>old?page.items.find(t=>t.id===old.id)||null:null);
+  }
+  useEffect(()=>{void act(()=>load(false));},[]);
+  useEffect(()=>{
+    setBody('');setBodyError('');setReading(false);
+    if(!selected||selected.state!=='ready')return;
+    const c=new AbortController();setReading(true);
+    void api<{body:string}>('/inbox/tasks/'+selected.id+'/content',undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setBody(v.body);}).catch(e=>{if(!c.signal.aborted)setBodyError(e.message);}).finally(()=>{if(!c.signal.aborted)setReading(false);});
+    return()=>c.abort();
+  },[selected?.id,selected?.state,reload]);
+  async function change(values:{done?:boolean;trashed?:boolean}){
+    if(!selected)return;
+    const value=await api<InboxTask>('/inbox/tasks/'+selected.id,{revision:selected.revision,done:selected.done,trashed:selected.trashed,...values},'PATCH');
+    if(!alive.current)return;
+    setSelected(value);setRows(old=>value.trashed===trash?old.map(t=>t.id===value.id?value:t):old.filter(t=>t.id!==value.id));
+  }
+  return <section aria-label={tr('Persönliche Inbox-Aufgaben')}>
+    <p className="muted">{tr('Deine persönlichen Aufgaben auf diesem Lumen-Server. Du brauchst dafür kein Mailkonto. Lokale Desktop-Aufgaben bleiben auf deinem Gerät.')}</p>
+    <div className="inbox-toolbar">
+      <div className="segmented" aria-label={tr('Aufgabenansichten')}>
+        <button disabled={busy||creating} aria-pressed={!trash} onClick={()=>void act(()=>load(false))}>{tr('Aufgaben')}</button>
+        <button disabled={busy||creating} aria-pressed={trash} onClick={()=>void act(()=>load(true))}>{tr('Papierkorb')}</button>
+      </div>
+      <button disabled={busy||creating} onClick={()=>void act(async()=>{await load();if(selected){const value=await api<InboxTask>('/inbox/tasks/'+selected.id);if(alive.current){setSelected(value);setReload(v=>v+1);}}})}><RefreshCw size={16}/>{tr('Aktualisieren')}</button>
+      <button disabled={busy||creating||!canCreate} onClick={()=>{setDraft(emptyTask());setCreating(true);setError('');}}><Plus size={16}/>{tr('Neue Aufgabe')}</button>
+    </div>
+    {error&&<p className="error" role="alert">{tr(error)}</p>}
+    {busy&&<p role="status">{tr('Aufgaben werden gespeichert oder geladen …')}</p>}
+    {creating?<section className="panel inbox-compose"><h2>{tr('Neue Inbox-Aufgabe')}</h2><form onSubmit={event=>{event.preventDefault();void act(async()=>{
+      if([...draft.body].length>12000||new TextEncoder().encode(draft.body).length>48000)throw Error(tr('Aufgabeninhalt: höchstens 12.000 Zeichen und 48.000 UTF-8-Bytes.'));
+      const value=await api<InboxTask>('/inbox/tasks',{...draft,due:draft.due||null});
+      if(!alive.current)return;setDraft(emptyTask());setCreating(false);await load(false);if(alive.current)setSelected(value);
+    });}}>
+      <label>{tr('Titel der Aufgabe')}<input required maxLength={600} value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
+      <label>{tr('Aufgabeninhalt')}<textarea rows={6} maxLength={24000} value={draft.body} disabled={busy} onChange={e=>setDraft({...draft,body:e.target.value})}/></label>
+      <p className="muted">{tr('Bis zu 12.000 Zeichen. Der Inhalt wird im eingerichteten Speicher für Anwendungsdaten abgelegt und bleibt nach der Anlage unverändert.')}</p>
+      <label>{tr('Fällig am (optional)')}<input type="date" value={draft.due} disabled={busy} onChange={e=>setDraft({...draft,due:e.target.value})}/></label>
+      <p className="muted">{tr('Bei einem Fehler bleiben deine Eingaben und dieselbe Anlagekennung für einen erneuten Versuch erhalten.')}</p>
+      <div className="lc-actions"><button type="submit" disabled={busy||!draft.title.trim()}>{tr('Aufgabe speichern')}</button><button type="button" disabled={busy} onClick={()=>{if(!dirty||confirm(tr('Ungespeicherte Eingaben verwerfen? Eine bereits bestätigte Serveranlage bleibt erhalten.'))){setDraft(emptyTask());setCreating(false);setError('');}}}>{tr('Verwerfen')}</button></div>
+    </form></section>:<div className="inbox-columns">
+      <section className="panel inbox-list"><h2>{tr(trash?'Papierkorb':'Deine Aufgaben')}</h2>
+        {!rows.length&&<p>{tr(trash?'Keine Aufgaben im Papierkorb.':'Noch keine persönlichen Inbox-Aufgaben.')}</p>}
+        {rows.map(t=><button disabled={busy} className={'inbox-message'+(selected?.id===t.id?' active':'')} aria-pressed={selected?.id===t.id} key={t.id} onClick={()=>setSelected(t)}><strong>{t.title}</strong><span>{tr(t.state==='pending'?'Anlage unvollständig':t.done?'Erledigt':'Offen')}{t.due?' · '+t.due:''}</span></button>)}
+        {next!==null&&<button disabled={busy} onClick={()=>void act(()=>load(trash,next))}>{tr('Mehr laden')}</button>}
+        <p className="muted">{tr('Bis zu 500 Aufgaben einschließlich Papierkorb und begonnener Anlagen. Wiederholungen legen keine zweite Aufgabe an.')}</p>
+      </section>
+      <section className="panel inbox-reading" aria-label={tr('Aufgabendetails')}>
+        {selected?<><h2>{selected.title}</h2><p role="status">{tr(selected.trashed?'Im Papierkorb':selected.state==='pending'?'Anlage unvollständig':selected.done?'Erledigt':'Offen')}</p>
+          {selected.due&&<p>{tr('Fällig am')}: {selected.due}</p>}
+          {selected.state==='pending'&&<p>{tr('Die Anlage wurde noch nicht abgeschlossen. Wiederhole den ursprünglichen Speichervorgang mit unveränderten Eingaben. Die Kennung bleibt reserviert.')}</p>}
+          {reading?<p role="status">{tr('Aufgabeninhalt wird geladen …')}</p>:bodyError?<p className="error" role="alert">{tr(bodyError)} <button onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button></p>:selected.state==='ready'&&<div className="inbox-body">{body||tr('Ohne weiteren Inhalt.')}</div>}
+          <div className="lc-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={busy} onClick={()=>void act(()=>change({done:!selected.done}))}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
+            <button disabled={busy} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void act(()=>change({trashed:!selected.trashed}));}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button></div>
+          <p className="muted">{tr('Aufgaben im Papierkorb bleiben erhalten und lassen sich wiederherstellen. Wiederherstellen führt nichts aus.')}</p>
+        </>:<Empty icon={Mail} title={tr('Eine Aufgabe auswählen')} text={tr('Hier findest du Inhalt, Fälligkeit und Status deiner persönlichen Aufgabe.')}/>}</section>
+    </div>}
+  </section>;
 }
