@@ -3818,5 +3818,13 @@
   "ist mindestens": "is at least",
   "ist vorhanden": "exists",
   "soll Lumen": "Lumen should",
-  "und danach": "and then"
+  "und danach": "and then",
+  "Auslöser und Eingabequelle passen nicht zusammen.": "The trigger and input source do not match.",
+  "Ungültige Auslöserfelder.": "Invalid trigger fields.",
+  "Ungültige Eingabe.": "Invalid input.",
+  "Ungültige Projektreferenz.": "Invalid project reference.",
+  "Ungültige Quellenreferenz.": "Invalid source reference.",
+  "Ungültige Zeitzone.": "Invalid time zone.",
+  "Ungültiger Dateiname.": "Invalid file name.",
+  "ist nicht vorhanden": "does not exist"
 }
