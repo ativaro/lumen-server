@@ -253,7 +253,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
         parent_scope=project_chat.lookup(db,body.parent_id)
         if parent_scope:
             project_chat.lock(db,parent_scope)
-            project_chat.inputs(db,parent_scope,body)
+            project_chat.inputs(db,parent_scope,body,user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.workspace_id),)
