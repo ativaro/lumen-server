@@ -24,7 +24,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   initialId?: string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
-  const questionRequest = useRef<{project:string;revision:number;question:string;id:string}|null>(null);
+  const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
   const [view,setView] = useState<JournalView>("journal");
@@ -110,8 +110,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     if(!data||busy||!question.trim()||!beforeQuestion())return;
     const request=detailRequest.current, project=data.project, text=question.trim();
     let submission=questionRequest.current;
-    if(!submission||submission.project!==project.id||submission.revision!==project.revision||submission.question!==text) {
-      submission={project:project.id,revision:project.revision,question:text,id:crypto.randomUUID()};questionRequest.current=submission;
+    if(!submission||submission.project!==project.id||submission.question!==text) {
+      submission={project:project.id,question:text,id:crypto.randomUUID()};questionRequest.current=submission;
     }
     setBusy(true);setError("");
     try {

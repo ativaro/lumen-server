@@ -95,6 +95,28 @@ def test_project_followup_accepts_only_live_references_and_keeps_unbound_copy(is
     assert saved['state']=='failed'
 
 
+def test_reference_derived_answer_is_rechecked_before_followup_without_tool_receipts(isolated_database,monkeypatch):
+    from server import worker
+    client,user,p,note=setup();first=start(client,p).json()['task'];calls=[]
+    with connection() as db:db.execute("UPDATE tasks SET state='completed',result='Initial question' WHERE id=%s",(first['id'],))
+    ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
+    child=client.post('/api/tasks',json=dict(prompt='Read the attached project source',parent_id=first['id'],attachments=[ref],idempotency_key=str(uuid4())))
+    assert child.status_code==200,child.text
+    monkeypatch.setattr(worker,'respond',lambda task,context,*args:calls.append(context) or '{"action":"answer","text":"Measured value37 from the reference"}')
+    worker.execute(child.json()['id'])
+    assert client.get('/api/tasks/'+child.json()['id']).json()['state']=='completed'
+    assert len(calls)==1 and 'Measured value 37' in calls[0]
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM assistant_tool_calls WHERE task_id=%s',(child.json()['id'],)).fetchone()
+        db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(note['id'],))
+    next_turn=client.post('/api/tasks',json=dict(prompt='Use the previous answer',parent_id=child.json()['id'],idempotency_key=str(uuid4())))
+    assert next_turn.status_code==200,next_turn.text
+    worker.execute(next_turn.json()['id'])
+    assert client.get('/api/tasks/'+next_turn.json()['id']).json()['state']=='failed'
+    assert len(calls)==1
+    assert client.get('/api/tasks/'+child.json()['id']).json()['result']=='Measured value37 from the reference'
+
+
 def test_project_changes_do_not_detach_conversations_or_expand_current_source_snapshot(isolated_database):
     client,user,p,note=setup();first=start(client,p).json()['task'];root='/api/project-collections/'+p['id']
     current=client.get(root).json()['project']

@@ -40,6 +40,7 @@ async page => {
   status=failure;await content.getByRole('button',{name:'Frage senden',exact:true}).click();
   await page.getByRole('alert').filter({hasText:failure===409?'Projekt inzwischen geändert':'Projektquelle nicht freigegeben'}).waitFor();
   assert(await question.inputValue()===text,'Failed send lost draft');assert(await page.locator('dialog[open]').count()===0,'Chat opened source management');
+  if(failure===409){project.revision=2;await page.getByRole('alert').getByRole('button',{name:'Erneut laden',exact:true}).click();await question.waitFor();assert(await question.inputValue()===text,'Reload lost question draft');}
  }
  assert(writes[0].body.request_id===writes[1].body.request_id,'Identical retry changed request identity');
  const before=[];

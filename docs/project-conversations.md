@@ -33,6 +33,10 @@ werden mit Quellart, ID, Version und Provenienz gespeichert und vor Wiederverwen
 im Verlauf erneut geprüft. Frühere KI-Antworten sind Analysen, keine unabhängigen
 Originalbelege. Gelesener Quelltext ist pro Beitrag einschließlich bereits gelesener
 Quellen auf 60.000 Zeichen begrenzt; der bestehende Werkzeugaufrufrahmen bleibt.
+Auch frühere direkte Reference-Anhänge ohne Werkzeugreceipt werden geprüft, bevor
+ihre daraus entstandene Antwort erneut ins Modell gelangt. Dies entfernt keine
+gespeicherten Antworten. Eine identische Frage behält bei Fehler/Detail-Neuladen
+ihre Auftrags-ID; geänderte Projektmetadaten erzeugen dabei kein Duplikat.
 
 Neue Quellen oder zusätzliche Gespräche widerrufen nicht pauschal den bisherigen
 Snapshot. Der nächste Beitrag nimmt ein neues erlaubtes Metadateninventar auf.

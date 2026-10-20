@@ -142,11 +142,20 @@ def receipts(result):
     return {'project-source:'+row['kind']+':'+row['id']:row['revision'] for row in result.get('sources',[]) if row['eligible']}
 
 
-def validate(db, task, row=None):
+def validate(db, task, row=None, *, task_ids=()):
     from .context import read as context_read
     scope=bound(task)
     if not scope:return
     current(db,scope)
+    identities=list(dict.fromkeys([str(task['id']),*(str(identity) for identity in task_ids)]))
+    turns=db.execute('SELECT id,attachments FROM tasks WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()
+    if len(turns)!=len(identities):raise HTTPException(403,'Ein verwendeter Gesprächsbeitrag ist nicht mehr freigegeben.')
+    for turn in turns:
+        prior=lookup(db,turn['id'])
+        if not prior or prior['project_id']!=scope['project_id']:raise HTTPException(403,'Der Gesprächsverlauf gehört nicht zu diesem Projekt.')
+        for ref in turn['attachments']:
+            if ref['mode']!='reference':raise HTTPException(403,'Projektgespräche erlauben nur widerrufbare Quellenverweise.')
+            allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['workspace_id'])
     if row is None:return
     prior=lookup(db,row['task_id'])
     if not prior or prior['project_id']!=scope['project_id']:raise HTTPException(403,'Der Gesprächsverlauf gehört nicht zu diesem Projekt.')
