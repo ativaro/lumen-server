@@ -1,5 +1,6 @@
 import ast
 import inspect
+import runpy
 import subprocess
 import threading
 import time
@@ -66,6 +67,10 @@ def engines(monkeypatch, tmp_path):
         if request.url.path == '/global/health':
             return httpx.Response(state.health)
         if request.url.path == '/config/providers':
+            if state.failure == 'connect':
+                raise httpx.ConnectError('Synthetic HTTP failure', request=request)
+            if state.failure == 'empty':
+                return httpx.Response(200, json={'providers': [{'id': 'opencode', 'models': {}}]})
             if state.failure == 'http':
                 return httpx.Response(503, text='private upstream detail')
             if state.failure == 'json':
@@ -273,3 +278,47 @@ def test_opt_in_checker_calls_match_current_engine_signatures_without_execution(
     for call in calls:
         inspect.signature(functions[call.func.id]).bind(
             *[None for arg in call.args], **{kw.arg: None for kw in call.keywords if kw.arg})
+
+
+@pytest.mark.parametrize('outcome,kill', [('success', False), ('success', True),
+                                       ('http', False), ('exit', False)])
+def test_opt_in_checker_reaps_its_child_on_success_http_failure_or_exit(engines, monkeypatch, outcome, kill):
+    path = Path(__file__).parents[1] / 'scripts/check_engine.py'
+    foreign = Process('native')
+    foreign_key = ('other', 'account', 'native:other:hash')
+    e._processes[foreign_key] = (foreign, '', '', time.monotonic())
+    engines.failure = {'http': 'connect', 'exit': 'empty'}.get(outcome)
+    spawn = e.subprocess.Popen
+
+    def start(*args, **kwargs):
+        proc = spawn(*args, **kwargs)
+        proc.timeout = kill
+
+        def still_owned():
+            assert any(row[0] is proc for row in e._processes.values())
+            assert e._setup_lock.locked()
+
+        proc.before_wait = still_owned
+        return proc
+
+    monkeypatch.setattr(e.subprocess, 'Popen', start)
+    if outcome == 'success':
+        assert runpy.run_path(str(path))['verified']
+    else:
+        error = httpx.ConnectError if outcome == 'http' else SystemExit
+        with pytest.raises(error):
+            runpy.run_path(str(path))
+    assert len(engines.children) == 1 and not engines.children[0].alive
+    assert engines.children[0].calls == ['terminate', ('wait', 5)] + (['kill', ('wait', None)] if kill else [])
+    assert set(e._processes) == {foreign_key} and foreign.alive and not foreign.calls
+    assert not e._setup_lock.locked()
+
+
+def test_opt_in_checker_does_not_release_another_setup_check_lock(engines):
+    assert e._setup_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(SystemExit):
+            runpy.run_path(str(Path(__file__).parents[1] / 'scripts/check_engine.py'))
+        assert not engines.children and e._setup_lock.locked()
+    finally:
+        e._setup_lock.release()
