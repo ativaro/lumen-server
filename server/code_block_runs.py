@@ -238,7 +238,9 @@ def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
         else:
             prompt='Erstelle einen manuellen Lumen-Ablauf aus zwei bis vierzehn Bausteinen. Antworte nur als JSON {"nodes":[{"kind":"manual","title":"Start","config":""},...]}. Erster und einziger Start manual. Nur folgende Arten: '+json.dumps({kind:CATALOG[kind] for kind in sorted(LEGACY_KINDS)},ensure_ascii=False)+'. config darf nur bei ai die Arbeitsanweisung enthalten; alle anderen config leer. if_pdf benötigt vorher read_file und später notify. Keine unbekannten Fähigkeiten erfinden. Beschreibung:\n'+body.request
             key='block-proposal:'+str(identity)+':'+body.idempotency_key
-        task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
+        # Match the existing block-AI envelope: full schemas do not consume the public input budget.
+        task=submit(TaskRequest(kind='text_transform',prompt='Lumen Ablaufvorschlag '+hashlib.sha256(prompt.encode()).hexdigest(),idempotency_key=key),user,transaction=db)
+        task=db.execute('UPDATE tasks SET prompt=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,task['id'])).fetchone()
         db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s',(task['id'],identity))
         return public_task(task)
 
