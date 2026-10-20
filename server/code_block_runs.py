@@ -242,6 +242,30 @@ def typed_proposal_task(db,prompt,key,description,user):
     return task
 
 
+def proposal_plan(task):
+    from .code_block_proposals import generated
+    if task['state']!='completed':raise HTTPException(409,'Der Vorschlag ist noch nicht erfolgreich abgeschlossen.')
+    try:return generated(task['result'] or '')
+    except (ValueError,TypeError,KeyError):raise HTTPException(422,'Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.') from None
+
+
+@router.post('/block-proposal')
+def first_proposal(body:Proposal,user=Depends(current_user)):
+    from .code_block_proposals import prompt
+    from .jobs import public_task
+    key='block-proposal:new:'+hashlib.sha256(body.idempotency_key.encode()).hexdigest()
+    with connection(user['id']) as db:return public_task(typed_proposal_task(db,prompt(body.request),key,body.request,user))
+
+
+@router.get('/block-proposal/{task_id}')
+def first_proposal_draft(task_id:UUID,user=Depends(current_user)):
+    from .jobs import get_task
+    task=get_task(task_id,user)
+    if str(task['actor_id'])!=str(user['id']) or task['kind']!='text_transform' or not task['idempotency_key'].startswith('block-proposal:new:'):
+        raise HTTPException(409,'Dieser Vorschlag gehört nicht zur Neuanlage.')
+    return proposal_plan(task)
+
+
 @router.post('/{identity}/block-proposal')
 def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
     from .code_blocks import CATALOG,LEGACY_KINDS
@@ -270,7 +294,6 @@ def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
 @router.get('/{identity}/block-proposal/{task_id}')
 def proposal_draft(identity:UUID,task_id:UUID,revision:int=Query(ge=1),user=Depends(current_user)):
     from .jobs import get_task
-    from .code_block_proposals import generated
     with connection(user['id']) as db:
         item=record(db,identity)
         if item['kind']!='automation' or item['archived'] or item['revision']!=revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
@@ -278,9 +301,7 @@ def proposal_draft(identity:UUID,task_id:UUID,revision:int=Query(ge=1),user=Depe
         task=get_task(task_id,user)
         prefix='block-proposal:'+str(identity)+':'+str(revision)+':'
         if str(task['actor_id'])!=str(user['id']) or task['kind']!='text_transform' or not task['idempotency_key'].startswith(prefix):raise HTTPException(409,'Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.')
-        if task['state']!='completed':raise HTTPException(409,'Der Vorschlag ist noch nicht erfolgreich abgeschlossen.')
-        try:return generated(task['result'] or '')
-        except (ValueError,TypeError,KeyError):raise HTTPException(422,'Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.') from None
+        return proposal_plan(task)
 
 
 class PreviewPlan(BaseModel):
