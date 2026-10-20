@@ -57,5 +57,22 @@ def test_malformed_model_plan_is_not_silently_repaired_or_saved(monkeypatch,inva
 
 
 def test_typed_prompt_fits_existing_task_budget_at_max_description_length():
+    from pydantic import ValidationError
+    from server.jobs import TaskRequest
     from server.code_block_proposals import prompt
-    assert len(prompt('x'*12000))<=20000
+    from server.code_blocks import capabilities
+    request='x'*12000
+    compiled=prompt(request)
+    assert compiled.endswith(request)
+    assert json.dumps(capabilities(),ensure_ascii=False,separators=(',',':')) in compiled
+    with pytest.raises(ValidationError):TaskRequest(prompt='x'*20001,kind='text_transform')
+    client,user=account();item=entry(client,plan(None,node('notify')));url='/api/code-library/'+item['id']+'/block-proposal'
+    body={'request':request,'idempotency_key':uuid4().hex}
+    response=client.post(url,json=body);assert response.status_code==200,response.text
+    task=response.json();assert client.post(url,json=body).json()['id']==task['id']
+    assert client.post(url,json={**body,'request':'other description'}).status_code==409
+    with connection(user['id']) as db:
+        stored=db.execute('SELECT prompt,tools_enabled FROM tasks WHERE id=%s',(task['id'],)).fetchone()
+        assert stored['prompt']==compiled and not stored['tools_enabled']
+        assert db.execute('SELECT count(*) AS n FROM code_block_runs').fetchone()['n']==0
+    assert client.get('/api/code-library/'+item['id']).json()['revision']==item['revision']

@@ -5,8 +5,7 @@ from .code_block_v3 import config
 
 
 def prompt(request):
-    available=capabilities()
-    contract={key:available[key] for key in ('kinds','source_config_examples','condition_fields_by_source','fields','config_examples','triggers','limits')}
+    contract=capabilities()
     example={'version':3,'nodes':[dict(id='0'*31+'1',kind='manual',title='Start',config='{"kind":"text","text":""}'),dict(id='0'*31+'2',kind='notify',title='Mich informieren',config='')]}
     return ('Erstelle einen bearbeitbaren Lumen-Ablauf. Antworte nur mit JSON. Formatbeispiel: '+json.dumps(example,ensure_ascii=False,separators=(',',':'))+'. '
       'Das Beispiel zeigt nur das Format: keine zusätzliche Melde- oder Schreibaktion ergänzen, wenn sie nicht gewünscht ist. Jede Baustein-ID hat genau 32 eindeutige kleine Hexzeichen. '
