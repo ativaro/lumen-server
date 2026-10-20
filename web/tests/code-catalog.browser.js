@@ -85,6 +85,27 @@ async page => {
  await page.getByRole('textbox',{name:'Name',exact:true}).waitFor();
  await page.goto(new URL('/tests/code-catalog.html',page.url()).href);
  await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
+ await page.getByRole('button',{name:'Selbst auswählen',exact:true}).click();
+ await page.locator('.lc-create-choices').getByRole('button',{name:/Zeitpläne & Routinen/}).click();
+ await page.getByRole('button',{name:'KI befragen',exact:true}).click();
+ await dialog.getByRole('textbox',{name:'Auftrag',exact:true}).fill('Mein bewusst bearbeiteter Routineauftrag.');
+ await dialog.getByRole('button',{name:'Übernehmen',exact:true}).click();
+ await page.getByRole('button',{name:'Zur Auswahl',exact:true}).click();
+ await page.getByRole('button',{name:'Zur Zielbeschreibung',exact:true}).click();
+ await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).fill('Ein neuer Routinevorschlag');
+ await page.getByRole('button',{name:'Vorschlag erstellen',exact:true}).click();
+ let confirmations=0;
+ const refuse=async d=>{if(d.type()==='confirm')confirmations++;await d.dismiss();};
+ page.on('dialog',refuse);
+ await page.getByRole('button',{name:'Vorschlag bearbeiten',exact:true}).click();
+ check(confirmations===1,'Replacing an edited routine requires the existing confirmation');
+ await page.getByRole('button',{name:'Selbst auswählen',exact:true}).click();
+ await page.locator('.lc-create-choices').getByRole('button',{name:/Zeitpläne & Routinen/}).click();
+ await page.getByRole('button',{name:'KI befragen',exact:true}).click();
+ check(await dialog.getByRole('textbox',{name:'Auftrag',exact:true}).inputValue()==='Mein bewusst bearbeiteter Routineauftrag.','Declining a suggestion preserves the routine draft');
+ page.off('dialog',refuse);
+ await page.goto(new URL('/tests/code-catalog.html',page.url()).href);
+ await page.getByRole('button',{name:'Neu erstellen',exact:true}).first().click();
  await page.getByRole('textbox',{name:'Dein Ziel',exact:true}).fill('Jede Woche eine Zusammenfassung');
  await page.getByRole('button',{name:'Vorschlag erstellen',exact:true}).click();
  await page.getByRole('button',{name:'Vorschlag bearbeiten',exact:true}).click();
@@ -105,5 +126,5 @@ async page => {
  await page.getByRole('heading',{name:'Routine bearbeiten',exact:true}).waitFor();
  check(await page.getByRole('button',{name:'Zeitplan',exact:true}).count()===1,'Legacy version1 keeps its existing routine editor');
  check(errors.length===0,'No browser errors');
- return {passed:true,syntheticApi:true,normalCreationPaths:4,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,clockPreview:true,legacyV1:true,writes:writes.length,errors};
+ return {passed:true,syntheticApi:true,normalCreationPaths:4,linearRoutine:true,serverFilters:true,legacyAppsExplicit:true,keyboardEnter:true,modalApplyCancel:true,focus:true,revisionFence:true,goalRoutine:true,editedRoutineProtected:true,clockPreview:true,legacyV1:true,writes:writes.length,errors};
 }
