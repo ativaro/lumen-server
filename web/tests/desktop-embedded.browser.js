@@ -61,6 +61,7 @@ async page => {
   for(const theme of ['graphite','atelier'])for(const width of [390,1440]){
    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
    await page.setViewportSize({width,height:1000});await page.evaluate(()=>document.fonts.ready);
+   assert(await page.evaluate(()=>[...document.fonts].some(font=>font.family.replaceAll('"','')==='DM Sans'&&font.weight==='400'&&font.status==='loaded')),'Production font did not load; visual comparison would use fallback');
    assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow: '+app+' '+theme+' '+width);
    const path='output/playwright/desktop-embedded/'+app+'-'+theme+'-'+width+'.png';
    await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);
