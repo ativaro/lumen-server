@@ -1,13 +1,32 @@
 """Native conversation adapters, reusing file quota and task access rules."""
 
 from uuid import UUID, uuid5
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .devices import device_user, require
 from .db import connection
 from .files import immutable_file
+from .context import ContextRef, source_metadata
 
 router = APIRouter(prefix="/bridge")
+
+
+class FileSource(ContextRef):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["file"]
+    mode: Literal["reference"] = "reference"
+
+
+@router.post("/context/capability")
+def source_capability(body: FileSource, user=Depends(device_user)):
+    for grant in ("tasks", "artifacts", "drive"):
+        require(user, grant)
+    with connection(user["id"]) as db:
+        # Files selects the current Drive version, never an internal/historical asset.
+        if not db.execute("SELECT 1 FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed", (body.id,)).fetchone():
+            raise HTTPException(404, "Die gewählte Drive-Datei ist nicht mehr verfügbar.")
+        return source_metadata(db, body.model_dump(mode="json"))
 
 
 class TextFile(BaseModel):
