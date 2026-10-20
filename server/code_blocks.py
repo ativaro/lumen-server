@@ -9,7 +9,7 @@ CATALOG = {
     'if_pdf': ('Steuern', 'Wenn PDF / Sonst', 'PDF weiterverarbeiten; andere Dateien direkt zum Melden überspringen.'),
     'ai': ('Verarbeiten', 'KI befragen', 'Lesen, vergleichen, übersetzen oder zusammenfassen; ohne Werkzeuge.'),
     'approval': ('Steuern', 'Auf Bestätigung warten', 'Ergebnis prüfen, bevor die nächsten Aktionen laufen.'),
-    'save_file': ('Handeln', 'Datei speichern', 'Ergebnis als neue Textdatei im gewählten Ordner ablegen.'),
+    'save_file': ('Handeln', 'Datei speichern', 'Ergebnis als neue Textdatei (.txt) in Lumen Drive ablegen.'),
     'save_note': ('Handeln', 'Notiz speichern', 'Eine neue Notiz in Lumen Notes anlegen.'),
     'create_task': ('Handeln', 'Aufgabe erstellen', 'Eine offene Aufgabe im gewählten Lumen-Projekt anlegen.'),
     'notify': ('Handeln', 'Mich informieren', 'Ergebnis in den Lumen-Benachrichtigungen zeigen.'),

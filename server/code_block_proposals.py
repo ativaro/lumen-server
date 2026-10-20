@@ -32,7 +32,9 @@ def generated(raw):
             if kind=='file':unbound['ref']=None
             elif kind=='project':unbound.update(project_id='',revision=0)
             else:unbound['text']=''
-            if 'trigger' in source:unbound['trigger']=source['trigger']
+            if 'trigger' in source:
+                trigger=source['trigger']
+                unbound['trigger']=dict(kind='folder',folder_id='',revision=0) if trigger['kind']=='folder' else trigger
             node['config']=json.dumps(unbound,ensure_ascii=False,separators=(',',':'))
         elif node['kind'] in ('read_file','project_note','create_task'):node['config']=''
     return parse(value)
