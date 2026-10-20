@@ -13,11 +13,20 @@ def payload(entry,**changes):
     return {**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')},**changes}
 
 
+def legacy_code_task(client,entry):
+    # Preserve archive/handoff contracts for historical pre-coding assistant tasks.
+    response=client.post('/api/tasks',json={'prompt':'Historical Code conversation','idempotency_key':'code:'+entry['id']+':'+uuid4().hex})
+    assert response.status_code==200,response.text
+    task=response.json()
+    with connection() as db:db.execute('UPDATE code_library SET last_task=%s WHERE id=%s',(task['id'],entry['id']))
+    return task
+
+
 @pytest.mark.parametrize('kind',['app','tool','code'])
 def test_archive_checks_all_entry_tasks_before_any_write(kind):
     client,user=account();entry=make(client,kind);base='/api/code-library/'+entry['id']
-    first=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
-    last=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
+    first=legacy_code_task(client,entry) if kind=='code' else client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
+    last=legacy_code_task(client,entry) if kind=='code' else client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
     with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(last['id'],))
     before=client.get(base).json()
     with connection() as db:outbox=db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']
@@ -146,7 +155,7 @@ def test_tool_source_is_provenance_and_does_not_own_original_reruns():
 
 def test_handoff_cannot_restart_archived_code_but_generic_chat_still_works():
     client,user=account();entry=make(client,'code');base='/api/code-library/'+entry['id']
-    task=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
+    task=legacy_code_task(client,entry)
     with connection() as db:db.execute("UPDATE tasks SET state='completed',target='test-desktop' WHERE id=%s",(task['id'],))
     archived=client.put(base,json=payload(entry,archived=True));assert archived.status_code==200
     task=client.get('/api/tasks/'+task['id']).json()

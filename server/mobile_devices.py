@@ -81,7 +81,15 @@ def authorize(request, user):
     if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
         return
     required = None
-    if path == '/api/documents':
+    if path in ('/api/code-library/coding/capabilities', '/api/code-library/{identity}/source'):
+        required = 'code'
+    elif method == 'POST' and path == '/api/code-library/{identity}/runs':
+        with connection(user['id']) as db:
+            item = db.execute('SELECT kind FROM code_library WHERE id=%s', (object_id(request),)).fetchone()
+        if not item: raise HTTPException(404, 'Code-Eintrag nicht gefunden.')
+        if item['kind'] == 'code':
+            area(user, 'tasks'); required = 'code'
+    elif path == '/api/documents':
         kind = request.query_params.get('kind', 'note') if method == 'GET' else 'note'
         required = {'note':'notes', 'memory':'memory_sync', 'project':'projects'}.get(kind)
     elif path in ('/api/documents/{identity}', '/api/documents/{identity}/export'):

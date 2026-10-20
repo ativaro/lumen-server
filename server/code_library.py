@@ -139,6 +139,8 @@ def task_entries(db, identity):
 
 
 def check_task_entry(db, identity):
+    if db.execute(TASK_LINEAGE+''' SELECT 1 FROM code_project_runs r JOIN lineage l ON l.id=r.task_id LIMIT 1''',(identity,)).fetchone():
+        raise HTTPException(409,'Coding-Aufträge im Code-Projekt neu starten; keine allgemeine Wiederholung oder Geräteübergabe.')
     rows=task_entries(db,identity)
     bound={r['definition']['routine_id'] for r in rows if r['definition'].get('routine_id')}
     bound.update(r['routine_id'] for r in db.execute(TASK_LINEAGE+' SELECT DISTINCT routine_id::text FROM lineage WHERE routine_id IS NOT NULL',(identity,)).fetchall())
@@ -283,6 +285,7 @@ def template(identity: UUID, user=Depends(current_user)):
 class Run(BaseModel):
     parent_id: UUID | None = None
     revision: int | None = Field(default=None,ge=1)
+    repo_revision: int | None = Field(default=None,ge=1)
     model_config = ConfigDict(extra='forbid')
     input: str = Field(default='', max_length=20000)
     target: str = Field(default='server', max_length=80)
@@ -295,13 +298,16 @@ class Run(BaseModel):
 @router.post('/{identity}/runs')
 def run(identity: UUID, body: Run, user=Depends(current_user)):
     with connection(user['id']) as db:
+        item = record(db, identity)
+        if item['kind']=='code':
+            from .code_project_api import start
+            return start(db,identity,body,user)
         item = record(db, identity, True)
         if item['archived']: raise HTTPException(409, 'Archivierte Einträge können nicht ausgeführt werden.')
+        if body.repo_revision is not None:raise HTTPException(422,'Dateirevisionen gehören zu einem Code-Projekt.')
         if item['project_id']: project(db, item['project_id'])
-        replay=db.execute('SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],'code:'+str(identity)+':'+body.idempotency_key)).fetchone()
-        if not replay and body.parent_id and (item['kind']!='code' or item['last_task']!=body.parent_id or body.target!='server'):raise HTTPException(409,'Bitte den letzten Beitrag dieses Code-Projekts fortsetzen.')
-        if not replay and item['kind']=='code' and body.revision is not None and body.revision!=item['revision']:raise HTTPException(409,'Code-Projekt inzwischen geändert. Bitte neu laden.')
-        prompt = '' if body.parent_id else item['definition'].get('prompt', '')
+        if body.parent_id:raise HTTPException(409,'Gespräche im Gesprächsbereich fortsetzen.')
+        prompt = item['definition'].get('prompt', '')
         kind = 'assistant'; services = body.service_ids; sources = body.context_ids
         if item['kind'] == 'automation':
             if item['definition'].get('flow') and __import__('json').loads(item['definition']['flow']).get('version') in (2,3):raise HTTPException(422,'Bausteine im Ablaufeditor starten.')
@@ -310,20 +316,18 @@ def run(identity: UUID, body: Run, user=Depends(current_user)):
             if body.service_ids or body.context_ids or body.attachments or body.target != 'server':
                 raise HTTPException(422, 'Quellen einer Automation werden in ihrer Routine verwaltet.')
             services = [UUID(ref['id']) for ref in r['service_refs']]; sources = [UUID(value) for value in r['source_ids']]
-        if not prompt.strip() and not (item['kind']=='code' and body.input.strip()): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
+        if not prompt.strip(): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
         if item['kind'] == 'app':
             prompt += '\nErstelle eine eigenständige HTML-App ohne Netzwerk oder externe Ressourcen. Antworte ausschließlich mit dem vollständigen HTML-Quelltext, ohne Markdown.'
         if body.input.strip(): prompt += '\n\nEingabe für diesen Durchlauf:\n' + body.input
         if len(prompt)>20000: raise HTTPException(422, 'Auftrag und Eingabe dürfen zusammen höchstens 20.000 Zeichen enthalten.')
         task = submit(TaskRequest(prompt=prompt, kind=kind, parent_id=body.parent_id,target=body.target, service_ids=services, context_ids=sources, attachments=body.attachments,
                                   idempotency_key='code:'+str(identity)+':'+body.idempotency_key), user, transaction=db)
-        if replay and item['kind']=='code':return public_task(task)
         if item['kind'] == 'automation' and task['routine_id'] is not None and (task['routine_id'] != r['id'] or task['routine_revision'] != r['revision']):
             raise HTTPException(409, 'Routine inzwischen geändert. Starte einen neuen Durchlauf.')
         if item['kind'] == 'automation' and task['routine_id'] is None:
             task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,tools_enabled=false WHERE id=%s RETURNING *', (r['id'], r['revision'], task['id'])).fetchone()
         db.execute('UPDATE code_library SET last_used=now(),last_task=%s WHERE id=%s', (task['id'], identity))
-        if item['kind']=='code' and body.revision is not None:db.execute("UPDATE code_library SET definition=definition-'draft_prompt',revision=revision+1,updated=now() WHERE id=%s",(identity,))
     return public_task(task)
 
 

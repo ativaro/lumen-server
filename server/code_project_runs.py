@@ -68,6 +68,13 @@ def guard(db, task_id, generation):
     ref = db.execute('SELECT entry_id FROM code_project_runs WHERE task_id=%s', (task_id,)).fetchone()
     if not ref:
         raise HTTPException(404, 'Coding-Auftrag nicht gefunden.')
+    from .mobile_devices import task_scope, lock
+    task = db.execute('SELECT * FROM tasks WHERE id=%s', (task_id,)).fetchone()
+    scopes = task_scope(dict(task))
+    if scopes is not None:
+        if 'code' not in scopes: raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.')
+        device_user = dict(id=task['actor_id'], device_id=task['tool_device_id'], device_kind='mobile')
+        lock(db, device_user, 'code'); lock(db, device_user, 'tasks')
     item = entry(db, ref['entry_id'])
     # Keep the same Entry -> repository -> run lock order as start and completion.
     db.execute('SELECT entry_id FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (ref['entry_id'],)).fetchone()
