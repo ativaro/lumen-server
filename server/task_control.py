@@ -26,6 +26,9 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     access(user, old["workspace_id"], True)
     key = f"rerun:{identity}:{body.request_id}"
     with connection(user["id"]) as db:
+        from . import project_chat
+        project_scope=project_chat.lookup(db,identity)
+        if project_scope:project_chat.lock(db,project_scope)
         from .code_library import check_task_entry
         check_task_entry(db,identity)
         if old["project_item_id"]:
@@ -50,7 +53,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             (user["id"], identity, key, "project:" + str(body.request_id)),
         ).fetchone()
         if replay:
-            return public_task(replay)
+            return public_task(get_task(replay['id'], user))
         current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         allowed = current["state"] in TERMINAL or (
             current["state"] == "paused" and not current["routine_id"] and not old["project_item_id"]
@@ -143,6 +146,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                     result["id"],
                 ),
             )
+        if project_scope:project_chat.inherit(db,result,project_scope,user)
         db.execute("UPDATE tasks SET rerun_of=%s WHERE id=%s", (identity, result["id"]))
         event(db, old["workspace_id"], "task.rerun", {"id": str(result["id"]), "previous": str(identity)})
     return public_task(get_task(result["id"], user))

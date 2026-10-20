@@ -1,0 +1,55 @@
+# Projektgespräche
+
+`POST /api/project-collections/{id}/questions` akzeptiert zusätzlich
+`project_chat: true`. Der Journal-Composer nutzt diesen Modus unmittelbar, ohne
+Quellenauswahl im Chat. Quellen werden weiterhin im Quellenmenü verwaltet. Der
+bisherige Modus, dessen Requesthashes und normale Gespräche bleiben erhalten.
+
+Migration 118 speichert in `project_chat_contexts` für jeden Beitrag die eindeutige
+Projekt-ID, Projektrevision, Titel/Notizen und höchstens 5.000 Quellmetadaten mit
+Versionen. Sie speichert keine Dateiinhalte. Eine bloße Gesprächsverknüpfung ist
+keine Projektchat-Bindung; bestehende allgemeine Gespräche werden nicht nachträglich
+umgedeutet. Folgenachrichten und erneute Ausführungen erben die Bindung aus dem
+autorisierten ursprünglichen Beitrag, niemals aus Modelltext oder einer neuen
+frei wählbaren Projekt-ID.
+
+Bei ursprünglichem Projekt-Schreibrecht wird der Gesprächsverweis in derselben
+Transaktion angelegt und erscheint automatisch unter **Gespräche**. Leser werden
+nicht hochgestuft: Ihr Gespräch bleibt privat und unzugeordnet; die Oberfläche
+erklärt diese Einschränkung. Der Quellenzugriff benötigt immer eigene Freigaben.
+
+Der Worker lässt ausschließlich `lumen_project_read` für dieses Projekt und
+`lumen_project_source_read` für dessen gespeicherte Quellen zu. Katalog und Invoke
+prüfen dies unabhängig von der Modellantwort. Allgemeine Notes-/Gedächtnissuche,
+Web-, Vault-, Schreib- und native Enginewerkzeuge stehen dort nicht zur Verfügung.
+Automatisches globales Gedächtnislernen bleibt aus; reine Textdiktate bleiben
+erhalten. Es gibt keine sprach- oder schlüsselwortabhängigen Sonderantworten.
+
+Die bestehenden Kontextleser prüfen RLS, Gerätefreigaben, AI-Einwilligung,
+Empfängerkreis, Revision/`context_revision` sowie Datei-Integrität. Projektgebundene
+Anhänge dürfen ausschließlich widerrufbare `reference`-Verweise sein; `copy` wird
+mit 403 abgelehnt. Normale Chats behalten ihre bisherige Copy-Semantik. Belege
+werden mit Quellart, ID, Version und Provenienz gespeichert und vor Wiederverwendung
+im Verlauf erneut geprüft. Frühere KI-Antworten sind Analysen, keine unabhängigen
+Originalbelege. Gelesener Quelltext ist pro Beitrag einschließlich bereits gelesener
+Quellen auf 60.000 Zeichen begrenzt; der bestehende Werkzeugaufrufrahmen bleibt.
+
+Neue Quellen oder zusätzliche Gespräche widerrufen nicht pauschal den bisherigen
+Snapshot. Der nächste Beitrag nimmt ein neues erlaubtes Metadateninventar auf.
+Ein veränderter oder entzogener bereits verwendeter Originalbeleg blockiert dagegen
+die Wiederverwendung seines alten Verlaufs. Dadurch kann eine neue Unterhaltung
+mit aktuellen Fassungen nötig werden. Projekt- und Originalrechte werden auch
+nach Entzug geprüft; die gespeicherte Bindung fällt dabei niemals still auf einen
+allgemeinen Chat zurück.
+
+Es werden vorhandene Datei-/Notiz-/abgeschlossene Gesprächsleser wiederverwendet;
+keine neue OCR, beliebige Binärdatei-Interpretation, URL-Downloads oder neue
+Indexierung hinzugefügt. Verknüpfte Drive-Ordner werden über den vorhandenen
+begrenzt rekursiven Quellpfad aufgelöst. Nicht unterstützte Dateien benötigen
+weiterhin einen passenden Leser.
+
+Diese Quellenänderung allein ist kein Deployment. Migration 118 muss vor den
+neuen API-/Worker-Binaries verfügbar sein. Ein Rückweg darf gespeicherte Bindungen
+nicht durch Löschen der Tabelle oder Weiterbetrieb alter unbeschränkter Worker
+zu allgemeinen Chats machen. Der Integrationsoperator plant Sicherung und
+Rücknahme des abgestimmten gesamten Standes; keine automatische Abwärtsmigration.
