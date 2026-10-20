@@ -3,9 +3,11 @@ import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from psycopg.errors import LockNotAvailable
 from server.db import connection
 from server.files import immutable_file
 from test_auth import account
@@ -318,3 +320,23 @@ def test_project_and_source_readers_keep_read_authority_without_write_policies(m
     }).status_code in (403, 404)
     with connection(user['id']) as db:
         assert not db.execute("UPDATE project_collections SET title='Denied by RLS' WHERE id=%s RETURNING id", (project['id'],)).fetchone()
+
+
+def test_source_fence_stays_held_while_preparing_the_returned_evidence(material, monkeypatch):
+    from server import project_material
+    owner, user, device, native, client, project, ref, area, linked = material
+    original = project_material.hashlib.sha256
+    seen = []
+
+    def evidence(data):
+        with pytest.raises(LockNotAvailable):
+            with connection() as db:
+                db.execute("SET LOCAL lock_timeout='100ms'")
+                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',
+                           (project['id'], ref['kind'], linked))
+        seen.append(True)
+        return original(data)
+
+    monkeypatch.setattr(project_material, 'hashlib', SimpleNamespace(sha256=evidence))
+    result = client.post(endpoint(project), json=ref)
+    assert result.status_code == 200 and seen == [True], result.text

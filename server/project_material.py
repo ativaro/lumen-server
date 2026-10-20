@@ -41,7 +41,7 @@ def preview(project_id: UUID, body: QuestionSource, response: Response, user=Dep
             raise HTTPException(403, 'Die Projektquelle ist nicht mehr freigegeben.') from None
         context.read(db, ref, metadata_only=True)
         lock(db, user, 'projects')
-    evidence = value.get('evidence', {'revision': body.revision,
-                                    'sha256': hashlib.sha256(value['text'].encode()).hexdigest()})
-    response.headers['Cache-Control'] = 'no-store'
-    return {**value, 'source': ref, 'project_id': str(project_id), 'provenance': evidence}
+        evidence = value.get('evidence', {'revision': body.revision,
+                                        'sha256': hashlib.sha256(value['text'].encode()).hexdigest()})
+        response.headers['Cache-Control'] = 'no-store'
+        return {**value, 'source': ref, 'project_id': str(project_id), 'provenance': evidence}
