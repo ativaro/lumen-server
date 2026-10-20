@@ -22,6 +22,8 @@ def path(value):
         raise HTTPException(422, 'Diese Datei gehört nicht zum freigegebenen Coding-Umfang.')
     try: value.encode('utf-8')
     except UnicodeError: raise HTTPException(422, 'Dateinamen benötigen gültiges UTF-8.') from None
+    if any(len(part.encode('utf-8')) > 255 for part in parts):
+        raise HTTPException(422, 'Dateinamen benötigen höchstens 255 UTF-8-Bytes je Bestandteil.')
     return parts
 
 

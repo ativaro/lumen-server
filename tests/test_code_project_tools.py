@@ -62,3 +62,12 @@ def test_workroot_requires_explicit_marker_dedicated_filesystem_and_permissions(
     with pytest.raises(HTTPException):
         with tools.workroot(): pass
     assert sorted(p.name for p in tmp_path.iterdir()) == ['.lumen-storage']
+
+
+@pytest.mark.parametrize('name', ['a'*252+'.py', 'ä'*126+'.py'], ids=['ascii-255','utf8-255'])
+def test_seed_and_checkout_keep_valid_maximum_components(tmp_path,name):
+    with tools.Files(tmp_path,lambda:None) as files:
+        files._seed({name:'value=1\n','tests/test_value.py':'synthetic\n'})
+        assert files.read(name)['text']=='value=1\n'
+        files.write(name,'value=2\n',files.read(name)['sha256'])
+        assert files.snapshot()[name]=='value=2\n'

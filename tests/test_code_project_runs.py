@@ -103,3 +103,52 @@ def test_rls_and_column_grants_reject_forged_binding(case):
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         with connection(user['id']) as db:
             db.execute('UPDATE code_project_runs SET generation=generation+1 WHERE id=%s', (run['id'],))
+
+
+def test_generation_handoff_releases_old_slot_without_rebinding_and_replays_new_start(case):
+    import psycopg
+    _, user, _, _, entry, _ = case
+    old = start(case); running(old)
+    with connection(user['id']) as db:
+        assert runs.guard(db, old['task_id'], old['generation'])['id'] == old['id']
+    with connection() as db:
+        db.execute('UPDATE tasks SET generation=generation+1 WHERE id=%s', (old['task_id'],))
+    with connection(user['id']) as db:
+        with pytest.raises(HTTPException): runs.guard(db, old['task_id'], old['generation'])
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with connection(user['id']) as db:
+            db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot)
+                SELECT %s,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,%s,request_hash,base_snapshot FROM code_project_runs WHERE id=%s''',
+                (uuid4(),uuid4().hex,old['id']))
+    key = uuid4().hex
+    new = start(case, key)
+    assert start(case, key)['id'] == new['id'] and new['task_id'] != old['task_id']
+    with connection(user['id']) as db:
+        previous = db.execute('SELECT * FROM code_project_runs WHERE id=%s', (old['id'],)).fetchone()
+        assert previous['state'] == 'interrupted'
+        for field in ('id','entry_id','owner_id','task_id','generation','entry_revision','repo_revision','base_snapshot'):
+            assert previous[field] == old[field]
+        assert db.execute('SELECT count(*) n FROM code_project_runs WHERE entry_id=%s', (entry['id'],)).fetchone()['n'] == 2
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM outbox o JOIN tasks t ON t.id=o.task_id WHERE t.actor_id=%s', (user['id'],)).fetchone()['n'] == 2
+        assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()['n'] == 2
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with connection(user['id']) as db:
+            db.execute('UPDATE code_project_runs SET task_id=%s WHERE id=%s', (new['task_id'],old['id']))
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with connection(user['id']) as db:
+            db.execute("UPDATE code_project_runs SET state='running' WHERE id=%s", (old['id'],))
+
+
+@pytest.mark.parametrize('name', ['a'*300+'.py', 'ä'*130+'.py'], ids=['ascii-bytes','utf8-bytes'])
+def test_invalid_component_is_rejected_before_repo_or_object_persistence(case, name):
+    a,user,_,_,_,_=case
+    item=a.post('/api/code-library',json=dict(kind='code',title='Invalid filename',definition={})).json()
+    with connection() as db: before=db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n']
+    with pytest.raises(HTTPException) as error:
+        with connection(user['id']) as db:
+            runs.initialize(db,item['id'],user,{name:'synthetic'},entry_revision=item['revision'])
+    assert error.value.status_code==422
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n']==before
+        assert db.execute('SELECT 1 FROM code_project_repos WHERE entry_id=%s',(item['id'],)).fetchone() is None

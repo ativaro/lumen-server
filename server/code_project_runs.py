@@ -48,7 +48,7 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     if item['revision'] != entry_revision or repo['revision'] != repo_revision:
         raise HTTPException(409, 'Code-Projekt oder Dateien inzwischen geändert.')
     # An interrupted/cancelled task cannot retain the project's active-run slot.
-    db.execute("""UPDATE code_project_runs r SET state=CASE WHEN t.state IN ('completed','cancelled','failed','interrupted') THEN t.state ELSE 'interrupted' END,updated=now() FROM tasks t
+    db.execute("""UPDATE code_project_runs r SET state=CASE WHEN r.generation<>t.generation THEN 'interrupted' WHEN t.state IN ('completed','cancelled','failed','interrupted') THEN t.state ELSE 'interrupted' END,updated=now() FROM tasks t
         WHERE r.entry_id=%s AND r.task_id=t.id AND r.state IN ('queued','running')
         AND (t.state IN ('completed','cancelled','failed','interrupted') OR r.created<now()-interval '10 minutes' OR r.generation<>t.generation)""", (identity,))
     if db.execute("SELECT 1 FROM code_project_runs WHERE entry_id=%s AND state IN ('queued','running')", (identity,)).fetchone():
