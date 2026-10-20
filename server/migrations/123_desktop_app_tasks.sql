@@ -12,6 +12,25 @@ CREATE TABLE desktop_app_tasks (
 -- Session/login removal must revoke authority without erasing task provenance.
 REVOKE ALL ON desktop_app_tasks FROM PUBLIC,lumen_app;
 
+CREATE TABLE desktop_app_task_inserts (
+ task_id uuid PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ created_xact xid8 NOT NULL
+);
+REVOKE ALL ON desktop_app_task_inserts FROM PUBLIC,lumen_app;
+
+CREATE FUNCTION lumen_record_desktop_task_insert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
+BEGIN
+ IF EXISTS(SELECT 1 FROM devices WHERE id=NEW.tool_device_id AND user_id=NEW.actor_id AND kind='desktop') THEN
+  INSERT INTO desktop_app_task_inserts(task_id,created_xact) VALUES(NEW.id,pg_current_xact_id());
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION lumen_record_desktop_task_insert() FROM PUBLIC;
+CREATE TRIGGER desktop_app_task_insert_provenance AFTER INSERT ON tasks
+FOR EACH ROW WHEN(NEW.kind='text_transform' AND NEW.target='server' AND NOT NEW.tools_enabled AND NEW.tool_device_id IS NOT NULL)
+EXECUTE FUNCTION lumen_record_desktop_task_insert();
+
 CREATE FUNCTION lumen_desktop_text_contract(job tasks) RETURNS bytea
 LANGUAGE sql STABLE SET search_path=public,pg_temp AS $$
  SELECT CASE WHEN (job).kind='text_transform' AND (job).target='server'
@@ -82,7 +101,7 @@ DECLARE
  job tasks;
  session_value text;
  revision_value integer;
- inserted_xid text;
+ inserted_xact xid8;
 BEGIN
  PERFORM lumen_lock_desktop_session(device_value,csrf_value,expected_origin,'translate');
  SELECT * INTO job FROM tasks WHERE id=identity AND actor_id=lumen_uid() FOR UPDATE;
@@ -92,11 +111,8 @@ BEGIN
  IF EXISTS(SELECT 1 FROM desktop_app_tasks WHERE task_id=identity) THEN
   RETURN lumen_lock_desktop_task(identity,expected_origin,true,device_value,csrf_value);
  END IF;
- SELECT xmin::text INTO inserted_xid FROM tasks WHERE id=identity;
- -- shortcut: this first Compose producer uses a top-level transaction; nested producers need explicit creation provenance.
- -- xmin is the low 32 bits of the creating transaction, not wall-clock age.
- IF inserted_xid IS DISTINCT FROM (pg_current_xact_id()::text::numeric % 4294967296)::text
- OR job.created IS DISTINCT FROM transaction_timestamp()
+ SELECT created_xact INTO inserted_xact FROM desktop_app_task_inserts WHERE task_id=identity FOR SHARE;
+ IF NOT FOUND OR inserted_xact IS DISTINCT FROM pg_current_xact_id()
  OR job.state<>'queued' OR job.generation<>1 OR lumen_desktop_text_contract(job) IS NULL THEN
   RAISE EXCEPTION 'app task must be created atomically' USING ERRCODE='42501';
  END IF;

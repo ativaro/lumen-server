@@ -186,6 +186,63 @@ def test_unbound_legacy_jobs_are_not_adopted_by_a_compose_session(environment):
     assert binding(task['id']) is None
 
 
+@pytest.mark.parametrize('mutation', ['update', 'upsert'])
+def test_mutable_created_cannot_forge_original_insert_provenance(environment, mutation):
+    owner, user, device, native, client, actor = environment
+    from server import desktop_app_tasks as bound
+    task = submit(TaskRequest(prompt='Committed native job', kind='text_transform', idempotency_key=str(uuid4())),
+                  {'id': user['id'], 'device_id': device['id']})
+    with pytest.raises(HTTPException) as error:
+        with connection(user['id']) as db:
+            if mutation == 'update':
+                db.execute('UPDATE tasks SET created=transaction_timestamp() WHERE id=%s', (task['id'],))
+            else:
+                columns = ('id', 'workspace_id', 'actor_id', 'title', 'prompt', 'kind', 'target',
+                           'tool_device_id', 'idempotency_key', 'request_hash', 'conversation_id', 'tools_enabled')
+                db.execute('INSERT INTO tasks(' + ','.join(columns) + ') VALUES(' + ','.join(['%s'] * len(columns)) +
+                           ') ON CONFLICT(id) DO UPDATE SET created=transaction_timestamp()', tuple(task[key] for key in columns))
+            bound.bind(db, task['id'], actor)
+    assert error.value.status_code == 403
+    assert binding(task['id']) is None
+
+
+def test_insert_receipt_is_private_and_cannot_be_forged_or_disabled(environment):
+    owner, user, device, native, client, actor = environment
+    from server import desktop_app_tasks as bound
+    task = submit(TaskRequest(prompt='Native job', kind='text_transform', idempotency_key=str(uuid4())),
+                  {'id': user['id'], 'device_id': device['id']})
+    with connection() as db:
+        original = db.execute('SELECT * FROM desktop_app_task_inserts WHERE task_id=%s', (task['id'],)).fetchone()
+    assert original is not None
+    for sql in (
+        'INSERT INTO desktop_app_task_inserts VALUES(%s,pg_current_xact_id())',
+        'UPDATE desktop_app_task_inserts SET created_xact=pg_current_xact_id() WHERE task_id=%s',
+        'DELETE FROM desktop_app_task_inserts WHERE task_id=%s',
+    ):
+        with pytest.raises(InsufficientPrivilege):
+            with connection(user['id']) as db:db.execute(sql, (task['id'],))
+    with pytest.raises(InsufficientPrivilege):
+        with connection(user['id']) as db:db.execute('ALTER TABLE tasks DISABLE TRIGGER desktop_app_task_insert_provenance')
+    with pytest.raises(InsufficientPrivilege):
+        with connection(user['id']) as db:db.execute('SELECT lumen_record_desktop_task_insert()')
+    with connection(user['id']) as db:
+        db.execute('UPDATE tasks SET created=transaction_timestamp() WHERE id=%s', (task['id'],))
+        assert bound.lock(db, task['id']) is False
+    with connection() as db:
+        assert db.execute('SELECT * FROM desktop_app_task_inserts WHERE task_id=%s', (task['id'],)).fetchone() == original
+
+
+def test_fresh_insert_in_a_savepoint_uses_the_same_actual_producer_transaction(environment):
+    owner, user, device, native, client, actor = environment
+    from server import desktop_app_tasks as bound
+    with connection(user['id']) as db:
+        db.execute('SAVEPOINT fresh_producer')
+        task = submit(TaskRequest(prompt='Fresh nested input', kind='text_transform', idempotency_key=str(uuid4())), actor, transaction=db)
+        db.execute('RELEASE SAVEPOINT fresh_producer')
+        assert bound.bind(db, task['id'], actor) is True
+    assert binding(task['id']) is not None
+
+
 def test_origin_changes_and_wrong_apps_do_not_reuse_the_bound_job(environment, monkeypatch):
     owner, user, device, native, client, actor = environment
     task, body = queued(environment)
