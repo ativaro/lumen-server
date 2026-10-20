@@ -47,6 +47,8 @@ async page => {
   await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);await page.setViewportSize({width,height:960});await page.evaluate(()=>document.fonts.ready);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Composer overflows viewport');
   const path=`output/playwright/project-chat/composer-${theme}-${width}.png`;await page.screenshot({path,fullPage:true,animations:'disabled'});before.push(path);
+  const contrast=await page.getByRole('alert').evaluate(node=>{const context=document.createElement('canvas').getContext('2d');const rgb=color=>{context.clearRect(0,0,1,1);context.fillStyle=color;context.fillRect(0,0,1,1);return [...context.getImageData(0,0,1,1).data].slice(0,3).map(c=>{c/=255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4})};const luminance=color=>rgb(color).reduce((sum,c,i)=>sum+c*[.2126,.7152,.0722][i],0);const style=getComputedStyle(node),a=luminance(style.color),b=luminance(style.backgroundColor);return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
+  assert(contrast>=4.5,'Error text contrast below 4.5 in '+theme+': '+contrast);
  }
  status=0;await question.press('Enter');await startedRequest;
  assert(await question.isDisabled()&&await content.getByRole('button',{name:'Frage wird gesendet …',exact:true}).isDisabled(),'Loading state permits duplicate send');await release();
