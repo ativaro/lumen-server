@@ -48,7 +48,7 @@ def _stop_process(proc):
         proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait()
+        proc.wait(timeout=5)
 
 
 def engine(user_id, *, candidate=None, native=None):

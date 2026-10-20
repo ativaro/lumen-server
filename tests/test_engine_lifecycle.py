@@ -22,6 +22,7 @@ class Process:
         self.alive = True
         self.calls = []
         self.timeout = False
+        self.timeout_after_kill = False
         self.error = False
         self.before_wait = lambda: None
 
@@ -36,7 +37,7 @@ class Process:
         self.before_wait()
         if self.error:
             raise RuntimeError('Synthetic reap failure')
-        if self.timeout and 'kill' not in self.calls:
+        if self.timeout and ('kill' not in self.calls or self.timeout_after_kill):
             raise subprocess.TimeoutExpired('synthetic-engine', timeout)
         self.alive = False
         return 0
@@ -178,7 +179,7 @@ def test_setup_cleanup_waits_then_kills_before_releasing_slot_and_lock(engines):
 
     proc.before_wait = still_owned
     e.finish_setup('synthetic')
-    assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', None)]
+    assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', 5)]
     assert not proc.alive and not e._processes and not e._setup_lock.locked()
 
 
@@ -193,6 +194,19 @@ def test_failed_reap_preserves_setup_slot_and_lock(engines):
     assert e._setup_lock.locked() and key in e._processes and proc.alive
     proc.error = False
     e.finish_setup('synthetic')
+
+
+def test_second_reap_timeout_is_bounded_and_preserves_setup_slot_and_lock(engines):
+    assert e._setup_lock.acquire(blocking=False)
+    e.engine('synthetic', candidate={})
+    key = next(iter(e._processes))
+    proc = engines.children[0]
+    proc.timeout = proc.timeout_after_kill = True
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        e.finish_setup('synthetic')
+    assert error.value.timeout == 5
+    assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', 5)]
+    assert e._processes[key][0] is proc and proc.alive and e._setup_lock.locked()
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -309,7 +323,7 @@ def test_opt_in_checker_reaps_its_child_on_success_http_failure_or_exit(engines,
         with pytest.raises(error):
             runpy.run_path(str(path))
     assert len(engines.children) == 1 and not engines.children[0].alive
-    assert engines.children[0].calls == ['terminate', ('wait', 5)] + (['kill', ('wait', None)] if kill else [])
+    assert engines.children[0].calls == ['terminate', ('wait', 5)] + (['kill', ('wait', 5)] if kill else [])
     assert set(e._processes) == {foreign_key} and foreign.alive and not foreign.calls
     assert not e._setup_lock.locked()
 
