@@ -8,7 +8,7 @@ import {FlowEditor,FlowSummary,flowPrompt,type Flow} from "./code-flow-editor";
 import { TemplateReview } from "./code-library-template";
 import {CodeTrashAction} from "./code-management";
 type Routine = {id:string;name:string;revision:number;enabled:boolean};
-export function CodeEntry({editRoutine,editTool,entry,projects,onDirty,back,openTask,go}:{editRoutine?:(mode:"routine"|"clock")=>void;editTool?:()=>void;entry:Entry;projects:Project[];onDirty:(value:boolean)=>void;back:()=>void;openTask:(task:Task)=>void;go:(page:string)=>void}){
+export function CodeEntry({editRoutine,editTool,entry,projects,onSaved,onDirty,back,openTask,go}:{editRoutine?:(mode:"routine"|"clock")=>void;editTool?:()=>void;entry:Entry;projects:Project[];onSaved:(value:Entry)=>void;onDirty:(value:boolean)=>void;back:()=>void;openTask:(task:Task)=>void;go:(page:string)=>void}){
   const [draft,setDraft]=useState(entry),[saved,setSaved]=useState(entry),[dirty,setDirty]=useState(false),[input,setInput]=useState("");
   const [busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState(""),[task,setTask]=useState<Task|null>(null),[preview,setPreview]=useState("");
   const [routines,setRoutines]=useState<Routine[]>([]),[services,setServices]=useState<{id:string;name:string}[]>([]),[devices,setDevices]=useState<{id:string;name:string}[]>([]);
@@ -23,7 +23,7 @@ export function CodeEntry({editRoutine,editTool,entry,projects,onDirty,back,open
   function field(name:string,value:string){change({definition:{...draft.definition,[name]:value}});}
   function canLeave(){return !dirty||confirm(tr("Ungespeicherte Änderungen verwerfen?"));}
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}}
-  function accepted(value:Entry){setSaved(value);setDraft(value);setDirty(false);return value;}
+  function accepted(value:Entry){if(alive.current){setSaved(value);setDraft(value);setDirty(false);onSaved(value);}return value;}
   async function save(changes:Partial<Entry>={}){const value=accepted(await api<Entry>("/code-library/"+saved.id,editBody(draft,changes),"PUT"));if(value.kind==="automation")setRoutines(await api("/routines"));return value;}
   const blocks=!!draft.definition.flow&&[2,3].includes(JSON.parse(draft.definition.flow).version);
   const flow:Flow|null=draft.definition.flow&&!blocks?JSON.parse(draft.definition.flow):null;
