@@ -16,6 +16,7 @@ from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
+from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
 from .photos import router as photos_router
@@ -63,6 +64,7 @@ from .context import router as context_router
 from .handoffs import router as handoffs_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
+from .project_material import router as project_material_router
 from .project_watch import router as project_watch_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
@@ -171,6 +173,8 @@ app.include_router(engine_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
+app.include_router(desktop_app_session_router)
+app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
@@ -212,6 +216,7 @@ app.include_router(context_router)
 app.include_router(handoffs_router)
 app.include_router(project_collections_router)
 app.include_router(project_collections_bridge)
+app.include_router(project_material_router)
 app.include_router(projects_router)
 app.include_router(project_watch_router)
 app.include_router(translate_router)

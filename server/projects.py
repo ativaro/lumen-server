@@ -194,6 +194,8 @@ def overview(project_id: UUID, user=Depends(current_user)):
 @router.post("/{project_id}/items")
 def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         collection(db, project_id, write=True)
         items = locked_items(db, project_id)
         root(db, project_id, items)
@@ -225,6 +227,8 @@ def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
 @router.put("/{project_id}/items/{identity}")
 def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         collection(db, project_id, write=True)
         items = locked_items(db, project_id)
         if identity == project_id:
@@ -260,6 +264,7 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
         old_refs = [{k: ref[k] for k in ("id", "kind", "revision", "mode")} for ref in item["attachments"]]
         attachments = item["attachments"]
         if refs != old_refs:
+            for ref in refs:grant(user,ref['kind'])
             text_refs = [ref for ref in body.attachments if ref.kind != "photo"]
             prepared = iter(prepare(db, text_refs))
             attachments = [
@@ -296,6 +301,8 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
 @router.patch("/{project_id}/items/{identity}/archive")
 def archive_item(project_id: UUID, identity: UUID, body: ArchiveItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        from .mobile_devices import lock
+        lock(db,user,'projects')
         collection(db, project_id, write=True)
         items = locked_items(db, project_id)
         if identity == project_id:

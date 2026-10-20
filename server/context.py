@@ -210,9 +210,11 @@ def source_capability(body: ContextRef,user=Depends(current_user)):
         return source_metadata(db,ref)
 
 
-def source_metadata(db,ref):
+def source_metadata(db,ref,*,current_user_file=False):
     if ref['kind']=='file':
-        row=db.execute('SELECT * FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
+        query='SELECT * FROM files WHERE id=%s AND NOT trashed'
+        if current_user_file:query+=" AND purpose='user' AND current"
+        row=db.execute(query,(ref['id'],)).fetchone()
         if not row:raise HTTPException(404,'Die Kontextdatei ist nicht mehr freigegeben.')
         if row['version']!=ref['revision']:raise HTTPException(409,'Die Dateiversion stimmt nicht überein.')
         from .resource_text import capability

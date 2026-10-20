@@ -1,0 +1,193 @@
+"""Four paired app sessions; each route and publication uses its own device area."""
+import hashlib
+import os
+import secrets
+from uuid import UUID
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+from .db import connection
+from .devices import device_user
+from .identity import digest, new_session
+
+bridge = APIRouter(prefix='/bridge/apps')
+router = APIRouter(prefix='/api/auth/desktop')
+App = Literal['notes', 'projects', 'code', 'compose']
+APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate'}
+
+
+class Ticket(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    challenge: str = Field(pattern=r'^[a-f0-9]{64}$')
+    app: App = 'notes'
+
+
+class Exchange(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    ticket: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+    verifier: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
+    user_id: UUID
+    device_id: UUID
+    app: App = 'notes'
+
+
+def origin():
+    return os.environ.get('LUMEN_ORIGIN', 'https://localhost:18443')
+
+
+def live_device(db, user_id, device_id, app):
+    row = db.execute(
+        """SELECT d.permissions_revision FROM devices d JOIN users u ON u.id=d.user_id
+        WHERE d.id=%s AND d.user_id=%s AND d.kind='desktop' AND NOT d.revoked
+        AND u.active AND %s=ANY(d.capabilities) FOR UPDATE OF d FOR SHARE OF u""",
+        (device_id, user_id, APP_AREAS[app]),
+    ).fetchone()
+    if not row:
+        raise HTTPException(403, 'Die App-Gerätefreigabe ist nicht verfügbar.')
+    return row['permissions_revision']
+
+
+@bridge.post('/session-ticket')
+def issue(body: Ticket, response: Response, user=Depends(device_user)):
+    token = secrets.token_urlsafe(32)
+    with connection() as db:
+        revision = live_device(db, user['id'], user['device_id'], body.app)
+        db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s AND expires<now() AND session_hash IS NULL', (user['device_id'],))
+        db.execute('DELETE FROM desktop_app_logins WHERE device_id=%s AND app=%s AND NOT consumed', (user['device_id'], body.app))
+        row = db.execute(
+            """INSERT INTO desktop_app_logins(token_hash,user_id,device_id,challenge,origin,permissions_revision,app)
+            VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING expires""",
+            (digest(token), user['id'], user['device_id'], body.challenge, origin(), revision, body.app),
+        ).fetchone()
+    response.headers['Cache-Control'] = 'no-store'
+    return {'ticket': token, 'expires': row['expires']}
+
+
+@router.post('/exchange')
+def exchange(body: Exchange, request: Request, response: Response):
+    if request.headers.get('Origin') != origin():
+        raise HTTPException(403, 'Ungültiger Ursprung.')
+    if request.cookies.get('lumen_session'):
+        raise HTTPException(409, 'Eine getrennte Lumen-App-Sitzung wird benötigt.')
+    with connection() as db:
+        revision = live_device(db, body.user_id, body.device_id, body.app)
+        row = db.execute(
+            'SELECT * FROM desktop_app_logins WHERE token_hash=%s AND expires>now() AND NOT consumed FOR UPDATE',
+            (digest(body.ticket),),
+        ).fetchone()
+        if not row:
+            raise HTTPException(410, 'Die App-Anmeldung ist abgelaufen oder bereits verwendet.')
+        if (row['user_id'], row['device_id'], row['origin'], row['permissions_revision'], row['app']) != (
+            body.user_id, body.device_id, origin(), revision, body.app
+        ) or not secrets.compare_digest(row['challenge'], hashlib.sha256(body.verifier.encode()).hexdigest()):
+            raise HTTPException(403, 'Die App-Anmeldung gehört nicht zu dieser Geräteverbindung.')
+        # Renew only this app; the other three app windows keep their cookies.
+        db.execute(
+            'DELETE FROM sessions WHERE token_hash IN (SELECT session_hash FROM desktop_app_logins WHERE device_id=%s AND app=%s)',
+            (body.device_id, body.app),
+        )
+        token, csrf = new_session(db, body.user_id)
+        session = db.execute(
+            "UPDATE sessions SET device_id=%s,expires=now()+interval '15 minutes' WHERE token_hash=%s RETURNING expires",
+            (body.device_id, digest(token)),
+        ).fetchone()
+        db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
+                   (digest(token), digest(body.ticket)))
+    response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
+                        secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
+    response.headers['Cache-Control'] = 'no-store'
+    return {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
+            'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects') else 'read', 'expires': session['expires']}
+
+
+def authorize(request, user):
+    with connection() as db:
+        row = db.execute(
+            """SELECT a.app FROM desktop_app_logins a JOIN devices d ON d.id=a.device_id
+            JOIN sessions s ON s.token_hash=a.session_hash JOIN users u ON u.id=a.user_id
+            WHERE a.session_hash=%s AND a.user_id=%s AND a.device_id=%s AND a.consumed
+            AND a.origin=%s AND a.permissions_revision=d.permissions_revision
+            AND d.user_id=a.user_id AND d.kind='desktop' AND NOT d.revoked AND u.active
+            AND CASE a.app WHEN 'compose' THEN 'translate' ELSE a.app END=ANY(d.capabilities)
+            AND s.user_id=a.user_id AND s.device_id=d.id AND s.expires>now()""",
+            (digest(request.cookies.get('lumen_session', '')), user['id'], user['device_id'], origin()),
+        ).fetchone()
+    if not row:
+        raise HTTPException(403, 'Die App-Sitzung ist nicht mehr freigegeben.')
+    app = row['app']
+    user['desktop_app'] = app
+    user['capabilities'] = [APP_AREAS[app]]
+    path = getattr(request.scope.get('route'), 'path', '')
+    if (request.method, path) == ('POST', '/api/auth/logout'):
+        return
+    if (request.method, path) == ('GET', '/api/me'):
+        return
+    if app == 'projects' and (request.method, path) in {
+        ('POST', '/api/project-collections/{project_id}/source-preview'),
+        ('POST', '/api/project-collections'),
+        ('PUT', '/api/project-collections/{identity}'),
+        ('POST', '/api/project-collections/{identity}/links'),
+        ('DELETE', '/api/project-collections/{identity}/links'),
+        ('POST', '/api/project-collections/{identity}/web-links'),
+        ('PUT', '/api/project-collections/{identity}/members'),
+        ('DELETE', '/api/project-collections/{identity}/members/{member}'),
+        ('POST', '/api/projects/{project_id}/items'),
+        ('PUT', '/api/projects/{project_id}/items/{identity}'),
+        ('PATCH', '/api/projects/{project_id}/items/{identity}/archive'),
+    }:
+        return  # Each writer/reader holds its actual transaction and source rights.
+    if app != 'notes':
+        reads = {
+            'projects': {'/api/project-collections', '/api/project-collections/{identity}',
+                         '/api/project-collections/{identity}/members', '/api/projects/{project_id}',
+                         '/api/project-collections/resources/search',
+                         '/api/project-collections/resources/project-task/{identity}',
+                         '/api/project-collections/{identity}/question-sources'},
+            'code': {'/api/code-library', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
+                     '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
+                     '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
+            'compose': set(),
+        }
+        if request.method == 'GET' and path in reads[app]:
+            return
+        raise HTTPException(403, 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.')
+    if path == '/api/documents' and request.method == 'POST':
+        return  # The document's actual area is checked and locked by the writer.
+    if path == '/api/note-collections' and request.method in ('POST', 'PATCH', 'DELETE'):
+        return
+    if request.method == 'POST' and path in ('/api/note-drafts/tags', '/api/note-drafts/template', '/api/notes/daily'):
+        return
+    if request.method == 'GET':
+        if path in ('/api/note-collections', '/api/note-templates'):
+            return
+        if path == '/api/documents' and request.query_params.get('kind', 'note') == 'note':
+            return
+    if (path == '/api/documents/{identity}' and request.method in ('GET', 'PATCH', 'DELETE')) or (
+        path == '/api/documents/{identity}/export' and request.method == 'GET'
+    ):
+        try:
+            identity = UUID(request.path_params['identity'])
+        except (ValueError, KeyError):
+            raise HTTPException(404, 'Notiz nicht gefunden.') from None
+        with connection(user['id']) as db:
+            note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note' AND NOT deleted", (identity,)).fetchone()
+        if note:
+            return
+        raise HTTPException(404, 'Notiz nicht gefunden.')
+    raise HTTPException(403, 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.')
+
+
+def lock(db, user, area):
+    from psycopg.errors import InsufficientPrivilege
+    try:
+        if 'desktop_app' in user or 'csrf' in user:
+            if APP_AREAS.get(user.get('desktop_app')) != area or not user.get('csrf'):
+                raise HTTPException(403, 'Die App-Sitzung ist für diesen Bereich nicht freigegeben.')
+            db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)',
+                       (user['device_id'], user['csrf'], origin(), area))
+        else:
+            # Native tool principals have device grants, never a borrowed web session.
+            db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (user['device_id'], area))
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Die App-Sitzung oder Gerätefreigabe wurde entzogen.') from None
