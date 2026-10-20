@@ -1,0 +1,311 @@
+"""Drive discovery can lead to bounded document reads without attachment UI workarounds."""
+
+import json
+from io import BytesIO
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from server import assistant_tools as tools
+from server.db import connection
+from server.engine import cipher
+from server.files import immutable_file
+from test_auth import account
+from test_assistant_tools import task_for
+from test_native_tools import running, rpc
+from test_project_sync import paired
+
+
+@pytest.fixture(autouse=True)
+def drive_storage(isolated_database, monkeypatch, tmp_path):
+    root = tmp_path / "drive"
+    root.mkdir()
+    (root / ".lumen-storage").write_text("synthetic-drive")
+    monkeypatch.setenv(
+        "LUMEN_STORAGE_ROOTS", json.dumps({"synthetic-drive": dict(path=str(root), marker="synthetic-drive")})
+    )
+    with connection() as db:
+        db.execute(
+            "INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,reserve_bytes,reserve_percent) VALUES('synthetic-drive','Synthetic Drive','filesystem',%s,now(),0,0)",
+            (cipher().encrypt(b'{"root":"synthetic-drive"}').decode(),),
+        )
+        db.execute(
+            "INSERT INTO storage_classes VALUES('data','synthetic-drive') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id"
+        )
+    return root
+
+
+def pdf():
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=100)
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 12 Tf 15 60 Td (Synthetic Drive evidence 37) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def stored(user, name="Generic evidence.pdf", data=None, **kwargs):
+    return immutable_file(
+        uuid4(),
+        user["workspace_id"],
+        user,
+        name,
+        pdf() if data is None else data,
+        mime="application/pdf" if data is None else "text/plain",
+        **kwargs,
+    )
+
+
+def test_found_pdf_is_readable_without_attaching_it():
+    _, user = account()
+    file = stored(user)
+    task = task_for(user)
+    found = tools.invoke(task, "lumen_drive_search", {"query": "evidence"}, uuid4())
+    assert [row["id"] for row in found] == [str(file["id"])]
+    result = tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert "Page 1" in result["text"] and "Synthetic Drive evidence 37" in result["text"]
+    assert result["evidence"]["file_id"] == str(file["id"])
+    assert result["evidence"]["version"] == file["version"] and result["evidence"]["sha256"] == file["sha256"]
+    assert result["open_url"] == found[0]["open_url"]
+    assert task["attachments"] == [], "Reading must not forge a user attachment"
+
+
+@pytest.mark.parametrize("blocked", ["foreign", "internal", "trashed", "old"])
+def test_discovered_or_guessed_ids_do_not_bypass_current_drive_access(blocked):
+    _, user = account()
+    _, foreign = account()
+    file = stored(
+        foreign if blocked == "foreign" else user, purpose="context" if blocked == "internal" else "user"
+    )
+    if blocked in ("trashed", "old"):
+        with connection() as db:
+            db.execute(
+                "UPDATE files SET "
+                + ("trashed=true" if blocked == "trashed" else "current=false")
+                + " WHERE id=%s",
+                (file["id"],),
+            )
+    with pytest.raises(HTTPException):
+        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+
+
+def test_private_drive_read_cannot_expand_the_conversation_audience():
+    from test_account_assistant_context import legacy_content
+
+    _, user = account()
+    _, reader = account()
+    shared, _ = legacy_content(user, reader)
+    file = stored(user)
+    task = task_for(user)
+    task["workspace_id"] = shared
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert error.value.status_code == 403
+
+
+def test_explicit_attachment_keeps_selected_history_and_copy_semantics():
+    _, user = account()
+    file = stored(user, name="Explicit.txt", data=b"Original explicitly selected text")
+    task = task_for(user)
+    with connection() as db:
+        db.execute("UPDATE files SET current=false WHERE id=%s", (file["id"],))
+    task["attachments"] = [dict(id=str(file["id"]), kind="file", revision=file["version"], mode="reference")]
+    assert (
+        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())["text"]
+        == "Original explicitly selected text"
+    )
+    task["attachments"] = [
+        dict(
+            id=str(file["id"]),
+            kind="file",
+            revision=1,
+            mode="copy",
+            title="Explicit copy",
+            text="User-confirmed snapshot",
+        )
+    ]
+    assert tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4()) == dict(
+        title="Explicit copy", text="User-confirmed snapshot"
+    )
+
+
+def test_desktop_artifacts_grant_alone_cannot_read_unattached_drive_file():
+    client, user = account()
+    _, device = paired(client, ["artifacts", "tasks"])
+    file = stored(user)
+    task = task_for(user)
+    task["tool_device_id"] = device["id"]
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert error.value.status_code == 403
+
+
+def test_desktop_explicit_attachment_keeps_artifacts_grant_without_drive():
+    client, user = account()
+    _, device = paired(client, ["artifacts", "tasks"])
+    file = stored(user)
+    task = running(client, user)
+    task["tool_device_id"] = device["id"]
+    task["attachments"] = [dict(id=str(file["id"]), kind="file", revision=file["version"], mode="reference")]
+    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
+    assert "Synthetic Drive evidence 37" in result.get("text", "")
+    assert tools.history(task)[0]["state"] == "completed"
+    with connection(user["id"]) as db:
+        tools.validate_reads(db, task, [task["id"]])
+
+
+@pytest.mark.parametrize("reuse", ["history", "validate_reads"])
+def test_desktop_drive_grant_revocation_blocks_cached_current_file_results(reuse):
+    client, user = account()
+    _, device = paired(client, ["artifacts", "drive", "tasks"])
+    file = stored(user)
+    task = running(client, user)
+    task["tool_device_id"] = device["id"]
+    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
+    assert "Synthetic Drive evidence 37" in result.get("text", "")
+    assert tools.history(task)[0]["state"] == "completed"
+    with connection(user["id"]) as db:
+        tools.validate_reads(db, task, [task["id"]])
+    response = client.put(
+        f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]}
+    )
+    assert response.status_code == 200, response.text
+    with pytest.raises(HTTPException) as error:
+        if reuse == "history":
+            tools.history(task)
+        else:
+            with connection(user["id"]) as db:
+                tools.validate_reads(db, task, [task["id"]])
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("change", ["trashed", "replaced", "internal", "revoked"])
+def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
+    client, user = account()
+    if change == "revoked":
+        from test_account_assistant_context import legacy_content
+
+        _, owner = account()
+        shared, _ = legacy_content(owner, user)
+        file = stored({**owner, "workspace_id": shared})
+    else:
+        file = stored(user)
+    task = running(client, user)
+    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
+    assert "Synthetic Drive evidence 37" in result.get("text", "")
+    assert tools.history(task)[0]["state"] == "completed"
+    with connection() as db:
+        if change == "revoked":
+            db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (shared, user["id"]))
+        else:
+            db.execute(
+                "UPDATE files SET "
+                + {"trashed": "trashed=true", "replaced": "current=false", "internal": "purpose='context'"}[
+                    change
+                ]
+                + " WHERE id=%s",
+                (file["id"],),
+            )
+    with pytest.raises(HTTPException):
+        tools.history(task)
+
+
+def test_native_mcp_exposes_and_executes_the_same_pdf_reader():
+    from server import native_tools
+
+    client, user = account()
+    file = stored(user)
+    task = running(client, user)
+    with native_tools.binding(task, lambda: None) as native:
+        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        assert "lumen_files_read" in names
+        result = rpc(
+            native, "tools/call", dict(name="lumen_files_read", arguments={"id": str(file["id"])}), 2
+        ).json()["result"]
+        assert not result.get("isError"), result
+        assert "Synthetic Drive evidence 37" in json.loads(result["content"][0]["text"])["text"]
+
+
+def test_full_bounded_text_result_is_not_silently_cut_to_the_metadata_budget():
+    client, user = account()
+    text = "Synthetic text line.\n" * 1000 + "Last line evidence"
+    file = stored(user, name="Long.txt", data=text.encode())
+    task = running(client, user)
+    result = tools.execute(task, "lumen_files_read", {"id": str(file["id"])}, uuid4(), lambda: None)
+    assert result["text"] == text and not result.get("truncated")
+
+
+def test_access_change_during_extraction_withholds_the_result(monkeypatch):
+    from server import resource_text
+
+    _, user = account()
+    file = stored(user)
+    extract = resource_text.extract
+
+    def changed(data, format):
+        result = extract(data, format)
+        with connection() as db:
+            db.execute("UPDATE files SET purpose='context' WHERE id=%s", (file["id"],))
+        return result
+
+    monkeypatch.setattr(resource_text, "extract", changed)
+    with pytest.raises(HTTPException):
+        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+
+
+def test_desktop_drive_revocation_during_extraction_withholds_the_result(monkeypatch):
+    from server import resource_text
+
+    client, user = account()
+    _, device = paired(client, ["artifacts", "drive", "tasks"])
+    file = stored(user)
+    task = task_for(user)
+    task["tool_device_id"] = device["id"]
+    extract = resource_text.extract
+
+    def changed(data, format):
+        result = extract(data, format)
+        response = client.put(
+            f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]}
+        )
+        assert response.status_code == 200, response.text
+        return result
+
+    monkeypatch.setattr(resource_text, "extract", changed)
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert error.value.status_code == 403
+
+
+def test_missing_optional_store_fails_without_local_fallback(drive_storage):
+    _, user = account()
+    file = stored(user)
+    (drive_storage / ".lumen-storage").unlink()
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert error.value.status_code == 503
+
+
+def test_project_chat_cannot_expand_to_global_drive_reader():
+    _, user = account()
+    file = stored(user)
+    task = task_for(user)
+    task["_project_chat"] = {"project_id": str(uuid4())}
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
+    assert error.value.status_code == 403 and "Projektkontext" in error.value.detail

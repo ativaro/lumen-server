@@ -44,7 +44,7 @@ def test_notes_exclude_blocked_and_other_workspaces():
         tools.invoke(task, "lumen_notes_search", {"workspace": str(stranger["workspace_id"])}, uuid4())
 
 
-def test_files_require_attachment_and_tool_schemas_are_bounded():
+def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
     _, user = account()
     task = task_for(user)
     with pytest.raises(HTTPException):

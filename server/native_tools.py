@@ -23,6 +23,7 @@ NAMES = {
     "lumen_media_list",
     "lumen_drive_search",
     "lumen_files_search",
+    "lumen_files_read",
     "lumen_notes_search",
     "lumen_notes_read",
     "lumen_memory_list",
