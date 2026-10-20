@@ -33,8 +33,10 @@ def lock(db, scope):
         project(db,scope['project_id'],write=True)
 
 
-def inputs(db, scope, body):
+def inputs(db, scope, body, user):
     from .context import ContextRef
+    from .devices import require
+    if 'device_id' in user:require(user,'projects')
     current(db,scope)
     if body.kind!='assistant' or body.target!='server' or body.context_ids or body.service_ids or body.media_file or body.photo_import_id:
         raise HTTPException(403,'Dieses Gespräch ist auf den Projektkontext begrenzt.')
@@ -45,6 +47,8 @@ def inputs(db, scope, body):
 
 def bind(db, task, user, project_id, selected=None):
     from .project_collections import project,question_source_page,changed
+    from .devices import require
+    if 'device_id' in user:require(user,'projects')
     old=lookup(db,task['id'])
     if old:return old
     value=project(db,project_id)
@@ -146,6 +150,11 @@ def validate(db, task, row=None, *, task_ids=()):
     from .context import read as context_read
     scope=bound(task)
     if not scope:return
+    from .assistant_tools import principal
+    from .devices import require
+    from .project_collections import grant
+    user=principal(task)
+    if 'device_id' in user:require(user,'projects')
     current(db,scope)
     identities=list(dict.fromkeys([str(task['id']),*(str(identity) for identity in task_ids)]))
     turns=db.execute('SELECT id,attachments FROM tasks WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()
@@ -155,6 +164,7 @@ def validate(db, task, row=None, *, task_ids=()):
         if not prior or prior['project_id']!=scope['project_id']:raise HTTPException(403,'Der Gesprächsverlauf gehört nicht zu diesem Projekt.')
         for ref in turn['attachments']:
             if ref['mode']!='reference':raise HTTPException(403,'Projektgespräche erlauben nur widerrufbare Quellenverweise.')
+            grant(user,ref['kind'])
             allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['workspace_id'])
     if row is None:return
     prior=lookup(db,row['task_id'])
@@ -164,6 +174,7 @@ def validate(db, task, row=None, *, task_ids=()):
         if not key.startswith('project-source:'):continue
         _,kind,identity=key.split(':',2)
         ref=dict(id=identity,kind=kind,revision=revision,mode='reference')
+        grant(user,kind)
         allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['workspace_id'])
 
 

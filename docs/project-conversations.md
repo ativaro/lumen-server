@@ -18,6 +18,13 @@ Transaktion angelegt und erscheint automatisch unter **Gespräche**. Leser werde
 nicht hochgestuft: Ihr Gespräch bleibt privat und unzugeordnet; die Oberfläche
 erklärt diese Einschränkung. Der Quellenzugriff benötigt immer eigene Freigaben.
 
+Geräte benötigen beim Anlegen eines gebundenen Beitrags und vor jedem Modellaufruf
+ihre aktuelle `projects`-Freigabe. Für ältere direkte References und Werkzeugbelege
+gelten zusätzlich die aktuellen Quellbereichsfreigaben des ausführenden Geräts
+(`notes`, `drive`, `tasks`), auch nach Entzug vor dem Workerstart. Die frühere
+Berechtigung eines anderen Geräts wird nicht geerbt. Normale Browser und gespeicherte
+historische Antworten bleiben unverändert; es gibt keine neue Mobile-Projekt-Route.
+
 Der Worker lässt ausschließlich `lumen_project_read` für dieses Projekt und
 `lumen_project_source_read` für dessen gespeicherte Quellen zu. Katalog und Invoke
 prüfen dies unabhängig von der Modellantwort. Allgemeine Notes-/Gedächtnissuche,
