@@ -26,7 +26,11 @@ def source_capability(body: FileSource, user=Depends(device_user)):
         # Files selects the current Drive version, never an internal/historical asset.
         if not db.execute("SELECT 1 FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed", (body.id,)).fetchone():
             raise HTTPException(404, "Die gewählte Drive-Datei ist nicht mehr verfügbar.")
-        return source_metadata(db, body.model_dump(mode="json"))
+        result = source_metadata(db, body.model_dump(mode="json"))
+        # A bounded read fence preserves reader access; row locks invoke write RLS.
+        if not db.execute("SELECT 1 FROM files WHERE id=%s AND version=%s AND purpose='user' AND current AND NOT trashed", (body.id,body.revision)).fetchone():
+            raise HTTPException(409, "Die gewählte Drive-Version wurde inzwischen geändert oder entzogen.")
+        return result
 
 
 class TextFile(BaseModel):

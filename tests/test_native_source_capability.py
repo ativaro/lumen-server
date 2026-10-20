@@ -55,6 +55,10 @@ def test_missing_old_foreign_and_deleted_versions_fail_closed(source):
     with connection() as db:
         db.execute('UPDATE files SET current=true,trashed=true WHERE id=%s', (row['id'],))
     assert native.post(PATH, json=ref).status_code == 404
+    for purpose in ('context', 'note_asset'):
+        with connection() as db:
+            db.execute('UPDATE files SET trashed=false,purpose=%s WHERE id=%s', (purpose,row['id']))
+        assert native.post(PATH, json=ref).status_code == 404
 
 
 def test_each_grant_and_device_revocation_are_current(source):
@@ -91,3 +95,43 @@ def test_unsupported_and_oversized_sources_return_central_reasons(source):
         assert response.status_code == 200
         assert response.json() == owner.post('/api/context/capability', json=ref).json()
         assert response.json()['supported'] is False and response.json()['reason']
+
+
+def test_read_only_member_can_query_capability_without_write_rights(source):
+    _, user, _, _, _, ref = source
+    reader, person = account()
+    with connection() as db:
+        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')", (user['workspace_id'],person['id']))
+    device = reader.post('/api/devices', json=dict(name='Read only Files',capabilities=GRANTS)).json()
+    native = TestClient(app, headers={'Authorization':'Bearer ' + device['token']})
+    assert native.post(PATH, json=ref).status_code == 200
+    assert reader.patch('/api/files/' + ref['id'],json=dict(name='No write',revision=1)).status_code == 403
+
+
+def test_current_version_change_between_selection_and_metadata_is_rejected(source, monkeypatch):
+    from threading import Event, Thread
+    from server import native_conversations
+    _, _, _, native, row, ref = source
+    original = native_conversations.source_metadata
+    started, committed = Event(), Event()
+    checkpoints = []
+    threads = []
+    def between_checks(db, value):
+        def replace():
+            started.set()
+            with connection() as writer:
+                writer.execute('UPDATE files SET current=false WHERE id=%s', (row['id'],))
+            committed.set()
+        thread = Thread(target=replace);threads.append(thread);thread.start()
+        assert started.wait(1)
+        checkpoints.append(committed.wait(.15))
+        return original(db,value)
+    monkeypatch.setattr(native_conversations,'source_metadata',between_checks)
+    try:
+        response = native.post(PATH, json=ref)
+        assert response.status_code == 409, response.text
+        assert checkpoints == [True], 'The replacement must commit before metadata is read'
+    finally:
+        for thread in threads:thread.join(2)
+    assert committed.is_set()
+    assert native.post(PATH, json=ref).status_code == 404
