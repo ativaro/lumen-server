@@ -824,6 +824,8 @@ def execute(task, name, arguments, call_id, check):
             else "Ungültige Werkzeugparameter."
         )
         result = {"error": error}
+        if isinstance(exc, ValidationError):
+            result["inputSchema"] = TOOLS[name]["model"].model_json_schema()
     except Exception:
         # Never forward response bodies, credentials or exception reprs to model/logs.
         error = "Werkzeug fehlgeschlagen. Ein möglicherweise begonnenes Ergebnis zuerst prüfen."

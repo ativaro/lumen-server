@@ -191,7 +191,7 @@ def run(task, context, check, respond):
                 "For a webpage or URL summary, read it with lumen_web_read, pass each returned next_offset as the next call's offset argument, and read all pages before answering; cite the source. "
                 "Available application tools: "
                 + json.dumps(
-                    [{key: item[key] for key in ("name", "description")} for item in tools],
+                    [{key: item[key] for key in ("name", "description", "inputSchema")} for item in tools],
                     ensure_ascii=False,
                 )
                 + "\n"
