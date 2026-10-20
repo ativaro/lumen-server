@@ -7,9 +7,8 @@ import time
 import sys
 
 identity = uuid4()
-workspace = uuid4()
 verified = False
-url, password = engine(identity, workspace)
+url, password = engine(identity, candidate={})
 with httpx.Client(base_url=url, auth=("opencode", password), timeout=30) as c:
     data = c.get("/config/providers").json()
     models = next(p for p in data["providers"] if p["id"] == "opencode")["models"]

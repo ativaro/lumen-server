@@ -171,7 +171,7 @@ def test_model_preview_uses_draft_credentials_without_saving_or_inference(monkey
     seen = []
     stopped = []
     active = SimpleNamespace(terminate=lambda: stopped.append("active"))
-    preview = SimpleNamespace(terminate=lambda: stopped.append("preview"))
+    preview = SimpleNamespace(terminate=lambda: stopped.append("preview"), wait=lambda timeout=None: 0)
     prefix = (str(user["id"]), "account")
     monkeypatch.setattr(e, "_processes", {(*prefix, "active"): (active, "", "", 0), (*prefix, "setup:test"): (preview, "", "", 0)})
     def discover(cfg, *args):

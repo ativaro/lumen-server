@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix="lumen-engine-proof-") as directory:
     os.environ["LUMEN_DATA"] = directory
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            engines = list(pool.map(lambda _: engine(uuid4(), uuid4(), candidate={}), range(2)))
+            engines = list(pool.map(lambda _: engine(uuid4(), candidate={}), range(2)))
         (a, pa), (b, pb) = engines
         with httpx.Client(timeout=15) as client:
             response = client.post(

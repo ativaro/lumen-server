@@ -42,6 +42,15 @@ def load_config(user_id):
     return json.loads(cipher().decrypt(row["config_cipher"].encode())) if row else {}
 
 
+def _stop_process(proc):
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def engine(user_id, *, candidate=None, native=None):
     config = load_config(user_id) if candidate is None else candidate
     if config.get("base_url") and not provider_origin_allowed(config["base_url"]):
@@ -61,12 +70,11 @@ def engine(user_id, *, candidate=None, native=None):
                 and old_key[2].startswith("setup:") == key[2].startswith("setup:")
                 and old_key != key
             ):
-                old_proc.terminate()
+                _stop_process(old_proc)
                 del _processes[old_key]
         for old_key, (old_proc, _, _, used) in list(_processes.items()):
             if old_proc.poll() is not None or time.monotonic() - used > 600:
-                if old_proc.poll() is None:
-                    old_proc.terminate()
+                _stop_process(old_proc)
                 del _processes[old_key]
         cached = _processes.get(key)
         if cached and cached[0].poll() is None:
@@ -179,16 +187,18 @@ def engine(user_id, *, candidate=None, native=None):
             stderr=subprocess.DEVNULL,
         )
         url = f"http://127.0.0.1:{port}"
-        if native:
-            # Track startup too, so the caller's finally closes failed/aborted starts.
-            _processes[key] = (proc, url, password, time.monotonic())
+        # Retain the startup slot too until cleanup confirms the child's exit.
+        _processes[key] = (proc, url, password, time.monotonic())
         for _ in range(100):
-            if proc.poll() == 126:
-                raise RuntimeError(
-                    "Die Engine-Isolation benötigt Linux mit Landlock ABI 6 und libseccomp. "
-                    "Bitte die Server-Isolation prüfen."
-                )
-            if proc.poll() is not None:
+            status = proc.poll()
+            if status is not None:
+                _stop_process(proc)
+                del _processes[key]
+                if status == 126:
+                    raise RuntimeError(
+                        "Die Engine-Isolation benötigt Linux mit Landlock ABI 6 und libseccomp. "
+                        "Bitte die Server-Isolation prüfen."
+                    )
                 raise RuntimeError("Die KI-Engine konnte nicht starten.")
             try:
                 r = httpx.get(url + "/global/health", auth=("opencode", password), timeout=1)
@@ -198,7 +208,8 @@ def engine(user_id, *, candidate=None, native=None):
             except httpx.HTTPError:
                 pass
             time.sleep(0.1)
-        proc.terminate()
+        _stop_process(proc)
+        del _processes[key]
         raise RuntimeError("Die KI-Engine antwortet nicht rechtzeitig.")
 
 
@@ -206,12 +217,7 @@ def finish_native(task, identity):
     with _lock:
         for key, (proc, _, _, _) in list(_processes.items()):
             if key[2].startswith("native:" + identity + ":"):
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                _stop_process(proc)
                 del _processes[key]
     root = (
         Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve()
@@ -297,7 +303,7 @@ def store_provider(user_id, cfg):
     with _lock:
         for key, (proc, _, _, _) in list(_processes.items()):
             if key[0] == str(user_id):
-                proc.terminate()
+                _stop_process(proc)
                 del _processes[key]
 
 
@@ -340,8 +346,11 @@ def catalogue_models(data):
 
 @router.get("/provider/models")
 def models(user=Depends(current_user)):
+    if not _setup_lock.acquire(blocking=False):
+        raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
-        url, password = engine(user["id"])
+        cfg = load_config(user["id"])
+        url, password = engine(user["id"], candidate=cfg)
         response = httpx.get(url + "/config/providers", auth=("opencode", password), timeout=20)
         response.raise_for_status()
         return catalogue_models(response.json())
@@ -349,6 +358,8 @@ def models(user=Depends(current_user)):
         raise HTTPException(
             502, "Modelle nicht verfügbar. Engine und Anbindung in Einstellungen prüfen."
         ) from None
+    finally:
+        finish_setup(user["id"])
 
 
 def assistant_messages(payload):
@@ -668,14 +679,12 @@ def setup_models(cfg, user_id):
 
 
 def finish_setup(user_id):
-    try:
-        with _lock:
-            for key, (proc, _, _, _) in list(_processes.items()):
-                if key[:2] == (str(user_id), "account") and key[2].startswith("setup:"):
-                    proc.terminate()
-                    del _processes[key]
-    finally:
-        _setup_lock.release()
+    with _lock:
+        for key, (proc, _, _, _) in list(_processes.items()):
+            if key[:2] == (str(user_id), "account") and key[2].startswith("setup:"):
+                _stop_process(proc)
+                del _processes[key]
+    _setup_lock.release()
 
 
 @router.post("/provider/models")

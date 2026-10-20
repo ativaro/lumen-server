@@ -40,9 +40,9 @@ def run():
         hashlib.file_digest(binary.open("rb"), "sha256").hexdigest()
         == "9ca0b9953d49997601655e54f846a3efa464f237e47c6f1b04716d0f2e64c4c2"
     )
-    user, workspace = uuid4(), uuid4()
+    user = uuid4()
     with tempfile.TemporaryDirectory(prefix="lumen-real-engine-") as directory:
-        root = Path(directory) / "engines" / str(user) / str(workspace) / "setup"
+        root = Path(directory) / "engines" / str(user) / "account" / "setup"
         root.mkdir(parents=True, mode=0o700)
         shutil.copy2(binary, root / "engine-real")
         extra = ""
@@ -71,11 +71,11 @@ def run():
             api_key="",
         )
         try:
-            rows, _ = setup_models(cfg, user, workspace)
+            rows, _ = setup_models(cfg, user)
             assert cfg["model"] in [row["id"] for row in rows]
-            probe_model(cfg, user, workspace)
+            probe_model(cfg, user)
             print("PASS: pinned engine, model catalogue and real test response.", flush=True)
-            url, password = engine(user, workspace, candidate=cfg)
+            url, password = engine(user, candidate=cfg)
             with httpx.Client(base_url=url, auth=("opencode", password), timeout=15) as client:
                 response = client.post(
                     "/session",

@@ -1,0 +1,275 @@
+import ast
+import inspect
+import subprocess
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from server import engine as e
+from server.app import app
+from test_auth import account
+
+
+class Process:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.alive = True
+        self.calls = []
+        self.timeout = False
+        self.error = False
+        self.before_wait = lambda: None
+
+    def poll(self):
+        return None if self.alive else 0
+
+    def terminate(self):
+        self.calls.append('terminate')
+
+    def wait(self, timeout=None):
+        self.calls.append(('wait', timeout))
+        self.before_wait()
+        if self.error:
+            raise RuntimeError('Synthetic reap failure')
+        if self.timeout and 'kill' not in self.calls:
+            raise subprocess.TimeoutExpired('synthetic-engine', timeout)
+        self.alive = False
+        return 0
+
+    def kill(self):
+        self.calls.append('kill')
+
+
+@pytest.fixture
+def engines(monkeypatch, tmp_path):
+    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200)
+    binary = tmp_path / 'synthetic-engine'
+    binary.touch()
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setenv('LUMEN_OPENCODE_BIN', str(binary))
+    monkeypatch.setattr(e, '_processes', {})
+    monkeypatch.setattr(e, '_setup_lock', threading.Lock())
+    monkeypatch.setattr(e, '_lock', threading.Lock())
+
+    def spawn(command, **kwargs):
+        child = Process(command[2])
+        assert Path(kwargs['env']['HOME']) == child.root == kwargs['cwd']
+        state.children.append(child)
+        state.maximum = max(state.maximum, sum(p.alive for p in state.children))
+        return child
+
+    def response(request):
+        if request.url.path == '/global/health':
+            return httpx.Response(state.health)
+        if request.url.path == '/config/providers':
+            if state.failure == 'http':
+                return httpx.Response(503, text='private upstream detail')
+            if state.failure == 'json':
+                return httpx.Response(200, text='{')
+            return httpx.Response(200, json={'providers': [
+                {'id': 'opencode', 'models': {
+                    'free': {'cost': {'input': 0, 'output': 0}},
+                    'paid': {'cost': {'input': 1, 'output': 1}},
+                }},
+                {'id': 'other', 'models': {'paid': {'cost': {'input': 1, 'output': 1}}}},
+            ]})
+        if request.url.path.endswith('/message'):
+            return httpx.Response(200, json=[{'info': {'role': 'assistant', 'time': {'completed': 1}},
+                                            'parts': [{'type': 'text', 'text': 'OK'}]}])
+        return httpx.Response(200, json={'id': 'synthetic-session'})
+
+    real_client = httpx.Client
+    transport = httpx.MockTransport(response)
+    monkeypatch.setattr(e.subprocess, 'Popen', spawn)
+    def get(url, **kwargs):
+        with real_client(transport=transport) as client:
+            return client.get(url, **kwargs)
+
+    monkeypatch.setattr(e.httpx, 'get', get)
+    monkeypatch.setattr(e.httpx, 'Client', lambda **kwargs: real_client(transport=transport, **kwargs))
+    return state
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_real_get_then_setup_handlers_keep_only_one_short_lived_child(engines):
+    client, user = account()
+    response = client.get('/api/provider/models')
+    assert response.status_code == 200
+    assert {row['id'] for row in response.json()} == {'opencode/free', 'opencode/paid', 'other/paid'}
+    assert not e._processes and not any(p.alive for p in engines.children)
+    response = client.post('/api/provider/setup', json={'model': 'opencode/free'})
+    assert response.status_code == 200, response.text
+    assert e.load_config(user['id'])['model'] == 'opencode/free'
+    assert len(engines.children) == 2 and engines.maximum == 1
+    assert all(p.root.parts[-2:] == ('account', 'setup') for p in engines.children)
+    assert all(p.calls == ['terminate', ('wait', 5)] for p in engines.children)
+    assert not e._processes and not e._setup_lock.locked()
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_full_catalogue_remains_available_to_bridge_and_task_validation(engines):
+    client, _ = account()
+    device = client.post('/api/devices', json={'name': 'Synthetic', 'capabilities': ['tasks']}).json()
+    native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
+    response = native.get('/bridge/models')
+    assert response.status_code == 200, response.text
+    assert {row['id'] for row in response.json()['items']} == {'opencode/free', 'opencode/paid', 'other/paid'}
+    response = client.post('/api/tasks', json={'kind': 'assistant', 'prompt': 'Synthetic model validation',
+                                             'model': 'other/paid', 'idempotency_key': str(uuid4())})
+    assert response.status_code == 200, response.text
+    assert response.json()['model'] == 'other/paid'
+    assert not e._processes and not any(p.alive for p in engines.children)
+
+
+@pytest.mark.usefixtures('isolated_database')
+@pytest.mark.parametrize('method,path', [('get', '/api/provider/models'), ('post', '/api/provider/models'),
+                                       ('post', '/api/provider/setup')])
+@pytest.mark.parametrize('failure', ['http', 'json'])
+def test_http_and_parser_errors_reap_catalogue_or_wizard_child(engines, method, path, failure):
+    client, _ = account()
+    engines.failure = failure
+    response = getattr(client, method)(path, **({'json': {}} if method == 'post' else {}))
+    assert response.status_code == 502 and 'private upstream detail' not in response.text
+    assert engines.children and not any(p.alive for p in engines.children)
+    assert not e._processes and not e._setup_lock.locked()
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_busy_catalogue_does_not_start_a_child_or_release_foreign_lock(engines):
+    client, _ = account()
+    assert e._setup_lock.acquire(blocking=False)
+    try:
+        assert client.get('/api/provider/models').status_code == 429
+        assert not engines.children and e._setup_lock.locked()
+    finally:
+        e._setup_lock.release()
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_catalogue_preserves_active_account_and_native_engines(engines):
+    client, user = account()
+    prefix = (str(user['id']), 'account')
+    active = [Process('account'), Process('native')]
+    for suffix, proc in zip(['ordinary', 'native:synthetic:hash'], active):
+        e._processes[(*prefix, suffix)] = (proc, '', '', time.monotonic())
+    assert client.get('/api/provider/models').status_code == 200
+    assert all(proc.alive and not proc.calls for proc in active)
+    assert len(e._processes) == 2 and not any(proc.alive for proc in engines.children)
+
+
+def test_setup_cleanup_waits_then_kills_before_releasing_slot_and_lock(engines):
+    assert e._setup_lock.acquire(blocking=False)
+    e.engine('synthetic', candidate={})
+    key = next(iter(e._processes))
+    proc = engines.children[0]
+    proc.timeout = True
+
+    def still_owned():
+        assert key in e._processes and e._setup_lock.locked()
+
+    proc.before_wait = still_owned
+    e.finish_setup('synthetic')
+    assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', None)]
+    assert not proc.alive and not e._processes and not e._setup_lock.locked()
+
+
+def test_failed_reap_preserves_setup_slot_and_lock(engines):
+    assert e._setup_lock.acquire(blocking=False)
+    e.engine('synthetic', candidate={})
+    key = next(iter(e._processes))
+    proc = engines.children[0]
+    proc.error = True
+    with pytest.raises(RuntimeError, match='reap failure'):
+        e.finish_setup('synthetic')
+    assert e._setup_lock.locked() and key in e._processes and proc.alive
+    proc.error = False
+    e.finish_setup('synthetic')
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_catalogue_never_reports_success_when_child_cleanup_fails(engines, monkeypatch):
+    client, _ = account()
+    spawn = e.subprocess.Popen
+
+    def child(*args, **kwargs):
+        proc = spawn(*args, **kwargs)
+        proc.error = True
+        return proc
+
+    monkeypatch.setattr(e.subprocess, 'Popen', child)
+    assert client.get('/api/provider/models').status_code == 500
+    assert e._processes and e._setup_lock.locked() and engines.children[0].alive
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_replacement_waits_before_reusing_slot_and_keeps_slot_on_failure(engines, failed):
+    e.engine('synthetic', candidate={'model': 'old'})
+    key = next(iter(e._processes))
+    proc = engines.children[0]
+    proc.error = failed
+    proc.before_wait = lambda: key in e._processes or pytest.fail('Slot released before reap')
+    if failed:
+        with pytest.raises(RuntimeError, match='reap failure'):
+            e.engine('synthetic', candidate={'model': 'new'})
+        assert key in e._processes and len(engines.children) == 1
+    else:
+        e.engine('synthetic', candidate={'model': 'new'})
+        assert not proc.alive and engines.maximum == 1
+
+
+@pytest.mark.parametrize('exited', [False, True])
+def test_idle_or_exited_children_are_reaped_before_slot_reuse(engines, exited):
+    e.engine('old', candidate={})
+    key = next(iter(e._processes))
+    proc = engines.children[0]
+    proc.alive = not exited
+    e._processes[key] = (*e._processes[key][:3], time.monotonic() - 601)
+    e.engine('new', candidate={})
+    assert ('wait', 5) in proc.calls and not proc.alive and key not in e._processes
+    assert engines.maximum == 1
+
+
+@pytest.mark.parametrize('failed', [False, True])
+def test_start_timeout_reaps_child_or_retains_failed_cleanup_slot(engines, monkeypatch, failed):
+    engines.health = 503
+    monkeypatch.setattr(e.time, 'sleep', lambda _: None)
+    spawn = e.subprocess.Popen
+
+    def child(*args, **kwargs):
+        proc = spawn(*args, **kwargs)
+        proc.error = failed
+        return proc
+
+    monkeypatch.setattr(e.subprocess, 'Popen', child)
+    with pytest.raises(RuntimeError, match='reap failure' if failed else 'nicht rechtzeitig'):
+        e.engine('synthetic', candidate={})
+    assert bool(e._processes) == failed and engines.children[0].alive == failed
+
+
+@pytest.mark.usefixtures('isolated_database')
+def test_provider_change_reaps_owned_engine_before_removing_slot(engines):
+    _, user = account()
+    proc = Process('account')
+    key = (str(user['id']), 'account', 'ordinary')
+    e._processes[key] = (proc, '', '', time.monotonic())
+    proc.before_wait = lambda: key in e._processes or pytest.fail('Slot released before reap')
+    e.store_provider(user['id'], {'provider': 'opencode', 'model': 'opencode/free'})
+    assert not proc.alive and key not in e._processes and proc.calls == ['terminate', ('wait', 5)]
+
+
+@pytest.mark.parametrize('name', ['scripts/check_engine.py', 'scripts/check_engine_isolation.py',
+                                'scripts/check_engine_live.py', 'tests/test_native_tools_live.py'])
+def test_opt_in_checker_calls_match_current_engine_signatures_without_execution(name):
+    functions = {'engine': e.engine, 'original_engine': e.engine,
+                 'setup_models': e.setup_models, 'probe_model': e.probe_model}
+    tree = ast.parse((Path(__file__).parents[1] / name).read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Name) and node.func.id in functions]
+    assert calls
+    for call in calls:
+        inspect.signature(functions[call.func.id]).bind(
+            *[None for arg in call.args], **{kw.arg: None for kw in call.keywords if kw.arg})

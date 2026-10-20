@@ -71,7 +71,7 @@ def test_native_context_receipts_limits_and_model_scope(isolated_database, monke
         ).status_code
         == 413
     )
-    monkeypatch.setattr("server.engine.models", lambda *args: [{"id": "synthetic/test", "name": "Test"}])
+    monkeypatch.setattr("server.engine.models", lambda *args, **kwargs: [{"id": "synthetic/test", "name": "Test"}])
     payload = dict(
         workspace_id=str(user["workspace_id"]),
         prompt="Summarize",

@@ -52,9 +52,9 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
 
     monkeypatch.setattr(engine, "record_native_trace", trace)
 
-    def prepare(user_id, workspace, **kwargs):
+    def prepare(user_id, **kwargs):
         native = kwargs["native"]
-        root = tmp_path / "engines" / str(user_id) / str(workspace) / "native" / native["id"]
+        root = tmp_path / "engines" / str(user_id) / "account" / "native" / native["id"]
         root.mkdir(parents=True)
         shutil.copy2(os.environ["LUMEN_LIVE_ENGINE_BIN"], root / "engine-real")
         shutil.copy2(os.environ["LUMEN_LIVE_MODEL_CA"], root / "ca.pem")
@@ -68,7 +68,7 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
         )
         wrapper.chmod(0o700)
         monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(wrapper))
-        url, password = original_engine(user_id, workspace, **kwargs)
+        url, password = original_engine(user_id, **kwargs)
         with httpx.Client(base_url=url, auth=("opencode", password), timeout=30) as client:
             response = client.get("/skill")
             response.raise_for_status()
