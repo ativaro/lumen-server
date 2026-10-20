@@ -3894,5 +3894,12 @@
   "Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.": "The suggestion does not belong to this saved revision.",
   "Der Vorschlag ist noch nicht erfolgreich abgeschlossen.": "The suggestion has not completed successfully yet.",
   "Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.": "The suggestion is not a valid step-based workflow. Refine the description.",
-  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling."
+  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling.",
+  "Für diese Fotos fehlt dir die Berechtigung zum Erstellen der Vorschauen.": "You do not have permission to create previews for these photos.",
+  "Vorschauen werden vorbereitet …": "Preparing previews …",
+  "Vorschauen werden erstellt …": "Creating previews …",
+  "Vorschauen sind bereit.": "Previews are ready.",
+  "Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag.": "The preview was not created. Open the photo and check the task.",
+  "Die Vorschauaufträge laufen weiter. Lade später neu.": "The preview tasks are still running. Reload later.",
+  "Die Vorbereitung dauert länger. Lade später neu.": "Preparation is taking longer. Reload later."
 }

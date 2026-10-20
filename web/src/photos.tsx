@@ -54,7 +54,7 @@ export default function Photos(props: ComponentProps<typeof PhotosLibrary>) {
       .catch(e => { if (!c.signal.aborted) { setLibrary(null); setError(e.message); } });
     return () => c.abort();
   }, [props.user, props.serverRevision, reload]);
-  if (library?.enabled && library.available) return <PhotosLibrary {...props}/>;
+  if (library?.enabled && library.available) return <PhotosLibrary key={props.user} {...props}/>;
   return <section className="photos"><PageTitle eyebrow="Lumen" title="Photos"/>
     {error ? <><p role="alert" className="error">{error}</p><button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button></> : library ? <>
       <AccountPhotoSettings changed={() => setReload(n => n + 1)}/>
@@ -82,6 +82,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const revision = localRevision + serverRevision;
   const [error, setError] = useState(""), [detailError, setDetailError] = useState(""), [imageError, setImageError] = useState(false);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
+  const [preparedFeed, setPreparedFeed] = useState("");
+  const [previewStatus, setPreviewStatus] = useState(""), [previewError, setPreviewError] = useState("");
   const [scope, setScope] = useState<Scope>(saved?.scope ?? "library"), [album, setAlbum] = useState<Album | null>(saved?.album ?? null);
   const [albums, setAlbums] = useState<AlbumPage | null>(null), [counts, setCounts] = useState<Counts | null>(null);
   const [places, setPlaces] = useState<PlacePage | null>(null), [place, setPlace] = useState<Place | null>(saved?.place ?? null);
@@ -93,6 +95,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const pagination = useRef<AbortController | null>(null), title = useRef<HTMLHeadingElement>(null);
   const base = `/photos?q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
   const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
+  const feedIdentity = JSON.stringify([user, base, revision]);
+  const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";
   const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
 
   // Only navigation survives an app switch; photo data and unlocked keys do not.
@@ -191,6 +195,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       }
       if (!c.signal.aborted) {
         setFeed(data);
+        setPreparedFeed(feedIdentity);
         setSelected(old => old?.trashed ? data.items.find(photo => photo.id === old.id) ?? null : old);
         setChosen(old => old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)));
       }
@@ -201,6 +206,67 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       .finally(() => { if (!c.signal.aborted) setLoading(false); });
     return () => { c.abort(); pagination.current?.abort(); };
   }, [base, revision, showFeed]);
+  useEffect(() => {
+    const c = new AbortController();
+    let current = true;
+    const valid = () => current && !c.signal.aborted;
+    setPreviewStatus(""); setPreviewError("");
+    if (!showFeed || preparedFeed !== feedIdentity || !feed) return () => { current = false; c.abort(); };
+    if (!feed.processor_ready) {
+      if (feed.items.some(photo => !photo.ready && !photo.trashed)) setPreviewStatus("Die Bildverarbeitung ist auf diesem Server noch nicht verfügbar.");
+      return () => { current = false; c.abort(); };
+    }
+    const missing = feed.items.filter(photo => !photo.ready && !photo.trashed);
+    const candidates = missing.filter(photo => photo.can_write);
+    if (!candidates.length) {
+      if (missing.length) setPreviewStatus("Für diese Fotos fehlt dir die Berechtigung zum Erstellen der Vorschauen.");
+      return () => { current = false; c.abort(); };
+    }
+    const deadline = window.setTimeout(() => {
+      if (valid()) { setPreviewStatus(""); setPreviewError("Die Vorbereitung dauert länger. Lade später neu."); c.abort(); }
+    }, 120000);
+    const update = (photo: Photo) => {
+      if (!valid()) return;
+      setFeed(old => old && ({ ...old, items: old.items.map(item => item.id === photo.id ? photo : item) }));
+      setSelected(old => old?.id === photo.id ? photo : old);
+    };
+    const wait = () => new Promise<void>(resolve => {
+      const done = () => { window.clearTimeout(timer); c.signal.removeEventListener("abort", done); resolve(); };
+      const timer = window.setTimeout(done, 2000);
+      c.signal.addEventListener("abort", done, {once: true});
+    });
+    void (async () => {
+      for (let offset = 0; offset < candidates.length && valid(); offset += 10) {
+        const pending = new Map<string, NonNullable<Photo["task"]>>();
+        setPreviewStatus("Vorschauen werden vorbereitet …");
+        for (const photo of candidates.slice(offset, offset + 10)) {
+          if (!valid()) return;
+          const result = await api<{ready: boolean; task: Photo["task"]}>(`/photos/${photo.id}/prepare`, {revision: photo.revision}, undefined, c.signal);
+          if (!valid()) return;
+          if (result.ready) update(await api<Photo>(`/photos/${photo.id}`, undefined, undefined, c.signal));
+          else if (result.task && ["queued", "running"].includes(result.task.state)) pending.set(photo.id, result.task);
+          else throw new Error(result.task?.error || tr("Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag."));
+        }
+        for (let attempts = 0; pending.size && valid(); attempts++) {
+          if (attempts >= 60) throw new Error(tr("Die Vorschauaufträge laufen weiter. Lade später neu."));
+          setPreviewStatus("Vorschauen werden erstellt …");
+          await wait();
+          if (!valid()) return;
+          for (const [identity, task] of pending) {
+            const state = await api<Task>(`/tasks/${task.id}`, undefined, undefined, c.signal);
+            if (!valid()) return;
+            const photo = await api<Photo>(`/photos/${identity}`, undefined, undefined, c.signal);
+            if (!valid()) return;
+            update(photo);
+            if (photo.ready) pending.delete(identity);
+            else if (!["queued", "running"].includes(state.state)) throw new Error(state.error || tr("Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag."));
+          }
+        }
+      }
+      if (valid()) setPreviewStatus("Vorschauen sind bereit.");
+    })().catch(e => { if (valid()) { setPreviewStatus(""); setPreviewError((e as Error).message); } }).finally(() => window.clearTimeout(deadline));
+    return () => { current = false; c.abort(); window.clearTimeout(deadline); };
+  }, [user, base, revision, showFeed, preparedFeed, feedIdentity, loadedPhotos]);
   useEffect(() => {
     const resume = saved && (!initialId || initialId === saved.initialId);
     const identity = resume ? saved.selectedId : initialId;
@@ -337,6 +403,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     </>}
     {scope === "places" && place && <button onClick={() => { setChoosingOff(); setPlace(null); setSelected(null); }}>{tr("Alle Orte anzeigen")}</button>}
     {notice && <p role="status">{notice}</p>}
+    {previewStatus && <p role="status">{tr(previewStatus)}</p>}
+    {previewError && <p className="error" role="alert">{tr(previewError)}</p>}
     {showFeed && <>
     <form className="photos-search" onSubmit={e => { e.preventDefault(); setSelected(null); setRestoreFocus(undefined); setQuery(q.trim());setChoosingOff(); }}>
       <label><span className="sr-only">{tr("Fotos nach Dateiname oder Bildtext suchen")}</span><Search size={18}/><input value={q} maxLength={200} onChange={e => setQ(e.target.value)} placeholder={tr("Fotos nach Dateiname oder Bildtext suchen")}/></label>

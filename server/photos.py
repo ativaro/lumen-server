@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
-from .content import access, personal_storage
+from .content import personal_storage
 from .db import connection
 from .files import download, file_record, public_file
 
@@ -284,22 +284,83 @@ class Process(BaseModel):
     request_id: UUID
 
 
+class Prepare(BaseModel):
+    revision: int = Field(ge=1)
+
+
+def processing_original(db, identity, user, revision=None):
+    photo = original(identity, user)
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(photo["workspace_id"]),))
+    photo = db.execute(
+        "SELECT f.*,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write FROM files f WHERE f.id=%s AND f.workspace_id=%s AND " + ELIGIBLE,
+        (identity, photo["workspace_id"]),
+    ).fetchone()
+    if not photo:
+        raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
+    if not photo["can_write"]:
+        raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
+    if revision is not None and photo["revision"] != revision:
+        raise HTTPException(409, "Das Foto wurde inzwischen geändert. Bitte neu laden.")
+    return photo
+
+
+def preview_task(db, identity, *, active_only=False):
+    return db.execute(
+        """SELECT t.* FROM tasks t WHERE
+          ((t.media_file=%s AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
+           OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i
+             WHERE i.file_id=%s AND i.import_id=t.photo_import_id)))"""
+        + (" AND t.state IN ('queued','running','paused','pause_requested')" if active_only else "")
+        + " ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1",
+        (identity, identity),
+    ).fetchone()
+
+
+@router.post("/{identity}/prepare")
+def prepare(identity: UUID, body: Prepare, user=Depends(current_user)):
+    from .jobs import NewTask, submit
+
+    with connection(user["id"]) as db:
+        photo = processing_original(db, identity, user, body.revision)
+        if db.execute("SELECT 1 FROM photos WHERE file_id=%s", (identity,)).fetchone():
+            return {"ready": True, "task": None}
+        task = preview_task(db, identity)
+        if not task:
+            task = submit(NewTask(
+                workspace_id=photo["workspace_id"],
+                kind="photo_process",
+                prompt="Fotovorschau erstellen: " + photo["name"],
+                media_file=identity,
+                idempotency_key="photo-prepare-v1:" + str(identity),
+            ), user, transaction=db)
+        return {"ready": False, "task": {key: task[key] for key in ("id", "state", "error")}}
+
+
 @router.post("/{identity}/process")
 def start(identity: UUID, body: Process, user=Depends(current_user)):
     from .jobs import NewTask, submit, get_task, public_task
 
-    photo = original(identity, user)
-    access(user, photo["workspace_id"], True)
-    return public_task(get_task(submit(
-        NewTask(
-            workspace_id=photo["workspace_id"],
-            kind="photo_process",
-            prompt="Fotovorschau erstellen: " + photo["name"],
-            media_file=identity,
-            idempotency_key="photo:" + str(body.request_id),
-        ),
-        user,
-    )["id"], user))
+    with connection(user["id"]) as db:
+        photo = processing_original(db, identity, user)
+        replay = db.execute(
+            "SELECT 1 FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
+            (user["id"], "photo:" + str(body.request_id)),
+        ).fetchone()
+        task = None if replay else preview_task(db, identity, active_only=True)
+        if not task:
+            task = submit(
+                NewTask(
+                    workspace_id=photo["workspace_id"],
+                    kind="photo_process",
+                    prompt="Fotovorschau erstellen: " + photo["name"],
+                    media_file=identity,
+                    idempotency_key="photo:" + str(body.request_id),
+                ),
+                user,
+                transaction=db,
+            )
+    return public_task(get_task(task["id"], user))
 
 
 @router.get("/{identity}/{kind}")
