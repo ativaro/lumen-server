@@ -467,7 +467,7 @@ def lumen_vault_status(task, user, call_id):
     """Read encrypted vault synchronization metadata only. Cannot decrypt passwords, tokens or backups."""
     with connection(user["id"]) as db:
         return db.execute(
-            "SELECT id,current,created,octet_length(data) AS size FROM vault_versions ORDER BY created DESC LIMIT 20"
+            "SELECT id,current,created,size FROM vault_versions ORDER BY created DESC LIMIT 20"
         ).fetchall()
 
 
