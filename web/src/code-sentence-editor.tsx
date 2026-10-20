@@ -83,16 +83,27 @@ function SourceEditor({value,change,projects,onPending}:{value:Record<string,any
  {trigger?.kind==='clock'&&<ClockEditor flow={flow} change={next=>{if(next.clock?.kind==='manual'){const v={...value};delete v.trigger;change(v);}else patch({trigger:{kind:'clock',clock:next.clock||clock,timezone:next.timezone}});}}/>}</>;
 }
 
-export function SentenceBuilder({value,change,projects,disabled=false,routine=false}:{value:SentencePlan;change:(v:SentencePlan)=>void;projects:Project[];disabled?:boolean;routine?:boolean}){
+export function SentenceBuilder({value,change,projects,disabled=false,routine=false,requestEdit}:{value:SentencePlan;change:(v:SentencePlan)=>void;projects:Project[];disabled?:boolean;routine?:boolean;requestEdit?:()=>Promise<boolean>}){
  useLanguage();
  const [draft,setDraft]=useState<Draft|null>(null),[error,setError]=useState(''),[pending,setPending]=useState(false);
- const dialog=useRef<HTMLDialogElement>(null),returnFocus=useRef<HTMLElement|null>(null);
+ const dialog=useRef<HTMLDialogElement>(null),returnFocus=useRef<HTMLElement|null>(null),opening=useRef(false),live=useRef(true),latest=useRef('');
  let items:TreeNode[]=[];let malformed='';try{items=tree(value);}catch(e){malformed=(e as Error).message;}
  const signature=JSON.stringify(value);
- useEffect(()=>{setDraft(null);setError('');setPending(false);},[signature,disabled]);
+ latest.current=signature;
+ useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
+ useEffect(()=>{setDraft(null);setError('');setPending(false);},[signature]);
+ useEffect(()=>{if(disabled){setDraft(null);setError('');setPending(false);}},[disabled]);
  useEffect(()=>{if(draft){dialog.current?.showModal();dialog.current?.querySelector<HTMLElement>('input,select,textarea,button')?.focus();}else{dialog.current?.close();returnFocus.current?.focus();}},[!!draft]);
  function close(){setDraft(null);setPending(false);setError('');}
- function open(node:TreeNode,destination?:Destination){returnFocus.current=document.activeElement as HTMLElement;setError('');setPending(false);setDraft({node:structuredClone(node),...(destination?{destination}:{original:node.id})});}
+ async function open(node:TreeNode,destination?:Destination){
+  if(opening.current||disabled&&!requestEdit)return;
+  returnFocus.current=document.activeElement as HTMLElement;opening.current=true;
+  try{
+   if(disabled&&!(await requestEdit?.()))return;
+   if(!live.current||latest.current!==signature)return;
+   setError('');setPending(false);setDraft({node:structuredClone(node),...(destination?{destination}:{original:node.id})});
+  }catch(e){if(live.current)setError((e as Error).message);}finally{opening.current=false;}
+ }
  function update(node:TreeNode){setDraft(d=>d?{...d,node}:d);setError('');}
  function updateConfig(v:Record<string,any>|undefined){setDraft(d=>d?{...d,node:{...d.node,config:v?JSON.stringify(v):''}}:d);setError('');}
  function publish(next:TreeNode[]){change(flatten(next,value.version));}
@@ -111,10 +122,10 @@ export function SentenceBuilder({value,change,projects,disabled=false,routine=fa
   publish(next);close();
  }
  function renderList(list:TreeNode[],destination:Destination={},depth=0){return <ol className="ls-steps">{list.map((n,i)=><li className="ls-step" key={n.id}>
-  <div className="ls-sentence-line"><span className="ls-join">{tr(n.kind==='manual'?'Wenn':i===0&&depth?'dann':'und danach')}</span><button type="button" className="ls-chip" disabled={disabled} onClick={()=>open(n)}><span aria-hidden="true">{n.kind==='manual'?<MousePointer2 size={19}/>:n.kind==='choose'||n.kind==='condition'?<GitBranch size={19}/>:n.kind==='for_each'?<Repeat2 size={19}/>:<ChevronRight size={19}/>}</span><span>{n.kind==='manual'?tr(value.version===2?'Manuell starten':object(n).trigger?.kind==='clock'?'Zu einem Zeitpunkt':object(n).trigger?.kind==='file'?'Bei Dateiänderung':object(n).trigger?.kind==='project'?'Bei Projektänderung':'Manuell starten'):n.title}</span></button>{n.kind==='manual'&&value.version===3&&<span className="ls-source-caption">{tr('mit')} <button type="button" className="ls-chip ls-source-chip" disabled={disabled} onClick={()=>open(n)}>{tr(sourceNames[object(n).kind]||'Text')}{object(n).ref&&<> · {tr('Fassung')} {object(n).ref.revision}</>}</button></span>}
+  <div className="ls-sentence-line"><span className="ls-join">{tr(n.kind==='manual'?'Wenn':i===0&&depth?'dann':'und danach')}</span><button type="button" className="ls-chip" disabled={disabled&&!requestEdit} onClick={()=>void open(n)}><span aria-hidden="true">{n.kind==='manual'?<MousePointer2 size={19}/>:n.kind==='choose'||n.kind==='condition'?<GitBranch size={19}/>:n.kind==='for_each'?<Repeat2 size={19}/>:<ChevronRight size={19}/>}</span><span>{n.kind==='manual'?tr(value.version===2?'Manuell starten':object(n).trigger?.kind==='clock'?'Zu einem Zeitpunkt':object(n).trigger?.kind==='file'?'Bei Dateiänderung':object(n).trigger?.kind==='project'?'Bei Projektänderung':'Manuell starten'):n.title}</span></button>{n.kind==='manual'&&value.version===3&&<span className="ls-source-caption">{tr('mit')} <button type="button" className="ls-chip ls-source-chip" disabled={disabled&&!requestEdit} onClick={()=>void open(n)}>{tr(sourceNames[object(n).kind]||'Text')}{object(n).ref&&<> · {tr('Fassung')} {object(n).ref.revision}</>}</button></span>}
   {n.kind!=='manual'&&<span className="ls-manage"><button type="button" disabled={disabled||i===0||list[i-1]?.kind==='manual'} aria-label={tr('Nach oben')+': '+n.title} onClick={()=>{const next=[...list];[next[i-1],next[i]]=[next[i],next[i-1]];publish(listChange(next,destination));}}><ArrowUp size={16}/></button><button type="button" disabled={disabled||i===list.length-1} aria-label={tr('Nach unten')+': '+n.title} onClick={()=>{const next=[...list];[next[i+1],next[i]]=[next[i],next[i+1]];publish(listChange(next,destination));}}><ArrowDown size={16}/></button><button type="button" disabled={disabled} aria-label={tr('Entfernen: ')+n.title} onClick={()=>publish(patchTree(items,n.id,()=>null))}><Trash2 size={16}/></button></span>}</div>
   {n.kind==='condition'&&<p className="ls-detail">{conditionLabel(object(n) as Condition)}</p>}
-  {n.kind==='choose'&&<div className="ls-branches">{n.cases!.map((c,j)=><section key={j}><button className="ls-condition-chip" type="button" disabled={disabled} onClick={()=>open(n)}>{tr('falls')} {conditionLabel(c.when)}</button>{renderList(c.steps,{parent:n.id,branch:j},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:j})}><Plus size={16}/>{tr('Aktion in diesem Weg ergänzen')}</button></section>)}<section><p>{tr('sonst')}</p>{renderList(n.otherwise!,{parent:n.id,branch:'otherwise'},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:'otherwise'})}><Plus size={16}/>{tr('Aktion im Sonst-Weg ergänzen')}</button></section></div>}
+  {n.kind==='choose'&&<div className="ls-branches">{n.cases!.map((c,j)=><section key={j}><button className="ls-condition-chip" type="button" disabled={disabled&&!requestEdit} onClick={()=>void open(n)}>{tr('falls')} {conditionLabel(c.when)}</button>{renderList(c.steps,{parent:n.id,branch:j},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:j})}><Plus size={16}/>{tr('Aktion in diesem Weg ergänzen')}</button></section>)}<section><p>{tr('sonst')}</p>{renderList(n.otherwise!,{parent:n.id,branch:'otherwise'},depth+1)}<button className="ls-add" type="button" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id,branch:'otherwise'})}><Plus size={16}/>{tr('Aktion im Sonst-Weg ergänzen')}</button></section></div>}
   {n.kind==='for_each'&&<div className="ls-branches"><p className="muted">{tr('Für höchstens 20 Textzeilen · höchstens 1.000 Schritte pro Durchlauf.')}</p>{renderList(n.steps!,{parent:n.id},depth+1)}<button type="button" className="ls-add" disabled={disabled||depth>=3} onClick={()=>add({parent:n.id})}><Plus size={16}/>{tr('Aktion in der Wiederholung ergänzen')}</button></div>}
  </li>)}</ol>;}
  const current=draft?.node,c=current?object(current):{},fieldPlan=current&&draft?.destination?flatten(append(items,draft.destination,current),value.version):value,index=current?fieldPlan.nodes.findIndex(n=>n.id===current.id):-1,keys=available(fieldPlan,index<0?fieldPlan.nodes.length:index);

@@ -3913,5 +3913,7 @@
   "Werkzeug erstellen": "Create tool",
   "Routine erstellen": "Create routine",
   "Automation erstellen": "Create automation",
-  "Code-Projekt erstellen": "Create code project"
+  "Code-Projekt erstellen": "Create code project",
+  "Test & Ergebnis": "Test & result",
+  "Ablauf": "Workflow"
 }
