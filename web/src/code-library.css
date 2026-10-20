@@ -117,3 +117,6 @@
 .lc-page dialog.lc-code-trash{max-width:650px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);padding:24px}
 .lc-code-trash::backdrop{background:rgb(0 0 0 / .32)}
 .lc-code-trash h2{margin:0 0 12px;font-family:inherit;font-size:22px;font-weight:500}
+
+.lc-create .text-button{color:var(--accent)}
+.lc-create .text-button:hover{color:var(--text)}

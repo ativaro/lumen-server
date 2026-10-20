@@ -3901,5 +3901,13 @@
   "Vorschauen sind bereit.": "Previews are ready.",
   "Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag.": "The preview was not created. Open the photo and check the task.",
   "Die Vorschauaufträge laufen weiter. Lade später neu.": "The preview tasks are still running. Reload later.",
-  "Die Vorbereitung dauert länger. Lade später neu.": "Preparation is taking longer. Reload later."
+  "Die Vorbereitung dauert länger. Lade später neu.": "Preparation is taking longer. Reload later.",
+  "Zeitpläne & Routinen": "Schedules & routines",
+  "Bestehende Apps": "Existing apps",
+  "Mehrere feste Schritte, die manuell oder nach Zeitplan starten.": "Several fixed steps that start manually or on a schedule.",
+  "Eine Routine verwendet feste Schritte. Für Bedingungen und Verzweigungen Automation wählen.": "A routine uses fixed steps. Choose Automation for conditions and branches.",
+  "Fasse den eingegebenen Text zusammen.": "Summarise the input text.",
+  "Ein Werkzeug, eine Routine, eine Automation oder dein Code-Projekt.": "A tool, a routine, an automation or your code project.",
+  "Du verbindest feste Schritte mit einer Eingabe und einem optionalen Zeitplan. Erst prüfen, dann freigeben. Für Bedingungen und Verzweigungen wählst du Automation.": "Combine fixed steps with an input and an optional schedule. Review before enabling. Choose Automation for conditions and branches.",
+  "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis.": "Lumen summarises your selected source every morning and shows you the result."
 }

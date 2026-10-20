@@ -19,6 +19,17 @@ export function makeNode(kind:string):TreeNode{
  return n;
 }
 export const newSentence=():SentencePlan=>({version:3,nodes:[makeNode('manual')]});
+export function newRoutine():SentencePlan{
+ const start=makeNode('manual'),action=makeNode('ai'),today=new Date();
+ const date=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
+ start.config=JSON.stringify({kind:'text',text:'',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'weekly',time:'08:30',date,days:[0,1,2,3,4],month_day:1,minutes:60}}});
+ action.config='Fasse den eingegebenen Text zusammen.';
+ return {version:3,nodes:[start,action,makeNode('notify')]};
+}
+export function routineError(plan:SentencePlan):string{
+ if(plan.version!==3||plan.nodes.some(n=>['choose','condition','for_each'].includes(n.kind)))return 'Eine Routine verwendet feste Schritte. Für Bedingungen und Verzweigungen Automation wählen.';
+ return sentenceError(plan);
+}
 export function config(n:Node):Record<string,any>{try{const v=JSON.parse(n.config);if(v&&!Array.isArray(v)&&typeof v==='object')return v;}catch{}throw Error('Ungültige Bausteineinstellung.');}
 const exact=(v:Record<string,any>,keys:string[])=>Object.keys(v).sort().join(',')===[...keys].sort().join(',');
 const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{32}$/i.test(v.replace(/^urn:uuid:/,'').replace(/^\{(.*)\}$/,'$1').replaceAll('-',''));
