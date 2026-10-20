@@ -17,6 +17,7 @@ from .code_library import record,locked_entries
 from . import code_block_sources as sources
 
 router=APIRouter()
+FOLDER_EVENT_PAGE=100
 
 
 def configure(db,item):
@@ -58,8 +59,33 @@ def next_time(plan,now):
     return datetime.fromtimestamp(dates[0],timezone.utc) if dates else None
 
 
-def observation(db,plan):
+def observation(db,plan,previous=None):
     source=config(plan['nodes'][0]);kind=source['trigger']['kind']
+    if kind=='folder':
+        folder=sources.folder_binding(db,source)
+        # Cursor/run insertion share Drive's event lock; effects use separate writers.
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(folder['workspace_id']),))
+        folder=sources.folder_binding(db,source)
+        high=db.execute('SELECT coalesce(max(id),0) AS id FROM events WHERE workspace_id=%s',(folder['workspace_id'],)).fetchone()['id']
+        result=dict(folder_id=str(folder['id']),folder_revision=folder['revision'],event_id=high)
+        if previous is None:return result
+        page=db.execute('SELECT id,kind,payload FROM events WHERE workspace_id=%s AND id>%s AND id<=%s ORDER BY id LIMIT %s',(folder['workspace_id'],previous['event_id'],high,FOLDER_EVENT_PAGE)).fetchall()
+        result['event_id']=page[-1]['id'] if page else high
+        candidates=[]
+        for event in page:
+            if event['kind'] not in ('file.created','file.updated','file.restored') or not isinstance(event['payload'],dict):continue
+            try:identity=UUID(event['payload'].get('id',''))
+            except (ValueError,TypeError,AttributeError):continue
+            candidates.append((event['id'],identity))
+        if not candidates:return result
+        rows=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=ANY(%s::uuid[]) AND workspace_id=%s AND folder_id=%s AND purpose='user' AND current AND NOT trashed",([identity for _,identity in candidates],folder['workspace_id'],folder['id'])).fetchall()
+        current={row['id']:row for row in rows}
+        for event_id,identity in candidates:
+            if identity not in current:continue
+            row=current[identity]
+            result.update(event_id=event_id,id=str(row['id']),family=str(row['family']),revision=row['version'],file_revision=row['revision'],sha256=row['sha256'])
+            break
+        return result
     if kind=='file':
         ref=source['ref'];selected=db.execute('SELECT family FROM files WHERE id=%s AND NOT trashed',(UUID(ref['id']),)).fetchone()
         if not selected:raise HTTPException(404,'Die Kontextdatei ist nicht mehr freigegeben.')
@@ -102,6 +128,11 @@ def fence(db,run):
     if not run['value'].get('event',{}).get('background'):return
     row=db.execute('SELECT enabled,entry_revision FROM code_block_triggers WHERE entry_id=%s',(run['entry_id'],)).fetchone()
     if not row or not row['enabled'] or row['entry_revision']!=run['entry_revision']:raise HTTPException(409,'Auslöser pausiert oder geändert. Keine weiteren Aktionen ausführen.')
+    if run['value']['event']['kind']=='folder':
+        source=config(run['value']['plan']['nodes'][0]);folder=sources.folder_binding(db,source)
+        observed=run['value']['event']['observed'];current=sources.folder_file(db,folder,source['ref'])
+        if observed['folder_id']!=str(folder['id']) or any(observed[key]!=value for key,value in current.items()):
+            raise HTTPException(409,'Die ausgelöste Datei wurde geändert. Keine weiteren Aktionen ausführen.')
 
 
 def ignore_own_project_change(db,run,identity,revision):
@@ -124,18 +155,24 @@ def dispatch(db,item,row,user,now):
     if row.get('device_id'):user={**user,'device_id':row['device_id']}
     sources.device_grants(user,plan)
     if item['archived'] or item['revision']!=row['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Bitte erneut testen und aktivieren.')
+    if kind=='folder':sources.folder_binding(db,source)
     if db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state NOT IN ('completed','cancelled')",(item['id'],)).fetchone():return
     if db.execute("SELECT count(*) AS n FROM code_block_runs WHERE owner_id=%s AND created>now()-interval '24 hours' AND value->'event'->>'background'='true'",(user['id'],)).fetchone()['n']>=24:return
-    observed=observation(db,plan);revisions={}
+    observed=observation(db,plan,row['observed'] if kind=='folder' else None);revisions={}
     if kind!='clock':
         db.execute('UPDATE code_block_triggers SET next_run=%s WHERE entry_id=%s',(now+timedelta(seconds=15),item['id']))
+        if kind=='folder' and 'id' not in observed:
+            db.execute('UPDATE code_block_triggers SET observed=%s WHERE entry_id=%s',(Jsonb(observed),item['id']))
+            return
         if observed==row['observed']:return
-        if kind=='file':
+        if kind=='folder':source['ref']=dict(id=observed['id'],kind='file',revision=observed['revision'],mode='reference')
+        elif kind=='file':
             if observed['family']!=row['observed']['family']:raise HTTPException(409,'Die ausgewählte Dateifolge wurde geändert. Bitte erneut auswählen.')
             source['ref'].update(id=observed['id'],revision=observed['revision'])
         else:source['revision']=observed['revision'];revisions[source['project_id']]=observed['revision']
         plan=copy.deepcopy(plan);plan['nodes'][0]['config']=json.dumps(source,ensure_ascii=False,separators=(',',':'))
-        stamp=json.dumps(observed,sort_keys=True)
+        # A later event for the same current head must not duplicate its run.
+        stamp=json.dumps({key:value for key,value in observed.items() if kind!='folder' or key!='event_id'},sort_keys=True)
     else:
         stamp=row['next_run'].astimezone(timezone.utc).isoformat()
     key='trigger:'+str(item['revision'])+':'+hashlib.sha256(stamp.encode()).hexdigest()[:32]
