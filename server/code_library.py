@@ -228,6 +228,12 @@ def from_task(identity: UUID, user=Depends(current_user)):
     return create(Entry(kind='tool', title=task['title'][:160], definition={'prompt': task['prompt'], 'source_task': str(identity)}), user)
 
 
+@router.get('/capabilities')
+def capabilities(user=Depends(current_user)):
+    from .code_blocks import capabilities as catalog
+    return catalog()
+
+
 @router.get('/example-{name}/document', response_class=HTMLResponse)
 def example(name: str, user=Depends(current_user)):
     import json
