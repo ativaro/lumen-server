@@ -22,14 +22,14 @@ export function ActionPicker({catalog,version,routine,select}:{catalog:BlockCata
  async function load(offset:number,c:AbortController){
   setLoading(true);
   try{const params=new URLSearchParams({kind:'tool',query,offset:String(offset)});const page=await api<{items:Entry[];next:number|null}>('/code-library?'+params,undefined,undefined,c.signal);if(!c.signal.aborted){setTools(old=>offset?[...old,...page.items]:page.items);setNext(page.next);}}
-  catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted)setLoading(false);}
+  catch(e){if(!c.signal.aborted)setError(tr((e as Error).message));}finally{if(!c.signal.aborted)setLoading(false);}
  }
  async function copy(tool:Entry){
   toolRequest.current?.abort();const c=new AbortController();toolRequest.current=c;setReading(true);setError('');
   try{const current=await api<Entry>('/code-library/'+tool.id,undefined,undefined,c.signal);if(c.signal.aborted)return;
    if(current.id!==tool.id||current.revision!==tool.revision)throw Error(tr('Das Werkzeug wurde geändert. Bitte neu laden.'));
    const n=toolNode(current);n.title=current.title+' · '+tr('Version')+' '+current.revision;select(n);
-  }catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted)setReading(false);}
+  }catch(e){if(!c.signal.aborted)setError(tr((e as Error).message));}finally{if(!c.signal.aborted)setReading(false);}
  }
  const matching=Object.entries(catalog.kinds).filter(([kind,item])=>names[kind]&&!['manual','end_each'].includes(kind)&&(version===3?kind!=='if_pdf':catalog.legacy_version2.kinds.includes(kind))&&(!routine||!['condition','choose','for_each','ai_check'].includes(kind))&&[tr(item.title),tr(item.description),tr(item.group)].some(s=>s.toLocaleLowerCase().includes(query.toLocaleLowerCase())));
  return <section className="ls-catalog" aria-label={tr('Aktionen wählen')}>
