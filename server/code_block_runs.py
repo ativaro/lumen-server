@@ -238,7 +238,7 @@ def typed_proposal_task(db,prompt,key,description,user):
     envelope='Lumen Ablaufvorschlag '+hashlib.sha256(prompt.encode()).hexdigest()
     task=submit(TaskRequest(kind='text_transform',prompt=envelope,idempotency_key=key),user,transaction=db)
     if not previous:
-        task=db.execute('UPDATE tasks SET prompt=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,task['id'])).fetchone()
+        task=db.execute('UPDATE tasks SET prompt=%s,title=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,description.strip()[:100] or 'Lumen Ablaufvorschlag',task['id'])).fetchone()
     return task
 
 
