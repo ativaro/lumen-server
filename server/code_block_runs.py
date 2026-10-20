@@ -257,6 +257,11 @@ def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
         else:
             prompt='Erstelle einen manuellen Lumen-Ablauf aus zwei bis vierzehn Bausteinen. Antworte nur als JSON {"nodes":[{"kind":"manual","title":"Start","config":""},...]}. Erster und einziger Start manual. Nur folgende Arten: '+json.dumps({kind:CATALOG[kind] for kind in sorted(LEGACY_KINDS)},ensure_ascii=False)+'. config darf nur bei ai die Arbeitsanweisung enthalten; alle anderen config leer. if_pdf benötigt vorher read_file und später notify. Keine unbekannten Fähigkeiten erfinden. Beschreibung:\n'+body.request
             key='block-proposal:'+str(identity)+':'+body.idempotency_key
+            previous=db.execute('SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],key)).fetchone()
+            if previous:
+                if previous['kind']!='text_transform' or not previous['prompt'].startswith('Erstelle einen manuellen Lumen-Ablauf ') or previous['prompt'].partition('. Beschreibung:\n')[2]!=body.request:
+                    raise HTTPException(409,'Auftrags-ID wurde bereits anders verwendet.')
+                prompt=previous['prompt']
             task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
         db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s',(task['id'],identity))
         return public_task(task)
