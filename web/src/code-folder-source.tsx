@@ -4,7 +4,7 @@ import {tr} from './i18n';
 import {sourceCapability} from './context-source';
 
 type Folder={id:string;name:string;revision:number};
-type File={id:string;name:string;version:number;folder_id:string|null};
+type File={id:string;name:string;version:number;folder_id:string|null;current:boolean;purpose:string;trashed:boolean};
 export function FolderSource({value,change,onPending}:{value:Record<string,any>;change:(v:Record<string,any>)=>void;onPending:(v:boolean)=>void}){
  const [folders,setFolders]=useState<Folder[]>([]),[files,setFiles]=useState<File[]>([]),[loading,setLoading]=useState(false),[checking,setChecking]=useState(false),[ready,setReady]=useState(''),[error,setError]=useState(''),[retry,setRetry]=useState(0);
  const current=useRef(value),changed=useRef(change),pending=useRef(onPending),selected=useRef<AbortController|null>(null),generation=useRef(0);
@@ -15,7 +15,7 @@ export function FolderSource({value,change,onPending}:{value:Record<string,any>;
   const ref={kind:'file' as const,id:file.id,revision:file.version,mode:'reference' as const};
   const [fresh,cap]=await Promise.all([api<File>('/files/'+file.id,undefined,undefined,signal),sourceCapability({...ref,title:file.name},signal)]);
   if(!cap.supported)throw Error(cap.reason||tr('Diese Quelle kann nicht gelesen werden.'));
-  if(fresh.folder_id!==folder||fresh.version!==ref.revision||cap.id!==ref.id||cap.kind!=='file'||cap.revision!==ref.revision||cap.mode!==ref.mode)throw Error(tr('Die Testdatei wurde geändert oder verschoben. Bitte erneut auswählen.'));
+  if(fresh.current!==true||fresh.purpose!=='user'||fresh.trashed!==false||fresh.folder_id!==folder||fresh.version!==ref.revision||cap.id!==ref.id||cap.kind!=='file'||cap.revision!==ref.revision||cap.mode!==ref.mode)throw Error(tr('Die Testdatei wurde geändert oder verschoben. Bitte erneut auswählen.'));
   return ref;
  }
  useEffect(()=>{
