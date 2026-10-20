@@ -41,6 +41,8 @@ def execute(task_id, generation=1):
         from .mobile_devices import task_sources
         with connection(task["actor_id"]) as scope_db:
             task_sources(scope_db, task)
+            from .code_block_runtime import check_child
+            check_child(scope_db,task)
         with connection() as db:
             valid = db.execute(
                 """UPDATE tasks t SET lease_until=now()+interval '60 seconds' FROM users u,memberships m
@@ -494,6 +496,9 @@ async def dispatch():
             from .device_schedules import tick as device_tick
 
             device_tick()
+            from .code_block_triggers import tick as block_tick
+
+            await asyncio.to_thread(block_tick)
         except ImportError:
             pass
         storage_tick += 1

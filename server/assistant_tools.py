@@ -693,6 +693,8 @@ def checked_sources(db, row, destination):
 
     current = sources(db, row["sources"], destination=destination)
     revisions = row.get("source_revisions", {})
+    from .code_automation_tools import check_receipts
+    check_receipts(db,revisions,row.get('task_id'))
     if any(revisions.get(str(item["id"])) != item["revision"] for item in current):
         raise HTTPException(409, "Eine verwendete Quelle wurde geändert. Die aktuelle Fassung erneut lesen.")
     for kind in RESOURCE_QUERIES:
@@ -706,7 +708,7 @@ def validate_reads(db, task, task_ids):
     """Keep tool-derived conversation context subject to current consent on every engine check."""
     user = principal(task)
     for row in db.execute(
-        "SELECT name,sources,source_revisions FROM assistant_tool_calls WHERE task_id=ANY(%s::uuid[])",
+        "SELECT task_id,name,sources,source_revisions FROM assistant_tool_calls WHERE task_id=ANY(%s::uuid[])",
         (task_ids,),
     ).fetchall():
         spec = TOOLS.get(row["name"])
@@ -786,9 +788,12 @@ def execute(task, name, arguments, call_id, check):
         if name in RESOURCE_TOOLS:
             with connection(task["actor_id"]) as db:
                 revisions.update(result_sources(db, task, name, arguments, result))
+        if name.startswith('lumen_code_'):
+            from .code_automation_tools import receipts
+            revisions.update(receipts(result))
         raw = json.dumps(result, ensure_ascii=False)
         # Collection reads include bounded notes plus up to 50 source references.
-        limit = 160000 if name == "lumen_projects_list" or name.startswith("lumen_project_") else 16000
+        limit = 160000 if name == "lumen_projects_list" or name.startswith(("lumen_project_","lumen_code_")) else 16000
         if len(raw) > limit:
             result = dict(
                 truncated=True, text=raw[:limit], hint="Use a narrower query or pagination for more detail."
@@ -899,3 +904,45 @@ def lumen_drive_create_folder(task, user, call_id, name: Title, parent_id: UUID 
     from .drive_folders import create
 
     return create(CreateFolder(id=call_id, name=name, parent_id=parent_id), user=user)
+
+
+@tool(private=True)
+def lumen_code_list(task,user,call_id,query:Query='',offset:Offset=0):
+    """Find your saved Lumen automations and current revisions. Metadata only; does not read sources or start anything."""
+    from .code_automation_tools import list_entries
+    return list_entries(user,query,offset)
+
+
+@tool(private=True)
+def lumen_code_read(task,user,call_id,entry_id:UUID):
+    """Inspect a saved automation's plan, run states, actual errors and activation/test status. Does not read source contents. Read before changing a plan; earlier revisions remain subject to current access."""
+    from .code_automation_tools import read
+    return read(user,entry_id)
+
+
+@tool(private=True,writes=True)
+def lumen_code_prepare(task,user,call_id,title:Annotated[str,Field(min_length=1,max_length=160)],plan:Annotated[str,Field(max_length=30000)],entry_id:UUID|None=None,revision:Annotated[int|None,Field(ge=1)]=None):
+    """Save an explicitly requested version3 automation draft. plan is the exact JSON {version:3,nodes:[{id,kind,title,config}]} shown in Lumen Code. Unbound sources may remain drafts; no local paths or credentials. For updates supply entry_id/current revision and preserve node IDs. Saving pauses starts; never activates or runs. Report the returned review URL/ID, not a completed automation."""
+    from .code_automation_tools import prepare
+    return prepare(user,title,plan,call_id,entry_id,revision)
+
+
+@tool(private=True,writes=True)
+def lumen_code_start(task,user,call_id,entry_id:UUID,revision:Annotated[int,Field(ge=1)],testing:bool=True):
+    """Start the explicitly requested saved automation revision. Default testing=True reads selected sources and may run AI, but performs no result actions. testing=False permits that exact plan's configured writes only when the user requested the live run. Returns immediately; never wait or repeatedly poll for child AI inside this task. Finish your response so queued model work can proceed. Human confirmation nodes remain in Lumen's run UI."""
+    from .code_automation_tools import start
+    return start(user,entry_id,revision,call_id,testing)
+
+
+@tool(private=True,writes=True)
+def lumen_code_control(task,user,call_id,entry_id:UUID,run_id:UUID,revision:Annotated[int,Field(ge=1)],action:Literal['pause','resume','cancel']):
+    """Pause, resume or explicitly cancel the requested run at its current run revision. Does not approve a human confirmation node, change its plan, activate a trigger or erase earlier results."""
+    from .code_automation_tools import control
+    return control(user,entry_id,run_id,revision,action)
+
+
+@tool(private=True,writes=True)
+def lumen_code_activation(task,user,call_id,entry_id:UUID,revision:Annotated[int,Field(ge=1)],trigger_revision:Annotated[int,Field(ge=1)],enabled:bool):
+    """Enable or pause the exact saved trigger only when explicitly requested. First inspect the current plan and both revisions with lumen_code_read. Enable requires that same plan's successful test, current source/action permissions and no open run; never substitutes a different plan or auto-approves confirmation steps."""
+    from .code_automation_tools import activation
+    return activation(user,entry_id,revision,trigger_revision,enabled)

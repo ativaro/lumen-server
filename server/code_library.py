@@ -1,6 +1,6 @@
 """Private reusable definitions; execution stays in the existing task engine."""
 from typing import Literal
-from uuid import UUID
+from uuid import UUID,uuid4
 from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -29,7 +29,7 @@ class Entry(BaseModel):
         self.title = value['title']; self.description = value['description']; self.definition=value['definition']
         if any(self.definition.get(key) for key in ('directory','workflow_id','session_id')):
             raise ValueError('Lokale Ordner und Abläufe werden in Lumen Desktop ausgewählt.')
-        if self.definition.get('flow') and __import__('json').loads(self.definition['flow']).get('version')==2 and self.definition.get('routine_id'):raise ValueError('Manuelle Bausteine haben keine verknüpfte Routine.')
+        if self.definition.get('flow') and __import__('json').loads(self.definition['flow']).get('version') in (2,3) and self.definition.get('routine_id'):raise ValueError('Manuelle Bausteine haben keine verknüpfte Routine.')
         for key in ('routine_id', 'source_task'):
             if self.definition.get(key): UUID(self.definition[key])
         return self
@@ -49,11 +49,15 @@ class Edit(Entry):
 
 
 SELECT = '''SELECT e.*,t.state AS task_state,r.enabled AS routine_enabled,
- coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','')='2' AS manual_blocks,
+ coalesce((nullif(e.definition->>'flow','')::jsonb)->>'version','') IN ('2','3') AS manual_blocks,
  (SELECT b.state FROM code_block_runs b WHERE b.entry_id=e.id ORDER BY b.created DESC LIMIT 1) AS block_state,
+ CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN
+   CASE WHEN ((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb ? 'trigger'
+   THEN bt.enabled ELSE NULL END ELSE NULL END AS block_trigger_enabled,
  (length(coalesce(e.definition->>'html',''))+length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0 AS has_content
  FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task
- LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id'''
+ LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id
+ LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id'''
 
 
 def public(row, detail=True):
@@ -67,8 +71,8 @@ def lock_routines(db, identities):
     if identities:db.execute('SELECT id FROM routines WHERE id::text=ANY(%s) AND user_id=lumen_uid() AND project_item_id IS NULL AND NOT watch_project ORDER BY id FOR UPDATE',(sorted(identities),)).fetchall()
 
 
-def locked_entries(db, identities, bound):
-    rows=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id FOR UPDATE',(list(identities),)).fetchall()
+def locked_entries(db, identities, bound,skip_locked=False):
+    rows=db.execute('SELECT * FROM code_library WHERE id=ANY(%s) ORDER BY id FOR UPDATE'+(' SKIP LOCKED' if skip_locked else ''),(list(identities),)).fetchall()
     if any(r['definition'].get('routine_id') and r['definition']['routine_id'] not in bound for r in rows):
         raise HTTPException(409,'Routine inzwischen geändert. Bitte neu laden.')
     return rows
@@ -108,13 +112,14 @@ def routine(db, identity, user):
 def check_archive(db, item, proposed, user):
     bound=sorted({d.get('routine_id') for d in (item['definition'],proposed) if d.get('routine_id')})
     active=db.execute("""WITH RECURSIVE referenced(id) AS (SELECT id FROM tasks WHERE
-        (id=%s OR (actor_id=%s AND idempotency_key LIKE ANY(%s)) OR routine_id::text=ANY(%s) OR
+        (id=%s OR (actor_id=%s AND (idempotency_key LIKE ANY(%s) OR EXISTS(
+         SELECT 1 FROM code_block_runs b WHERE b.entry_id=%s AND tasks.idempotency_key LIKE 'block:'||b.id||':%%'))) OR routine_id::text=ANY(%s) OR
          id::text IN (SELECT s->>'task_id' FROM code_block_runs b,
              LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=%s))
         UNION SELECT t.id FROM tasks t JOIN referenced r ON t.rerun_of=r.id)
         SELECT 1 FROM tasks t JOIN referenced r ON r.id=t.id
         WHERE t.state IN ('queued','running','waiting_approval','waiting_device','device_running','pause_requested') LIMIT 1""",
-        (item['last_task'],user['id'],[prefix+':'+str(item['id'])+':%' for prefix in ('code','app-change','tool-test','block-proposal')],bound,item['id'])).fetchone()
+        (item['last_task'],user['id'],[prefix+':'+str(item['id'])+':%' for prefix in ('code','app-change','tool-test','block-proposal')],item['id'],bound,item['id'])).fetchone()
     active=active or db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state IN ('running','waiting_approval') LIMIT 1",(item['id'],)).fetchone()
     if active:raise HTTPException(409,'Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.')
 
@@ -129,6 +134,7 @@ def task_entries(db, identity):
         FROM code_library e WHERE EXISTS (SELECT 1 FROM lineage l WHERE
           l.id=e.last_task OR l.routine_id::text=e.definition->>'routine_id' OR
           (l.actor_id=e.owner_id AND l.idempotency_key LIKE ANY(ARRAY['code:'||e.id||':%%','app-change:'||e.id||':%%','tool-test:'||e.id||':%%','block-proposal:'||e.id||':%%'])) OR
+          (l.actor_id=e.owner_id AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.entry_id=e.id AND l.idempotency_key LIKE 'block:'||b.id||':%%')) OR
           l.id::text IN (SELECT s->>'task_id' FROM code_block_runs b,LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=e.id))""",(identity,)).fetchall()
 
 
@@ -170,13 +176,26 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
 @router.post('')
 def create(body: Entry, user=Depends(current_user)):
     with connection(user['id']) as db:
-        bindings(db, body, user)
-        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')!=2:
-            from .code_flow_execution import configure
-            body.definition['routine_id']=str(configure(db,body,user))
-        row = db.execute('INSERT INTO code_library(owner_id,kind,title,description,definition,project_id) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *',
-                         (user['id'], body.kind, body.title, body.description, Jsonb(body.definition), body.project_id)).fetchone()
+        row=insert_entry(db,body,user)
     return public(row)
+
+
+def insert_entry(db,body,user,identity=None):
+    if identity is not None:
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-draft:'+str(identity),))
+        old=db.execute('SELECT * FROM code_library WHERE id=%s',(identity,)).fetchone()
+        if old:
+            if any(old[key]!=value for key,value in body.model_dump().items()):raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
+            return old
+    bindings(db,body,user)
+    if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version') not in (2,3):
+        from .code_flow_execution import configure
+        body.definition['routine_id']=str(configure(db,body,user))
+    row=db.execute('INSERT INTO code_library(id,owner_id,kind,title,description,definition,project_id) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *',(identity or uuid4(),user['id'],body.kind,body.title,body.description,Jsonb(body.definition),body.project_id)).fetchone()
+    if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')==3:
+        from .code_block_triggers import configure
+        configure(db,row)
+    return row
 
 
 @router.post('/import')
@@ -239,7 +258,7 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
                 adopted=Entry(kind='automation',title=target['title'],description=target['description'],definition=value,project_id=target['project_id'])
                 configure(db,adopted,user,value.get('routine_id'))
                 db.execute('UPDATE code_library SET definition=%s,revision=revision+1,updated=now() WHERE id=%s',(Jsonb(value),identity_to_adopt))
-        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')!=2 and (body.definition.get('flow')!=old['definition'].get('flow') or body.title!=old['title']):
+        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version') not in (2,3) and (body.definition.get('flow')!=old['definition'].get('flow') or body.title!=old['title']):
             from .code_flow_execution import configure
             body.definition['routine_id']=str(configure(db,body,user,old['definition'].get('routine_id')))
         if body.archived or old['archived']:
@@ -250,6 +269,9 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
             remember(db,old,user)
         db.execute('''UPDATE code_library SET title=%s,description=%s,definition=%s,project_id=%s,favorite=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s''',
                    (body.title, body.description, Jsonb(body.definition), body.project_id, body.favorite, body.archived, identity))
+        if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')==3:
+            from .code_block_triggers import configure
+            configure(db,record(db,identity))
         return public(record(db, identity))
 
 
@@ -282,7 +304,7 @@ def run(identity: UUID, body: Run, user=Depends(current_user)):
         prompt = '' if body.parent_id else item['definition'].get('prompt', '')
         kind = 'assistant'; services = body.service_ids; sources = body.context_ids
         if item['kind'] == 'automation':
-            if item['definition'].get('flow') and __import__('json').loads(item['definition']['flow']).get('version')==2:raise HTTPException(422,'Bausteine im Ablaufeditor starten.')
+            if item['definition'].get('flow') and __import__('json').loads(item['definition']['flow']).get('version') in (2,3):raise HTTPException(422,'Bausteine im Ablaufeditor starten.')
             r = routine(db, item['definition'].get('routine_id'), user)
             prompt = r['prompt'] or r['name']; kind = r['kind']
             if body.service_ids or body.context_ids or body.attachments or body.target != 'server':

@@ -769,3 +769,53 @@ def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
         attachments=[],
     )
     return {"result": invoke(task, name, arguments or {}, uuid4())}
+
+
+@server.tool()
+def lumen_server_code_list(query:str='',offset:int=0)->dict:
+    """Find your saved Lumen automations. Metadata only; no execution or source read."""
+    from .code_automation_tools import list_entries
+    if len(query)>200 or not 0<=offset<=5000:raise ValueError('Invalid query or offset')
+    return jsonable_encoder(list_entries(caller.get(),query,offset))
+
+
+@server.tool()
+def lumen_server_code_read(entry_id:str)->dict:
+    """Inspect a saved automation, run states, actual errors and test/activation revisions. Does not read source contents."""
+    from .code_automation_tools import read
+    return jsonable_encoder(read(caller.get(),UUID(entry_id)))
+
+
+@server.tool()
+def lumen_server_code_prepare(title:str,plan:str,request_id:str,entry_id:str|None=None,revision:int|None=None)->dict:
+    """Save an explicitly requested v3 JSON automation draft, paused. Reuse request_id for retries; updates require entry_id and its current revision. Never runs or activates the plan. No paths, credentials or guessed source grants."""
+    from .code_automation_tools import prepare
+    return jsonable_encoder(prepare(caller.get(),title,plan,UUID(request_id),UUID(entry_id) if entry_id else None,revision))
+
+
+@server.tool()
+def lumen_server_code_preview(entry_id:str,revision:int)->dict:
+    """Check current configured sources/actions of the saved plan without reading bodies or starting a run."""
+    from .code_automation_tools import preview
+    return jsonable_encoder(preview(caller.get(),UUID(entry_id),revision))
+
+
+@server.tool()
+def lumen_server_code_start(entry_id:str,revision:int,request_id:str,testing:bool=True)->dict:
+    """Start the requested exact saved revision and return immediately. Reuse request_id for retries. Tests read/AI but create no result actions; testing=false performs the plan's writes only when explicitly requested. Confirmation nodes remain manual."""
+    from .code_automation_tools import start
+    return jsonable_encoder(start(caller.get(),UUID(entry_id),revision,UUID(request_id),testing))
+
+
+@server.tool()
+def lumen_server_code_control(entry_id:str,run_id:str,revision:int,action:str)->dict:
+    """Pause, resume or cancel a requested run at its current revision. Does not approve a human confirmation node or change/activate a plan."""
+    from .code_automation_tools import control
+    return jsonable_encoder(control(caller.get(),UUID(entry_id),UUID(run_id),revision,action))
+
+
+@server.tool()
+def lumen_server_code_activation(entry_id:str,revision:int,trigger_revision:int,enabled:bool)->dict:
+    """Enable/pause the explicitly requested saved trigger after inspecting both revisions. Enable requires the exact plan's successful test and current selected permissions; never auto-approves confirmation nodes."""
+    from .code_automation_tools import activation
+    return jsonable_encoder(activation(caller.get(),UUID(entry_id),revision,trigger_revision,enabled))

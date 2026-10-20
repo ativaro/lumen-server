@@ -89,7 +89,7 @@ class Advance(BaseModel):
 def listing(identity:UUID,user=Depends(current_user)):
     with connection(user['id']) as db:
         record(db,identity)
-        return db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC LIMIT 5',(identity,)).fetchall()
+        return db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND (state NOT IN ('completed','cancelled') OR id IN (SELECT id FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC",(identity,identity)).fetchall()
 
 
 @router.post('/{identity}/block-runs')
@@ -101,6 +101,9 @@ def start(identity:UUID,body:Start,user=Depends(current_user)):
             if replay['testing']!=body.testing or replay['value']['initial']!=body.input or replay['entry_revision']!=body.revision:raise HTTPException(409,'Durchlauf-ID wurde bereits anders verwendet.')
             return replay
         if item['kind']!='automation' or item['archived'] or item['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
+        if json.loads(item['definition'].get('flow','{}')).get('version')==3:
+            from .code_block_runtime import start as start_v3
+            return start_v3(db,item,body,user)
         try:plan=configured(parse(item['definition'].get('flow','')))
         except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
         check_sources(db,plan,user)
@@ -173,6 +176,9 @@ def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
         run=db.execute('SELECT * FROM code_block_runs WHERE id=%s AND entry_id=%s FOR UPDATE',(run_id,identity)).fetchone()
         if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
         if run['revision']!=body.revision:raise HTTPException(409,'Durchlauf inzwischen geändert. Bitte neu laden.')
+        if run['value']['plan']['version']==3:
+            from .code_block_runtime import advance as advance_v3
+            return advance_v3(db,item,run,body.action,user)
         if run['state'] in TERMINAL:return run
         value=run['value'];step=value['steps'][run['cursor']];node=value['plan']['nodes'][run['cursor']]
         if body.action=='cancel':
@@ -241,6 +247,11 @@ def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
     with connection(user['id']) as db:
         item=record(db,identity)
         if item['kind']!='automation' or item['archived'] or item['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
+        if json.loads(item['definition'].get('flow','{}')).get('version')==3:
+            from .code_block_sources import configured as configured_v3,labels as labels_v3
+            try:plan=configured_v3(parse(item['definition']['flow']))
+            except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
+            return dict(labels=labels_v3(db,plan,user),writes=False)
         try:plan=configured(parse(item['definition'].get('flow','')))
         except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
         check_sources(db,plan,user);labels=[]
@@ -259,3 +270,7 @@ def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
             elif n['kind']=='notify':label='Persönliche Lumen-Benachrichtigungen'
             labels.append(label)
         return dict(labels=labels,writes=False)
+
+
+from .code_block_triggers import router as trigger_router
+router.include_router(trigger_router)
