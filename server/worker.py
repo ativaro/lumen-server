@@ -33,7 +33,9 @@ def execute(task_id, generation=1):
         return
     from . import native_tools
 
-    native = native_tools.enabled(task)
+    from . import project_chat
+    project_scope=project_chat.bound(task)
+    native = native_tools.enabled(task) and not project_scope
 
     source_task_ids = [str(task["id"])]
 
@@ -59,6 +61,7 @@ def execute(task_id, generation=1):
             sources(db, task["context_ids"], destination=task["workspace_id"])
             from .assistant_tools import validate_reads
 
+            project_chat.validate(db,task)
             validate_reads(db, task, source_task_ids)
             from .memory_sources import validate as validate_context
             validate_context(db, source_task_ids, destination=task['workspace_id'])
@@ -99,7 +102,7 @@ def execute(task_id, generation=1):
                     (allowed,),
                 ).fetchall()
                 rows = sources(db, [row["id"] for row in rows], destination=task["workspace_id"])
-            if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native:
+            if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native and not project_scope:
                 from .memory_retrieval import memories, notes
                 from .mobile_devices import task_scope
                 scopes = task_scope(task)
@@ -116,7 +119,8 @@ def execute(task_id, generation=1):
             from .context import text as attachment_text
 
             attachments = attachment_text(db, task["attachments"], destination=task["workspace_id"])
-        context = ''
+            if project_scope:task['_project_chat_characters']=len(attachments)
+        context = project_chat.instruction(task) if project_scope else ''
         delivered = []
         for row in rows:
             if len(context) >= 60000: break
@@ -325,7 +329,7 @@ def execute(task_id, generation=1):
             try:
                 from .mobile_devices import task_scope
                 scopes = task_scope(task)
-                if scopes is None or 'memory' in scopes:
+                if not project_scope and (scopes is None or 'memory' in scopes):
                     learn(task)
             except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
     except WaitingForService:

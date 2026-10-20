@@ -9,7 +9,7 @@ AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tas
 TOOL_AREAS = {
     'lumen_media_list': ('media',),
     'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
-    'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
+    'lumen_project_source_read': ('projects',), 'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
     'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),
     'lumen_weather_forecast': ('tasks',), 'lumen_tasks_list': ('tasks',),
     'lumen_notes_search': ('notes',), 'lumen_notes_read': ('notes',),

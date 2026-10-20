@@ -249,6 +249,11 @@ def submit(body, user, *, transaction=None, snapshots=None):
         request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
     request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
     with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
+        from . import project_chat
+        parent_scope=project_chat.lookup(db,body.parent_id)
+        if parent_scope:
+            project_chat.lock(db,parent_scope)
+            project_chat.inputs(db,parent_scope,body)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.workspace_id),)
@@ -347,6 +352,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
         else:
             db.execute("UPDATE tasks SET state='waiting_device' WHERE id=%s", (row["id"],))
             row["state"] = "waiting_device"
+        if parent_scope:project_chat.inherit(db,row,parent_scope,user)
         event(db, body.workspace_id, "task.created", {"id": str(row["id"])})
     return row
 
@@ -360,11 +366,13 @@ TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     r.revision AS current_routine_revision,p.item_id AS project_item_id,
     i.title AS project_item_title,i.kind AS project_kind,
     lumen_role(t.workspace_id) IN ('manager','editor') AS can_write,
-    root.title AS conversation_title
+    root.title AS conversation_title,
+    CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title') END AS project_context
     FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id
     LEFT JOIN routines r ON r.id=t.routine_id
     LEFT JOIN project_runs p ON p.task_id=t.id
-    LEFT JOIN project_items i ON i.id=p.item_id """
+    LEFT JOIN project_items i ON i.id=p.item_id
+    LEFT JOIN project_chat_contexts pc ON pc.task_id=t.id """
 
 
 @router.get("/tasks")
