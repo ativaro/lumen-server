@@ -123,6 +123,8 @@ def create_collection(body: Collection, user=Depends(current_user)):
     workspace = personal_storage(user)
     access(user, workspace, True)
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_device
+        lock_device(db, user, 'notes')
         from .note_collections_sync import lock
 
         lock(db, workspace)
@@ -137,6 +139,8 @@ def delete_collection(body: Collection, document_id: UUID | None = None, user=De
     workspace = collection_storage(user, body.collection, document_id)
     access(user, workspace, True)
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_device
+        lock_device(db, user, 'notes')
         from .note_collections_sync import lock
 
         lock(db, workspace)
@@ -437,6 +441,8 @@ def rename_collection(body: RenameCollection, document_id: UUID | None = None, u
     from .note_collections_sync import lock
 
     with connection(user["id"]) as db:
+        from .mobile_devices import lock as lock_device
+        lock_device(db, user, 'notes')
         from .memory_lifecycle import lock as permission_lock
         permission_lock(db, workspace)
         lock(db, workspace)

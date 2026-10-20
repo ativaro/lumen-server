@@ -1,4 +1,4 @@
-"""Paired-device proof exchange. First slice permits only reading Notes, no jobs."""
+"""Paired-device proof exchange and scoped Notes access; no job or other app access."""
 import hashlib
 import os
 import secrets
@@ -93,7 +93,7 @@ def exchange(body: Exchange, request: Request, response: Response):
                         secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
     response.headers['Cache-Control'] = 'no-store'
     return {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-            'app': 'notes', 'access': 'read', 'expires': session['expires']}
+            'app': 'notes', 'access': 'read_write', 'expires': session['expires']}
 
 
 def authorize(request, user):
@@ -113,20 +113,36 @@ def authorize(request, user):
     path = getattr(request.scope.get('route'), 'path', '')
     if (request.method, path) == ('POST', '/api/auth/logout'):
         return
-    # Write/worker paths need atomic device-grant locks before they can join this contract.
+    if path == '/api/documents' and request.method == 'POST':
+        return  # The document's actual area is checked and locked by the writer.
+    if path == '/api/note-collections' and request.method in ('POST', 'PATCH', 'DELETE'):
+        return
+    if request.method == 'POST' and path in ('/api/note-drafts/tags', '/api/note-drafts/template', '/api/notes/daily'):
+        return
     if request.method == 'GET':
-        if path in ('/api/me', '/api/note-collections'):
+        if path in ('/api/me', '/api/note-collections', '/api/note-templates'):
             return
         if path == '/api/documents' and request.query_params.get('kind', 'note') == 'note':
             return
-        if path in ('/api/documents/{identity}', '/api/documents/{identity}/export'):
-            try:
-                identity = UUID(request.path_params['identity'])
-            except (ValueError, KeyError):
-                raise HTTPException(404, 'Notiz nicht gefunden.') from None
-            with connection(user['id']) as db:
-                note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note' AND NOT deleted", (identity,)).fetchone()
-            if note:
-                return
-            raise HTTPException(404, 'Notiz nicht gefunden.')
+    if (path == '/api/documents/{identity}' and request.method in ('GET', 'PATCH', 'DELETE')) or (
+        path == '/api/documents/{identity}/export' and request.method == 'GET'
+    ):
+        try:
+            identity = UUID(request.path_params['identity'])
+        except (ValueError, KeyError):
+            raise HTTPException(404, 'Notiz nicht gefunden.') from None
+        with connection(user['id']) as db:
+            note = db.execute("SELECT 1 FROM documents WHERE id=%s AND kind='note' AND NOT deleted", (identity,)).fetchone()
+        if note:
+            return
+        raise HTTPException(404, 'Notiz nicht gefunden.')
     raise HTTPException(403, 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.')
+
+
+def lock(db, user, area):
+    from psycopg.errors import InsufficientPrivilege
+    try:
+        db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)',
+                   (user['device_id'], user['csrf'], origin(), area))
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Die App-Sitzung oder Gerätefreigabe wurde entzogen.') from None
