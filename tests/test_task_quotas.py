@@ -11,7 +11,7 @@ def test_pending_quota_is_atomic_replay_does_not_cost_and_users_are_independent(
     def submit(i):
         return a.post(
             "/api/tasks",
-            json=dict(workspace_id=str(user["workspace_id"]), prompt="Quota test", idempotency_key=str(i)),
+            json=dict(prompt="Quota test", idempotency_key=str(i)),
         )
 
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -23,7 +23,7 @@ def test_pending_quota_is_atomic_replay_does_not_cost_and_users_are_independent(
         b.post(
             "/api/tasks",
             json=dict(
-                workspace_id=str(other["workspace_id"]), prompt="Other user", idempotency_key=str(uuid4())
+                prompt="Other user", idempotency_key=str(uuid4())
             ),
         ).status_code
         == 200
