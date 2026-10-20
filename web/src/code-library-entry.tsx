@@ -25,7 +25,7 @@ export function CodeEntry({editRoutine,editTool,entry,projects,onDirty,back,open
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");setNotice("");try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}}
   function accepted(value:Entry){setSaved(value);setDraft(value);setDirty(false);return value;}
   async function save(changes:Partial<Entry>={}){const value=accepted(await api<Entry>("/code-library/"+saved.id,editBody(draft,changes),"PUT"));if(value.kind==="automation")setRoutines(await api("/routines"));return value;}
-  const blocks=!!draft.definition.flow&&JSON.parse(draft.definition.flow).version===2;
+  const blocks=!!draft.definition.flow&&[2,3].includes(JSON.parse(draft.definition.flow).version);
   const flow:Flow|null=draft.definition.flow&&!blocks?JSON.parse(draft.definition.flow):null;
   const bound=routines.find(v=>v.id===draft.definition.routine_id);
   return <div className="lc-detail">
