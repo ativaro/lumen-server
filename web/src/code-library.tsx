@@ -42,7 +42,7 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(blockDrafts.current.size){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>{window.removeEventListener('beforeunload',warn);blockDrafts.current.clear();dirtyReporter.current(false);};},[]);
   const [details,setDetails]=useState(false),[editingTool,setEditingTool]=useState(false),[editingRoutine,setEditingRoutine]=useState<false|"routine"|"clock">(false);
   const [imported,setImported]=useState<object|null>(null);
-  const request=useRef<AbortController|null>(null),pending=useRef(false),heading=useRef<HTMLHeadingElement>(null);
+  const request=useRef<AbortController|null>(null),pending=useRef(false),creationIntent=useRef(''),heading=useRef<HTMLHeadingElement>(null);
   const createKind=category==="tool"||category==="routine"||category==="automation"||category==="code"?category:undefined;
   const params = new URLSearchParams({query,sort,archived:String(category==="archive"),favorite:String(category==="favorites"),attention:String(category==="attention")});
   params.set("include_legacy",String(category==="app"||category==="archive"));
@@ -76,7 +76,7 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
     event.preventDefault();if(rows[next]){setSelectedId(rows[next].id);list.current?.querySelectorAll<HTMLButtonElement>('[data-select-entry]')[next]?.focus();}}
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
   function back(){setEditingTool(false);setEditingRoutine(false);setDetails(false);setEntry(null);onSelect(null);setRefresh(v=>v+1);}
-  if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation initialKind={createKind} projects={projects} close={()=>setCreating(false)} onDirty={draftDirty} create={body=>void action(async()=>{const created=await api<Entry>("/code-library",body);setCreating(false);onSelect(created.id);})} busy={busy}/></section>;
+  if(creating)return <section className="lc-page">{error&&<p className="error" role="alert">{error}</p>}<NewCreation initialKind={createKind} projects={projects} close={()=>{creationIntent.current='';setCreating(false);}} onDirty={draftDirty} create={body=>{if(!creationIntent.current)creationIntent.current=crypto.randomUUID();void action(async()=>{const created=await api<Entry>("/code-library?operation_id="+creationIntent.current,body);creationIntent.current='';setCreating(false);onSelect(created.id);});}} busy={busy}/></section>;
   return <section className="lc-page">
     {!(entry&&(entry.kind==="app"&&!entry.archived&&!details||editingTool||editingRoutine||isBlocks||entry.kind==="code"&&!details&&!entry.archived))&&<PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr(categoryTitles[category]||"Meine Sammlung")}>{category!=="app"&&<button className="primary" onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr(createKind?creationLabels[createKind]:"Neu erstellen")}</button>}</PageTitle>}
     {error&&<p className="error" role="alert">{error}</p>}
