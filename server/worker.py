@@ -61,7 +61,7 @@ def execute(task_id, generation=1):
             sources(db, task["context_ids"], destination=task["workspace_id"])
             from .assistant_tools import validate_reads
 
-            project_chat.validate(db,task)
+            project_chat.validate(db,task,task_ids=source_task_ids)
             validate_reads(db, task, source_task_ids)
             from .memory_sources import validate as validate_context
             validate_context(db, source_task_ids, destination=task['workspace_id'])
