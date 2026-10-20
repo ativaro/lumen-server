@@ -3826,5 +3826,22 @@
   "Ungültige Quellenreferenz.": "Invalid source reference.",
   "Ungültige Zeitzone.": "Invalid time zone.",
   "Ungültiger Dateiname.": "Invalid file name.",
-  "ist nicht vorhanden": "does not exist"
+  "ist nicht vorhanden": "does not exist",
+  "Auslöser wird geladen …": "Loading trigger…",
+  "Bearbeitung beenden": "Finish editing",
+  "Dieser Ablauf läuft auf dem Lumen Server weiter, auch wenn du diese Ansicht schließt.": "This workflow keeps running on Lumen Server when you close this view.",
+  "Letzte Durchläufe": "Recent runs",
+  "Vollständiger Fehler": "Full error",
+  "Automatischer Start": "Automatic start",
+  "Dieser Ablauf startet manuell. Einen Auslöser wählst du beim Bearbeiten des Starts.": "This workflow starts manually. Choose a trigger when editing the start.",
+  "Aktivieren benötigt einen erfolgreichen Test dieser gespeicherten Fassung. Speichern aktiviert nichts.": "Activation requires a successful test of this saved version. Saving does not activate it.",
+  "Test dieser Fassung": "Test of this version",
+  "Erfolgreich": "Successful",
+  "Erneut testen": "Test again",
+  "Nächster Start": "Next start",
+  "Tagesbudget": "Daily budget",
+  "Für dein Konto · letzte 24 Stunden": "Your account · last 24 hours",
+  "Parallele Durchläufe": "Concurrent runs",
+  "pro Ablauf": "per workflow",
+  "Wenn PDF braucht zuerst Datei lesen und danach Mich informieren für den Sonst-Pfad.": "The PDF branch needs Read file before it and Notify me after it for the otherwise path."
 }
