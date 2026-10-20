@@ -25,11 +25,6 @@ CATALOG.update({
     'filter_text':('Verarbeiten','Text filtern','Passende Textzeilen behalten.'),
     'project_note':('Handeln','Projekt ergänzen','Das Ergebnis in die gewählte Projektnotiz übernehmen.'),
 })
-LATER = {'Start': ['Zeitpunkt', 'Neue Datei in Drive', 'Nachricht', 'Termin', 'Projektänderung'],
-         'Verarbeiten': ['Quellen durchsuchen'], 'Handeln': ['Projekt ergänzen'],
-         'Steuern': ['Mehrere Elemente durchlaufen']}
-
-
 def node(kind, config='', title=None):
     return dict(id=uuid4().hex, kind=kind, title=title or tr(CATALOG[kind][1]), config=config)
 
