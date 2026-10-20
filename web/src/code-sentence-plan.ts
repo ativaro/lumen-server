@@ -22,7 +22,8 @@ export function config(n:Node):Record<string,any>{try{const v=JSON.parse(n.confi
 const exact=(v:Record<string,any>,keys:string[])=>Object.keys(v).sort().join(',')===[...keys].sort().join(',');
 const uuid=(v:unknown)=>typeof v==='string'&&/^[a-f0-9]{32}$/i.test(v.replace(/^urn:uuid:/,'').replace(/^\{(.*)\}$/,'$1').replaceAll('-',''));
 const objectValue=(v:any)=>v!==null&&typeof v==='object'&&!Array.isArray(v);
-function reference(v:any){if(!objectValue(v)||!exact(v,['id','kind','revision','mode'])||!uuid(v.id)||!['note','file','conversation'].includes(v.kind)||!Number.isInteger(v.revision)||v.revision<1||!['reference','copy'].includes(v.mode))throw Error('Ungültige Quellenreferenz.');}
+const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number(v.slice(0,4))>0&&Number.isFinite(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+function reference(v:any){if(!objectValue(v)||!['id','kind','revision'].every(k=>k in v)||Object.keys(v).some(k=>!['id','kind','revision','mode'].includes(k))||!uuid(v.id)||!['note','file','conversation'].includes(v.kind)||!Number.isInteger(v.revision)||v.revision<1||'mode' in v&&!['reference','copy'].includes(v.mode))throw Error('Ungültige Quellenreferenz.');}
 function projectReference(v:any){if(!objectValue(v)||Object.keys(v).some(k=>!['project_id','revision'].includes(k))||'project_id' in v&&(typeof v.project_id!=='string'||v.project_id!==''&&!uuid(v.project_id))||'revision' in v&&(!Number.isInteger(v.revision)||v.revision<0))throw Error('Ungültige Projektreferenz.');}
 function source(v:any){
  const allowed:Record<string,string[]>={text:['text'],file:['ref'],message:['text','sender','subject','has_attachment'],calendar:['text','subject'],project:['project_id','revision']};
@@ -32,7 +33,7 @@ function source(v:any){
  if('trigger' in v){const t=v.trigger;if(!objectValue(t))throw Error('Ungültige Auslöserfelder.');
   if(t.kind==='clock'){
    if(!('clock' in t)||Object.keys(t).some(k=>!['kind','clock','timezone'].includes(k)))throw Error('Ungültige Auslöserfelder.');
-   const c=t.clock;if(!objectValue(c)||!exact(c,['kind','time','date','days','month_day','minutes'])||!['once','daily','weekly','monthly','interval'].includes(c.kind)||typeof c.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time)||typeof c.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(c.date)||new Date(c.date+'T00:00:00Z').toISOString().slice(0,10)!==c.date||!Array.isArray(c.days)||c.days.length>7||c.days.some((d:any)=>!Number.isInteger(d)||d<0||d>6)||c.kind==='weekly'&&!c.days.length||!Number.isInteger(c.month_day)||c.month_day<1||c.month_day>31||!Number.isInteger(c.minutes)||c.minutes<15||c.minutes>525600)throw Error('Ungültiger Zeitplan.');
+   const c=t.clock;if(!objectValue(c)||!exact(c,['kind','time','date','days','month_day','minutes'])||!['once','daily','weekly','monthly','interval'].includes(c.kind)||typeof c.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time)||!validDate(c.date)||!Array.isArray(c.days)||c.days.length>7||c.days.some((d:any)=>!Number.isInteger(d)||d<0||d>6)||c.kind==='weekly'&&!c.days.length||!Number.isInteger(c.month_day)||c.month_day<1||c.month_day>31||!Number.isInteger(c.minutes)||c.minutes<15||c.minutes>525600)throw Error('Ungültiger Zeitplan.');
    if('timezone' in t){if(typeof t.timezone!=='string'||!t.timezone||t.timezone.length>80||/[\x00-\x1f\x7f-\x9f]/.test(t.timezone)||/^[+-]/.test(t.timezone))throw Error('Ungültige Zeitzone.');try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
   }else if(!['file','project'].includes(t.kind)||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');
  }
@@ -98,7 +99,7 @@ function conditionError(c:Condition,keys:string[],depth=0):boolean{
  if('not' in c)return !exact(c,['not'])||conditionError(c.not,keys,depth+1);
  if(!exact(c,['field','op','value']))return true;
  if(!keys.includes(c.field)||!fields[c.field]||!operators[fields[c.field][1]].includes(c.op))return true;
- const kind=c.op==='exists'?'boolean':fields[c.field][1];return typeof c.value!==(kind==='text'?'string':kind)||kind==='number'&&!Number.isFinite(c.value)||typeof c.value==='string'&&(c.value.length>2000||c.value.includes('\0'));
+ const kind=c.op==='exists'?'boolean':fields[c.field][1];return typeof c.value!==(kind==='text'?'string':kind)||kind==='number'&&!Number.isFinite(c.value)||typeof c.value==='string'&&([...c.value].length>2000||c.value.includes('\0'));
 }
 export function sentenceError(plan:SentencePlan):string{
  if(!plan.nodes.length)return 'Bitte eine Aktion ergänzen.';
@@ -119,5 +120,5 @@ export function sentenceError(plan:SentencePlan):string{
   }catch(e){return (e as Error).message;}
  }
  try{const canonical=flatten(tree(plan),plan.version);if(canonical.nodes.some((n,i)=>Object.keys(n).some(key=>n[key as keyof Node]!==plan.nodes[i][key as keyof Node])))return 'Die Reihenfolge der Wege passt nicht zum Ablauf.';}catch(e){return (e as Error).message;}
- return plan.nodes.length<2||!plan.nodes.some(n=>['read_file','ai','ai_check','filter_text','project_note','save_file','save_note','create_task','notify'].includes(n.kind))?'Bitte eine Aktion ergänzen.':'';
+ return plan.nodes.length<2?'Bitte eine Aktion ergänzen.':'';
 }

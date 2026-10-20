@@ -5,9 +5,11 @@ import {tr,useLanguage} from './i18n';
 import {ClockEditor,defaultClock} from './code-clock-editor';
 import {newFlow,type Flow} from './code-flow-editor';
 import {sourceCapability,type SourceCapability} from './context-source';
-import {available,config,defaultCondition,fields,flatten,makeNode,names,newSentence,operators,patchTree,sentenceError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
+import {available,config,defaultCondition,fields,flatten,makeNode,names,newSentence as newPlan,operators,patchTree,sentenceError as planError,tree,type Condition,type Node,type Project,type SentencePlan,type TreeNode} from './code-sentence-plan';
 import './code-sentence-editor.css';
-export {newSentence,sentenceError};
+export const newSentence=():SentencePlan=>{const plan=newPlan();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title)}))};};
+export const sentenceError=(plan:SentencePlan)=>tr(planError(plan));
+function translatedNode(kind:string){const n=makeNode(kind);return {...n,title:tr(n.title),...(n.end?{end:{...n.end,title:tr(n.end.title)}}:{})};}
 export type {Node,Project,SentencePlan};
 
 type Destination={parent?:string;branch?:number|'otherwise'};
@@ -15,10 +17,10 @@ type Draft={node:TreeNode;destination?:Destination;original?:string};
 const sourceNames:Record<string,string>={text:'Text',file:'Ausgewählte Quelle',message:'Eingefügte Nachricht',calendar:'Eingefügter Termin',project:'Lumen-Projekt'};
 const comparisons:Record<string,string>={contains:'enthält',equals:'ist gleich',starts_with:'beginnt mit',ends_with:'endet mit',exists:'ist vorhanden',greater:'ist größer als',less:'ist kleiner als',at_least:'ist mindestens',at_most:'ist höchstens'};
 function object(n:Node){try{return config(n);}catch{return {};}}
-function conditionLabel(c:Condition):string{
- if('all' in c)return c.all.map(conditionLabel).join(' '+tr('UND')+' ');
- if('any' in c)return c.any.map(conditionLabel).join(' '+tr('ODER')+' ');
+function conditionLabel(c:Condition,depth=0):string{
+ if('all' in c||'any' in c){const rows='all' in c?c.all:c.any,label=rows.map(v=>conditionLabel(v,depth+1)).join(' '+tr('all' in c?'UND':'ODER')+' ');return depth?'('+label+')':label;}
  if('not' in c)return tr('NICHT')+' ('+conditionLabel(c.not)+')';
+ if(c.op==='exists')return tr(fields[c.field]?.[0]||c.field)+' '+tr(c.value?'ist vorhanden':'ist nicht vorhanden');
  return tr(fields[c.field]?.[0]||c.field)+' '+tr(comparisons[c.op]||c.op)+' '+(typeof c.value==='boolean'?tr(c.value?'Ja':'Nein'):String(c.value));
 }
 function ConditionEditor({value,change,keys,depth=0}:{value:Condition;change:(v:Condition)=>void;keys:string[];depth?:number}){
@@ -97,13 +99,13 @@ export function SentenceBuilder({value,change,projects,disabled=false}:{value:Se
   if(!destination.parent)return next;
   return patchTree(items,destination.parent,n=>destination.branch==='otherwise'?{...n,otherwise:next}:typeof destination.branch==='number'?{...n,cases:n.cases!.map((c,i)=>i===destination.branch?{...c,steps:next}:c)}:{...n,steps:next});
  }
- function add(destination:Destination={}){open(makeNode('ai'),destination);}
+ function add(destination:Destination={}){open(translatedNode('ai'),destination);}
  function append(next:TreeNode[],destination:Destination,n:TreeNode):TreeNode[]{
   if(!destination.parent)return [...next,n];
   return patchTree(next,destination.parent,p=>destination.branch==='otherwise'?{...p,otherwise:[...p.otherwise!,n]}:typeof destination.branch==='number'?{...p,cases:p.cases!.map((c,i)=>i===destination.branch?{...c,steps:[...c.steps,n]}:c)}:{...p,steps:[...p.steps!,n]});
  }
  function apply(){
-  if(!draft||pending||disabled)return;const next=draft.original?patchTree(items,draft.original,()=>draft.node):append(items,draft.destination!,draft.node),plan=flatten(next,value.version),issue=sentenceError(plan);
+  if(!draft||pending||disabled)return;const next=draft.original?patchTree(items,draft.original,()=>draft.node):append(items,draft.destination!,draft.node),plan=flatten(next,value.version),issue=planError(plan);
   if(issue&&issue!=='Bitte eine Aktion ergänzen.'){setError(tr(issue));return;}
   publish(next);close();
  }
@@ -121,7 +123,7 @@ export function SentenceBuilder({value,change,projects,disabled=false}:{value:Se
  {value.version===2&&<p className="muted">{tr('Vorhandener Ablauf · Version 2. Kennungen und Einstellungen bleiben erhalten.')}</p>}
  <dialog className="ls-dialog" ref={dialog} aria-labelledby="ls-dialog-title" onCancel={e=>{e.preventDefault();close();}}>{current&&<><header><h2 id="ls-dialog-title">{tr(current.kind==='manual'?'Lumen · Start bearbeiten':draft.original?'Lumen · Aktion bearbeiten':'Lumen · Aktion ergänzen')}</h2><button type="button" onClick={close} aria-label={tr('Schließen')}><X size={20}/></button></header><form onSubmit={e=>{e.preventDefault();apply();}}>
  <fieldset disabled={disabled}><label>{tr('Name')}<input value={current.title} maxLength={160} required onChange={e=>update({...current,title:e.target.value})}/></label>
- {!draft.original&&<label>{tr('Aktion')}<select value={current.kind} onChange={e=>{setPending(false);update(makeNode(e.target.value));}}>{Object.keys(names).filter(k=>!['manual','end_each'].includes(k)&&(value.version===3||['read_file','if_pdf','ai','approval','save_file','save_note','create_task','notify'].includes(k))).map(k=><option key={k} value={k}>{tr(names[k])}</option>)}</select></label>}
+ {!draft.original&&<label>{tr('Aktion')}<select value={current.kind} onChange={e=>{setPending(false);update(translatedNode(e.target.value));}}>{Object.keys(names).filter(k=>!['manual','end_each'].includes(k)&&(value.version===3||['read_file','if_pdf','ai','approval','save_file','save_note','create_task','notify'].includes(k))).map(k=><option key={k} value={k}>{tr(names[k])}</option>)}</select></label>}
  {current.kind==='manual'?(value.version===3?<SourceEditor key={current.id+':'+c.kind} value={c} change={updateConfig} projects={projects} onPending={setPending}/>:<p>{tr('Dieser vorhandene Ablauf startet manuell.')}</p>):current.kind==='read_file'?<SourcePicker value={current.config?c:undefined} change={updateConfig} onPending={setPending}/>:['project_note','create_task'].includes(current.kind)?<ProjectPicker key={current.id} value={c} change={updateConfig} projects={projects} task={current.kind==='create_task'} onPending={setPending}/>:current.kind==='condition'?<ConditionEditor value={c as Condition} change={updateConfig} keys={keys}/>:current.kind==='choose'?<div className="ls-case-editor">{current.cases!.map((item,i)=><section key={i}><h3>{tr('Weg')} {i+1}</h3><ConditionEditor value={item.when} change={when=>update({...current,cases:current.cases!.map((v,j)=>i===j?{...v,when}:v)})} keys={keys}/><p className="muted">{item.steps.length} {tr('Aktionen in diesem Weg')}</p><button type="button" disabled={current.cases!.length===1} onClick={()=>update({...current,cases:current.cases!.filter((_,j)=>i!==j)})}>{tr('Weg mit seinen Aktionen entfernen')}</button></section>)}<button type="button" disabled={current.cases!.length>=12} onClick={()=>update({...current,cases:[...current.cases!,{when:defaultCondition(),steps:[]}]})}><Plus size={16}/>{tr('Weg ergänzen')}</button><p>{tr('Aktionen ergänzt du anschließend im jeweiligen Weg des Satzes.')}</p></div>:current.kind==='for_each'?<p>{tr('Der vorherige Text wird in höchstens 20 Zeilen aufgeteilt. Ergänze die Aktionen anschließend innerhalb der Wiederholung im Satz. Verschachtelung höchstens drei Ebenen; insgesamt höchstens 1.000 Schritte.')}</p>:current.kind==='delay'?<label>{tr('Wartezeit in Sekunden')}<input type="number" min={0} max={3600} required value={current.config} onChange={e=>update({...current,config:e.target.value})}/></label>:['ai','ai_check','filter_text','save_file','save_note'].includes(current.kind)?<label>{tr(current.kind==='save_file'?'Dateiname (.txt)':current.kind==='save_note'?'Titel der neuen Notiz':current.kind==='filter_text'?'Zeilen enthalten':'Auftrag')}<textarea rows={current.kind==='ai'||current.kind==='ai_check'?5:2} maxLength={['ai','ai_check'].includes(current.kind)?4096:200} value={current.config} onChange={e=>update({...current,config:e.target.value})}/></label>:<p>{tr(current.kind==='approval'?'Ergebnis prüfen, bevor die nächsten Aktionen laufen.':current.kind==='if_pdf'?'PDF weiterverarbeiten; andere Dateien zum nächsten Melden überspringen.':'Das vorherige Ergebnis wird in Lumen angezeigt.')}</p>}
  {current.kind==='save_note'&&<p className="muted">{tr('Das Feld bestimmt den Titel. Der Inhalt kommt aus dem Start oder dem vorherigen Schritt. Ein Test legt keine Notiz an.')}</p>}
  </fieldset>{pending&&<p role="status">{tr('Auswahl wird geprüft …')}</p>}{error&&<p className="error" role="alert">{error}</p>}<footer><button type="button" onClick={close}>{tr('Abbrechen')}</button><button type="submit" className="primary" disabled={pending||disabled}>{tr('Übernehmen')}</button></footer></form></>}</dialog>
