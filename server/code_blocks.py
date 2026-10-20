@@ -72,7 +72,7 @@ def portable_prompt(plan):
 
 
 def capabilities():
-    from .code_block_v3 import KINDS,SOURCE_FIELDS,MAX_LOOP_ITEMS,MAX_EXECUTIONS
+    from .code_block_v3 import KINDS,SOURCE_FIELDS,MAX_LOOP_ITEMS,MAX_EXECUTIONS,source
     from .code_conditions import FIELDS,OPERATORS
     from .context import ContextRef
     from .code_clock import default
@@ -83,15 +83,25 @@ def capabilities():
         'for_each':{'nodes':['owned-node-id'],'end':'end-node-id'},'project_note':{'project_id':'explicit-selected-UUID','revision':1},
         'create_task':{'project_id':'explicit-selected-UUID','parent_id':'explicit-selected-initiative-UUID'},
     }
-    return dict(version=3,kinds={kind:dict(group=CATALOG[kind][0],title=CATALOG[kind][1],description=CATALOG[kind][2]) for kind in sorted(KINDS)},
+    contract=dict(version=3,kinds={kind:dict(group=CATALOG[kind][0],title=CATALOG[kind][1],description=CATALOG[kind][2]) for kind in sorted(KINDS)},
         source_kinds=sorted(SOURCE_FIELDS),condition_fields_by_source={kind:sorted(fields) for kind,fields in SOURCE_FIELDS.items()},
         source_config_examples=dict(text=dict(kind='text',text=''),file=dict(kind='file',ref=None),message=dict(kind='message',text='',sender='',subject='',has_attachment=False),calendar=dict(kind='calendar',text='',subject=''),project=dict(kind='project',project_id='',revision=0)),context_ref=ContextRef.model_json_schema(),
         fields={key:dict(title=title,type=kind,operators=list(OPERATORS[kind])) for key,(title,kind) in FIELDS.items()},
         config_examples={**{kind:json.dumps(value,ensure_ascii=False,separators=(',',':')) for kind,value in examples.items()},'ai':'Describe the transformation','ai_check':'Question answered with matched:boolean and text:string','filter_text':'Keep lines containing this text','delay':'30','end_each':'matching-for_each-node-id','save_file':'result.txt','save_note':'Result title','approval':'','notify':'','if_pdf':''},
         triggers=dict(manual=None,clock=dict(kind='clock',clock=default(),timezone='Europe/Zurich'),file=dict(kind='file'),project=dict(kind='project'),folder=dict(kind='folder',folder_id='',revision=0)),
-        rules=['Every node has id:32 unique lowercase hex, kind, title and config:string.','First and only start is manual. Serialize one source_config_examples object as JSON for manual.config. condition_fields_by_source describes runtime fields, not allowed source config keys.','Node IDs and branch/loop ownership are local to this plan.','Use current explicit ContextRef/project IDs and revisions; unbound file refs may be null and project IDs empty in drafts.','Message/calendar inputs are pasted data, not inbox/calendar connectors. Optional fields: text, sender/subject/has_attachment for messages, text/subject for calendars.','Clock trigger is optional on source JSON. File/project triggers match that input kind; file follows only the selected Drive version family.','choose takes first matching typed case, else otherwise. all/any/not are condition groups. Flat node order must match nested ownership; no cycles.','for_each owns its body and matching end_each; the latter config is the loop node ID.','Only the one-node initial draft is temporary. Saving pauses starts and never runs or activates.','Read current plan before CAS edit. Test reads/AI but creates no result actions; activation requires that exact plan\'s successful test.','AI and AI checks return JSON text; ai_check also returns matched:boolean. Human approval is never given by a tool.'],
-        folder_trigger_rules=['Folder is a Drive folder ID and its current revision, never a local path or ContextRef.','Use a file source with an explicitly selected readable test file directly in that folder. Unbound drafts use ref:null, folder_id:"", revision:0; no successful test or activation without a real test file.','After activation only new uploads, changes and restores of current user files directly in that folder are eligible. No subfolders or existing backlog. Rapid changes coalesce to the latest head.','Each run binds its actual event file ID, family, content version and metadata revision. Move-out, replacement, trash or lost access stops further effects.'],
+        rules=['Every node has id:32 unique lowercase hex, kind, title and config:string.','First and only start node is manual for every trigger. Its kind does not select a manual trigger; its title describes the chosen start. Serialize one complete start_config_examples object as JSON for manual.config. condition_fields_by_source describes runtime fields, not allowed source config keys.','Source kind selects the input. For automatic starts the complete selected trigger object from triggers is nested at manual.config.trigger, never merged into the source. Manual start omits trigger.','Node IDs and branch/loop ownership are local to this plan.','Use current explicit ContextRef/project IDs and revisions; unbound file refs may be null and project IDs empty in drafts.','Message/calendar inputs are pasted data, not inbox/calendar connectors. Optional fields: text, sender/subject/has_attachment for messages, text/subject for calendars.','Clock trigger is optional on any source. File/project triggers match that input kind; file follows only the selected Drive version family.','choose takes first matching typed case, else otherwise. all/any/not are condition groups. Flat node order must match nested ownership; no cycles.','for_each owns its body and matching end_each; the latter config is the loop node ID.','Only the one-node initial draft is temporary. Saving pauses starts and never runs or activates.','Read current plan before CAS edit. Test reads/AI but creates no result actions; activation requires that exact plan\'s successful test.','AI and AI checks return JSON text; ai_check also returns matched:boolean. Human approval is never given by a tool.'],
+        folder_trigger_rules=['Folder is a Drive folder ID and its current revision, never a local path or ContextRef.','Use a file source with an explicitly selected readable test file directly in that folder. Unbound drafts use source.ref:null and source.trigger:{kind:"folder",folder_id:"",revision:0}; no successful test or activation without a real test file.','After activation only new uploads, changes and restores of current user files directly in that folder are eligible. No subfolders or existing backlog. Rapid changes coalesce to the latest head.','Each run binds its actual event file ID, family, content version and metadata revision. Move-out, replacement, trash or lost access stops further effects.'],
         limits=dict(nodes=60,nesting=3,condition_depth=4,conditions_per_group=8,plan_utf8_bytes=30000,condition_utf8_bytes=12000,input_text=8000,loop_items=MAX_LOOP_ITEMS,executions=MAX_EXECUTIONS,delay_seconds=3600,automated_runs_per_day=24),
         legacy_version2=dict(kinds=sorted(LEGACY_KINDS),preserved=True))
+    contract['start_config_examples']={}
+    for name,trigger in contract['triggers'].items():
+        starts=[]
+        for value in contract['source_config_examples'].values():
+            start={**value,**({'trigger':trigger} if trigger is not None else {})}
+            try:source(start)
+            except ValueError:continue
+            starts.append(start)
+        contract['start_config_examples'][name]=starts
+    return contract
 
 
