@@ -3889,5 +3889,10 @@
   "Diesen bestehenden Ablauf im Lumen-Editor verwenden. Neue Werkzeuge unterstützen Version drei.": "Use the Lumen editor for this existing workflow. The new tools support version three.",
   "Bitte einen gültigen neuen Bausteinplan verwenden.": "Use a valid new step-based workflow plan.",
   "Bestätigungen werden im angezeigten Durchlauf erteilt.": "Give confirmations in the displayed run.",
-  "Die verwendete Automation wurde geändert. Bitte erneut lesen.": "The automation changed. Read its current revision again."
+  "Die verwendete Automation wurde geändert. Bitte erneut lesen.": "The automation changed. Read its current revision again.",
+  "Diesen Vorschlag im bestehenden Ablaufeditor übernehmen.": "Apply this suggestion in the existing workflow editor.",
+  "Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.": "The suggestion does not belong to this saved revision.",
+  "Der Vorschlag ist noch nicht erfolgreich abgeschlossen.": "The suggestion has not completed successfully yet.",
+  "Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.": "The suggestion is not a valid step-based workflow. Refine the description.",
+  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling."
 }
