@@ -82,6 +82,37 @@ def test_relinking_current_version_does_not_create_another_family_anchor(file_pr
     assert [str(row['resource_id']) for row in rows] == [first['id']]
 
 
+def test_new_version_may_use_another_storage_target(file_project, monkeypatch, tmp_path):
+    from test_storage import configure
+    owner, user, project = file_project
+    first = upload(owner, user, b'Original destination')
+    change_link(owner, project, first['id'])
+    destination = configure(owner, user, monkeypatch, tmp_path, 'filesystem')
+    owner.put('/api/storage/classes/data', json={'target_id': destination}).raise_for_status()
+    second = upload(owner, user, b'New destination', first['id'])
+    assert second['family'] == first['family'] and second['storage_target'] != first['storage_target']
+    link = detail(owner, project)['links'][0]
+    assert link['available'] and link['resource_id'] == first['id'] and link['resource']['id'] == second['id']
+    assert owner.get('/api/files/' + first['id'] + '/content').content == b'Original destination'
+    assert owner.get('/api/files/' + second['id'] + '/content').content == b'New destination'
+
+
+def test_family_match_does_not_cross_workspace_even_when_both_are_readable(file_project):
+    from test_project_collections import legacy_storage
+    owner, user, project = file_project
+    first = upload(owner, user, b'Original scope')
+    change_link(owner, project, first['id'])
+    second = upload(owner, user, b'Another scope', first['id'])
+    _, person = account()
+    other_scope = legacy_storage(user, person)
+    with connection() as db:
+        db.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (other_scope['id'], second['id']))
+    assert owner.get('/api/files/' + second['id'] + '/content').content == b'Another scope'
+    link = detail(owner, project)['links'][0]
+    assert not link['available'] and link['resource'] is None
+    assert not any(row['id'] == second['id'] and row['eligible'] for row in source_page(owner, project)['items'])
+
+
 def test_legacy_duplicate_anchors_remain_individually_removable(file_project):
     owner, user, project = file_project
     first = upload(owner, user, b'v1')

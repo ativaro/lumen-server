@@ -87,6 +87,28 @@ def test_new_selection_and_preview_cannot_opt_into_trusted_historical_scope(file
         assert error.value.status_code == 403
 
 
+def test_new_question_rechecks_current_version_after_reading_its_source(file_project, monkeypatch):
+    from server import resource_text
+    owner, user, project = file_project
+    first = upload(owner, user, b'Initially current v1')
+    change_link(owner, project, first['id'])
+    extract = resource_text.extract
+    changed = []
+    def replace_during_read(data, format):
+        if not changed:
+            changed.append(upload(owner, user, b'Concurrent v2', first['id']))
+        return extract(data, format)
+    monkeypatch.setattr(resource_text, 'extract', replace_during_read)
+    response = owner.post('/api/project-collections/' + project['id'] + '/questions',
+                          json={'request_id': str(uuid4()), 'revision': detail(owner, project)['project']['revision'],
+                                'question': 'Use the current selected version', 'sources': [ref(first)]})
+    assert response.status_code == 409, response.text
+    assert len(changed) == 1 and changed[0]['version'] == 2
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM tasks').fetchone()
+        assert not db.execute('SELECT 1 FROM outbox').fetchone()
+
+
 def test_current_preview_needs_real_project_app_and_fresh_drive_grant(file_project):
     owner, user, project = file_project
     first = upload(owner, user, b'v1')
