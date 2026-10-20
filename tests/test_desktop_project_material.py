@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from psycopg.errors import LockNotAvailable
@@ -197,7 +197,9 @@ def test_current_version_identity_is_not_replaced_by_family_or_old_link(material
     current = {'id': str(newer['id']), 'kind': 'file', 'revision': 2}
     assert client.post(endpoint(project), json=ref).status_code == 404
     assert client.post(endpoint(project), json={**current, 'id': ref['id']}).status_code == 404
-    assert client.post(endpoint(project), json=current).status_code == 403
+    result = client.post(endpoint(project), json=current)
+    assert result.status_code == 200 and result.json()['text'] == 'New version content', result.text
+    assert result.json()['source'] == {**current, 'mode': 'reference'}
     revision = owner.get('/api/project-collections/' + project['id']).json()['project']['revision']
     result = owner.post('/api/project-collections/' + project['id'] + '/links', json={
         'revision': revision, 'kind': 'file', 'resource_id': current['id'],
@@ -340,3 +342,152 @@ def test_source_fence_stays_held_while_preparing_the_returned_evidence(material,
     monkeypatch.setattr(project_material, 'hashlib', SimpleNamespace(sha256=evidence))
     result = client.post(endpoint(project), json=ref)
     assert result.status_code == 200 and seen == [True], result.text
+
+
+@pytest.fixture
+def family_material(material):
+    owner, user, device, native, client, project, ref, area, linked = material
+    second = immutable_file(UUID(int=1), user['workspace_id'], user, 'Old.txt', b'Old anchor', 'text/plain')
+    head = immutable_file(uuid4(), user['workspace_id'], user, 'Current.txt', b'Current family content', 'text/plain')
+    with connection() as db:
+        db.execute('UPDATE files SET current=false WHERE id IN (%s,%s)', (linked, second['id']))
+        for identity, version in ((second['id'], 2), (head['id'], 3)):
+            db.execute('UPDATE files SET family=%s,version=%s WHERE id=%s', (linked, version, identity))
+        db.execute("UPDATE project_collection_links SET created='2000-01-01' WHERE project_id=%s", (project['id'],))
+        for identity, created in ((second['id'], '2001-01-01'), (head['id'], '2002-01-01')):
+            db.execute("INSERT INTO project_collection_links VALUES(%s,'file',%s,%s)", (project['id'], identity, created))
+    return material, dict(id=str(head['id']), kind='file', revision=3), linked, str(second['id'])
+
+
+def blocked_reader(blocker, future):
+    deadline = monotonic() + 4
+    while monotonic() < deadline:
+        with connection() as db:
+            row = db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))',
+                             (blocker,)).fetchone()
+        if row:
+            return row['pid']
+        if future.done():
+            break
+        Event().wait(0.01)
+    raise AssertionError('Expected a real database lock wait')
+
+
+@pytest.mark.parametrize('material', ['file'], indirect=True)
+@pytest.mark.parametrize('tie,mutation', [(tie, mutation) for tie in (False, True) for mutation in ('link', 'anchor')])
+def test_family_preview_holds_the_selected_anchor_and_link(family_material, monkeypatch, tie, mutation):
+    from server import context, project_collections
+    material, ref, first, second = family_material
+    owner, user, device, native, client, project, *_ = material
+    if tie:
+        with connection() as db:
+            db.execute("UPDATE project_collection_links SET created='2000-01-01' WHERE project_id=%s AND resource_id=%s",
+                       (project['id'], second))
+    selected, other = (second, first) if tie else (first, second)
+    with connection(user['id']) as db:
+        assert str(project_collections.file_link_anchor(db, project['id'], ref['id'])['resource_id']) == selected
+    reached, release = Event(), Event()
+    readers = []
+    original = context.read
+
+    def hold(db, reference, **kwargs):
+        value = original(db, reference, **kwargs)
+        if kwargs.get('metadata_only'):
+            readers.append(db.info.backend_pid)
+            reached.set()
+            assert release.wait(5)
+        return value
+
+    def revoke():
+        with connection() as db:
+            if mutation == 'link':
+                db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='file' AND resource_id=%s",
+                           (project['id'], selected))
+            else:
+                db.execute('UPDATE files SET trashed=true WHERE id=%s', (selected,))
+
+    monkeypatch.setattr(context, 'read', hold)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        preview = pool.submit(client.post, endpoint(project), json=ref)
+        try:
+            assert reached.wait(5), preview.result(timeout=1).text if preview.done() else 'No payload boundary'
+            removal = pool.submit(revoke)
+            blocked_reader(readers[0], removal)
+            with connection() as db:
+                assert db.execute('SELECT id FROM files WHERE id=%s FOR UPDATE NOWAIT', (other,)).fetchone()
+        finally:
+            release.set()
+        result = preview.result(timeout=5)
+        removal.result(timeout=5)
+    assert result.status_code == 200 and result.json()['text'] == 'Current family content', result.text
+    monkeypatch.setattr(context, 'read', original)
+    assert client.post(endpoint(project), json=ref).status_code == 200
+
+
+@pytest.mark.parametrize('material', ['file'], indirect=True)
+@pytest.mark.parametrize('mutation', ['link_aba', 'anchor_delete', 'family', 'scope'])
+def test_family_anchor_changed_while_waiting_cannot_publish(family_material, mutation):
+    from test_project_collections import legacy_storage
+    material, ref, first, second = family_material
+    owner, user, device, native, client, project, *_ = material
+    _, person = account()
+    scope = legacy_storage(user, person)
+    with connection() as db:
+        db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND resource_id<>%s", (project['id'], first))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as writer:
+            writer.execute('SELECT id FROM files WHERE id=%s FOR UPDATE', (first,))
+            preview = pool.submit(client.post, endpoint(project), json=ref)
+            blocked_reader(writer.info.backend_pid, preview)
+            if mutation == 'link_aba':
+                writer.execute("DELETE FROM project_collection_links WHERE project_id=%s AND resource_id=%s", (project['id'], first))
+                writer.execute("INSERT INTO project_collection_links VALUES(%s,'file',%s,'2003-01-01')", (project['id'], first))
+            elif mutation == 'anchor_delete':
+                writer.execute('DELETE FROM files WHERE id=%s', (first,))
+            elif mutation == 'family':
+                writer.execute('UPDATE files SET family=%s WHERE id=%s', (uuid4(), first))
+            else:
+                writer.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (scope['id'], first))
+        result = preview.result(timeout=5)
+    assert result.status_code in (403, 404, 409) and 'Current family content' not in result.text, result.text
+    with connection(user['id']) as db:
+        assert db.execute('SELECT id FROM files WHERE id=%s', (ref['id'],)).fetchone()
+        assert db.execute('SELECT id FROM workspaces WHERE id=%s', (scope['id'],)).fetchone()
+    if mutation == 'link_aba':
+        assert client.post(endpoint(project), json=ref).status_code == 200
+
+
+@pytest.mark.parametrize('material', ['file'], indirect=True)
+@pytest.mark.parametrize('change', ['current', 'version'])
+def test_family_preview_waits_for_current_before_locking_old_anchor(family_material, change):
+    material, ref, first, second = family_material
+    owner, user, device, native, client, project, *_ = material
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as writer:
+            writer.execute('SELECT id FROM files WHERE id=%s FOR UPDATE', (ref['id'],))
+            preview = pool.submit(client.post, endpoint(project), json=ref)
+            blocked_reader(writer.info.backend_pid, preview)
+            assert writer.execute('SELECT id FROM files WHERE id=%s FOR UPDATE NOWAIT', (first,)).fetchone()
+            if change == 'current':
+                writer.execute('UPDATE files SET current=false WHERE id=%s', (ref['id'],))
+            else:
+                writer.execute('UPDATE files SET version=version+1 WHERE id=%s', (ref['id'],))
+        result = preview.result(timeout=5)
+    assert result.status_code in (403, 404, 409) and 'Current family content' not in result.text, result.text
+
+
+@pytest.mark.parametrize('material', ['file'], indirect=True)
+def test_family_preview_allows_another_target_and_readers(material, monkeypatch, tmp_path):
+    from test_storage import configure
+    owner, user, device, native, client, project, ref, area, first = material
+    target = configure(owner, user, monkeypatch, tmp_path, 'filesystem')
+    owner.put('/api/storage/classes/data', json={'target_id': target}).raise_for_status()
+    head = immutable_file(uuid4(), user['workspace_id'], user, 'Current.txt', b'New target content', 'text/plain')
+    with connection() as db:
+        db.execute('UPDATE files SET current=false WHERE id=%s', (first,))
+        db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s', (first, head['id']))
+        original = db.execute('SELECT storage_target FROM files WHERE id=%s', (first,)).fetchone()
+        assert original['storage_target'] != head['storage_target']
+        db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (user['workspace_id'], user['id']))
+    result = client.post(endpoint(project), json=dict(id=str(head['id']), kind='file', revision=2))
+    assert result.status_code == 200 and result.json()['text'] == 'New target content', result.text
