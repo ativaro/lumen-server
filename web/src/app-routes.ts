@@ -2,6 +2,18 @@ import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string } | null };
+// Presentation only: the server session still authorizes every API request.
+export function isDesktopPresentation(url = new URL(location.href)) {
+  return url.searchParams.get("presentation") === "desktop";
+}
+export function isDesktopApp(page: string) {
+  return desktopSessionApp(page) !== undefined;
+}
+export function desktopSessionApp(page: string): string | undefined {
+  if (page === "note") return "notes";
+  if (page === "translate") return "compose";
+  if (page === "projects" || page === "code") return page;
+}
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;
   const app = query.get("app") || "conversations";
