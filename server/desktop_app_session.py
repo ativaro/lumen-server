@@ -98,7 +98,7 @@ def exchange(body: Exchange, request: Request, response: Response):
                         secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
     response.headers['Cache-Control'] = 'no-store'
     return {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-            'app': body.app, 'access': 'read_write' if body.app == 'notes' else 'read', 'expires': session['expires']}
+            'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects') else 'read', 'expires': session['expires']}
 
 
 def authorize(request, user):
@@ -123,15 +123,27 @@ def authorize(request, user):
         return
     if (request.method, path) == ('GET', '/api/me'):
         return
-    if app == 'projects' and (request.method, path) == (
-        'POST', '/api/project-collections/{project_id}/source-preview'
-    ):
-        return  # The reader checks project membership, source grants and exact versions.
+    if app == 'projects' and (request.method, path) in {
+        ('POST', '/api/project-collections/{project_id}/source-preview'),
+        ('POST', '/api/project-collections'),
+        ('PUT', '/api/project-collections/{identity}'),
+        ('POST', '/api/project-collections/{identity}/links'),
+        ('DELETE', '/api/project-collections/{identity}/links'),
+        ('POST', '/api/project-collections/{identity}/web-links'),
+        ('PUT', '/api/project-collections/{identity}/members'),
+        ('DELETE', '/api/project-collections/{identity}/members/{member}'),
+        ('POST', '/api/projects/{project_id}/items'),
+        ('PUT', '/api/projects/{project_id}/items/{identity}'),
+        ('PATCH', '/api/projects/{project_id}/items/{identity}/archive'),
+    }:
+        return  # Each writer/reader holds its actual transaction and source rights.
     if app != 'notes':
         reads = {
             'projects': {'/api/project-collections', '/api/project-collections/{identity}',
                          '/api/project-collections/{identity}/members', '/api/projects/{project_id}',
-                         '/api/projects/{project_id}/items/{identity}/runs'},
+                         '/api/project-collections/resources/search',
+                         '/api/project-collections/resources/project-task/{identity}',
+                         '/api/project-collections/{identity}/question-sources'},
             'code': {'/api/code-library', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
                      '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
                      '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
