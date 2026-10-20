@@ -125,14 +125,17 @@ def test_project_reader_does_not_gain_private_file_or_family_metadata(file_proje
 
 
 def test_source_acl_revocation_blocks_selected_followup_without_rewriting_saved_evidence(file_project):
+    from server.drive_folders import create as create_folder
+    from server.files import CreateFolder
     owner, user, project = file_project
     _, person = account()
     storage = legacy_storage(user, person)
-    first = upload(owner, user, b'Historical shared v1', workspace=storage['id'])
+    folder = create_folder(CreateFolder(name='Explicit shared destination'), storage['id'], user)
+    first = upload(owner, user, b'Historical shared v1', workspace=storage['id'], folder=str(folder['id']))
     change_link(owner, project, first['id'])
     task, citation = completed_source_turn(owner, user, project, first)
     before = saved_scope(task['id'])
-    upload(owner, user, b'Current shared v2', first['id'], workspace=storage['id'])
+    upload(owner, user, b'Current shared v2', first['id'], workspace=storage['id'], folder=str(folder['id']))
     with connection() as db:
         db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (storage['id'], user['id']))
         count = db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']
