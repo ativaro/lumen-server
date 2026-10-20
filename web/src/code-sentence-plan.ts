@@ -19,6 +19,22 @@ export function makeNode(kind:string):TreeNode{
  return n;
 }
 export const newSentence=():SentencePlan=>({version:3,nodes:[makeNode('manual')]});
+export function sourceWithKind(value:Record<string,any>,kind:string):Record<string,any>{
+ const next:Record<string,any>=value.kind===kind?{...value}:kind==='file'?{kind,ref:null}:kind==='project'?{kind,project_id:'',revision:0}:{kind,text:''};
+ if(value.trigger?.kind==='clock'||value.trigger?.kind===kind)next.trigger=structuredClone(value.trigger);
+ else delete next.trigger;
+ return next;
+}
+export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
+ const next=trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):{...value};
+ if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
+ return next;
+}
+export function toolNode(value:{kind:string;archived:boolean;title:string;revision:number;definition:Record<string,string>}):TreeNode{
+ const prompt=value.definition.prompt;
+ if(value.kind!=='tool'||value.archived||!Number.isInteger(value.revision)||value.revision<1||!prompt?.trim()||prompt.length>4096)throw Error('Diese Werkzeuganleitung kann nicht als KI-Schritt übernommen werden.');
+ return {...makeNode('ai'),title:value.title+' · Version '+value.revision,config:prompt};
+}
 export function newRoutine():SentencePlan{
  const start=makeNode('manual'),action=makeNode('ai'),today=new Date();
  const date=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');
