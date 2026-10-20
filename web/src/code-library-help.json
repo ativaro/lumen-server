@@ -7,6 +7,13 @@
     "example": "Lumen erstellt aus einer CSV einen Monatsbericht. Du speicherst das Werkzeug und verwendest es nächsten Monat mit der neuen Datei."
   },
   {
+    "key": "routine",
+    "title": "Zeitpläne & Routinen",
+    "subtitle": "Mehrere feste Schritte, die manuell oder nach Zeitplan starten.",
+    "body": "Du verbindest feste Schritte mit einer Eingabe und einem optionalen Zeitplan. Erst prüfen, dann freigeben. Für Bedingungen und Verzweigungen wählst du Automation.",
+    "example": "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis."
+  },
+  {
     "key": "app",
     "title": "Meine kleine App",
     "subtitle": "Eine eigene Anwendung für deinen Alltag erstellen.",

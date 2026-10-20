@@ -2,9 +2,9 @@ import {useEffect,useRef,useState} from 'react';
 import {Sparkles} from 'lucide-react';
 import {api,type Task} from './api';
 import {tr} from './i18n';
-import type {Kind} from './code-library';
+import type {CreationKind} from './code-library';
 
-export type Recommendation={kind:Kind;title:string;prompt:string;reason:string;checks:string[]};
+export type Recommendation={kind:CreationKind;title:string;prompt:string;reason:string;checks:string[]};
 const terminal=new Set(['completed','cancelled','failed','interrupted']);
 export function GoalEntry({goal,change,accept,manual}:{goal:string;change:(v:string)=>void;accept:(v:Recommendation)=>void;manual:()=>void}){
  const [task,setTask]=useState<Task|null>(null),[plan,setPlan]=useState<Recommendation|null>(null),[error,setError]=useState(''),[sending,setSending]=useState(false),[submitted,setSubmitted]=useState('');

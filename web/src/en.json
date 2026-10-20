@@ -3894,5 +3894,13 @@
   "Der Vorschlag gehört nicht zu dieser gespeicherten Fassung.": "The suggestion does not belong to this saved revision.",
   "Der Vorschlag ist noch nicht erfolgreich abgeschlossen.": "The suggestion has not completed successfully yet.",
   "Der Vorschlag ist kein gültiger Bausteinablauf. Bitte die Beschreibung präzisieren.": "The suggestion is not a valid step-based workflow. Refine the description.",
-  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling."
+  "Gilt nach Speichern und Aktivierung.": "Applies after saving and enabling.",
+  "Zeitpläne & Routinen": "Schedules & routines",
+  "Bestehende Apps": "Existing apps",
+  "Mehrere feste Schritte, die manuell oder nach Zeitplan starten.": "Several fixed steps that start manually or on a schedule.",
+  "Eine Routine verwendet feste Schritte. Für Bedingungen und Verzweigungen Automation wählen.": "A routine uses fixed steps. Choose Automation for conditions and branches.",
+  "Fasse den eingegebenen Text zusammen.": "Summarise the input text.",
+  "Ein Werkzeug, eine Routine, eine Automation oder dein Code-Projekt.": "A tool, a routine, an automation or your code project.",
+  "Du verbindest feste Schritte mit einer Eingabe und einem optionalen Zeitplan. Erst prüfen, dann freigeben. Für Bedingungen und Verzweigungen wählst du Automation.": "Combine fixed steps with an input and an optional schedule. Review before enabling. Choose Automation for conditions and branches.",
+  "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis.": "Lumen summarises your selected source every morning and shows you the result."
 }
