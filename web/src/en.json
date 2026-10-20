@@ -3843,5 +3843,6 @@
   "Für dein Konto · letzte 24 Stunden": "Your account · last 24 hours",
   "Parallele Durchläufe": "Concurrent runs",
   "pro Ablauf": "per workflow",
-  "Wenn PDF braucht zuerst Datei lesen und danach Mich informieren für den Sonst-Pfad.": "The PDF branch needs Read file before it and Notify me after it for the otherwise path."
+  "Wenn PDF braucht zuerst Datei lesen und danach Mich informieren für den Sonst-Pfad.": "The PDF branch needs Read file before it and Notify me after it for the otherwise path.",
+  "Test starten": "Start test"
 }
