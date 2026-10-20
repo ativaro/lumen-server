@@ -3,6 +3,7 @@ import hashlib
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from psycopg.errors import InsufficientPrivilege
 from .auth import current_user
 from . import context
 from .db import connection
@@ -32,7 +33,12 @@ def preview(project_id: UUID, body: QuestionSource, response: Response, user=Dep
         check(db, project_id, body, user)
         value = context.read(db, ref)
         lock(db, user, 'projects')
-        check(db, project_id, body, user)
+        grant(user, body.kind)
+        try:
+            db.execute('SELECT lumen_lock_project_source(%s,%s,%s,%s)',
+                       (project_id, body.kind, body.id, body.revision))
+        except InsufficientPrivilege:
+            raise HTTPException(403, 'Die Projektquelle ist nicht mehr freigegeben.') from None
         context.read(db, ref, metadata_only=True)
         lock(db, user, 'projects')
     evidence = value.get('evidence', {'revision': body.revision,
