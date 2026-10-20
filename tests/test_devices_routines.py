@@ -10,50 +10,66 @@ from test_auth import account
 def test_pair_scopes_revocation_and_memories():
     a, user = account()
     b, other = account()
-    d = a.post("/api/devices", json={"name": "Desktop"}).json()
+    paired = a.post("/api/devices", json={"name": "Desktop"})
+    assert paired.status_code == 200, paired.text
+    d = paired.json()
     device = TestClient(app, headers={"Authorization": "Bearer " + d["token"]})
-    assert device.get("/bridge/me").json()["id"] == str(user["id"])
+    identity = device.get("/bridge/me")
+    assert identity.status_code == 200, identity.text
+    assert identity.json()["id"] == str(user["id"])
     assert (
         TestClient(app, headers={"Authorization": "Bearer " + d["backup_token"]})
         .get("/bridge/me")
         .status_code
         == 401
     )
-    note = a.post(
+    created = a.post(
         "/api/documents",
         json={
-            "workspace_id": str(user["workspace_id"]),
             "kind": "memory",
             "title": "Approved",
             "body": "test",
             "confirmed": True,
         },
-    ).json()
-    assert device.get("/bridge/sync").json()["memories"][0]["id"] == note["id"]
-    a.patch(
+    )
+    assert created.status_code == 200, created.text
+    note = created.json()
+    synced = device.get("/bridge/sync")
+    assert synced.status_code == 200, synced.text
+    assert synced.json()["memories"][0]["id"] == note["id"]
+    changed = a.patch(
         "/api/documents/" + note["id"],
         json={"title": "Private", "body": "", "revision": 1, "confirmed": False},
     )
-    assert device.get("/bridge/sync").json()["memories"] == []
+    assert changed.status_code == 200, changed.text
+    synced = device.get("/bridge/sync")
+    assert synced.status_code == 200, synced.text
+    assert synced.json()["memories"] == []
     assert b.get("/api/devices").json() == []
-    a.delete("/api/devices/" + d["id"])
+    assert a.delete("/api/devices/" + d["id"]).status_code == 200
     assert device.get("/bridge/me").status_code == 401
 
 
-def test_routine_durable_deduplicated_quiet():
+def test_routine_durable_deduplicated_quiet(isolated_database, monkeypatch):
+    def respond(task, context, check, progress):
+        raise AssertionError("A summary must use the local note reader, not a model.")
+
+    monkeypatch.setattr("server.worker.respond", respond)
     a, user = account()
-    r = a.post(
+    created = a.post(
         "/api/routines",
         json={
-            "workspace_id": str(user["workspace_id"]),
             "name": "Digest",
             "kind": "summary",
             "quiet_start": 0,
             "quiet_end": 0,
         },
-    ).json()
+    )
+    assert created.status_code == 200, created.text
+    r = created.json()
     assert not r["enabled"]
-    a.patch("/api/routines/" + r["id"], json={"enabled": True, "revision": r["revision"]})
+    enabled = a.patch("/api/routines/" + r["id"], json={"enabled": True, "revision": r["revision"]})
+    assert enabled.status_code == 200, enabled.text
     with connection() as db:
         db.execute("UPDATE routines SET next_run=now()-interval '1 minute' WHERE id=%s", (r["id"],))
     tick()
@@ -64,6 +80,7 @@ def test_routine_durable_deduplicated_quiet():
     execute(str(tasks[0]["id"]))
     execute(str(tasks[0]["id"]))
     with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (tasks[0]["id"],)).fetchone()["state"] == "completed"
         assert (
             db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
                 "n"
@@ -76,8 +93,10 @@ def test_routine_durable_deduplicated_quiet():
     tick(datetime.now(timezone.utc) + timedelta(minutes=17))
     with connection() as db:
         new = db.execute("SELECT id FROM tasks WHERE routine_id=%s AND state='queued'", (r["id"],)).fetchone()
+    assert new is not None
     execute(str(new["id"]))
     with connection() as db:
+        assert db.execute("SELECT state FROM tasks WHERE id=%s", (new["id"],)).fetchone()["state"] == "completed"
         assert (
             db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
                 "n"
@@ -95,8 +114,11 @@ def test_schedule_timezone():
 def test_notification_ack_is_per_device_and_cannot_ack_foreign_data():
     a, user = account()
     b, other = account()
-    one = a.post("/api/devices", json={"name": "One"}).json()
-    two = a.post("/api/devices", json={"name": "Two"}).json()
+    paired_one = a.post("/api/devices", json={"name": "One"})
+    paired_two = a.post("/api/devices", json={"name": "Two"})
+    assert paired_one.status_code == 200, paired_one.text
+    assert paired_two.status_code == 200, paired_two.text
+    one, two = paired_one.json(), paired_two.json()
     first = TestClient(app, headers={"Authorization": "Bearer " + one["token"]})
     second = TestClient(app, headers={"Authorization": "Bearer " + two["token"]})
     with connection() as db:
@@ -118,7 +140,9 @@ def test_memory_pages_do_not_silently_truncate():
     from uuid import uuid4
 
     a, user = account()
-    device = a.post("/api/devices", json={"name": "Paged"}).json()
+    paired = a.post("/api/devices", json={"name": "Paged"})
+    assert paired.status_code == 200, paired.text
+    device = paired.json()
     with connection() as db:
         with db.cursor() as cursor:
             cursor.executemany(
