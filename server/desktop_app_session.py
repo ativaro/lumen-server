@@ -116,6 +116,7 @@ def authorize(request, user):
     if not row:
         raise HTTPException(403, 'Die App-Sitzung ist nicht mehr freigegeben.')
     app = row['app']
+    user['desktop_app'] = app
     user['capabilities'] = [APP_AREAS[app]]
     path = getattr(request.scope.get('route'), 'path', '')
     if (request.method, path) == ('POST', '/api/auth/logout'):
@@ -164,7 +165,13 @@ def authorize(request, user):
 def lock(db, user, area):
     from psycopg.errors import InsufficientPrivilege
     try:
-        db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)',
-                   (user['device_id'], user['csrf'], origin(), area))
+        if 'desktop_app' in user or 'csrf' in user:
+            if APP_AREAS.get(user.get('desktop_app')) != area or not user.get('csrf'):
+                raise HTTPException(403, 'Die App-Sitzung ist für diesen Bereich nicht freigegeben.')
+            db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)',
+                       (user['device_id'], user['csrf'], origin(), area))
+        else:
+            # Native tool principals have device grants, never a borrowed web session.
+            db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (user['device_id'], area))
     except InsufficientPrivilege:
         raise HTTPException(403, 'Die App-Sitzung oder Gerätefreigabe wurde entzogen.') from None
