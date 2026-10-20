@@ -66,8 +66,8 @@ async page => {
  check(await page.getByRole('button',{name:'Öffnen: Belege prüfen',exact:true}).count()===0,'Routine results do not include automation');
  await page.getByRole('button',{name:'Öffnen: Morgenbericht',exact:true}).click();
  await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
- const name=page.getByRole('textbox',{name:'Name des Ablaufs',exact:true});
- await page.waitForFunction(()=>{const el=document.querySelector('.lc-block-work input');return el&&!el.disabled&&el===document.activeElement;});
+ const name=page.locator('.lc-block-name input');
+ await page.waitForFunction(()=>{const el=document.querySelector('.lc-block-name input');return el&&!el.disabled&&el===document.activeElement;});
  check(await name.evaluate(el=>el===document.activeElement),'Routine editing focuses the name');
  await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
  await dialog.getByRole('combobox').selectOption('delay');

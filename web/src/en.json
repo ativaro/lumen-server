@@ -3915,5 +3915,15 @@
   "Automation erstellen": "Create automation",
   "Code-Projekt erstellen": "Create code project",
   "Test & Ergebnis": "Test & result",
-  "Ablauf": "Workflow"
+  "Ablauf": "Workflow",
+  "mit Titel": "with title",
+  "im Projekt": "in project",
+  "für": "for",
+  "in": "in",
+  "aus": "from",
+  "wenn": "if",
+  "Sekunden": "seconds",
+  "Technische Details": "Technical details",
+  "Auf Knopfdruck": "On demand",
+  "Noch kein Testlauf": "No test run yet"
 }
