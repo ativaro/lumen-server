@@ -60,6 +60,9 @@ def area(user, name):
 
 
 def lock(db, user, name):
+    if user.get('device_kind') == 'desktop':
+        from .desktop_app_session import lock as lock_desktop
+        return lock_desktop(db, user, name)
     if user.get('device_kind') == 'mobile':
         from psycopg.errors import InsufficientPrivilege
         try:

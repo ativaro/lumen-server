@@ -1,4 +1,4 @@
-"""First app-session slice: real paired device -> bounded, read-only Notes session."""
+"""Paired app sessions and publication fences use real HTTP and PostgreSQL."""
 import hashlib
 import secrets
 from concurrent.futures import ThreadPoolExecutor
@@ -58,8 +58,8 @@ def test_bound_session_reads_notes_without_admin_or_other_areas():
     assert client.get('/api/note-collections').status_code == 200
     for path in ['/api/devices', '/api/documents?kind=memory', '/api/documents?kind=project', '/api/search?q=test', '/api/tasks', '/api/project-collections', '/api/code-library']:
         assert client.get(path).status_code == 403, path
-    assert client.post('/api/documents', json={'title': 'Forbidden'}).status_code == 403
-    assert client.patch('/api/documents/' + note['id'], json={'title': 'Forbidden', 'body': '', 'revision': 1}).status_code == 403
+    assert client.post('/api/documents', json={'kind': 'memory', 'title': 'Forbidden'}).status_code == 403
+    assert client.patch('/api/documents/' + note['id'], json={'title': 'Forbidden', 'body': '', 'revision': 1}, headers={'X-Lumen-CSRF': 'invalid'}).status_code == 403
     assert client.get('/api/documents/' + note['id']).json()['body'] == 'Not personal data'
     assert 'httponly' in result.headers['set-cookie'].lower()
     assert 'samesite=strict' in result.headers['set-cookie'].lower()
@@ -248,3 +248,196 @@ def test_real_data_access_revocation_and_regrant_require_a_fresh_app_session():
     assert owner.delete('/api/devices/' + device['id']).status_code == 200
     assert replacement.get('/api/documents').status_code == 401
     assert native.get('/bridge/me').status_code == 401
+
+
+def test_notes_write_roundtrip_receipts_conflicts_and_collection_lifecycle():
+    owner, user, device, native, client, _, result = connect()
+    assert result.json()['access'] == 'read_write'
+    assert client.post('/api/note-collections', json={'collection': 'Focus'}).status_code == 200
+    value = {'title': 'Lumen synthetic note', 'body': 'First version', 'collection': 'Focus', 'operation_id': str(uuid4())}
+    first = client.post('/api/documents', json=value)
+    assert first.status_code == 200, first.text
+    note = first.json()
+    assert owner.get('/api/documents/' + note['id']).json()['body'] == 'First version'
+    assert client.post('/api/documents', json=value).json()['id'] == note['id']
+    route = '/api/documents/' + note['id']
+    change = {'title': note['title'], 'body': 'Second version', 'revision': note['revision'], 'operation_id': str(uuid4())}
+    changed = client.patch(route, json=change)
+    assert changed.status_code == 200, changed.text
+    assert client.patch(route, json=change).json()['revision'] == changed.json()['revision']
+    assert client.patch(route, json={**change, 'operation_id': str(uuid4())}).status_code == 409
+    assert client.patch(route, json={**change, 'body': 'Reused operation'}).status_code == 409
+    renamed = client.patch('/api/note-collections?document_id=' + note['id'], json={'collection': 'Focus', 'target': 'Reviewed'})
+    assert renamed.status_code == 200, renamed.text
+    latest = client.get(route).json()
+    assert latest['collection'] == 'Reviewed' and latest['body'] == 'Second version'
+    assert client.request('DELETE', '/api/note-collections', json={'collection': 'Reviewed'}).status_code == 409
+    assert client.delete(route, params={'revision': latest['revision']}).status_code == 200
+    assert client.get(route).status_code == 404
+    assert client.request('DELETE', '/api/note-collections', json={'collection': 'Reviewed'}).status_code == 200
+
+
+def test_notes_daily_template_and_tags_use_existing_server_operations():
+    owner, user, device, native, client, _, _ = connect()
+    daily = client.post('/api/notes/daily', json={'day': '2026-10-20'})
+    assert daily.status_code == 200, daily.text
+    assert client.post('/api/notes/daily', json={'day': '2026-10-20'}).json()['id'] == daily.json()['id']
+    assert client.get('/api/note-templates').status_code == 200
+    draft = client.post('/api/note-drafts/template', json={'title': 'Review', 'now': '2026-10-20T12:00:00Z', 'builtin': 'project'})
+    assert draft.status_code == 200, draft.text
+    assert client.post('/api/note-drafts/tags', json={'body': 'Synthetic', 'tag': 'review', 'action': 'add'}).status_code == 200
+
+
+def test_notes_session_cannot_write_other_areas_even_when_device_has_their_grants():
+    owner, user, device, native = paired()
+    assert owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': ['notes', 'memory_sync', 'projects', 'tasks']}).status_code == 200
+    client = web()
+    result = client.post(EXCHANGE, json=ticket(native, user, device))
+    assert result.status_code == 200
+    client.headers['X-Lumen-CSRF'] = result.json()['csrf']
+    for kind in ('memory', 'project'):
+        result = client.post('/api/documents', json={'kind': kind, 'title': 'No cross-area write', 'body': 'Forbidden'})
+        assert result.status_code == 403, result.text
+    assert client.post('/api/tasks', json={'prompt': 'Forbidden', 'idempotency_key': str(uuid4())}).status_code == 403
+    foreign, _ = account()
+    note = foreign.post('/api/documents', json={'title': 'Foreign note', 'body': 'Retained'}).json()
+    assert client.patch('/api/documents/' + note['id'], json={'revision': 1, 'title': 'No', 'body': 'No'}).status_code == 404
+    assert client.delete('/api/documents/' + note['id'], params={'revision': 1}).status_code == 404
+    assert foreign.get('/api/documents/' + note['id']).json()['body'] == 'Retained'
+
+
+@pytest.mark.parametrize('route', ['/api/documents', '/api/note-collections', '/api/notes/daily'])
+def test_notes_write_still_requires_csrf(route):
+    owner, user, device, native, client, _, _ = connect()
+    client.headers.pop('X-Lumen-CSRF')
+    assert client.post(route, json={'title': 'No', 'collection': 'No', 'day': '2026-10-20'}).status_code == 403
+
+
+@pytest.mark.parametrize('mode', ['grants', 'logout', 'expired', 'replacement'])
+@pytest.mark.parametrize('route', ['/api/documents', '/api/note-collections', '/api/notes/daily'])
+def test_entitlement_changed_after_auth_cannot_publish(monkeypatch, mode, route):
+    from server import mobile_devices
+    owner, user, device, native, client, _, _ = connect()
+    guard = mobile_devices.lock
+    reached = []
+    csrf = client.headers['X-Lumen-CSRF']
+
+    def revoke_before_guard(db, actor, area):
+        if str(actor.get('device_id')) == device['id']:
+            reached.append(area)
+            if mode == 'grants':
+                path = '/api/devices/' + device['id'] + '/data-access'
+                revision = owner.get(path).json()['revision']
+                assert owner.put(path, json={'areas': [], 'revision': revision}).status_code == 200
+            elif mode == 'logout':
+                assert client.post('/api/auth/logout').status_code == 200
+            elif mode == 'replacement':
+                assert web().post(EXCHANGE, json=ticket(native, user, device)).status_code == 200
+            else:
+                with connection() as admin:
+                    admin.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE user_id=%s AND csrf=%s", (user['id'], csrf))
+        return guard(db, actor, area)
+
+    monkeypatch.setattr(mobile_devices, 'lock', revoke_before_guard)
+    payload = {'title': 'Must not publish'} if route == '/api/documents' else {'collection': 'Must not publish'} if route == '/api/note-collections' else {'day': '2026-10-20'}
+    result = client.post(route, json=payload)
+    assert reached == ['notes'], result.text
+    assert result.status_code == 403, result.text
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM documents').fetchone()
+        assert not db.execute('SELECT 1 FROM note_collections').fetchone()
+
+
+@pytest.mark.parametrize('action', ['edit', 'delete', 'rename', 'remove_collection'])
+def test_existing_notes_are_unchanged_when_session_ends_before_publish(monkeypatch, action):
+    from server import mobile_devices
+    owner, user, device, native, client, _, _ = connect()
+    assert owner.post('/api/note-collections', json={'collection': 'Keep'}).status_code == 200
+    note = owner.post('/api/documents', json={'title': 'Keep', 'body': 'Retained', 'collection': 'Keep'}).json()
+    csrf = client.headers['X-Lumen-CSRF']
+    guard = mobile_devices.lock
+    reached = []
+
+    def expire_before_guard(db, actor, area):
+        if str(actor.get('device_id')) == device['id']:
+            reached.append(area)
+            with connection() as admin:
+                admin.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE user_id=%s AND csrf=%s", (user['id'], csrf))
+        return guard(db, actor, area)
+
+    monkeypatch.setattr(mobile_devices, 'lock', expire_before_guard)
+    if action == 'edit':
+        result = client.patch('/api/documents/' + note['id'], json={'title': 'Changed', 'body': 'Changed', 'revision': 1})
+    elif action == 'delete':
+        result = client.delete('/api/documents/' + note['id'], params={'revision': 1})
+    elif action == 'rename':
+        result = client.patch('/api/note-collections', json={'collection': 'Keep', 'target': 'Changed'})
+    else:
+        result = client.request('DELETE', '/api/note-collections', json={'collection': 'Keep'})
+    assert reached == ['notes'] and result.status_code == 403, result.text
+    saved = owner.get('/api/documents/' + note['id']).json()
+    assert saved['body'] == 'Retained' and saved['collection'] == 'Keep' and saved['revision'] == 1
+
+
+@pytest.mark.parametrize('mode', ['grants', 'logout'])
+def test_acquired_publish_lock_orders_write_before_concurrent_revocation(monkeypatch, mode):
+    from threading import Event
+    from time import monotonic
+    from server import mobile_devices
+    owner, user, device, native, client, _, _ = connect()
+    guarded, release = Event(), Event()
+    guard = mobile_devices.lock
+    writers = []
+
+    def hold_guard(db, actor, area):
+        guard(db, actor, area)
+        if str(actor.get('device_id')) == device['id']:
+            writers.append(db.info.backend_pid)
+            guarded.set()
+            assert release.wait(5)
+
+    monkeypatch.setattr(mobile_devices, 'lock', hold_guard)
+    path = '/api/devices/' + device['id'] + '/data-access'
+    current = owner.get(path).json()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        save = pool.submit(client.post, '/api/documents', json={'title': 'Ordered write', 'body': 'Retained'})
+        try:
+            assert guarded.wait(5) and len(writers) == 1
+            revoke = pool.submit(owner.put, path, json={'areas': [], 'revision': current['revision']}) if mode == 'grants' else pool.submit(client.post, '/api/auth/logout')
+            deadline = monotonic() + 4
+            blocked = False
+            while monotonic() < deadline:
+                with connection() as db:
+                    blocked = db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (writers[0],)).fetchone()
+                if blocked:
+                    break
+                release.wait(0.01)
+            assert blocked and not revoke.done(), 'Revocation must wait for the acquired write transaction'
+            with connection(user['id']) as db:
+                assert not db.execute("SELECT 1 FROM documents WHERE title='Ordered write'").fetchone()
+        finally:
+            release.set()
+        result, revoked = save.result(timeout=5), revoke.result(timeout=5)
+    assert result.status_code == 200 and revoked.status_code == 200
+    assert owner.get('/api/documents/' + result.json()['id']).json()['body'] == 'Retained'
+    assert client.get('/api/documents').status_code in (401, 403)
+
+
+def test_sql_write_guard_rechecks_expiry_at_lock_time_and_tenant():
+    from time import sleep
+    from psycopg.errors import InsufficientPrivilege
+    owner, user, device, native, client, _, _ = connect()
+    csrf = client.headers['X-Lumen-CSRF']
+    with connection(user['id']) as db:
+        db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)', (device['id'], csrf, 'http://testserver', 'notes'))
+    other, foreign = account()
+    with pytest.raises(InsufficientPrivilege):
+        with connection(foreign['id']) as db:
+            db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)', (device['id'], csrf, 'http://testserver', 'notes'))
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '250 milliseconds' WHERE user_id=%s AND csrf=%s", (user['id'], csrf))
+    with pytest.raises(InsufficientPrivilege):
+        with connection(user['id']) as db:
+            db.execute('SELECT now()')
+            sleep(0.3)
+            db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)', (device['id'], csrf, 'http://testserver', 'notes'))
