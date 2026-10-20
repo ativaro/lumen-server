@@ -1,5 +1,8 @@
 """A Projects session can preview only current, explicitly linked source versions."""
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -220,3 +223,98 @@ def test_folder_membership_is_current_and_cannot_reach_unlinked_files(material):
     with connection() as db:
         db.execute('UPDATE files SET folder_id=NULL WHERE id=%s', (ref['id'],))
     assert client.post(endpoint(project), json=ref).status_code == 403
+
+
+@pytest.mark.parametrize('mode,material', [
+    (mode, kind) for kind in ('note', 'file', 'conversation')
+    for mode in ('link', 'membership', 'source_acl', 'source_changed')
+] + [('folder_link', 'file'), ('folder_move', 'file')], indirect=['material'])
+def test_rights_removal_after_last_metadata_waits_for_reader_commit(material, monkeypatch, mode):
+    from server import context
+    owner, user, device, native, client, project, ref, area, linked = material
+    if mode == 'membership':
+        other, person = account()
+        project = create(other)
+        with connection() as db:
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
+            db.execute('INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s)',
+                       (project['id'], ref['kind'], linked))
+    if mode in ('folder_link', 'folder_move'):
+        parent = owner.post('/api/file-folders', json={'name': 'Linked parent'}).json()
+        child = owner.post('/api/file-folders', json={'name': 'Child', 'parent_id': parent['id']}).json()
+        with connection() as db:
+            db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='file'", (project['id'],))
+            db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (child['id'], ref['id']))
+            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'folder',%s)", (project['id'], parent['id']))
+    reached, release = Event(), Event()
+    original = context.read
+    readers = []
+
+    def hold_metadata(db, reference, **kwargs):
+        value = original(db, reference, **kwargs)
+        if kwargs.get('metadata_only'):
+            readers.append(db.info.backend_pid)
+            reached.set()
+            assert release.wait(5)
+        return value
+
+    def revoke():
+        with connection() as db:
+            if mode == 'link':
+                db.execute('DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',
+                           (project['id'], ref['kind'], linked))
+            elif mode == 'folder_link':
+                db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind='folder' AND resource_id=%s", (project['id'], parent['id']))
+            elif mode == 'folder_move':
+                db.execute('UPDATE file_folders SET parent_id=NULL WHERE id=%s', (child['id'],))
+            elif mode == 'membership':
+                db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (project['id'], user['id']))
+            elif mode == 'source_acl':
+                db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (user['workspace_id'], user['id']))
+            elif ref['kind'] == 'note':
+                db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s', (ref['id'],))
+            elif ref['kind'] == 'file':
+                db.execute('UPDATE files SET trashed=true WHERE id=%s', (ref['id'],))
+            else:
+                db.execute('UPDATE tasks SET dismissed=true WHERE id=%s', (ref['id'],))
+
+    monkeypatch.setattr(context, 'read', hold_metadata)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        preview = pool.submit(client.post, endpoint(project), json=ref)
+        try:
+            assert reached.wait(5) and len(readers) == 1
+            removal = pool.submit(revoke)
+            deadline = monotonic() + 3
+            blocked = False
+            while monotonic() < deadline:
+                with connection() as db:
+                    blocked = db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (readers[0],)).fetchone()
+                if blocked or removal.done():
+                    break
+                release.wait(0.01)
+            assert blocked and not removal.done(), 'Final project/source rights must be held through publication'
+        finally:
+            release.set()
+        result = preview.result(timeout=5)
+        removal.result(timeout=5)
+    assert result.status_code == 200 and 'Bound source content' in result.text, result.text
+    monkeypatch.setattr(context, 'read', original)
+    assert client.post(endpoint(project), json=ref).status_code in (403, 404, 409)
+
+
+def test_project_and_source_readers_keep_read_authority_without_write_policies(material):
+    owner, user, device, native, client, project, ref, area, linked = material
+    other, person = account()
+    project = create(other)
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
+        db.execute('INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s)',
+                   (project['id'], ref['kind'], linked))
+        db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (user['workspace_id'], user['id']))
+    result = client.post(endpoint(project), json=ref)
+    assert result.status_code == 200 and 'Bound source content' in result.text, result.text
+    assert owner.put('/api/project-collections/' + project['id'], json={
+        'revision': 1, 'title': 'No write escalation', 'notes': '', 'archived': False,
+    }).status_code in (403, 404)
+    with connection(user['id']) as db:
+        assert not db.execute("UPDATE project_collections SET title='Denied by RLS' WHERE id=%s RETURNING id", (project['id'],)).fetchone()
