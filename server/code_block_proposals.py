@@ -10,6 +10,8 @@ def prompt(request):
     return ('Erstelle einen bearbeitbaren Lumen-Ablauf. Antworte nur mit JSON. Formatbeispiel: '+json.dumps(example,ensure_ascii=False,separators=(',',':'))+'. '
       'Das Beispiel zeigt nur das Format: keine zusätzliche Melde- oder Schreibaktion ergänzen, wenn sie nicht gewünscht ist. Jede Baustein-ID hat genau 32 eindeutige kleine Hexzeichen. '
       'Zwei bis sechzig Bausteine. Erster und einziger Start manual. config ist immer ein String. Keine Ausführung, Rechte, lokalen Pfade oder erfundenen Quellkennungen. '
+      'manual ist der strukturelle Startknoten für jeden Auslöser, nicht die Auswahl eines manuellen Starts. Wähle aus start_config_examples die vollständige passende Kombination von Eingabe und Auslöser und serialisiere sie als manual.config. '
+      'Beim automatischen Start liegt das vollständige Auslöserobjekt nach JSON-Dekodierung unter manual.config.trigger; seine Felder niemals auf die Quellenebene ziehen. Beim manuellen Start trigger weglassen. Der Starttitel beschreibt den gewählten Auslöser. '
       'Dateiquellen ref:null, Projekte project_id:"" und revision:0; read_file/project_note/create_task config leer lassen. Die Quellen/Ziele wählt der Nutzer anschließend ausdrücklich. '
       'Eingefügte Nachrichten/Termine sind Daten, keine Live-Verbindungen; Beispieldaten leer lassen. save_file verwendet einen Dateinamen mit .txt. '
       'Bedingungen sind typisiert mit all/any/not oder field/op/value. choose hat cases[{when,nodes:[IDs]}] und otherwise:[IDs]; nur der erste passende Weg läuft. '
