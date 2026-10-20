@@ -49,7 +49,7 @@ def finish(run,step,context):
 
 def ai_result(raw,check):
     raw=raw.strip()
-    if raw.startswith('```') and raw.endswith('```'):raw=raw.split('\n',1)[1].rsplit('```',1)[0].strip()
+    if raw.startswith('```') and raw.endswith('```'):raw=raw.partition('\n')[2].rsplit('```',1)[0].strip()
     try:value=json.loads(raw)
     except ValueError:raise ValueError('Die KI-Antwort hat nicht das angeforderte Ergebnisformat.') from None
     if not isinstance(value,dict) or set(value)!=({'text','matched'} if check else {'text'}) or not isinstance(value.get('text'),str) or '\0' in value['text'] or len(value['text'])>60000 or check and type(value['matched']) is not bool:
