@@ -3902,5 +3902,9 @@
   "Fasse den eingegebenen Text zusammen.": "Summarise the input text.",
   "Ein Werkzeug, eine Routine, eine Automation oder dein Code-Projekt.": "A tool, a routine, an automation or your code project.",
   "Du verbindest feste Schritte mit einer Eingabe und einem optionalen Zeitplan. Erst prüfen, dann freigeben. Für Bedingungen und Verzweigungen wählst du Automation.": "Combine fixed steps with an input and an optional schedule. Review before enabling. Choose Automation for conditions and branches.",
-  "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis.": "Lumen summarises your selected source every morning and shows you the result."
+  "Lumen fasst jeden Morgen deine ausgewählte Quelle zusammen und zeigt dir das Ergebnis.": "Lumen summarises your selected source every morning and shows you the result.",
+  "Werkzeug erstellen": "Create tool",
+  "Routine erstellen": "Create routine",
+  "Automation erstellen": "Create automation",
+  "Code-Projekt erstellen": "Create code project"
 }
