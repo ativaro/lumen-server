@@ -71,16 +71,16 @@ def test_memory_snapshot_version_rejects_changes_between_pages():
     pair = owner.post("/api/devices", json={"name": "Mirror"}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + pair["token"]})
     first = native.get("/bridge/sync").json()
-    owner.post(
+    saved = owner.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             kind="memory",
             title="Confirmed",
             body="日本語",
             confirmed=True,
         ),
     )
+    assert saved.status_code == 200, saved.text
     assert native.get("/bridge/sync", params={"memory_version": first["memory_version"]}).status_code == 409
     second = native.get("/bridge/sync").json()
     assert len(second["memories"]) == 1

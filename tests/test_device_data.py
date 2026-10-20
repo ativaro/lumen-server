@@ -15,7 +15,7 @@ def test_area_assignment_preserves_other_rights_and_handles_concurrent_edits():
     device, bridge = paired(owner, "New PC")
     path = "/api/devices/" + device["id"] + "/data-access"
     current = owner.get(path).json()
-    assert set(current["areas"]) == set(AREAS)
+    assert set(current["areas"]) == set(AREAS) & set(CAPABILITIES)
     assert outsider.get(path).status_code == 404
     assert outsider.put(path, json=dict(areas=[], revision=current["revision"])).status_code == 404
     assert bridge.get(path).status_code == 401
@@ -28,10 +28,15 @@ def test_area_assignment_preserves_other_rights_and_handles_concurrent_edits():
     caps = bridge.get("/bridge/me").json()["capabilities"]
     assert set(caps) == (set(CAPABILITIES) - set(AREAS)) | {"notes"}
     assert bridge.get("/bridge/notes").status_code == 200
-    for route in ("/bridge/projects", "/bridge/drive/spaces", "/bridge/memories", "/bridge/vault"):
+    for route in ("/bridge/projects", "/bridge/drive/inventory", "/bridge/memories", "/bridge/vault"):
         assert bridge.get(route).status_code == 403, route
     assert owner.put(path, json=dict(areas=["drive"], revision=current["revision"])).status_code == 409
     assert owner.get(path).json()["areas"] == ["notes"]
+    # New areas require an explicit owner grant, never implicit default expansion.
+    all_areas = owner.put(path, json=dict(areas=list(AREAS), revision=saved.json()["revision"]))
+    assert all_areas.status_code == 200
+    assert set(all_areas.json()["areas"]) == set(AREAS)
+    assert set(bridge.get("/bridge/me").json()["capabilities"]) == (set(CAPABILITIES) - set(AREAS)) | set(AREAS)
     full = owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": CAPABILITIES})
     assert full.status_code == 200  # The full current capability set must fit its validator.
     assert owner.put(path, json=dict(areas=[], revision=saved.json()["revision"])).status_code == 409
