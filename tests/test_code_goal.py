@@ -48,10 +48,10 @@ def test_private_idempotent_tools_free_goal_proposal():
 
 def test_goal_contract_rejects_extra_fields_and_empty_values():
     value = dict(
-        kind="app",
-        title="App",
-        prompt="Mache ein Formular",
-        reason="Direkte Eingabe",
+        kind="routine",
+        title="Routine",
+        prompt="Fasse jeden Morgen den ausgewählten Text zusammen",
+        reason="Wiederkehrende Schritte",
         checks=["Ergebnis sichtbar"],
     )
     assert parse(json.dumps(value)) == value

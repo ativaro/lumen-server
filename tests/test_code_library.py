@@ -7,7 +7,15 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 
 def make(client, kind='tool', **extra):
-    response = client.post('/api/code-library', json={'kind':kind, 'title':'Monatsbericht', 'definition':{'prompt':'Erstelle einen Bericht'}, **extra})
+    body={'kind':kind, 'title':'Monatsbericht', 'definition':{'prompt':'Erstelle einen Bericht'}, **extra}
+    if kind=='app':
+        # Legacy fixtures exercise existing app data through its retained import path.
+        response=client.post('/api/code-library/import',json={'format':'lumen-tool/1','kind':kind,'title':body['title'],
+                            'description':body.get('description',''),'definition':body['definition']})
+        if response.status_code==200 and 'project_id' in body:
+            item=response.json()
+            response=client.put('/api/code-library/'+item['id'],json={**{k:item[k] for k in ('kind','title','description','definition','revision')},'project_id':body['project_id']})
+    else:response = client.post('/api/code-library', json=body)
     assert response.status_code == 200, response.text
     return response.json()
 
