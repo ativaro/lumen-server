@@ -119,6 +119,7 @@ def test_existing_proposal_replay_preserves_transport_hash_and_prompt_after_cata
         before=db.execute('SELECT id,prompt,request_hash,title,state FROM tasks WHERE id=%s',(task['id'],)).fetchone()
         outbox=db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']
     if version==3:monkeypatch.setattr('server.code_block_proposals.capabilities',lambda:{**contract,'future_capability':'Future catalogue revision'})
+    else:monkeypatch.setitem(CATALOG,'save_file',(*CATALOG['save_file'][:2],'A later metadata revision'))
     url='/api/code-library/'+item['id']+'/block-proposal'
     for _ in range(2):
         replay=client.post(url,json={'request':description,'idempotency_key':key})
