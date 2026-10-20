@@ -45,12 +45,8 @@ def inputs(db, scope, body, user):
         allowed(db,scope,ContextRef.model_validate(ref).model_dump(mode='json'))
 
 
-def bind(db, task, user, project_id, selected=None):
-    from .project_collections import project,question_source_page,changed
-    from .devices import require
-    if 'device_id' in user:require(user,'projects')
-    old=lookup(db,task['id'])
-    if old:return old
+def link_conversation(db, task, project_id):
+    from .project_collections import project,changed
     value=project(db,project_id)
     if value['role'] in ('manager','editor') and not value['archived']:
         linked=db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'conversation',%s) ON CONFLICT DO NOTHING RETURNING resource_id",(project_id,task['conversation_id'])).fetchone()
@@ -58,6 +54,16 @@ def bind(db, task, user, project_id, selected=None):
             db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s',(project_id,))
             changed(db,project_id,{'id':str(project_id)})
         value=project(db,project_id)
+    return value
+
+
+def bind(db, task, user, project_id, selected=None):
+    from .project_collections import question_source_page
+    from .devices import require
+    if 'device_id' in user:require(user,'projects')
+    old=lookup(db,task['id'])
+    if old:return old
+    value=link_conversation(db,task,project_id)
     rows=[];offset=0;visited=0
     while True:
         page=question_source_page(db,project_id,offset,user)
@@ -80,8 +86,27 @@ def bind(db, task, user, project_id, selected=None):
 
 
 def inherit(db, task, parent, user):
-    selected=[dict(id=r['id'],kind=r['kind'],revision=r['revision']) for r in parent['sources']] if parent['selected'] else None
-    return bind(db,task,user,parent['project_id'],selected)
+    if not parent['selected']:return bind(db,task,user,parent['project_id'])
+    from .context import read as context_read
+    from .devices import require
+    from .project_collections import grant
+    if 'device_id' in user:require(user,'projects')
+    current(db,parent)
+    # jobs.submit supplies a persisted parent; new selections still use bind's current inventory.
+    for source in parent['sources']:
+        ref={key:source[key] for key in ('id','kind','revision')}
+        try:
+            grant(user,ref['kind'])
+            allowed(db,parent,ref)
+            context_read(db,{**ref,'mode':'reference'},metadata_only=True,destination=task['workspace_id'])
+        except HTTPException as error:
+            if error.status_code not in (403,404,409):raise
+            raise HTTPException(409,'Die gewählte Projektquelle wurde geändert oder entzogen.') from None
+    old=lookup(db,task['id'])
+    if old:return old
+    value=link_conversation(db,task,parent['project_id'])
+    return db.execute('INSERT INTO project_chat_contexts(task_id,project_id,project_revision,metadata,sources,selected) VALUES(%s,%s,%s,%s,%s,true) RETURNING *',
+                      (task['id'],parent['project_id'],value['revision'],Jsonb(dict(title=value['title'],notes=value['notes'])),Jsonb(parent['sources']))).fetchone()
 
 
 def allowed(db, scope, ref):
@@ -90,7 +115,7 @@ def allowed(db, scope, ref):
     source=next((r for r in scope['sources'] if r['id']==str(ref['id']) and r['kind']==ref['kind']),None)
     if not source or not source['eligible']:raise HTTPException(403,'Diese Quelle gehört nicht zum freigegebenen Projektkontext.')
     if source['revision']!=ref['revision']:raise HTTPException(409,'Die ausgewählte Quellfassung stimmt nicht überein.')
-    if not question_source_belongs(db,scope['project_id'],QuestionSource(**{key:ref[key] for key in ('id','kind','revision')})):
+    if not question_source_belongs(db,scope['project_id'],QuestionSource(**{key:ref[key] for key in ('id','kind','revision')}),historical=True):
         raise HTTPException(403,'Die Quelle gehört nicht mehr zum Projekt.')
 
 

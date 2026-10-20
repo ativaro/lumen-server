@@ -88,17 +88,38 @@ def changed(db, identity, payload):
     db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.changed',%s)", (identity, Jsonb(payload)))
 
 
+def file_link_resource(db, identity):
+    return db.execute("""SELECT f.id,f.name AS title,f.mime,f.size,f.version AS revision
+        FROM files a JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+        WHERE a.id=%s AND a.purpose='user' AND NOT a.trashed
+        AND f.purpose='user' AND f.current AND NOT f.trashed""", (identity,)).fetchone()
+
+
+def file_link_anchor(db, project_id, source_id, *, historical=False):
+    # Selection only; the shared preview fence must lock and recheck this exact anchor.
+    return db.execute("""SELECT l.resource_id,l.created,a.family,a.workspace_id
+        FROM project_collection_links l JOIN files a ON a.id=l.resource_id
+        JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+        WHERE l.project_id=%s AND l.kind='file' AND f.id=%s
+        AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND NOT f.trashed
+        AND (%s OR f.current) ORDER BY l.created,l.resource_id LIMIT 1""",
+        (project_id, source_id, historical)).fetchone()
+
+
 def linked_resources(db, identity, user):
     result = {"notes": [], "files": [], "tasks": []}
+    seen_files = set()
     for link in db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind IN ('note','file','task','conversation')", (identity,)).fetchall():
         try:
             grant(user, link["kind"])
         except HTTPException:
             continue
-        value = resource(db, link["kind"], link["resource_id"])
+        value = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
         if value:
             if link["kind"] == "file":
-                result["files"].append(dict(value, name=value["title"]))
+                if value['id'] not in seen_files:
+                    result["files"].append(dict(value, name=value["title"]))
+                    seen_files.add(value['id'])
             else:
                 result["notes" if link["kind"] == "note" else "tasks"].append(value)
     return result
@@ -217,7 +238,7 @@ def read(identity: UUID, offset: int = Query(0, ge=0, le=5000), user=Depends(cur
         for link in links[:50]:
             try:
                 grant(user, link["kind"])
-                target = resource(db, link["kind"], link["resource_id"])
+                target = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
             except HTTPException:
                 target = None
             result.append(dict(link, available=target is not None, resource=target))
@@ -282,7 +303,8 @@ def change_link(identity, body, user, remove=False):
             grant(user, body.kind)
             if resource(db, body.kind, body.resource_id) is None:
                 raise HTTPException(404, "Inhalt nicht verfügbar oder nicht freigegeben.")
-            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (identity, body.kind, body.resource_id))
+            if body.kind != 'file' or not file_link_anchor(db, identity, body.resource_id):
+                db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (identity, body.kind, body.resource_id))
         row = db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *", (identity,)).fetchone()
         return public(dict(row, role=old["role"]))
 
@@ -413,13 +435,22 @@ def question_source_page(db,identity,offset,user):
     from .context import FOLDER_TREE
     current = project(db, identity)
     folders = project_folders(db, identity)
+    try:
+        grant(user, 'file')
+        can_read_files = True
+    except HTTPException:
+        can_read_files = False
     links = db.execute(FOLDER_TREE+"""SELECT * FROM (
-      SELECT kind,resource_id AS id FROM project_collection_links WHERE project_id=%s AND kind IN ('note','file')
+      SELECT l.kind,coalesce(f.id,l.resource_id) AS id FROM project_collection_links l
+      LEFT JOIN files a ON %s AND l.kind='file' AND a.id=l.resource_id AND a.purpose='user' AND NOT a.trashed
+      LEFT JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+        AND f.purpose='user' AND f.current AND NOT f.trashed
+      WHERE l.project_id=%s AND l.kind IN ('note','file')
       UNION SELECT 'conversation',t.id FROM project_collection_links l JOIN tasks t ON t.conversation_id=l.resource_id
       WHERE l.project_id=%s AND l.kind='conversation' AND t.kind='assistant' AND t.state='completed' AND NOT t.dismissed
       UNION SELECT 'file',f.id FROM files f JOIN source_folders d ON f.folder_id=d.id AND f.workspace_id=d.workspace_id
-      WHERE f.purpose='user' AND f.current AND NOT f.trashed
-    ) refs ORDER BY kind,id LIMIT 51 OFFSET %s""", (folders, identity, identity, offset)).fetchall()
+      WHERE %s AND f.purpose='user' AND f.current AND NOT f.trashed
+    ) refs ORDER BY kind,id LIMIT 51 OFFSET %s""", (folders, can_read_files, identity, identity, can_read_files, offset)).fetchall()
     items = []
     for link in links[:50]:
         value = None
@@ -450,17 +481,21 @@ def project_folders(db, identity):
     return [row['resource_id'] for row in rows]
 
 
-def question_source_belongs(db,project_id,ref):
+def question_source_belongs(db,project_id,ref,*,historical=False):
     identity=ref.id
+    if ref.kind=='file':
+        # Exact link membership is distinct from availability (including a missing old file).
+        if not historical and db.execute("SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='file' AND resource_id=%s",(project_id,identity)).fetchone():return True
+        if file_link_anchor(db, project_id, identity, historical=historical):return True
+        from .context import FOLDER_TREE
+        return bool(db.execute(FOLDER_TREE+"""SELECT 1 FROM files f JOIN source_folders d
+          ON f.folder_id=d.id AND f.workspace_id=d.workspace_id WHERE f.id=%s AND f.purpose='user'
+          AND (%s OR f.current) AND NOT f.trashed""",(project_folders(db,project_id),identity,historical)).fetchone())
     if ref.kind=='conversation':
         row=db.execute("SELECT conversation_id FROM tasks WHERE id=%s AND kind='assistant' AND state='completed' AND NOT dismissed",(identity,)).fetchone()
         if not row:return False
         identity=row['conversation_id']
     if db.execute('SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s',(project_id,ref.kind,identity)).fetchone():return True
-    if ref.kind=='file':
-        from .context import FOLDER_TREE
-        return bool(db.execute(FOLDER_TREE+"""SELECT 1 FROM files f JOIN source_folders d
-          ON f.folder_id=d.id AND f.workspace_id=d.workspace_id WHERE f.id=%s AND f.purpose='user' AND f.current AND NOT f.trashed""",(project_folders(db,project_id),identity)).fetchone())
     return False
 
 
@@ -498,10 +533,18 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
             raise HTTPException(409, "Projekt inzwischen geändert. Bitte Quellen neu laden.")
         for ref in body.sources:
             grant(user, ref.kind)
+            if ref.kind=='file':
+                source=resource(db,'file',ref.id)
+                if not source or source['revision']!=ref.revision:
+                    raise HTTPException(409,'Die gewählte Dateiversion ist nicht mehr aktuell.')
             if not question_source_belongs(db,identity,ref):
                 raise HTTPException(409, "Eine gewählte Quelle gehört nicht mehr zu diesem Projekt.")
         task = submit(TaskRequest(prompt=prompt, attachments=[ContextRef(**ref.model_dump()) for ref in body.sources], idempotency_key=key), user, transaction=db)
         for ref in body.sources:
+            if ref.kind=='file':
+                source=resource(db,'file',ref.id)
+                if not source or source['revision']!=ref.revision:
+                    raise HTTPException(409,'Die gewählte Dateiversion ist nicht mehr aktuell.')
             if not question_source_belongs(db,identity,ref):
                 raise HTTPException(409,'Die Quellenzuordnung wurde während des Lesens geändert.')
         chat_scope = None

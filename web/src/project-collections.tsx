@@ -149,6 +149,14 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     await api(`/project-collections/${data.project.id}/links`, { ...ref, revision: data.project.revision }, remove ? "DELETE" : "POST");
     setPicking(false); setRefresh(x => x + 1);
   }
+  function openReference(ref: ProjectReference) {
+    if (!ref.available || !ref.resource) return;
+    if (ref.kind === "folder") setFolder(ref.resource);
+    else if (ref.kind !== "url") {
+      const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;
+      void action(() => openResource(ref.kind, id));
+    }
+  }
   async function addWebLink() {
     if(!data)return;
     const request=detailRequest.current;
@@ -212,7 +220,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
-            open={ref => ref.kind==="folder" ? setFolder(ref.resource) : ref.kind!=="url" && void action(() => openResource(ref.kind,ref.resource_id))}
+            open={openReference}
             unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>
 
         </>}
@@ -244,7 +252,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         </form>}
         <input type="search" aria-label={tr("Inhalte suchen")} placeholder={tr("Inhalte suchen …")} value={term} onChange={e => setTerm(e.target.value)}/>
         {error && <p role="alert" className="error">{error}</p>}
-        {resources.filter(r => r.kind === kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && ref.resource_id === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
+        {resources.filter(r => r.kind === kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))).map(resource => <button className="lp-resource" key={resource.id} disabled={busy || data?.links.some(ref => ref.kind === kind && (ref.kind === "file" ? ref.resource?.id : ref.resource_id) === resource.id)} onClick={() => void action(() => changeLink({kind, resource_id:resource.id}))}><Plus size={16}/><span>{resource.title}</span></button>)}
         {searching && <p className="muted" role="status">{tr("Inhalte werden gesucht …")}</p>}
         {!searching && !resources.length && <p className="muted">{tr("Keine passenden Inhalte gefunden.")}</p>}
         {resourceNext !== null && <button disabled={busy || searching} onClick={() => void action(moreResources)}>{tr("Weitere Inhalte")}</button>}
