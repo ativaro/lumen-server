@@ -179,7 +179,7 @@
 .panorama .conversation-context .tool-activity summary { flex-wrap: wrap; }
 .panorama .avatar { background: var(--soft); color: var(--text); border-color: var(--line); }
 .panorama button:focus-visible, .panorama a:focus-visible, .panorama input:focus-visible, .panorama textarea:focus-visible, .panorama select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.panorama .error { color: var(--danger); }
+.panorama .error { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--window)); }
 .panorama .user-message, .panorama .answer pre, .panorama .answer code, .panorama .task-entry, .panorama .notice { background: var(--surface); color: var(--text); border-color: var(--line); }
 .panorama .answer blockquote { color: var(--muted); }
 .panorama .knowledge-workspace { grid-template-columns: minmax(140px, 190px) minmax(180px, 250px) minmax(0, 1fr); }
