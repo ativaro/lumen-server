@@ -113,7 +113,7 @@ async page => {
   });
   await run('new actions are grouped, searchable and selected explicitly',async()=>{
     await create();await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
-    const search=dialog().getByRole('textbox',{name:'Aktion oder Werkzeug suchen',exact:true});await search.waitFor();
+    const search=dialog().getByRole('searchbox',{name:'Aktion oder Werkzeug suchen',exact:true});await search.waitFor();
     for(const group of ['Verarbeiten','Steuern','Handeln'])check(await dialog().getByRole('heading',{name:group,exact:true}).count()===1,'Action group '+group);
     await search.fill('Notiz');
     check(await dialog().getByRole('button',{name:/^KI befragen/}).count()===0,'Search excludes a known unrelated action');
@@ -123,7 +123,7 @@ async page => {
   });
   await run('explicit tool copy preserves its instruction and saves without activation',async()=>{
     await create();await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
-    await dialog().getByRole('textbox',{name:'Aktion oder Werkzeug suchen',exact:true}).fill('Listenwerkzeug');
+    await dialog().getByRole('searchbox',{name:'Aktion oder Werkzeug suchen',exact:true}).fill('Listenwerkzeug');
     await dialog().getByRole('button',{name:/^QA Listenwerkzeug/}).click();
     check(await dialog().getByRole('textbox',{name:'Auftrag',exact:true}).inputValue()===toolPrompt,'Copied instruction is exact');
     check(!writes.length,'Copying a tool is not execution or persistence');await confirm();
