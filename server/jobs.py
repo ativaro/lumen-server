@@ -249,7 +249,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
         request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
     request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
     with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
-        from . import project_chat
+        from . import project_chat, desktop_app_tasks
         parent_scope=project_chat.lookup(db,body.parent_id)
         if parent_scope:
             project_chat.lock(db,parent_scope)
@@ -264,6 +264,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
         if replay:
             if replay["request_hash"] != request_hash:
                 raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+            desktop_app_tasks.access(db, replay['id'], user)
             return replay
         if body.photo_import_id:
             db.execute("SELECT id FROM photo_imports WHERE id=%s FOR UPDATE", (body.photo_import_id,))
@@ -285,6 +286,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
             if replay:
                 if replay["request_hash"] != request_hash:
                     raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+                desktop_app_tasks.access(db, replay['id'], user)
                 return replay
             if not parent or parent["workspace_id"] != body.workspace_id:
                 raise HTTPException(404, "Gespräch nicht gefunden.")
@@ -346,7 +348,9 @@ def submit(body, user, *, transaction=None, snapshots=None):
             ).fetchone()
             if not row or row["request_hash"] != request_hash:
                 raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+            desktop_app_tasks.access(db, row['id'], user)
             return row
+        desktop_app_tasks.bind(db, row['id'], user)
         if body.target == "server":
             db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (row["id"],))
         else:
