@@ -132,11 +132,84 @@ def finalize(db, task_id, generation, files, diff, test):
         return dict(artifact_id=str(identity),manifest=report)
 
 
+def current_reader(db, user, *, result=False):
+    """Recheck an authenticated current request on its borrowed actor transaction."""
+    from psycopg.errors import InsufficientPrivilege, LockNotAvailable
+    from .desktop_app_session import origin
+
+    def denied():
+        raise HTTPException(403, 'Die Coding-Lesefreigabe oder Sitzung ist nicht mehr gültig.') from None
+
+    if not isinstance(user, dict):
+        denied()
+    try:
+        actor = UUID(str(user.get('id')))
+        device = UUID(str(user['device_id'])) if 'device_id' in user else None
+    except (ValueError, TypeError, AttributeError):
+        denied()
+    csrf = user.get('csrf')
+    if device is not None and not isinstance(user.get('capabilities'), list):
+        denied()
+    cookie = 'csrf' in user
+    app = user.get('desktop_app')
+    if device is None:
+        if not isinstance(csrf, str) or not csrf or any(k in user for k in ('device_kind', 'capabilities', 'desktop_app')):
+            denied()
+        kind = None
+    elif cookie:
+        kind = user.get('device_kind')
+        if (not isinstance(csrf, str) or not csrf or kind not in ('mobile', 'desktop')
+                or (kind == 'mobile' and 'desktop_app' in user)
+                or (kind == 'desktop' and app != 'code')):
+            denied()
+    else:
+        if 'device_kind' in user or 'desktop_app' in user:
+            denied()
+        kind = 'desktop'
+    caller = db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone()
+    if caller['role'] != 'lumen_app' or caller['actor'] != str(actor):
+        denied()
+    try:
+        with db.transaction():
+            db.execute('RESET ROLE')
+            if not db.execute('SELECT id FROM users WHERE id=%s AND active FOR SHARE NOWAIT', (actor,)).fetchone():
+                denied()
+            if device is not None:
+                if not db.execute('''SELECT id FROM devices WHERE id=%s AND user_id=%s AND kind=%s
+                    AND NOT revoked AND %s::text[] <@ capabilities FOR SHARE NOWAIT''',
+                    (device, actor, kind, ['code', 'artifacts'] if result else ['code'])).fetchone():
+                    denied()
+            session = None
+            if cookie:
+                sessions = db.execute('''SELECT token_hash,expires FROM sessions
+                    WHERE user_id=%s AND csrf=%s AND device_id IS NOT DISTINCT FROM %s
+                    LIMIT 2 FOR SHARE NOWAIT''', (actor, csrf, device)).fetchall()
+                if len(sessions) != 1:
+                    denied()
+                session = sessions[0]
+            if app == 'code':
+                if not db.execute('''SELECT token_hash FROM desktop_app_logins
+                    WHERE session_hash=%s AND user_id=%s AND device_id=%s AND app='code'
+                    FOR SHARE NOWAIT''', (session['token_hash'], actor, device)).fetchone():
+                    denied()
+            db.execute('SET LOCAL ROLE lumen_app')
+            if app == 'code':
+                db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)', (device, csrf, origin(), 'code'))
+            if session and not db.execute('SELECT %s>clock_timestamp() AS live', (session['expires'],)).fetchone()['live']:
+                denied()
+    except LockNotAvailable:
+        raise HTTPException(503, 'Die Coding-Lesefreigabe wird gerade geändert. Bitte erneut versuchen.') from None
+    except InsufficientPrivilege:
+        denied()
+
+
 def latest(db, identity, revision, user):
-    lock(db,user,'code');lock(db,user,'artifacts')
+    current_reader(db,user,result=True)
     item=runs.entry(db,identity,user)
     if item['revision']!=revision:raise HTTPException(409,'Code-Eintrag inzwischen geändert. Bitte neu laden.')
     run=db.execute('SELECT * FROM code_project_runs WHERE entry_id=%s AND task_id=%s',(identity,item['last_task'])).fetchone()
     if not run:conflict()
     task=db.execute('SELECT * FROM tasks WHERE id=%s',(run['task_id'],)).fetchone()
-    return read(db,run,task)
+    value=read(db,run,task)
+    current_reader(db,user,result=True)
+    return value
