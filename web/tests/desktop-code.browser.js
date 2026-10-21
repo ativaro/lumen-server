@@ -66,7 +66,7 @@ async page => {
  assert(await page.getByRole('button',{name:'Run with Lumen',exact:true}).isEnabled(),'English direct run unavailable');
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
  assert(entry.definition.tool_spec&&JSON.parse(entry.definition.tool_spec).rules[0]==='Prüfe die Zahlen und nenne offene Fragen.','Rule changes were not persisted');
- assert(await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).isDisabled(),'Unqualified global task detail was opened');
+ assert(await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).isEnabled(),'Qualified in-app task review is missing');
  assert(!blocked.length,'Details eagerly requested another app: '+JSON.stringify(blocked));
  await page.screenshot({path:'output/playwright/desktop-code/tool-capability.png',fullPage:true,animations:'disabled'});
  entry={...entry,kind:'code',definition:{prompt:'Ein Code-Projekt',draft_prompt:''},last_task:null};
