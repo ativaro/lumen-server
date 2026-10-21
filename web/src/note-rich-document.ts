@@ -80,10 +80,9 @@ export class NoteRichDocument {
     const {header, body} = splitNote(source); this.header = header; this.body = body;
     this.blocks.clear();
     const tree = parser.parse(body);
-    this.leading = body.slice(0, tree.children[0]?.position?.start.offset ?? body.length);
-    const content = tree.children.map((ast, index) => {
+    const blocks = tree.children.map(ast => {
       const start = ast.position!.start.offset!, end = ast.position!.end.offset!;
-      const raw = body.slice(start, end), gap = body.slice(end, tree.children[index + 1]?.position?.start.offset ?? body.length);
+      const raw = body.slice(start, end);
       let parsed: JSONContent | undefined;
       try {
         const supported = !hasUnknownHTML(ast as SyntaxNode) &&
@@ -95,10 +94,32 @@ export class NoteRichDocument {
           if (result.content?.length === 1 && syntax(raw) === syntax(this.markdown.serialize(result))) parsed = result.content[0];
         }
       } catch { /* Preserve unsupported syntax as one immutable block. */ }
-      let node = parsed ?? {type: "noteProtected", attrs: {raw, label: preview(ast as SyntaxNode).replace(/%%[\s\S]*?%%/g, "").replace(/\[![^\]]+\]/g, "").replace(/\s+\^[\w-]+\s*$/, "").replace(/!\[\[/g, "[[").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_all, target, alias) => alias || target).trim() || this.protectedLabel}};
+      const node = parsed ?? {type: "noteProtected", attrs: {raw, label: preview(ast as SyntaxNode).replace(/%%[\s\S]*?%%/g, "").replace(/\[![^\]]+\]/g, "").replace(/\s+\^[\w-]+\s*$/, "").replace(/!\[\[/g, "[[").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_all, target, alias) => alias || target).trim() || this.protectedLabel}};
+      return {node, start, end};
+    });
+    const spaced: {node: JSONContent; start: number; end: number}[] = [];
+    function emptyParagraphs(start: number, end: number, leading: boolean, trailing: boolean) {
+      const separators = [...body.slice(start, end).matchAll(/\r?\n\r?\n/g)];
+      // Match Tiptap's blank-paragraph spacing; remark omits these gap-only blocks.
+      for (const separator of trailing || leading ? separators : separators.slice(0, -1)) {
+        const position = start + separator.index! + (leading ? 0 : separator[0].length);
+        spaced.push({node: {type: "paragraph"}, start: position, end: position});
+      }
+    }
+    let end = 0;
+    for (const block of blocks) {
+      emptyParagraphs(end, block.start, spaced.length === 0, false);
+      spaced.push(block); end = block.end;
+    }
+    emptyParagraphs(end, body.length, blocks.length === 0, true);
+    if (!blocks.length && spaced.length) spaced.push({node: {type: "paragraph"}, start: body.length, end: body.length});
+    this.leading = body.slice(0, spaced[0]?.start ?? body.length);
+    const content = spaced.map((block, index) => {
       const key = String(index);
+      let node = block.node;
       node.attrs = {...node.attrs, noteOrigin: key};
       node = this.normalize({type: "doc", content: [node]}).content![0];
+      const raw = body.slice(block.start, block.end), gap = body.slice(block.end, spaced[index + 1]?.start ?? body.length);
       this.blocks.set(key, {raw, gap, json: fingerprint(node)});
       return node;
     });
@@ -116,7 +137,7 @@ export class NoteRichDocument {
       const raw = prior?.json === fingerprint(node) ? prior.raw : this.markdown.serialize({type: "doc", content: [node]});
       const adjacent = content[index + 1]?.attrs?.noteOrigin === String(Number(key) + 1);
       const separator = /(?:\r?\n){2}/.test(prior?.gap ?? "") ? prior!.gap : (this.body.includes("\r\n") ? "\r\n\r\n" : "\n\n");
-      const gap = index === content.length - 1 ? (prior?.gap ?? "") : adjacent && prior ? prior.gap : separator;
+      const gap = index === content.length - 1 ? (key === String(this.blocks.size - 1) ? prior?.gap ?? "" : "") : adjacent && prior ? prior.gap : separator;
       return raw + gap;
     }).join("");
   }
