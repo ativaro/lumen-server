@@ -507,6 +507,7 @@ def _artifact_tasks(db, identity):
         db.execute("SELECT set_config('lumen.user_id','',true)")
         tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
         tasks += db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
+        tasks += db.execute("SELECT task_id AS id FROM compose_pdf_jobs WHERE input_id=%s OR output_id=%s LIMIT 2", (identity, identity)).fetchall()
         return list({row["id"]: row for row in tasks}.values())
 
 
@@ -539,12 +540,20 @@ def _read_file(db, identity, user, *, expected=None):
         if not row:
             raise HTTPException(404, "Datei nicht gefunden.")
         linked = db.execute("""SELECT 1 FROM tasks t WHERE t.id=%s AND
-            (t.artifact_id=%s OR EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.artifact_id=%s))""",
-                            (task_id, identity, identity)).fetchone()
+            (t.artifact_id=%s OR EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.artifact_id=%s)
+             OR EXISTS(SELECT 1 FROM files f WHERE f.id=%s AND lumen_compose_pdf_file_task(f.id)=t.id))""",
+                            (task_id, identity, identity, identity)).fetchone()
         if not linked:
             raise HTTPException(404, "Die Datei ist diesem Auftrag nicht mehr zugeordnet.")
         if bound:
             task = db.execute("SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
+            if task['kind'] == 'compose_pdf':
+                from .compose_pdf_jobs import file_access
+                if file_access(db, identity, user) is None:
+                    raise HTTPException(409, 'Die PDF-Datei ist nicht mehr diesem Auftrag zugeordnet.')
+                read_result(db, task_id, user, area='artifacts')
+                _coding_access(db, identity, user, coding)
+                return row, True
             suffix = ":" + str(task["generation"]) if task["generation"] > 1 else ""
             expected = uuid5(NAMESPACE_URL, "lumen-result:" + str(task_id) + suffix)
             values = dict(id=expected, family=expected, purpose="task_result", author_id=task["actor_id"],
@@ -657,7 +666,7 @@ def _download(identity, preview, user, request, *, authorize=None):
     }
     inline = preview and row["mime"] in safe
     coded = bool(coding[1])
-    limit = 2 * 1024**2
+    limit = (64 if row['mime'] == 'application/pdf' and bound else 2) * 1024**2
     if coded:
         from .code_project_results import MAX_MANIFEST
         limit = MAX_MANIFEST
@@ -831,6 +840,7 @@ def immutable_file(
     saved_from=None,
     transaction=None,
     encrypt=False,
+    require_dedicated=False,
 ):
     """Verified immutable receipt; a borrowed active actor transaction remains caller-owned."""
     from .storage import dedicated, storage_errors
@@ -858,7 +868,7 @@ def immutable_file(
                 or (encrypt and item["header"] is None)):
             raise HTTPException(409, "Die gespeicherte Dateireservierung stimmt nicht überein.")
         destination = storage_target(row["storage_target"])
-        if purpose == "task_result":
+        if purpose == "task_result" or require_dedicated:
             with storage_errors():
                 dedicated(destination)
         with Objects(destination).open(key) as current:
@@ -892,7 +902,7 @@ def immutable_file(
                 return verified(previous)
             check_quota(db, workspace, size)
             destination = storage_target(category="data" if purpose == "user" else "app_data")
-            if purpose == "task_result":
+            if purpose == "task_result" or require_dedicated:
                 with storage_errors():
                     dedicated(destination)
             with _publication(db, destination, identity):
@@ -929,7 +939,7 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
         coding = _coding_access(db, identity, user)
         row, bound = _read_file(db, identity, user, expected=coding)
         coded = bool(coding[1])
-        limit = 2 * 1024**2
+        limit = (64 if row['mime'] == 'application/pdf' and bound else 2) * 1024**2
         if coded:
             from .code_project_results import MAX_MANIFEST
             limit = MAX_MANIFEST

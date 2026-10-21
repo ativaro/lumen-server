@@ -463,6 +463,15 @@ def _task_result(db, identity, user, selection):
     row = db.execute(selection.replace(root_join, root_join + ' AND root.id=%s', 1) + 'WHERE t.id=%s',
                      (root_id, identity)).fetchone()
     row['can_control'] = not bound and row['can_write']
+    if bound and row['kind'] == 'compose_pdf' and 'desktop_app' not in user:
+        from . import desktop_app_tasks
+        try:
+            with db.transaction():
+                desktop_app_tasks.access(db, identity, user)
+            row['can_control'] = row['can_write']
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
     read_result(db, identity, user)
     return row
 

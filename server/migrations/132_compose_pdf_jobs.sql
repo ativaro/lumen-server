@@ -2,7 +2,7 @@
 CREATE TABLE compose_pdf_jobs (
  task_id uuid PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
  user_id uuid NOT NULL REFERENCES users(id),
- input_id uuid NOT NULL REFERENCES files(id),
+ input_id uuid NOT NULL UNIQUE REFERENCES files(id),
  source jsonb NOT NULL,
  options jsonb NOT NULL,
  session_hash text NOT NULL,
@@ -10,7 +10,7 @@ CREATE TABLE compose_pdf_jobs (
  permissions_revision integer,
  origin text NOT NULL,
  contract_hash bytea NOT NULL CHECK(octet_length(contract_hash)=32),
- output_id uuid REFERENCES files(id),
+ output_id uuid UNIQUE REFERENCES files(id),
  output jsonb,
  report jsonb,
  CHECK((device_id IS NULL AND permissions_revision IS NULL) OR
@@ -148,7 +148,7 @@ BEGIN
  SELECT * INTO job FROM tasks WHERE id=identity FOR UPDATE;
  SELECT * INTO result_file FROM files WHERE id=output_value FOR SHARE;
  IF job.state<>'running' OR job.generation<>generation_value OR job.lease_until<=clock_timestamp()
- OR result_file.id IS NULL OR result_file.purpose<>'context' OR result_file.mime<>'application/pdf'
+ OR result_file.id IS NULL OR result_file.purpose<>'task_result' OR result_file.mime<>'application/pdf'
  OR result_file.author_id<>job.actor_id OR result_file.workspace_id<>job.workspace_id
  OR result_file.size NOT BETWEEN 1 AND 67108864 OR result_file.sha256 !~ '^[a-f0-9]{64}$'
  OR result_file.version<>1 OR NOT result_file.current OR result_file.trashed

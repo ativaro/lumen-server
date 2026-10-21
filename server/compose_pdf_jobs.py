@@ -101,7 +101,7 @@ def submit(data, options, idempotency_key, user):
         identity = uuid4()
         input_id = uuid5(identity, 'compose-pdf-input')
         immutable_file(input_id, workspace, user, 'Lumen-Compose-Original-' + str(identity) + '.pdf',
-                       data, 'application/pdf', purpose='context', transaction=db)
+                       data, 'application/pdf', purpose='context', transaction=db, require_dedicated=True)
         task = db.execute('''INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,
             idempotency_key,request_hash,conversation_id,tools_enabled,tool_device_id)
             VALUES(%s,%s,%s,'Lumen Compose PDF','PDF layout transformation','compose_pdf','server',
@@ -189,7 +189,7 @@ def process(task, check, progress, respond):
             identity = uuid5(UUID(str(task['id'])), 'compose-pdf-result:' + str(task['generation']))
             immutable_file(identity, task['workspace_id'], {'id': task['actor_id']},
                            'Lumen-Compose-' + str(task['id']) + '.pdf', content, 'application/pdf',
-                           purpose='context', saved_from=UUID(proof['input_id']), transaction=db)
+                           purpose='task_result', saved_from=UUID(proof['input_id']), transaction=db)
             db.execute('SELECT lumen_finish_compose_pdf_task(%s,%s,%s,%s,%s)',
                        (task['id'], origin(), task['generation'], identity, Jsonb(report)))
             event(db, task['workspace_id'], 'task.completed', {'id': str(task['id'])})

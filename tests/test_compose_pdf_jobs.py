@@ -96,6 +96,7 @@ def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monk
         proof = db.execute('SELECT * FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()
         row = db.execute('SELECT * FROM files WHERE id=%s', (proof['output_id'],)).fetchone()
         assert row['mime'] == 'application/pdf' and row['saved_from'] == proof['input_id']
+        assert row['purpose'] == 'task_result'
         assert row['storage_target'] == ready['target']
         assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 2
         assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 0
@@ -106,6 +107,13 @@ def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monk
     assert result.stdout.decode().count('Hallo') == 2
     worker.execute(task['id'])
     assert len(calls) == 1
+    assert ready['owner'].get('/api/files/' + str(row['id']) + '/content').content == output
+    saved = ready['owner'].post('/api/files/' + str(row['id']) + '/save')
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['purpose'] == 'user' and saved.json()['saved_from'] == str(row['id'])
+    with connection() as db:
+        db.execute('UPDATE files SET size=size+1 WHERE id=%s', (row['id'],))
+    assert ready['owner'].get('/api/files/' + str(row['id']) + '/content').status_code == 403
 
 
 @pytest.mark.parametrize('change', ['session', 'grant', 'source', 'task', 'account'])
@@ -189,6 +197,28 @@ def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(
         create(ready, task['idempotency_key'])
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
+
+
+def test_browser_original_cookie_controls_pdf_task_and_completed_dismiss(ready, monkeypatch):
+    actor = ready['owner'].get('/api/me').json()['user']
+    task = pdf.submit(ready['raw'], dict(mode='correct'), uuid4().hex, actor)
+    url = '/api/tasks/' + str(task['id'])
+    assert ready['owner'].get(url).json()['can_control'] is True
+    cancelled = ready['owner'].post(url + '/cancel')
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()['state'] == 'cancelled'
+    assert ready['owner'].post(url + '/dismiss').status_code == 200
+    second = pdf.submit(ready['raw'], dict(mode='correct'), uuid4().hex, actor)
+    def model(item, context, check):
+        check()
+        source = json.loads(item['prompt'].split('<source_data>\n', 1)[1].split('\n</source_data>')[0])
+        return json.dumps(dict(segments=source))
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(second['id'])
+    completed = ready['owner'].get('/api/tasks/' + str(second['id'])).json()
+    assert completed['state'] == 'completed', completed['error']
+    assert completed['can_control'] is True
+    assert ready['owner'].post('/api/tasks/' + str(second['id']) + '/dismiss').status_code == 200
 
 
 @pytest.mark.parametrize('mode', ['bad_csrf', 'bad_origin', 'wrong_type', 'missing_key', 'missing_language'])
