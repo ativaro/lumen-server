@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import errno
 import hashlib
 import json
@@ -11,6 +11,8 @@ from urllib.parse import quote
 from uuid import UUID, uuid4, uuid5
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.errors import UniqueViolation
+from psycopg import sql
+from psycopg.pq import TransactionStatus
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, Query, Request
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
@@ -340,6 +342,33 @@ async def accept_upload(file, workspace, replaces, user, folder=None, request_id
     return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
 
 
+@contextmanager
+def _publication(db, destination, identity):
+    """The caller owns metadata/commit; a separate committed marker survives rollback."""
+    if db.info.transaction_status != TransactionStatus.INTRANS:
+        raise RuntimeError("Eine aktive Veröffentlichungstransaktion ist erforderlich.")
+    key = str(identity)
+    role = db.execute('SELECT current_role AS role').fetchone()['role']
+    with connection() as marker:
+        if marker.execute('SELECT 1 FROM files WHERE id=%s', (identity,)).fetchone():
+            raise HTTPException(409, "Diese Dateikennung ist bereits belegt.")
+        marker.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING', (destination['id'], key))
+    # A borrowed savepoint restores role even on SQL errors, without committing the caller.
+    with db.transaction():
+        db.execute('RESET ROLE')
+        pending = db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE', (destination['id'], key)).fetchone()
+        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+        if not pending:
+            raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
+        yield
+        db.execute('RESET ROLE')
+        if not db.execute('SELECT 1 FROM files WHERE id=%s AND storage_target=%s AND coalesce(storage_key,id::text)=%s',
+                          (identity, destination['id'], key)).fetchone():
+            raise RuntimeError("Die Ergebnisdatei wurde nicht veröffentlicht.")
+        db.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s', (destination['id'], key))
+        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+
+
 async def _accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
                          expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False):
     folder = folder if isinstance(folder, UUID) else None
@@ -408,60 +437,49 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                     if legacy_root:
                         from .drive_binding_migration import validate_legacy_root
                         validate_legacy_root(db,workspace)
-                    # Journal before IO; keep its row locked until metadata and journal commit together.
-                    with connection() as marker:
-                        if marker.execute("SELECT 1 FROM files WHERE id=%s", (identity,)).fetchone():
-                            raise HTTPException(409, "Diese Dateikennung ist bereits belegt.")
-                        marker.execute("INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING", (destination["id"], str(identity)))
-                    db.execute("RESET ROLE")
-                    pending = db.execute("SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE", (destination["id"], str(identity))).fetchone()
-                    db.execute("SET LOCAL ROLE lumen_app")
-                    if not pending:
-                        raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
-                    store.put(str(identity), source)
-                    from .mobile_devices import lock as lock_mobile
-                    lock_mobile(db, user, 'photos' if photo_area else 'drive')
-                    if photos:
-                        photo_destination(db, workspace, folder)
-                    check_quota(db, workspace, count)
-                    if legacy_root:
-                        from .drive_binding_migration import validate_legacy_root
-                        validate_legacy_root(db,workspace)
-                    check_folder(db, workspace, folder)
-                    previous = db.execute(
-                        "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
-                        (workspace, name, folder),
-                    ).fetchone()
-                    if previous and replaces != previous["id"]:
-                        raise HTTPException(
-                            409, "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen."
-                        )
-                    if replaces and (not previous or previous["id"] != replaces):
-                        raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
-                    if previous and expected_revision is not None and previous["revision"] != expected_revision:
-                        raise HTTPException(409, "Dateimetadaten inzwischen geändert.")
-                    if previous:
-                        db.execute("UPDATE files SET current=false WHERE id=%s", (previous["id"],))
-                    row = db.execute(
-                        "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-                        (
-                            identity,
-                            workspace,
-                            user["id"],
-                            name,
-                            file.content_type or "application/octet-stream",
-                            count,
-                            hasher.hexdigest(),
-                            previous["family"] if previous else identity,
-                            previous["version"] + 1 if previous else 1,
-                            folder,
-                            destination["id"],
-                            fingerprint,
-                        ),
-                    ).fetchone()
-                    event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
-                    db.execute("RESET ROLE")
-                    db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (destination["id"], str(identity)))
+                    with _publication(db, destination, identity):
+                        store.put(str(identity), source)
+                        from .mobile_devices import lock as lock_mobile
+                        lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                        if photos:
+                            photo_destination(db, workspace, folder)
+                        check_quota(db, workspace, count)
+                        if legacy_root:
+                            from .drive_binding_migration import validate_legacy_root
+                            validate_legacy_root(db,workspace)
+                        check_folder(db, workspace, folder)
+                        previous = db.execute(
+                            "SELECT id,family,version,revision FROM files WHERE workspace_id=%s AND name=%s AND purpose='user' AND current AND NOT trashed AND folder_id IS NOT DISTINCT FROM %s FOR UPDATE",
+                            (workspace, name, folder),
+                        ).fetchone()
+                        if previous and replaces != previous["id"]:
+                            raise HTTPException(
+                                409, "Diese Datei existiert bereits. Bitte eine neue Version ausdrücklich bestätigen."
+                            )
+                        if replaces and (not previous or previous["id"] != replaces):
+                            raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
+                        if previous and expected_revision is not None and previous["revision"] != expected_revision:
+                            raise HTTPException(409, "Dateimetadaten inzwischen geändert.")
+                        if previous:
+                            db.execute("UPDATE files SET current=false WHERE id=%s", (previous["id"],))
+                        row = db.execute(
+                            "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version,folder_id,storage_target,upload_fingerprint) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                            (
+                                identity,
+                                workspace,
+                                user["id"],
+                                name,
+                                file.content_type or "application/octet-stream",
+                                count,
+                                hasher.hexdigest(),
+                                previous["family"] if previous else identity,
+                                previous["version"] + 1 if previous else 1,
+                                folder,
+                                destination["id"],
+                                fingerprint,
+                            ),
+                        ).fetchone()
+                        event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
                 return row
 
             # The worker owns its descriptor and GC lock even if the HTTP task is cancelled.
@@ -571,11 +589,16 @@ def result_artifact(db, task, result, audio=None):
     content = result.encode() if audio is None else audio
     if len(content) > (2 if audio is None else 64) * 1024**2:
         raise RuntimeError("Ergebnis ist zu groß.")
+    provenance = dict(purpose="task_result", workspace_id=task["workspace_id"], author_id=task["actor_id"], family=identity)
+    def matches(row):
+        return row is not None and all(str(row[key]) == str(value) for key, value in provenance.items())
     previous = db.execute(
-        "SELECT sha256,storage_target,coalesce(storage_key,id::text) storage_key FROM files WHERE id=%s",
+        "SELECT purpose,workspace_id,author_id,family,sha256,storage_target,coalesce(storage_key,id::text) storage_key FROM files WHERE id=%s",
         (identity,),
     ).fetchone()
     if previous:
+        if not matches(previous):
+            raise RuntimeError("Die Ergebnisdatei gehört nicht zu diesem Auftrag.")
         if previous["sha256"] != hashlib.sha256(content).hexdigest():
             raise RuntimeError("Die Ergebnisdatei wurde verändert.")
         with Objects(storage_target(previous["storage_target"])).open(previous["storage_key"]) as existing:
@@ -584,25 +607,28 @@ def result_artifact(db, task, result, audio=None):
         return identity
     check_quota(db, task["workspace_id"], len(content))
     destination = storage_target(category="app_data")
-    Objects(destination).put(str(identity), io.BytesIO(content))
-    db.execute(
-        """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose)
-      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'task_result') ON CONFLICT(id) DO NOTHING""",
-        (
-            identity,
-            task["workspace_id"],
-            task["actor_id"],
-            ("Lumen-Bericht-" if audio is None else "Lumen-Audio-")
-            + str(task["id"])
-            + ("-g" + str(generation) if generation > 1 else "")
-            + (".md" if audio is None else ".wav"),
-            "text/markdown" if audio is None else "audio/wav",
-            len(content),
-            hashlib.sha256(content).hexdigest(),
-            identity,
-            destination["id"],
-        ),
-    )
+    with _publication(db, destination, identity):
+        Objects(destination).put(str(identity), io.BytesIO(content))
+        published = db.execute(
+            """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose)
+          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,'task_result') ON CONFLICT(id) DO NOTHING RETURNING *""",
+            (
+                identity,
+                task["workspace_id"],
+                task["actor_id"],
+                ("Lumen-Bericht-" if audio is None else "Lumen-Audio-")
+                + str(task["id"])
+                + ("-g" + str(generation) if generation > 1 else "")
+                + (".md" if audio is None else ".wav"),
+                "text/markdown" if audio is None else "audio/wav",
+                len(content),
+                hashlib.sha256(content).hexdigest(),
+                identity,
+                destination["id"],
+            ),
+        ).fetchone()
+        if not matches(published):
+            raise RuntimeError("Die Dateikennung wurde inzwischen anders belegt.")
     return identity
 
 
