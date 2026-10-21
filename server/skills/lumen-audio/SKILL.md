@@ -11,6 +11,10 @@ Use the available Lumen tools; their names may have an MCP server prefix.
   infer a local filesystem path or claim that an unselected recording was heard.
 - For a selected WAV, use `lumen_media_transcribe`. Recognition must already be
   configured on the server; the tool does not install anything or use cloud STT.
+  If unavailable, use `lumen_app_diagnose` with `app="audio"` to inspect the
+  current prerequisites. A configured text model does not provide speech
+  recognition. Report missing components; never install or switch providers
+  without a separate authorized action. A readiness check is not a transcription.
 - Use `lumen_media_script` with mode `meeting` for a selected transcript's summary
   and mode `radio` for a listening script. Explicit ContextRefs carry the actual
   source ID, kind, revision and reference/copy choice. Preserve source attribution;

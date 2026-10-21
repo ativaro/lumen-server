@@ -11,6 +11,7 @@ from .auth import current_user
 from .content import access
 from .context import audience_storages
 from .db import connection
+from .app_diagnostics import App as DiagnosticApp
 
 router = APIRouter(prefix="/api")
 TOOLS = {}
@@ -446,6 +447,13 @@ def lumen_system_status(task, user, call_id):
     from .system import system_status
 
     return system_status(user)
+
+
+@tool(private=True)
+def lumen_app_diagnose(task, user, call_id, app: DiagnosticApp):
+    """Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Discover schemas before separate repair actions."""
+    from .app_diagnostics import diagnose
+    return diagnose(app, user)
 
 
 @tool("desktop", private=True)
