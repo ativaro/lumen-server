@@ -154,6 +154,7 @@ def authorize(request, user):
                          '/api/project-collections/resources/project-task/{identity}',
                          '/api/project-collections/{identity}/question-sources'},
             'code': {'/api/code-library', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
+                     '/api/code-library/{identity}/sources',
                      '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
                      '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
             'compose': set(),

@@ -1,0 +1,121 @@
+"""Current private source heads; no initialization, execution or result publication."""
+import json
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
+from psycopg.errors import UndefinedFunction, UndefinedTable
+from .auth import current_user
+from .code_library import record
+from .code_project_results import current_reader
+from .code_project_storage import load
+from .db import connection
+from .devices import device_user
+from .project_collections import project
+
+router = APIRouter(prefix='/api/code-library')
+bridge = APIRouter(prefix='/bridge/code-library')
+
+
+class Sources(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    entry_id: UUID
+    entry_revision: int
+    repo_revision: int
+    sha256: str
+    files: dict[str, str]
+
+
+def changed():
+    raise HTTPException(409, 'Code-Projekt oder Quellen inzwischen geändert. Bitte neu laden.')
+
+
+def _entry(db, identity, revision, user):
+    item = record(db, identity)
+    if str(item['owner_id']) != str(user['id']):
+        raise HTTPException(404, 'Code-Projekt nicht gefunden.')
+    if item['kind'] != 'code' or item['archived'] or item['revision'] != revision:
+        changed()
+    return item
+
+
+def _identity(item, repo):
+    if not isinstance(repo['snapshot'], dict):
+        raise HTTPException(409, 'Ungültige Code-Speicherreferenz.')
+    return (item['id'], item['owner_id'], item['revision'], item['project_id'],
+            repo['owner_id'], repo['revision'], json.dumps(repo['snapshot'], sort_keys=True))
+
+
+def _project(db, identity, user):
+    if identity is None:
+        return
+    project(db, identity)
+    # Pin only the RLS-visible association; readers need no project edit permission.
+    with db.transaction():
+        db.execute('RESET ROLE')
+        row = db.execute('SELECT id,owner_id FROM project_collections WHERE id=%s FOR SHARE', (identity,)).fetchone()
+        member = row and (str(row['owner_id']) == str(user['id']) or db.execute(
+            'SELECT user_id FROM project_collection_members WHERE project_id=%s AND user_id=%s FOR SHARE',
+            (identity, user['id'])).fetchone())
+        db.execute('SET LOCAL ROLE lumen_app')
+        if not member:
+            raise HTTPException(404, 'Projekt nicht mehr freigegeben.')
+        project(db, identity)
+        current_reader(db, user)
+
+
+def _head(db, identity, revision, user, *, expected=None):
+    # This normal savepoint releases partial authority/scope pins on any failed read.
+    with db.transaction():
+        current_reader(db, user)
+        item = _entry(db, identity, revision, user)
+        repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s', (identity,)).fetchone()
+        if not repo:
+            raise HTTPException(409, 'Bitte zuerst Code-Projektdateien bereitstellen.')
+        proof = _identity(item, repo)
+        if expected is not None and proof != expected:
+            changed()
+        _project(db, item['project_id'], user)
+        # Code source reads do not enter routine/scheduler locking through collection writers.
+        if not db.execute('SELECT id FROM code_library WHERE id=%s FOR UPDATE', (identity,)).fetchone():
+            raise HTTPException(404, 'Code-Projekt nicht gefunden.')
+        item = _entry(db, identity, revision, user)
+        if (item['id'], item['owner_id'], item['revision'], item['project_id']) != proof[:4]:
+            changed()
+        current_reader(db, user)
+        repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR SHARE', (identity,)).fetchone()
+        if not repo or _identity(item, repo) != proof:
+            changed()
+        if item['project_id'] is not None:
+            project(db, item['project_id'])
+        current_reader(db, user)
+        return repo['snapshot'], proof
+
+
+def _sources(identity, revision, user, request):
+    if set(request.query_params) - {'entry_revision'}:
+        raise HTTPException(422, 'Unbekannte Quellenauswahl.')
+    try:
+        with connection(user['id']) as db:
+            snapshot, proof = _head(db, identity, revision, user)
+        files = load(snapshot)
+        with connection(user['id']) as db:
+            _head(db, identity, revision, user, expected=proof)
+            dto = Sources(entry_id=identity, entry_revision=revision, repo_revision=proof[5],
+                          sha256=snapshot['sha256'], files=files)
+            response = JSONResponse(dto.model_dump(mode='json'), headers={'Cache-Control': 'no-store'})
+            _head(db, identity, revision, user, expected=proof)
+            return response
+    except (UndefinedFunction, UndefinedTable):
+        raise HTTPException(503, 'Die Coding-Quellenvoraussetzung ist nicht verfügbar.') from None
+
+
+@router.get('/{identity}/sources')
+def sources(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(current_user)):
+    return _sources(identity, entry_revision, user, request)
+
+
+@bridge.get('/{identity}/sources')
+def paired_sources(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(device_user)):
+    return _sources(identity, entry_revision, user, request)
