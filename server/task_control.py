@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
+from psycopg.errors import LockNotAvailable
 from .auth import current_user
 from .content import access, event
 from .context import ContextRef, validate
@@ -85,12 +86,22 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
         if old["project_item_id"]:
             from .projects import StartItem, _prepare_run
 
+            routine = db.execute(
+                "SELECT * FROM routines WHERE project_item_id=%s FOR SHARE", (old["project_item_id"],)
+            ).fetchone()
             start = StartItem(revision=items[old["project_item_id"]]["revision"], request_id=body.request_id)
             prepared = _prepare_run(db, project["project_id"], old["project_item_id"], start, user)
         else:
-            selected_routine = db.execute(
-                "SELECT * FROM routines WHERE id=%s FOR SHARE", (candidate["routine_id"],)
-            ).fetchone() if candidate["routine_id"] else None
+            selected_routine = None
+            if candidate["routine_id"]:
+                try:
+                    with db.transaction():
+                        selected_routine = db.execute(
+                            "SELECT * FROM routines WHERE id=%s FOR SHARE NOWAIT", (candidate["routine_id"],)
+                        ).fetchone()
+                except LockNotAvailable:
+                    raise HTTPException(503, "Die Automation wird gerade bearbeitet. Bitte gleich erneut versuchen.",
+                                        headers={"Retry-After": "1"}) from None
             snapshots = [] if candidate["routine_id"] else candidate["attachments"]
             validate(db, snapshots, destination=candidate["workspace_id"])
         current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
@@ -99,9 +110,6 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             from .projects import _publish_run
 
             result = _publish_run(db, project["project_id"], old["project_item_id"], start, user, prepared)
-            routine = db.execute(
-                "SELECT * FROM routines WHERE project_item_id=%s FOR SHARE", (old["project_item_id"],)
-            ).fetchone()
             if routine:
                 db.execute(
                     "UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true WHERE id=%s",
