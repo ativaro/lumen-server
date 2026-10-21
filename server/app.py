@@ -47,6 +47,7 @@ from .code_project_api import router as code_project_router, bridge as code_proj
 from .code_app_drafts import router as code_app_drafts_router
 from .code_app_assets import router as code_app_assets_router
 from .code_block_runs import router as code_block_runs_router
+from .code_block_triggers import router as code_block_triggers_router
 from .code_schedule import router as code_schedule_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
@@ -191,6 +192,7 @@ app.include_router(code_app_drafts_router)
 app.include_router(code_app_assets_router)
 app.include_router(code_schedule_router)
 app.include_router(code_block_runs_router)
+app.include_router(code_block_triggers_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 

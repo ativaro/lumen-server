@@ -15,15 +15,16 @@ from .code_blocks import parse
 from .code_block_v3 import config
 from .code_library import record,locked_entries
 from . import code_block_sources as sources
+from .code_app_access import request as app_request,device as app_device,REVISION
 
-router=APIRouter()
+router=APIRouter(prefix='/api/code-library')
 FOLDER_EVENT_PAGE=100
 
 
 def configure(db,item):
     db.execute('''INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES(%s,%s,%s)
       ON CONFLICT(entry_id) DO UPDATE SET entry_revision=excluded.entry_revision,
-      revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
+      revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
     db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval')",(item['id'],))
 
 
@@ -103,7 +104,7 @@ def observation(db,plan,previous=None):
 @router.patch('/{identity}/block-trigger')
 def enable(identity:UUID,body:Enabled,user=Depends(current_user)):
     if body.enabled and body.pause_runs:raise HTTPException(422,'Durchläufe pausieren und Aktivieren bleiben getrennte Aktionen.')
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity,True);row=trigger(db,item,True)
         if item['revision']!=body.revision or row['revision']!=body.trigger_revision:raise HTTPException(409,'Auslöser inzwischen geändert. Bitte neu laden.')
         if item['archived']:raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
@@ -121,13 +122,15 @@ def enable(identity:UUID,body:Enabled,user=Depends(current_user)):
             observed=observation(db,plan)
         else:
             db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval') AND (%s OR value->'event'->>'background'='true')",(identity,body.pause_runs))
-        return db.execute('UPDATE code_block_triggers SET enabled=%s,revision=revision+1,test_run_id=%s,device_id=%s,next_run=%s,observed=%s,error=\'\',updated=now() WHERE entry_id=%s RETURNING *',(body.enabled,tested['id'] if tested else row['test_run_id'],user.get('device_id') if body.enabled else row['device_id'],date,Jsonb(observed),identity)).fetchone()
+        return db.execute('UPDATE code_block_triggers SET enabled=%s,revision=revision+1,test_run_id=%s,device_id=%s,device_revision=%s,next_run=%s,observed=%s,error=\'\',updated=now() WHERE entry_id=%s RETURNING *',(body.enabled,tested['id'] if tested else row['test_run_id'],user.get('device_id') if body.enabled else row['device_id'],user.get(REVISION) if body.enabled else row['device_revision'],date,Jsonb(observed),identity)).fetchone()
 
 
 def fence(db,run):
     if not run['value'].get('event',{}).get('background'):return
-    row=db.execute('SELECT enabled,entry_revision FROM code_block_triggers WHERE entry_id=%s',(run['entry_id'],)).fetchone()
+    row=db.execute('SELECT enabled,entry_revision,revision,device_id,device_revision FROM code_block_triggers WHERE entry_id=%s'+(' FOR SHARE' if REVISION in run['value'] else ''),(run['entry_id'],)).fetchone()
     if not row or not row['enabled'] or row['entry_revision']!=run['entry_revision']:raise HTTPException(409,'Auslöser pausiert oder geändert. Keine weiteren Aktionen ausführen.')
+    if REVISION in run['value'] and (row['device_revision']!=run['value'][REVISION] or str(row['device_id'])!=run['value'].get('device_id') or row['revision']!=run['value']['event']['trigger_revision']):
+        raise HTTPException(409,'Die ursprüngliche automatische Code-Freigabe wurde geändert.')
     if run['value']['event']['kind']=='folder':
         source=config(run['value']['plan']['nodes'][0]);folder=sources.folder_binding(db,source)
         observed=run['value']['event']['observed'];current=sources.folder_file(db,folder,source['ref'])
@@ -153,6 +156,7 @@ def dispatch(db,item,row,user,now):
     from .code_block_runs import Start
     plan=parse(item['definition']['flow']);source=config(plan['nodes'][0]);kind=source['trigger']['kind']
     if row.get('device_id'):user={**user,'device_id':row['device_id']}
+    if row.get('device_revision') is not None:user=app_device(db,user,row['device_revision'])
     sources.device_grants(user,plan)
     if item['archived'] or item['revision']!=row['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Bitte erneut testen und aktivieren.')
     if kind=='folder':sources.folder_binding(db,source)

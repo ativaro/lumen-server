@@ -50,11 +50,16 @@ def effects(db, user, plan):
     device(db, user, user[REVISION])
     from .code_block_sources import references
     from .code_block_v3 import config
-    areas = {{'note': 'memory', 'file': 'artifacts', 'conversation': 'tasks'}[ref['kind']]
-             for ref in references(plan)}
+    if plan['version']==2:
+        import json
+        from .code_block_runs import source_ref
+        refs=[source_ref(json.loads(node['config'])) for node in plan['nodes'] if node['kind']=='read_file']
+    else:
+        refs=references(plan)
+    areas = {{'note': 'memory', 'file': 'artifacts', 'conversation': 'tasks'}[ref['kind']] for ref in refs}
     for node in plan['nodes']:
         kind = node['kind']
-        if kind in ('project_note', 'create_task') or kind == 'manual' and config(node)['kind'] == 'project':
+        if kind in ('project_note', 'create_task') or kind == 'manual' and plan['version']==3 and config(node)['kind'] == 'project':
             areas.add('projects')
         elif kind == 'save_note':
             areas.add('notes')
@@ -109,12 +114,20 @@ def task_guard(db, identity):
         raise HTTPException(403, 'Die Code-Auftragsbindung ist nicht mehr gültig.')
     if current['state']=='cancelled':
         raise HTTPException(403, 'Die Code-Automation wurde abgebrochen.')
-    from .code_block_runtime import fence
-    fence(db,item,current,{'id':task['actor_id']})
+    if current['value']['plan']['version']==3:
+        from .code_block_runtime import fence
+        fence(db,item,current,{'id':task['actor_id']})
+    else:
+        if item['archived'] or item['revision']!=current['entry_revision']:
+            raise HTTPException(409,'Die gespeicherte Code-Automation wurde geändert.')
+        from .code_block_runs import check_sources
+        check_sources(db,current['value']['plan'],run_actor(db,current,{'id':task['actor_id']}))
     return True
 
 
 def reader(db, user, *, area='tasks'):
+    if area not in ('tasks','artifacts'):
+        raise HTTPException(403, 'Dieser Code-Ergebnisbereich ist nicht freigegeben.')
     from .code_project_results import current_reader
     current_reader(db,user,result=area=='artifacts')
     device(db,user)
@@ -127,4 +140,4 @@ def read_task(db, identity, user, *, area='tasks'):
     if not task or task['actor_id']!=user['id'] or not task_entries(db,identity):
         raise HTTPException(404, 'Dieser Auftrag gehört nicht zur Code-Sammlung.')
     reader(db,user,area=area)
-    return False
+    return True

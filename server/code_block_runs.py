@@ -10,6 +10,7 @@ from .db import connection
 from .code_library import record
 from .code_blocks import parse
 from .jobs import submit,TaskRequest,cancel_task
+from .code_app_access import request as app_request,run_actor,effects,REVISION
 
 router=APIRouter(prefix='/api/code-library')
 TERMINAL=('completed','cancelled')
@@ -40,6 +41,7 @@ def configured(plan):
 
 
 def check_sources(db,plan,user,destination=None):
+    effects(db,user,plan)
     from .context import read
     for n in plan['nodes']:
         if n['kind']=='read_file':source(db,json.loads(n['config']),user,destination,metadata_only=True)
@@ -94,7 +96,7 @@ def listing(identity:UUID,user=Depends(current_user)):
 
 @router.post('/{identity}/block-runs')
 def start(identity:UUID,body:Start,user=Depends(current_user)):
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity,True)
         replay=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND idempotency_key=%s',(identity,body.idempotency_key)).fetchone()
         if replay:
@@ -109,6 +111,7 @@ def start(identity:UUID,body:Start,user=Depends(current_user)):
         check_sources(db,plan,user)
         if db.execute("SELECT count(*) AS n FROM code_block_runs WHERE state NOT IN ('completed','cancelled')").fetchone()['n']>=10:raise HTTPException(409,'Bitte zuerst offene Durchläufe abschließen oder abbrechen.')
         value=dict(plan=plan,initial=body.input,text=body.input,pdf=False,steps=[dict(state='pending',input='',output='',error='',task_id=None,attempt=0) for _ in plan['nodes']])
+        if REVISION in user:value.update(device_id=str(user['device_id']),**{REVISION:user[REVISION]})
         return db.execute('INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *',(uuid4(),user['id'],identity,body.revision,body.idempotency_key,body.testing,Jsonb(value))).fetchone()
 
 
@@ -171,7 +174,7 @@ def action(db,run,node,step,user):
 
 @router.post('/{identity}/block-runs/{run_id}')
 def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity,True)
         run=db.execute('SELECT * FROM code_block_runs WHERE id=%s AND entry_id=%s FOR UPDATE',(run_id,identity)).fetchone()
         if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
@@ -179,6 +182,7 @@ def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
         if run['value']['plan']['version']==3:
             from .code_block_runtime import advance as advance_v3
             return advance_v3(db,item,run,body.action,user)
+        user=run_actor(db,run,user)
         if run['state'] in TERMINAL:return run
         value=run['value'];step=value['steps'][run['cursor']];node=value['plan']['nodes'][run['cursor']]
         if body.action=='cancel':
@@ -339,5 +343,3 @@ def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
         return dict(labels=labels,writes=False)
 
 
-from .code_block_triggers import router as trigger_router
-router.include_router(trigger_router)
