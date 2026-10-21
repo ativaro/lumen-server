@@ -844,6 +844,7 @@ function InboxTasks({canCreate,onDirty}:{canCreate:boolean;onDirty:(value:boolea
     {error&&<p className="error" role="alert">{tr(error)}</p>}
     {busy&&<p role="status">{tr('Aufgaben werden gespeichert oder geladen …')}</p>}
     {creating?<section className="panel inbox-compose"><h2>{tr('Neue Inbox-Aufgabe')}</h2><form onSubmit={event=>{event.preventDefault();void act(async()=>{
+      if([...draft.title].length>300)throw Error(tr('Titel: höchstens 300 Zeichen.'));
       if([...draft.body].length>12000||new TextEncoder().encode(draft.body).length>48000)throw Error(tr('Aufgabeninhalt: höchstens 12.000 Zeichen und 48.000 UTF-8-Bytes.'));
       const value=await api<InboxTask>('/inbox/tasks',{...draft,due:draft.due||null});
       if(!alive.current)return;setDraft(emptyTask());setCreating(false);await load(false);if(alive.current)setSelected(value);
