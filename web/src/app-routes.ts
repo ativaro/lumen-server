@@ -32,7 +32,7 @@ export function desktopSessionApp(page: string): string | undefined {
   if (page === "note") return "notes";
   if (page === "translate") return "compose";
   if (page === "media") return "audio";
-  if (page === "projects" || page === "code") return page;
+  if (["projects", "code", "vault", "inbox"].includes(page)) return page;
 }
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;

@@ -7,7 +7,8 @@ from test_desktop_app_session import EXCHANGE, web
 from test_desktop_app_scopes import app_ticket
 
 
-@pytest.mark.parametrize('app_name,area', [('code', 'code'), ('audio', 'media'), ('compose', 'translate')])
+@pytest.mark.parametrize('app_name,area', [('code', 'code'), ('audio', 'media'), ('compose', 'translate'),
+                                          ('vault', 'vault_sync'), ('inbox', 'inbox')])
 @pytest.mark.parametrize('method', ['device', 'pairing'])
 def test_real_pairing_permissions_bridge_and_app_session(app_name, area, method):
     owner, user = account()

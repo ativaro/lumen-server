@@ -970,6 +970,7 @@ function App() {
           {page === "inbox" && (
             <Inbox
               key={profile.user.id}
+              embedded={desktop}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}
@@ -1041,6 +1042,7 @@ function App() {
               dirty={setUnsaved}
               key={page}
               userId={profile.user.id}
+              persistentUnlock={!desktop}
               action={action}
             />
           )}

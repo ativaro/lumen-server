@@ -4108,5 +4108,6 @@
   "Der Audio-Inhalt wurde geändert oder liegt im Papierkorb.": "The audio content was changed or is in the trash.",
   "Der Audio-Inhalt wurde inzwischen geändert.": "The audio content has changed.",
   "Für Aufnahmen fehlt ein separates Verarbeitungsvolume.": "A separate processing volume is required for recordings.",
-  "Die Aufnahme ist nicht verfügbar.": "The recording is unavailable."
+  "Die Aufnahme ist nicht verfügbar.": "The recording is unavailable.",
+  "Lumen Compose ist in Lumen Desktop verfügbar. Diese Inbox-Sitzung hat ausschließlich Zugriff auf Inbox.": "Lumen Compose is available in Lumen Desktop. This Inbox session only has access to Inbox."
 }

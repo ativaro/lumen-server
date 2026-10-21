@@ -13,8 +13,9 @@ from .identity import digest, new_session
 
 bridge = APIRouter(prefix='/bridge/apps')
 router = APIRouter(prefix='/api/auth/desktop')
-App = Literal['notes', 'projects', 'code', 'compose', 'audio']
-APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate', 'audio': 'media'}
+App = Literal['notes', 'projects', 'code', 'compose', 'audio', 'vault', 'inbox']
+APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate', 'audio': 'media',
+             'vault': 'vault_sync', 'inbox': 'inbox'}
 
 
 class Ticket(BaseModel):
@@ -95,7 +96,7 @@ def exchange(body: Exchange, request: Request, response: Response):
         db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
                    (digest(token), digest(body.ticket)))
         result = {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-                  'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects', 'code', 'audio') else 'read', 'expires': session['expires']}
+                  'app': body.app, 'access': 'read' if body.app == 'compose' else 'read_write', 'expires': session['expires']}
         response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
                             secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
         response.headers['Cache-Control'] = 'no-store'
@@ -114,7 +115,7 @@ def authorize(request, user):
             WHERE a.session_hash=%s AND a.user_id=%s AND a.device_id=%s AND a.consumed
             AND a.origin=%s AND a.permissions_revision=d.permissions_revision
             AND d.user_id=a.user_id AND d.kind='desktop' AND NOT d.revoked AND u.active
-            AND CASE a.app WHEN 'compose' THEN 'translate' WHEN 'audio' THEN 'media' ELSE a.app END=ANY(d.capabilities)
+            AND CASE a.app WHEN 'compose' THEN 'translate' WHEN 'audio' THEN 'media' WHEN 'vault' THEN 'vault_sync' ELSE a.app END=ANY(d.capabilities)
             AND s.user_id=a.user_id AND s.device_id=d.id AND s.expires>now()""",
             (digest(request.cookies.get('lumen_session', '')), user['id'], user['device_id'], origin()),
         ).fetchone()
@@ -128,6 +129,41 @@ def authorize(request, user):
         return
     if (request.method, path) == ('GET', '/api/me'):
         return
+    if app in ('vault', 'inbox'):
+        routes = {
+            'vault': {
+                'GET': {'/api/vault/storage', '/api/vault/personal/versions',
+                        '/api/vault/personal/versions/{identity}/content', '/api/vault/shared',
+                        '/api/vault/shared/{identity}/members', '/api/vault/shared/{identity}/versions',
+                        '/api/vault/shared/{identity}/versions/{version}/content',
+                        '/api/vault/assistant/catalogue', '/api/vault/assistant/requests',
+                        '/api/vault/assistant/requests/{identity}'},
+                'POST': {'/api/vault/personal/versions/{identity}', '/api/vault/shared',
+                         '/api/vault/shared/{identity}/members', '/api/vault/shared/{identity}/versions/{version}',
+                         '/api/vault/assistant/requests/{identity}/approve', '/api/vault/assistant/requests/{identity}/decline'},
+                'PUT': {'/api/vault/assistant/catalogue'},
+                'DELETE': {'/api/vault/personal/versions/{identity}', '/api/vault/shared/{identity}/versions/{version}',
+                           '/api/vault/assistant/catalogue'},
+            },
+            'inbox': {
+                'GET': {'/api/inbox/targets', '/api/inbox/accounts', '/api/inbox/accounts/{identity}/folders',
+                        '/api/inbox/accounts/{identity}/messages', '/api/inbox/accounts/{identity}/messages/{uid}',
+                        '/api/inbox/accounts/{identity}/messages/{uid}/attachments/{part}',
+                        '/api/inbox/drafts', '/api/inbox/tasks', '/api/inbox/tasks/{identity}',
+                        '/api/inbox/tasks/{identity}/content', '/api/calendar/accounts',
+                        '/api/calendar/accounts/{identity}/calendars', '/api/calendar/accounts/{identity}/events',
+                        '/api/calendar/proposals'},
+                'POST': {'/api/inbox/accounts', '/api/inbox/drafts', '/api/inbox/tasks',
+                         '/api/inbox/drafts/{identity}/approve', '/api/inbox/drafts/{identity}/decline',
+                         '/api/calendar/accounts', '/api/calendar/proposals',
+                         '/api/calendar/proposals/{identity}/approve', '/api/calendar/proposals/{identity}/decline'},
+                'PATCH': {'/api/inbox/tasks/{identity}'},
+                'DELETE': {'/api/inbox/accounts/{identity}', '/api/calendar/accounts/{identity}'},
+            },
+        }
+        if path in routes[app].get(request.method, set()):
+            return
+        raise HTTPException(403, 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.')
     if app == 'audio' and (request.method, path) in {
         ('GET', '/api/media/library'), ('GET', '/api/media/tasks'),
         ('POST', '/api/media/transcribe'), ('POST', '/api/media/script'), ('POST', '/api/media/speak'),

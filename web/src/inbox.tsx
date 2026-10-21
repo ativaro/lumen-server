@@ -55,10 +55,12 @@ export function Inbox({
   canCreate,
   admin,
   onDirty,
+  embedded = false,
 }: {
   canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
+  embedded?: boolean;
 }) {
   const [accounts, setAccounts] = useState<Account[]>([]),
     [targets, setTargets] = useState<Target[]>([]),
@@ -323,7 +325,7 @@ export function Inbox({
                 <p>{message.sender}</p>
                 <small>{message.sent}</small>
                 <hr />
-                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} canCreate={canCreate} source={message.subject}>
+                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} canCreate={canCreate && !embedded} source={message.subject} unavailable={embedded ? tr("Lumen Compose ist in Lumen Desktop verfügbar. Diese Inbox-Sitzung hat ausschließlich Zugriff auf Inbox.") : undefined}>
                   <div className="inbox-body">{message.body}</div>
                 </ContextTranslation>
                 {message.truncated && (

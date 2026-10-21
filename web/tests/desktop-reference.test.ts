@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { desktopReferenceRoute, readAppRoute } from "../src/app-routes.ts";
+import { desktopReferenceRoute, desktopSessionApp, readAppRoute } from "../src/app-routes.ts";
 
 const id = "720000ab-0000-4000-8000-000000000001";
+test("Vault and Inbox are desktop presentations with separate app principals", () => {
+  assert.equal(desktopSessionApp('vault'),'vault');
+  assert.equal(desktopSessionApp('inbox'),'inbox');
+  assert.equal(desktopSessionApp('media'),'audio');
+  assert.equal(desktopSessionApp('settings'),undefined);
+  assert.equal(desktopSessionApp('devices'),undefined);
+});
 test("native selection is bounded to the current app and canonical object identity", () => {
   for (const [app, page, kind] of [["notes", "note", "note"], ["projects", "projects", "project"], ["code", "code", "code"], ["audio", "media", "record"]])
     assert.deepEqual(desktopReferenceRoute({app: page, id}, app), {page, jump: {id, kind}});
