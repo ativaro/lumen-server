@@ -688,6 +688,8 @@ def immutable_file(
     encrypt=False,
 ):
     """Verified immutable receipt; a borrowed active actor transaction remains caller-owned."""
+    from .storage import dedicated, storage_errors
+
     if purpose not in ("user", "context", "note_asset", "task_result"):
         raise ValueError("Invalid file purpose")
     access(user, workspace, True)
@@ -710,7 +712,11 @@ def immutable_file(
         if (not item or item["size"] != size or item["sha256"] != digest
                 or (encrypt and item["header"] is None)):
             raise HTTPException(409, "Die gespeicherte Dateireservierung stimmt nicht überein.")
-        with Objects(storage_target(row["storage_target"])).open(key) as current:
+        destination = storage_target(row["storage_target"])
+        if purpose == "task_result":
+            with storage_errors():
+                dedicated(destination)
+        with Objects(destination).open(key) as current:
             current.seek(0, 2)
             actual_size = current.tell()
             current.seek(0)
@@ -741,6 +747,9 @@ def immutable_file(
                 return verified(previous)
             check_quota(db, workspace, size)
             destination = storage_target(category="data" if purpose == "user" else "app_data")
+            if purpose == "task_result":
+                with storage_errors():
+                    dedicated(destination)
             with _publication(db, destination, identity):
                 Objects(destination).put(str(identity), source, encrypt=encrypt)
                 row = db.execute(
