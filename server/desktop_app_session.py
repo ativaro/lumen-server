@@ -169,12 +169,12 @@ def authorize(request, user):
     if request.method == 'POST' and path in ('/api/note-drafts/tags', '/api/note-drafts/template', '/api/notes/daily'):
         return
     if request.method == 'GET':
-        if path in ('/api/note-collections', '/api/note-templates'):
+        if path in ('/api/note-collections', '/api/note-templates', '/api/knowledge-permissions'):
             return
         if path == '/api/documents' and request.query_params.get('kind', 'note') == 'note':
             return
     if (path == '/api/documents/{identity}' and request.method in ('GET', 'PATCH', 'DELETE')) or (
-        path == '/api/documents/{identity}/export' and request.method == 'GET'
+        path in ('/api/documents/{identity}/export', '/api/documents/{identity}/connections') and request.method == 'GET'
     ):
         try:
             identity = UUID(request.path_params['identity'])
