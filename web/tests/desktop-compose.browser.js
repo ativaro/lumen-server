@@ -4,25 +4,36 @@ async page => {
   const actor = '74000000-0000-4000-8000-000000000001';
   const device = '74000000-0000-4000-8000-000000000002';
   const text = 'Bitte sende mir die Unterlagen zum Workshop.';
-  let status = 200, account = actor, app = 'compose';
+  let status = 200, account = actor, app = 'compose', writable = false, submitStatus = 200, readStatus = 200, lastTask;
+  const taskId = '74000000-0000-4000-8000-000000000004';
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); });
   await page.addInitScript(() => localStorage.setItem('lumen-language', 'de'));
   await page.route('**/api/**', async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
-    calls.push({ path, method: request.method(), authorization: Boolean(request.headers().authorization) });
+    calls.push({ path, method: request.method(), authorization: Boolean(request.headers().authorization),
+      body: request.method() === 'POST' ? request.postDataJSON() : undefined });
     if (path === '/api/me' && request.method() === 'GET') {
       return route.fulfill({ status, json: status === 200 ? {
         user: { id: account, device_id: device, device_kind: 'desktop', desktop_app: app,
           capabilities: ['translate'], name: 'Alex', email: 'compose@test.invalid', admin: false, csrf: 'fixture' },
-        can_create: false,
+        can_create: writable,
       } : { detail: 'Anmeldung erforderlich.' } });
+    }
+    if (writable && path === '/api/translate' && request.method() === 'POST') {
+      lastTask = {id:taskId, state:'queued', revision:1, result:null, kind:'text_transform'};
+      return route.fulfill({ status:submitStatus, json:submitStatus === 200 ? lastTask : {detail:'Synthetic delivery uncertainty'} });
+    }
+    if (writable && path === '/api/tasks/' + taskId && request.method() === 'GET') {
+      return route.fulfill({ status:readStatus, json:readStatus === 200 ? {...lastTask, state:'completed',
+        result:'Synthetic result [file](/api/files/forbidden/content)', artifact_id:'forbidden'} : {detail:'Synthetic read revoked'} });
     }
     return route.fulfill({ status: 403, json: { detail: 'Fixture: dieser Appweg bleibt gesperrt.' } });
   });
   const isolated = async () => {
-    assert(calls.every(call => call.path === '/api/me' && call.method === 'GET' && !call.authorization),
+    assert(calls.every(call => !call.authorization && ((call.path === '/api/me' && call.method === 'GET') ||
+      (writable && ((call.path === '/api/translate' && call.method === 'POST') || (call.path === '/api/tasks/' + taskId && call.method === 'GET'))))),
       'Compose requested a write, global service, or native Authorization');
     assert(await page.locator('.server-nav,.panorama-apps,.panorama-rail,.account-menu,.statusbar,.conversation-page-host').count() === 0,
       'Embedded Compose mounted global navigation or a conversation consumer');
@@ -95,7 +106,38 @@ async page => {
   account = actor; app = 'notes'; await page.reload();
   await page.getByRole('alert').filter({ hasText: 'Anmeldung erforderlich.' }).waitFor();
   await isolated();
+  assert(calls.every(call => call.path === '/api/me' && call.method === 'GET'), 'Read-only case made a job request');
+  app = 'compose'; writable = true; await page.reload();
+  await page.getByRole('heading', {name:'Lumen Compose', exact:true}).waitFor();
+  for (const mode of ['Übersetzen', 'Umformulieren', 'Korrigieren']) {
+    await page.getByRole('button', {name:mode, exact:true}).click();
+    await input.fill(text + ' ' + mode);
+    await submit.click();
+    await page.locator('.translation-result .answer').filter({hasText:'Synthetic result'}).waitFor();
+    assert(await page.getByRole('button', {name:'Auftrag öffnen', exact:true}).count() === 0 &&
+      await page.locator('.translation-result a').count() === 0, 'Embedded result exposed a generic task or file action');
+  }
+  const posts = calls.filter(call => call.path === '/api/translate');
+  assert(posts.length === 3 && new Set(posts.map(call => call.body.idempotency_key)).size === 3,
+    'Distinct confirmed input did not use one operation key per request');
+  assert(posts.map(call => call.body.mode).join(',') === 'translate,rewrite,correct', 'Existing modes changed request semantics');
+  submitStatus = 503;
+  await input.fill('Delivery confirmation lost'); await submit.click();
+  await page.getByRole('alert').filter({hasText:'Die Bestätigung ist unklar.'}).waitFor();
+  assert(await submit.isDisabled() && await input.inputValue() === 'Delivery confirmation lost', 'Uncertain delivery did not retain draft and stop sends');
+  await input.fill('Changed uncertain input');
+  await page.getByRole('button', {name:'Umformulieren', exact:true}).click();
+  await page.waitForTimeout(1700);
+  assert(await submit.isDisabled() && calls.filter(call => call.path === '/api/translate').length === 4,
+    'Uncertain delivery generated another operation or retry');
+  submitStatus = 200; readStatus = 403;
+  await input.fill(''); await page.reload();
+  await page.getByRole('heading', {name:'Lumen Compose', exact:true}).waitFor();
+  await input.fill('Known ID subsequently revoked'); await submit.click();
+  await page.getByRole('alert').filter({hasText:'Synthetic read revoked'}).waitFor();
+  assert(await page.locator('.translation-result .answer').count() === 0 && await submit.isDisabled(), 'Revoked known ID retained result or send authority');
+  await isolated();
   assert(!errors.length && !dialogs.length, 'Page errors or unexpected dialogs: ' + [...errors, ...dialogs].join('; '));
-  return { passed: true, apiMocked: true, actualComponent: 'web/src/translate.tsx', readonly: true,
-    jobS2Closed: true, nativeHostOrRealAuthTested: false, images, measurements, apiCalls: calls };
+  return { passed: true, apiMocked: true, actualComponent: 'web/src/translate.tsx', readonlyCasePreserved: true,
+    narrowPostAndKnownIdRead: true, noTaskListOrReopen: true, nativeHostOrRealAuthTested: false, images, measurements, apiCalls: calls };
 }

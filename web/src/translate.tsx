@@ -4,6 +4,7 @@ import { Languages, Copy } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { Answer } from "./conversations";
 import { PageTitle, Empty } from "./ui";
+import { isDesktopPresentation } from "./app-routes";
 
 export function Translate({
   canCreate,
@@ -16,6 +17,7 @@ export function Translate({
   initialText?: string;
   onDirty?: (dirty: boolean) => void;
 }) {
+  const [desktop] = useState(isDesktopPresentation);
   const [mode, setMode] = useState("translate"),
     [text, setText] = useState(initialText),
     [language, setLanguage] = useState("English"),
@@ -23,7 +25,13 @@ export function Translate({
     [task, setTask] = useState<Task | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [copied, setCopied] = useState(false);
+    [copied, setCopied] = useState(false),
+    [blocked, setBlocked] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   useEffect(() => {
     onDirty?.(Boolean(initialText.trim()));
     return () => onDirty?.(false);
@@ -31,7 +39,7 @@ export function Translate({
   const attempt = useRef({ payload: "", key: "" });
   useEffect(() => {
     if (
-      !task ||
+      blocked || !task ||
       ["completed", "failed", "cancelled", "interrupted"].includes(task.state)
     )
       return;
@@ -43,7 +51,13 @@ export function Translate({
             if (alive) setTask(t);
           })
           .catch((e) => {
-            if (alive) setError(e.message);
+            if (alive) {
+              setError(e.message);
+              if (desktop && [401, 403, 404].includes(e.status)) {
+                setTask(null);
+                setBlocked(true);
+              }
+            }
           }),
       1500,
     );
@@ -51,27 +65,39 @@ export function Translate({
       alive = false;
       clearInterval(timer);
     };
-  }, [task?.id, task?.state]);
+  }, [task?.id, task?.state, blocked, desktop]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy || blocked || !canCreate) return;
     setError("");
     setBusy(true);
     setCopied(false);
+    if (desktop) setTask(null);
     const payload = { text, mode, language, style };
     const serialized = JSON.stringify(payload);
     if (attempt.current.payload !== serialized)
       attempt.current = { payload: serialized, key: crypto.randomUUID() };
     try {
-      setTask(
-        await api("/translate", {
-          ...payload,
-          idempotency_key: attempt.current.key,
-        }),
-      );
+      const result = await api<Task>("/translate", {
+        ...payload,
+        idempotency_key: attempt.current.key,
+      });
+      if (desktop && !result.id) throw new Error();
+      if (alive.current) setTask(result);
     } catch (e: any) {
-      setError(e.message);
+      if (!alive.current) return;
+      if (desktop && (!e.status || e.status === 408 || e.status >= 500)) {
+        setBlocked(true);
+        setError(tr("Die Bestätigung ist unklar. Der Text wird nicht erneut gesendet."));
+      } else {
+        setError(e.message);
+        if (desktop && [401, 403].includes(e.status)) {
+          setTask(null);
+          setBlocked(true);
+        }
+      }
     } finally {
-      setBusy(false);
+      if (alive.current) setBusy(false);
     }
   }
   return (
@@ -155,7 +181,8 @@ export function Translate({
           )}
           <button
             className="primary"
-            disabled={busy || !canCreate || !text.trim()}
+            disabled={busy || blocked || !canCreate || !text.trim() ||
+              (desktop && task !== null && !["completed", "failed", "cancelled", "interrupted"].includes(task.state))}
           >
             {tr("Mit Lumen bearbeiten")}
           </button>
@@ -170,7 +197,7 @@ export function Translate({
             <h2>{tr("Ergebnis")}</h2>
             {task?.result && (
               <button
-                className="text-button"
+                className={desktop ? "secondary" : "text-button"}
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(task.result!);
@@ -195,12 +222,14 @@ export function Translate({
                   {tr(task.error)}
                 </p>
               )}
-              {task.result && <Answer key={task.id} text={task.result} />}
+              {task.result && (desktop ? (
+                <div className="answer" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.result}</div>
+              ) : <Answer key={task.id} text={task.result} />)}
               <div className="inline-actions">
-                {openTask && <button className="secondary" onClick={() => openTask(task)}>
+                {!desktop && openTask && <button className="secondary" onClick={() => openTask(task)}>
                   {tr("Auftrag öffnen")}
                 </button>}
-                {task.artifact_id && (
+                {!desktop && task.artifact_id && (
                   <a
                     className="secondary"
                     href={"/api/files/" + task.artifact_id + "/content"}
