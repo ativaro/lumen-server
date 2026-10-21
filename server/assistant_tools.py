@@ -714,12 +714,14 @@ def available(user=Depends(current_user)):
 def activity(identity: UUID, user=Depends(current_user)):
     from .jobs import get_task
 
-    get_task(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
+        get_task(identity, user, transaction=db)
+        rows = db.execute(
             "SELECT id,name,state,created,finished,error FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
             (identity,),
         ).fetchall()
+        get_task(identity, user, transaction=db)
+        return rows
 
 
 def checked_sources(db, row, destination, *, user=None):

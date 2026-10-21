@@ -227,11 +227,13 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
 
 @router.get("/{identity}/events")
 def activity(identity: UUID, user=Depends(current_user)):
-    task = get_task(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
+        task = get_task(identity, user, transaction=db)
+        rows = db.execute(
             """SELECT id,kind,created,payload FROM events
                           WHERE workspace_id=%s AND payload->>'id'=%s AND kind LIKE 'task.%%'
                           ORDER BY id DESC LIMIT 30""",
             (task["workspace_id"], str(identity)),
         ).fetchall()
+        get_task(identity, user, transaction=db)
+        return rows

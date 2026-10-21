@@ -174,6 +174,8 @@ def authorize(request, user):
                      '/api/code-library/{identity}/tool-usages',
                      '/api/code-library/{identity}/block-trigger',
                      '/api/tasks/{identity}',
+                     '/api/tasks/{identity}/tools', '/api/tasks/{identity}/events',
+                     '/api/tasks/{identity}/sources', '/api/tasks/{identity}/history',
                      '/api/code-library/creation-plan/{identity}',
                      '/api/code-library/block-proposal/{task_id}',
                      '/api/code-library/{identity}/block-proposal/{task_id}',
