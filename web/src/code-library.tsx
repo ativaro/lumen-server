@@ -14,6 +14,7 @@ import { AppEditor } from "./code-app-editor";
 import { NewCreation } from "./code-library-create";
 import "./code-library.css";
 import {CodeTrashAction} from "./code-management";
+import {isDesktopPresentation} from "./app-routes";
 
 export type Kind = "app" | "tool" | "automation" | "code";
 export type CreationKind = "tool" | "routine" | "automation" | "code";
@@ -32,6 +33,7 @@ export function Guide({kind}:{kind?:Kind|"routine"}) {
   </details>;
 }
 export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?:string;onSelect:(id:string|null)=>void;onDirty:(value:boolean)=>void;openTask:(task:Task)=>void;go:(page:string)=>void}) {
+  const embedded=isDesktopPresentation();
   const [category,setCategory]=useState("all"),[query,setQuery]=useState(""),[project,setProject]=useState("all"),[sort,setSort]=useState("recent");
   const [rows,setRows]=useState<Entry[]>([]),[projects,setProjects]=useState<Project[]>([]),[next,setNext]=useState<number|null>(null),[entry,setEntry]=useState<Entry|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[creating,setCreating]=useState(false);
@@ -50,7 +52,7 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   else if(Object.keys(names).includes(category))params.set("kind",category);
   if(project!=="all")params.set("project_id",project);
   const filters=params.toString();
-  useEffect(()=>{const controller=new AbortController();void (async()=>{
+  useEffect(()=>{if(embedded)return;const controller=new AbortController();void (async()=>{
     try{const all:Project[]=[];let offset:number|null=0;while(offset!==null){const result:{items:Project[];next_offset:number|null}=await api("/project-collections?offset="+offset,undefined,undefined,controller.signal);all.push(...result.items);offset=result.next_offset;}if(!controller.signal.aborted)setProjects(all);}
     catch(e){if(!controller.signal.aborted)setError((e as Error).message);}
   })();return()=>controller.abort();},[]);
@@ -80,13 +82,13 @@ export function CodeLibrary({initialId,onSelect,onDirty,openTask,go}:{initialId?
   return <section className="lc-page">
     {!(entry&&(entry.kind==="app"&&!entry.archived&&!details||editingTool||editingRoutine||isBlocks||entry.kind==="code"&&!details&&!entry.archived))&&<PageTitle eyebrow="LUMEN CODE & AUTOMATION" title={tr(categoryTitles[category]||"Meine Sammlung")}>{category!=="app"&&<button className="primary" onClick={()=>setCreating(true)} disabled={busy||!!entry}><Plus size={17}/>{tr(createKind?creationLabels[createKind]:"Neu erstellen")}</button>}</PageTitle>}
     {error&&<p className="error" role="alert">{error}</p>}
-    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry&&entry.kind==="code"&&!details&&!entry.archived ? <CodeProject key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} openTask={openTask} onDirty={draftDirty}/> : entry&&isBlocks ? <BlockEditor key={entry.id+':'+entry.revision} entry={entry} projects={projects} drafts={blockDrafts.current} back={back} saved={setEntry} onDirty={draftDirty}/> : entry&&editingRoutine ? <RoutineEditor key={entry.id+':'+entry.revision} entry={entry} clockFirst={editingRoutine==="clock"} back={()=>setEditingRoutine(false)} saved={e=>{setEntry(e);}} onDirty={draftDirty}/> : entry&&editingTool ? <ToolEditor entry={entry} back={()=>setEditingTool(false)} saved={e=>{setEntry(e);setEditingTool(false);setEditingRoutine(false);}} onDirty={draftDirty}/> : entry&&entry.kind==="app"&&!entry.archived&&!details ? <AppEditor key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} onDirty={draftDirty}/> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} editRoutine={mode=>setEditingRoutine(mode)} editTool={()=>setEditingTool(true)} entry={entry} projects={projects} onSaved={value=>setEntry(current=>current?.id===value.id&&value.revision>=current.revision?value:current)} onDirty={draftDirty} back={back} openTask={openTask} go={go}/></> : <>
+    {initialId&&!entry ? <p role="status">{tr("Eintrag wird geladen …")} <button onClick={back}>{tr("Zur Sammlung")}</button></p> : entry&&entry.kind==="code"&&!details&&!entry.archived ? <CodeProject key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} openTask={openTask} onDirty={draftDirty}/> : entry&&isBlocks ? <BlockEditor key={entry.id+':'+entry.revision} entry={entry} projects={projects} drafts={blockDrafts.current} back={back} saved={setEntry} onDirty={draftDirty}/> : entry&&editingRoutine ? <RoutineEditor key={entry.id+':'+entry.revision} entry={entry} clockFirst={editingRoutine==="clock"} back={()=>setEditingRoutine(false)} saved={e=>{setEntry(e);}} onDirty={draftDirty}/> : entry&&editingTool ? <ToolEditor entry={entry} back={()=>setEditingTool(false)} saved={e=>{setEntry(e);setEditingTool(false);setEditingRoutine(false);}} onDirty={draftDirty}/> : entry&&entry.kind==="app"&&!entry.archived&&!details&&!embedded ? <AppEditor key={entry.id} entry={entry} back={back} details={()=>setDetails(true)} onDirty={draftDirty}/> : entry ? <><h2 tabIndex={-1} ref={heading} className="lc-entry-title">{entry.title}</h2><CodeEntry key={entry.id} editRoutine={mode=>setEditingRoutine(mode)} editTool={()=>setEditingTool(true)} entry={entry} projects={projects} onSaved={value=>setEntry(current=>current?.id===value.id&&value.revision>=current.revision?value:current)} onDirty={draftDirty} back={back} openTask={openTask} go={go}/></> : <>
     <p className="lc-intro">{tr("Ein Werkzeug, eine Routine, eine Automation oder dein Code-Projekt.")}</p>
     <div className="lc-layout"><nav className="lc-categories" aria-label={tr("Sammlungsbereiche")}>{[["all","Alle Einträge"],["favorites","Favoriten"],["tool","Werkzeuge"],["routine","Zeitpläne & Routinen"],["automation","Automationen"],["code","Code-Projekte"],["app","Bestehende Apps"],["attention","Braucht dich"],["archive","Papierkorb"]].map(([key,label])=><button key={key} aria-current={category===key?"page":undefined} onClick={()=>setCategory(key)}>{tr(label)}</button>)}
-      <button onClick={()=>go("projects")}>{tr("Projekt im Blick")} <ArrowRight size={14}/></button><button onClick={()=>go("settings")}>{tr("Eigene Dienste")} <ArrowRight size={14}/></button>
+      <button disabled={embedded} title={embedded?tr("Öffne Lumen Projekte im eigenen Fenster."):undefined} onClick={()=>go("projects")}>{tr("Projekt im Blick")} <ArrowRight size={14}/></button><button disabled={embedded} title={embedded?tr("Öffne Lumen Einstellungen im eigenen Fenster."):undefined} onClick={()=>go("settings")}>{tr("Eigene Dienste")} <ArrowRight size={14}/></button>
     </nav><div className="lc-collection">
       <div className="lc-filters"><input aria-label={tr("Sammlung durchsuchen")} type="search" maxLength={200} placeholder={tr("Name oder Aufgabe suchen …")} value={query} onChange={e=>setQuery(e.target.value)}/>
-        <select aria-label={tr("Nach Projekt filtern")} value={project} onChange={e=>setProject(e.target.value)}><option value="all">{tr("Alle Projekte")}</option><option value="">{tr("Ohne Projekt")}</option>{projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select>
+        <select disabled={embedded} title={embedded?tr("Die Projektwahl ist in diesem Desktopfenster noch nicht verfügbar."):undefined} aria-label={tr("Nach Projekt filtern")} value={project} onChange={e=>setProject(e.target.value)}><option value="all">{tr("Alle Projekte")}</option><option value="">{tr("Ohne Projekt")}</option>{projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select>
         <select aria-label={tr("Sortieren")} value={sort} onChange={e=>setSort(e.target.value)}><option value="recent">{tr("Zuletzt verwendet")}</option><option value="name">{tr("Name A–Z")}</option><option value="kind">{tr("Nach Art")}</option></select></div>
       <Guide/>
       <div className={"lc-collection-content"+(!selected?" empty":"")}><div><p className="muted lc-count" role="status">{loading?tr("Sammlung wird geladen …"):rows.length+" "+tr(rows.length===1?"Eintrag":"Einträge")+(next!==null?" +":"")}</p>
