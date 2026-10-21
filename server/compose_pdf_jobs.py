@@ -3,9 +3,10 @@ import hashlib
 import io
 import json
 import os
+import time
 from pathlib import Path
 import tempfile
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -22,6 +23,50 @@ from .auth import current_user
 MAX_INPUT = 50 * 1024**2
 MAX_OUTPUT = 64 * 1024**2
 router = APIRouter(prefix='/api/translate/pdf')
+
+
+class _Snapshot(io.BufferedIOBase):
+    def __init__(self, source, resources):
+        self.source, self.resources = source, resources
+
+    def read(self, size=-1): return self.source.read(size)
+    def readinto(self, buffer): return self.source.readinto(buffer)
+    def seek(self, offset, whence=0): return self.source.seek(offset, whence)
+    def tell(self): return self.source.tell()
+    def readable(self): return True
+    def seekable(self): return True
+    def close(self):
+        self.resources.close()
+        super().close()
+
+
+def verified_snapshot(row):
+    """Two PDF readers globally, including slow responses; only external bounded spooling."""
+    from .storage import Objects, dedicated, target
+    resources = ExitStack()
+    try:
+        if not 0 < row['size'] <= MAX_OUTPUT:
+            raise HTTPException(413, 'Die PDF-Datei überschreitet die Lesegrenze.')
+        slot = resources.enter_context(connection())
+        if not any(slot.execute('SELECT pg_try_advisory_xact_lock(%s) AS ok', (key,)).fetchone()['ok']
+                   for key in (86249067, 86249068)):
+            raise HTTPException(503, 'Die PDF-Vorschau ist beschäftigt. Bitte erneut versuchen.')
+        temporary = resources.enter_context(tempfile.TemporaryFile(dir=scratch()))
+        digest, size, began = hashlib.sha256(), 0, time.monotonic()
+        with Objects(dedicated(target(row['storage_target']))).open(row['storage_key'] or str(row['id'])) as stored:
+            while chunk := stored.read(128 * 1024):
+                size += len(chunk)
+                if size > row['size'] or time.monotonic() - began > 120:
+                    raise HTTPException(409, 'Die PDF-Datei überschreitet ihre bestätigte Fassung oder das Leselimit.')
+                digest.update(chunk)
+                temporary.write(chunk)
+        if size != row['size'] or digest.hexdigest() != row['sha256']:
+            raise HTTPException(409, 'Die PDF-Datei stimmt nicht mit ihrer bestätigten Fassung überein.')
+        temporary.seek(0)
+        return _Snapshot(temporary, resources.pop_all())
+    except BaseException:
+        resources.close()
+        raise
 
 
 class Options(BaseModel):
@@ -259,7 +304,7 @@ def pdf_details(identity: UUID, user=Depends(current_user)):
 @router.get('/{identity}/{part}')
 def pdf_content(identity: UUID, part: Literal['original', 'result'], request: Request, user=Depends(current_user)):
     from .file_ranges import response
-    from .storage import Objects, dedicated, target
+    source = None
     with connection(user['id']) as db:
         _request_reader(db, user)
         proof = read(db, identity, user, area='artifacts')
@@ -268,18 +313,19 @@ def pdf_content(identity: UUID, part: Literal['original', 'result'], request: Re
         row = proof['source' if part == 'original' else 'output']
         if row is None:
             raise HTTPException(409, 'Das PDF-Ergebnis ist noch nicht bereit.')
-        with Objects(dedicated(target(row['storage_target']))).open(row['storage_key'] or row['id']) as stored:
-            raw = stored.read((MAX_INPUT if part == 'original' else MAX_OUTPUT) + 1)
-        if len(raw) != row['size'] or hashlib.sha256(raw).hexdigest() != row['sha256']:
-            raise HTTPException(409, 'Die PDF-Datei stimmt nicht mit ihrer bestätigten Fassung überein.')
-        read(db, identity, user, area='artifacts')
+        source = verified_snapshot(row)
+        try:
+            read(db, identity, user, area='artifacts')
+        except BaseException:
+            source.close()
+            raise
 
     def validate():
         with connection(user['id']) as db:
             current = read(db, identity, user, area='artifacts')
             if not current or current['source' if part == 'original' else 'output'] != row:
                 raise HTTPException(409, 'Die PDF-Dateifreigabe wurde geändert.')
-    return response(io.BytesIO(raw), len(raw), row['sha256'], request, media_type='application/pdf',
+    return response(source, row['size'], row['sha256'], request, media_type='application/pdf', lifetime=180,
                     validate=validate, headers={'Content-Security-Policy': "default-src 'none'; sandbox",
                      'Content-Disposition': 'inline; filename="Lumen-Compose-' + part + '.pdf"'})
 

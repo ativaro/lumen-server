@@ -1,12 +1,13 @@
 """Single-range downloads over immutable, seekable storage objects."""
 
+import asyncio
 import re
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 
-def response(source, size, checksum, request, *, headers, media_type, validate=None):
+def response(source, size, checksum, request, *, headers, media_type, validate=None, lifetime=None):
     if validate:
         try:
             validate()
@@ -56,7 +57,17 @@ def response(source, size, checksum, request, *, headers, media_type, validate=N
         finally:
             source.close()
 
-    return StreamingResponse(
+    class Response(StreamingResponse):
+        async def __call__(self, scope, receive, send):
+            try:
+                async with asyncio.timeout(lifetime):
+                    await super().__call__(scope, receive, send)
+            except TimeoutError:
+                pass
+            finally:
+                source.close()
+
+    return Response(
         chunks(),
         status_code=status,
         headers=headers,

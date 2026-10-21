@@ -673,11 +673,15 @@ def _download(identity, preview, user, request, *, authorize=None):
         if not 0 <= row['size'] <= MAX_MANIFEST:
             raise HTTPException(413, 'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
     if bound or coded:
-        with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"])) as stored:
-            data = stored.read(limit + 1)
-        if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-            raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.")
-        source = io.BytesIO(data)
+        if bound and row['mime'] == 'application/pdf':
+            from .compose_pdf_jobs import verified_snapshot
+            source = verified_snapshot(row)
+        else:
+            with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"])) as stored:
+                data = stored.read(limit + 1)
+            if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+                raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.")
+            source = io.BytesIO(data)
     elif authorize:
         source = Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"]))
     else:
@@ -695,6 +699,7 @@ def _download(identity, preview, user, request, *, authorize=None):
     result = response(
         source, row["size"], row["sha256"], request,
         validate=validate if authorize or bound or coded or row["purpose"] == "task_result" else None,
+        lifetime=180 if bound and row['mime'] == 'application/pdf' else None,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
             "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -972,12 +977,17 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
                 validate(db)
                 return result
     if bound or coded:
-        with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(identity)) as stored:
-            data = stored.read(limit + 1)
-        if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-            raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
         destination = personal_storage(user)
-        with io.BytesIO(data) as source, connection(user["id"]) as db:
+        if bound and row['mime'] == 'application/pdf':
+            from .compose_pdf_jobs import verified_snapshot
+            source = verified_snapshot(row)
+        else:
+            with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(identity)) as stored:
+                data = stored.read(limit + 1)
+            if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+                raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
+            source = io.BytesIO(data)
+        with source, connection(user["id"]) as db:
             validate(db)
             if destination != row["workspace_id"]:
                 raise HTTPException(409, "Der persönliche Dateibereich wurde geändert.")
