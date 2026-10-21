@@ -24,7 +24,7 @@ FOLDER_EVENT_PAGE=100
 def configure(db,item):
     db.execute('''INSERT INTO code_block_triggers(entry_id,owner_id,entry_revision) VALUES(%s,%s,%s)
       ON CONFLICT(entry_id) DO UPDATE SET entry_revision=excluded.entry_revision,
-      revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
+      revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,desktop_bound=false,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
     db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval')",(item['id'],))
 
 
@@ -122,14 +122,14 @@ def enable(identity:UUID,body:Enabled,user=Depends(current_user)):
             observed=observation(db,plan)
         else:
             db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval') AND (%s OR value->'event'->>'background'='true')",(identity,body.pause_runs))
-        return db.execute('UPDATE code_block_triggers SET enabled=%s,revision=revision+1,test_run_id=%s,device_id=%s,device_revision=%s,next_run=%s,observed=%s,error=\'\',updated=now() WHERE entry_id=%s RETURNING *',(body.enabled,tested['id'] if tested else row['test_run_id'],user.get('device_id') if body.enabled else row['device_id'],user.get(REVISION) if body.enabled else row['device_revision'],date,Jsonb(observed),identity)).fetchone()
+        return db.execute('UPDATE code_block_triggers SET enabled=%s,revision=revision+1,test_run_id=%s,device_id=%s,device_revision=%s,desktop_bound=%s,next_run=%s,observed=%s,error=\'\',updated=now() WHERE entry_id=%s RETURNING *',(body.enabled,tested['id'] if tested else row['test_run_id'],user.get('device_id') if body.enabled else row['device_id'],user.get(REVISION) if body.enabled else row['device_revision'],REVISION in user if body.enabled else row['desktop_bound'],date,Jsonb(observed),identity)).fetchone()
 
 
 def fence(db,run):
     if not run['value'].get('event',{}).get('background'):return
-    row=db.execute('SELECT enabled,entry_revision,revision,device_id,device_revision FROM code_block_triggers WHERE entry_id=%s'+(' FOR SHARE' if REVISION in run['value'] else ''),(run['entry_id'],)).fetchone()
+    row=db.execute('SELECT enabled,entry_revision,revision,device_id,device_revision,desktop_bound FROM code_block_triggers WHERE entry_id=%s'+(' FOR SHARE' if REVISION in run['value'] else ''),(run['entry_id'],)).fetchone()
     if not row or not row['enabled'] or row['entry_revision']!=run['entry_revision']:raise HTTPException(409,'Auslöser pausiert oder geändert. Keine weiteren Aktionen ausführen.')
-    if REVISION in run['value'] and (row['device_revision']!=run['value'][REVISION] or str(row['device_id'])!=run['value'].get('device_id') or row['revision']!=run['value']['event']['trigger_revision']):
+    if REVISION in run['value'] and (not row['desktop_bound'] or type(row['device_revision']) is not int or row['device_revision']<1 or row['device_revision']!=run['value'][REVISION] or str(row['device_id'])!=run['value'].get('device_id') or row['revision']!=run['value']['event']['trigger_revision']):
         raise HTTPException(409,'Die ursprüngliche automatische Code-Freigabe wurde geändert.')
     if run['value']['event']['kind']=='folder':
         source=config(run['value']['plan']['nodes'][0]);folder=sources.folder_binding(db,source)
@@ -156,7 +156,9 @@ def dispatch(db,item,row,user,now):
     from .code_block_runs import Start
     plan=parse(item['definition']['flow']);source=config(plan['nodes'][0]);kind=source['trigger']['kind']
     if row.get('device_id'):user={**user,'device_id':row['device_id']}
-    if row.get('device_revision') is not None:user=app_device(db,user,row['device_revision'])
+    if row.get('desktop_bound') and (type(row.get('device_revision')) is not int or row['device_revision']<1):
+        raise HTTPException(403,'Die gespeicherte automatische Code-Gerätefreigabe ist unvollständig.')
+    if row.get('desktop_bound') or row.get('device_revision') is not None:user=app_device(db,user,row['device_revision'])
     sources.device_grants(user,plan)
     if item['archived'] or item['revision']!=row['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Bitte erneut testen und aktivieren.')
     if kind=='folder':sources.folder_binding(db,source)

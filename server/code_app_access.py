@@ -40,6 +40,8 @@ def request(db, user):
 def run_actor(db, run, user):
     value = run['value']
     if REVISION in value:
+        if type(value[REVISION]) is not int or value[REVISION]<1:
+            raise HTTPException(403,'Die gespeicherte Code-Gerätefreigabe ist unvollständig.')
         return device(db, {'id': run['owner_id'], 'device_id': value.get('device_id')}, value[REVISION])
     return {**user, **({'device_id': UUID(value['device_id'])} if value.get('device_id') else {})}
 

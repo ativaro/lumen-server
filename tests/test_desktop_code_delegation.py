@@ -117,3 +117,57 @@ def test_saved_task_is_guarded_inside_the_shared_publication_transaction():
     with pytest.raises(Denied):
         with connection(user['id']) as db:
             lock(db,identity)
+
+
+def revoke_and_regrant(owner,device):
+    path='/api/devices/'+device['id']+'/data-access'
+    before=owner.get(path).json()
+    removed=owner.put(path,json={'areas':['notes'],'revision':before['revision']})
+    assert removed.status_code==200,removed.text
+    assert owner.put(path,json={'areas':['code','tasks','notes','notifications'],
+                               'revision':removed.json()['revision']}).status_code==200
+
+
+def null_saved_revision(user,run):
+    with connection(user['id']) as db:
+        return db.execute("UPDATE code_block_runs SET value=jsonb_set(value,ARRAY[%s],'null'::jsonb) WHERE id=%s RETURNING *",
+                          (REVISION,run['id'])).fetchone()
+
+
+def test_null_stored_revision_never_recaptures_regranted_authority_for_an_effect():
+    owner,user,device,native,client,actor=environment()
+    item=stored(owner,user,plan({'kind':'text','text':'Lumen Daten'},node('save_note','Lumen null verweigert')))
+    run=next_step(user,item,begin(user,actor,item,testing=False))
+    run=null_saved_revision(user,run)
+    revoke_and_regrant(owner,device)
+    run=next_step(user,item,run)
+    assert run['state']=='failed',run['state']
+    with connection(user['id']) as db:
+        assert not db.execute("SELECT 1 FROM documents WHERE title='Lumen null verweigert'").fetchone()
+
+
+def test_worker_never_recaptures_a_null_stored_revision_after_regrant(monkeypatch):
+    from server.worker import execute
+    owner,user,device,native,client,actor=environment()
+    item=stored(owner,user,plan({'kind':'text','text':'Lumen Eingabe'},node('ai','Fasse zusammen.')))
+    run=next_step(user,item,begin(user,actor,item))
+    run=next_step(user,item,run)
+    identity=UUID(run['value']['steps'][run['cursor']]['task_id'])
+    null_saved_revision(user,run)
+    revoke_and_regrant(owner,device)
+    calls=[]
+    monkeypatch.setattr('server.worker.respond',lambda *args:calls.append(True) or '{"text":"Kein neuer Zugriff"}')
+    execute(identity)
+    assert calls==[]
+    with connection(user['id']) as db:
+        row=db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s',(identity,)).fetchone()
+        assert row['state']=='cancelled' and not row['result'] and row['artifact_id'] is None
+
+
+@pytest.mark.parametrize('revision',[None,True,False,0,-1,1.0,'1'])
+def test_run_rejects_invalid_stored_revision_before_fresh_device_lookup(monkeypatch,revision):
+    from server import code_app_access
+    monkeypatch.setattr(code_app_access,'device',lambda *args:pytest.fail('Stored provenance must not request fresh authority'))
+    with pytest.raises(HTTPException) as error:
+        code_app_access.run_actor(object(),{'owner_id':uuid4(),'value':{REVISION:revision,'device_id':str(uuid4())}}, {})
+    assert error.value.status_code==403

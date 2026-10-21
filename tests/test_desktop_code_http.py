@@ -64,7 +64,7 @@ def test_actual_clock_dispatch_continues_after_ui_expiry_and_keeps_original_devi
     enabled=code.patch(base,json={'revision':item['revision'],'trigger_revision':trigger['revision'],'enabled':True})
     assert enabled.status_code==200,enabled.text
     row=enabled.json()
-    assert row['device_id']==device['id'] and row['device_revision']>0
+    assert row['device_id']==device['id'] and row['device_revision']>0 and row['desktop_bound'] is True
     with connection() as db:
         db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s",(actor['csrf'],))
     due=datetime.fromisoformat(row['next_run'])+timedelta(seconds=1)
@@ -130,3 +130,34 @@ def test_legacy_manual_blocks_keep_the_same_explicit_device_binding():
     assert completed['value']['device_id']==device['id'] and completed['value']['desktop_code_revision']>0
     with connection(user['id']) as db:
         assert db.execute("SELECT count(*) AS n FROM notifications WHERE title='Lumen V2 Nachricht'").fetchone()['n']==1
+
+
+def test_explicitly_desktop_bound_trigger_cannot_dispatch_with_null_revision():
+    import pytest
+    from fastapi import HTTPException
+    from server.code_block_triggers import dispatch
+    from test_desktop_code_delegation import revoke_and_regrant
+    owner,user,device,native,code,actor=environment()
+    source={'kind':'text','text':'Lumen geplant','trigger':{'kind':'clock','timezone':'Europe/Zurich',
+            'clock':{**default(),'kind':'interval','minutes':60}}}
+    item=create(code,plan(source,node('save_note','Lumen Nullzeitplan')))
+    run_to_completion(code,item)
+    base='/api/code-library/'+item['id']+'/block-trigger'
+    trigger=code.get(base).json()
+    enabled=code.patch(base,json={'revision':item['revision'],'trigger_revision':trigger['revision'],'enabled':True})
+    assert enabled.status_code==200,enabled.text
+    assert enabled.json()['desktop_bound'] is True
+    from psycopg.errors import CheckViolation
+    with pytest.raises(CheckViolation):
+        with connection(user['id']) as db:
+            db.execute('UPDATE code_block_triggers SET device_revision=NULL WHERE entry_id=%s',(UUID(item['id']),))
+    revoke_and_regrant(owner,device)
+    with pytest.raises(HTTPException) as error:
+        with connection(user['id']) as db:
+            entry=db.execute('SELECT * FROM code_library WHERE id=%s',(UUID(item['id']),)).fetchone()
+            row=db.execute('SELECT * FROM code_block_triggers WHERE entry_id=%s',(UUID(item['id']),)).fetchone()
+            malformed={**row,'desktop_bound':True,'device_revision':None}
+            dispatch(db,entry,malformed,{'id':user['id']},row['next_run']+timedelta(seconds=1))
+    assert error.value.status_code==403
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(UUID(item['id']),)).fetchone()

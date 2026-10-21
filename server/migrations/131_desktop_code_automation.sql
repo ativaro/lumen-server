@@ -1,6 +1,9 @@
 -- Durable automation delegates to the paired device, never an expired UI cookie.
 ALTER TABLE code_block_triggers ADD COLUMN device_revision integer
  CHECK(device_revision IS NULL OR (device_revision>0 AND device_id IS NOT NULL));
+ALTER TABLE code_block_triggers ADD COLUMN desktop_bound boolean NOT NULL DEFAULT false;
+ALTER TABLE code_block_triggers ADD CONSTRAINT code_block_trigger_desktop_binding
+ CHECK(NOT desktop_bound OR (device_id IS NOT NULL AND device_revision IS NOT NULL));
 
 CREATE FUNCTION lumen_lock_code_workflow_device(device uuid, expected_revision integer)
 RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
