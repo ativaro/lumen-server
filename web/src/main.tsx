@@ -1,4 +1,4 @@
-import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { AppIcon } from "./app-icon";
@@ -309,6 +309,14 @@ function App() {
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
     setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
   }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) || !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+  useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
+    if (next.page !== page || profile?.user.desktop_app !== desktopSessionApp(page)) return false;
+    const note = page === "note" ? document.querySelector<HTMLElement>(".knowledge-editor") : null;
+    if (page === "note" && document.querySelector('[data-lumen-notes-busy="true"]')) return null;
+    if (note?.dataset.documentId === next.jump?.id) return true;
+    if (unsaved && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
+    setJump(next.jump); return true;
+  });
   useAccountPreferences(desktop ? undefined : profile?.user.id);
   useEffect(() => {
     let active = true;
