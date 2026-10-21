@@ -223,7 +223,7 @@ export function Translate({
                 </p>
               )}
               {task.result && (desktop ? (
-                <div className="answer">{task.result}</div>
+                <div className="answer" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.result}</div>
               ) : <Answer key={task.id} text={task.result} />)}
               <div className="inline-actions">
                 {!desktop && openTask && <button className="secondary" onClick={() => openTask(task)}>
