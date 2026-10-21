@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg.errors import UndefinedFunction, UndefinedTable
 from .auth import current_user
@@ -205,3 +206,69 @@ def apply_candidate(identity: UUID, run_id: UUID, body: ApplyCandidate, request:
 @bridge.post('/{identity}/coding-runs/{run_id}/apply')
 def paired_apply_candidate(identity: UUID, run_id: UUID, body: ApplyCandidate, request: Request, user=Depends(device_user)):
     return _apply(identity, run_id, body, user, request)
+
+
+class CodingStart(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    entry_revision: int = Field(ge=1)
+    repo_revision: int = Field(ge=1)
+    prompt: str = Field(min_length=1, max_length=20000)
+    idempotency_key: str = Field(min_length=1, max_length=80)
+
+
+def _start(identity, body, user, request):
+    from .code_app_access import request as app_request
+    from .code_project_runs import start
+    if request.query_params:
+        raise HTTPException(422, 'Unbekannter Coding-Auftrag.')
+    with connection(user['id']) as db:
+        with app_request(db, user):
+            run = start(db, identity, user, **body.model_dump())
+            return JSONResponse(dict(run_id=str(run['id']), task_id=str(run['task_id']), state=run['state'],
+                entry_revision=run['entry_revision'], repo_revision=run['repo_revision']), headers={'Cache-Control': 'no-store'})
+
+
+def _runs(identity, revision, user, request):
+    from .code_project_runs import origin
+    from .desktop_app_tasks import check_reader
+    if set(request.query_params) - {'entry_revision'}:
+        raise HTTPException(422, 'Unbekannter Coding-Auftrag.')
+    with connection(user['id']) as db:
+        current_reader(db, user, result=True)
+        check_reader(db, user)
+        _entry(db, identity, revision, user)
+        rows = db.execute('SELECT * FROM code_project_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 20', (identity,)).fetchall()
+        items = []
+        for row in rows:
+            try:
+                with db.transaction():
+                    origin(db, row['id'])
+            except HTTPException as error:
+                if error.status_code == 403:
+                    continue
+                raise
+            items.append(dict(run_id=str(row['id']), task_id=str(row['task_id']), state=row['state'],
+                entry_revision=row['entry_revision'], repo_revision=row['repo_revision'],
+                has_result=row['result_snapshot'] is not None, applied_revision=row['applied_revision'], created=row['created']))
+        current_reader(db, user, result=True)
+        return JSONResponse(jsonable_encoder({'items': items}), headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/{identity}/coding-runs')
+def start_coding(identity: UUID, body: CodingStart, request: Request, user=Depends(current_user)):
+    return _start(identity, body, user, request)
+
+
+@bridge.post('/{identity}/coding-runs')
+def paired_start_coding(identity: UUID, body: CodingStart, request: Request, user=Depends(device_user)):
+    return _start(identity, body, user, request)
+
+
+@router.get('/{identity}/coding-runs')
+def list_coding(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(current_user)):
+    return _runs(identity, entry_revision, user, request)
+
+
+@bridge.get('/{identity}/coding-runs')
+def paired_list_coding(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(device_user)):
+    return _runs(identity, entry_revision, user, request)

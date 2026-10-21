@@ -116,6 +116,12 @@ def execute(task_id, generation=1):
             desktop_app_tasks.lock(db, task_id)
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
         check_private_sources(task["kind"], task["workspace_id"], task["actor_id"])
+        with connection(task['actor_id']) as db:
+            coding = db.execute('SELECT 1 FROM code_project_runs WHERE task_id=%s', (task_id,)).fetchone()
+        if coding:
+            from .code_project_agent import process
+            process(task, check, progress, respond)
+            return
         if task['kind'] == 'compose_pdf':
             from .compose_pdf_jobs import process
             process(task, check, progress, respond)

@@ -17,6 +17,8 @@ async page => {
   if(path==='/api/code-library'&&method==='GET')return send({items:[entry],next:null});
   if(path==='/api/code-library/'+id&&method==='GET')return send(entry);
   if(path==='/api/code-library/'+id&&method==='PUT'){assert(body.revision===entry.revision,'Catalogue CAS missing');writes.push(body);entry={...entry,...body,revision:entry.revision+1};return send(entry);}
+  if(path==='/api/code-library/'+id+'/sources'&&method==='GET')return send({entry_revision:entry.revision,repo_revision:1,sha256:'a'.repeat(64),files:{}});
+  if(path==='/api/code-library/'+id+'/coding-runs'&&method==='GET')return send({items:[]});
   if(path==='/api/code-library/'+id+'/tool-usages'&&method==='GET')return send([]);
   if(path==='/api/code-library/'+id+'/tool-test'&&method==='POST'){assert(body.input==='Lumen Beispiel','Example input missing');const task={id:'task-example-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Beispiel geprüft'};return send(task);}
   if(path==='/api/code-library/'+id+'/runs'&&method==='POST'){assert(body.revision===entry.revision,'Saved tool revision missing');assert(body.target==='server'&&!body.parent_id&&!body.service_ids.length&&!body.attachments.length,'Tool escaped qualified server contract');assert(body.input==='Lumen neue Eingabe','Run input missing');const task={id:'task-run-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Werkzeug Ergebnis'};return send(task);}
@@ -76,8 +78,9 @@ async page => {
  await page.getByRole('button',{name:'Entwurf speichern',exact:true}).click();
  assert(writes.at(-1).definition.draft_prompt==='Behalte meinen Coding-Entwurf.','Coding draft did not save');
  assert(writes.length===3&&writes.every(write=>write.project_id===projectId),'Saving a desktop draft changed its existing project ID');
- assert(await page.getByRole('button',{name:'Auftrag starten',exact:true}).isDisabled(),'Unqualified coding runtime enabled');
- assert(await page.getByText('Die Coding-Laufzeit ist in diesem Desktopfenster noch nicht verfügbar. Deinen Auftrag kannst du als Entwurf speichern.',{exact:true}).isVisible(),'Missing coding runtime explanation');
+ await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Auftrag starten'&&b.matches(':enabled')));
+ assert(await page.getByRole('button',{name:'Auftrag starten',exact:true}).isEnabled(),'Qualified server Coding start is unavailable');
+ assert(await page.getByText('Enter startet · Umschalt+Enter für eine neue Zeile. Veröffentlichen und Codeausführung sind getrennt.',{exact:true}).isVisible(),'Coding publication/execution boundary missing');
  await page.screenshot({path:'output/playwright/desktop-code/coding-capability.png',fullPage:true,animations:'disabled'});
  entry={...entry,kind:'automation',title:'Lumen tägliche Notiz',definition:{flow:JSON.stringify(plan)},revision:entry.revision+1};trigger={...trigger,entry_revision:entry.revision};
  await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('.lc-page .lc-detail,.lc-coding').waitFor({state:'detached'});
