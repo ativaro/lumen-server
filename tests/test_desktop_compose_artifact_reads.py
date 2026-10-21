@@ -462,3 +462,41 @@ def test_actual_classification_nonmatches_use_indexes_without_forcing_planner(pu
         assert value['plan']['Plan']['Actual Rows']==0
         assert any(node.get('Index Name')==index and node['Actual Loops']>0 for node in tree), value
         assert not any(node['Node Type']=='Seq Scan' and node['Actual Loops']>0 and node.get('Relation Name') in ('tasks','handoffs') for node in tree)
+
+
+def test_hidden_bound_handoff_is_not_masked_by_visible_legacy_direct_reference(published):
+    env, task, _, _ = published
+    actor=principal(env[0])
+    from server.jobs import submit,TaskRequest
+    visible=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen mixed reference file',b'Already visible own bytes')
+    legacy=submit(TaskRequest(prompt='Visible legacy direct reference',idempotency_key=str(uuid4())),actor)
+    from test_desktop_app_session import paired
+    owner,person,device,native=paired()
+    foreign=(owner,person,device,native)
+    grant(foreign,['translate'])
+    client=app_client(native,person,device,'compose')
+    hidden,_=queued((*foreign,client,principal(client)))
+    with connection() as db:
+        db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s',(visible['id'],legacy['id']))
+        # Deliberately inconsistent stored relation, not a claim about a public writer.
+        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),hidden['id'],hidden['workspace_id'],visible['id'],str(uuid4()),'e'*64))
+    with connection(actor['id']) as db:
+        assert db.execute('SELECT id FROM tasks WHERE id=%s',(hidden['id'],)).fetchone() is None
+        assert db.execute('SELECT task_id FROM handoffs WHERE task_id=%s',(hidden['id'],)).fetchone() is None
+    before=snapshot()
+    with pytest.raises(HTTPException) as error: files.metadata(visible['id'],actor)
+    assert error.value.status_code==404 and str(hidden['id']) not in error.value.detail
+    assert snapshot()==before
+
+
+def test_same_task_in_direct_and_handoff_reference_is_deduplicated(published):
+    env,task,identity,data=published
+    actor=principal(env[0])
+    with connection() as db:
+        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),task['id'],task['workspace_id'],identity,str(uuid4()),'f'*64))
+    before=snapshot()
+    assert files.metadata(identity,actor)['id']==identity
+    assert consume(files.download(identity,user=actor,request=request()))==data
+    assert snapshot()==before

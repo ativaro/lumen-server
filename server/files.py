@@ -514,9 +514,8 @@ def _artifact_tasks(db, identity):
         db.execute("RESET ROLE")
         db.execute("SELECT set_config('lumen.user_id','',true)")
         tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
-        if not tasks:
-            tasks = db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
-        return tasks
+        tasks += db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
+        return list({row["id"]: row for row in tasks}.values())
 
 
 def _read_file(db, identity, user):
