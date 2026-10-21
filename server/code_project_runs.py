@@ -81,11 +81,14 @@ def guard(db, task_id, generation):
     run = db.execute('''SELECT r.* FROM code_project_runs r JOIN tasks t ON t.id=r.task_id
         JOIN code_project_repos p ON p.entry_id=r.entry_id
         WHERE r.task_id=%s AND r.generation=%s AND t.generation=r.generation
-        AND t.actor_id=r.owner_id AND t.state='running' AND t.lease_until>now()
+        AND t.actor_id=r.owner_id AND t.state='running'
         AND r.state IN ('queued','running') AND r.entry_revision=%s AND r.repo_revision=p.revision
-        AND r.created>now()-interval '10 minutes'
         FOR UPDATE OF r,t''', (task_id, generation, item['revision'])).fetchone()
-    if not run:
+    # WHERE may run before the last row-lock wait; check time after all locks are held.
+    current = run and db.execute('''SELECT 1 FROM code_project_runs r JOIN tasks t ON t.id=r.task_id
+        WHERE r.id=%s AND t.lease_until>clock_timestamp()
+        AND r.created>clock_timestamp()-interval '10 minutes' ''', (run['id'],)).fetchone()
+    if not current:
         raise HTTPException(409, 'Coding-Auftrag beendet, veraltet oder nicht mehr freigegeben.')
     return run
 

@@ -152,3 +152,80 @@ def test_invalid_component_is_rejected_before_repo_or_object_persistence(case, n
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM storage_objects').fetchone()['n']==before
         assert db.execute('SELECT 1 FROM code_project_repos WHERE entry_id=%s',(item['id'],)).fetchone() is None
+
+
+def _guard_after_task_lock_expiry(case, field):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    import time
+
+    _, user, _, _, entry, _ = case
+    run = start(case); running(run)
+    with connection() as db:
+        if field == 'lease':
+            deadline = db.execute("UPDATE tasks SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=%s RETURNING lease_until AS deadline", (run['task_id'],)).fetchone()['deadline']
+        else:
+            deadline = db.execute("UPDATE code_project_runs SET created=clock_timestamp()-interval '9 minutes 58 seconds' WHERE id=%s RETURNING created+interval '10 minutes' AS deadline", (run['id'],)).fetchone()['deadline']
+    with connection(user['id']) as db:
+        assert runs.guard(db, run['task_id'], run['generation'])['id'] == run['id']
+
+    ready = threading.Event()
+    worker = {}
+
+    def attempt():
+        try:
+            with connection(user['id']) as db:
+                db.execute("SET LOCAL statement_timeout='8s'")
+                worker.update(db.execute('SELECT pg_backend_pid() AS pid,transaction_timestamp() AS started').fetchone())
+                ready.set()
+                accepted = runs.guard(db, run['task_id'], run['generation'])
+                return {'accepted': str(accepted['id'])}
+        except HTTPException as error:
+            return {'denied': error.status_code}
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as holder:
+            holder_pid = holder.execute('SELECT pg_backend_pid() AS pid').fetchone()['pid']
+            holder.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (run['task_id'],)).fetchone()
+            future = pool.submit(attempt)
+            try:
+                assert ready.wait(3), 'Guard worker did not begin its transaction'
+                assert worker['started'] < deadline
+                with connection() as observer:
+                    observer.autocommit = True
+                    until = time.monotonic() + 3
+                    while True:
+                        wait = observer.execute('SELECT clock_timestamp() AS current,wait_event_type,pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE pid=%s', (worker['pid'],)).fetchone()
+                        if wait and wait['wait_event_type'] == 'Lock' and holder_pid in wait['blockers']:
+                            break
+                        assert not future.done(), 'Guard did not wait on the held task row'
+                        assert time.monotonic() < until, 'Real PostgreSQL rowlock wait was not observed'
+                        time.sleep(.01)
+                    assert wait['current'] < deadline, 'Authority expired before the rowlock wait was observed'
+                    while True:
+                        current = observer.execute('SELECT clock_timestamp() AS current').fetchone()['current']
+                        assert not future.done(), 'Held task row stopped blocking before expiry'
+                        if current >= deadline:
+                            break
+                        time.sleep(.01)
+                    blocked = observer.execute('SELECT wait_event_type,pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE pid=%s', (worker['pid'],)).fetchone()
+                    assert blocked['wait_event_type'] == 'Lock' and holder_pid in blocked['blockers']
+            finally:
+                holder.rollback()
+        outcome = future.result(timeout=5)
+
+    print({'authority': field, 'transaction_started': worker['started'].isoformat(),
+           'deadline': deadline.isoformat(), 'observed_wait': wait['current'].isoformat(),
+           'expired_while_blocked': current.isoformat(), 'outcome': outcome})
+    with connection() as db:
+        assert db.execute('SELECT revision FROM code_project_repos WHERE entry_id=%s', (entry['id'],)).fetchone()['revision'] == 1
+        assert db.execute('SELECT result_snapshot FROM code_project_runs WHERE id=%s', (run['id'],)).fetchone()['result_snapshot'] is None
+    assert outcome == {'denied': 409}, 'Expired authority passed guard after a real task-row lock wait'
+
+
+def test_guard_rechecks_lease_after_real_task_row_wait(case):
+    _guard_after_task_lock_expiry(case, 'lease')
+
+
+def test_guard_rechecks_run_deadline_after_real_task_row_wait(case):
+    _guard_after_task_lock_expiry(case, 'run_deadline')
