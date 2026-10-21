@@ -255,19 +255,23 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .mobile_devices import lock
         lock(db,user,'projects')
-        old = project(db, identity, True, body.revision)
-        row = db.execute("UPDATE project_collections SET title=%s,notes=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *", (body.title, body.notes, body.archived, identity)).fetchone()
-        from .projects import locked_items, idle, latest_runs
-        items = locked_items(db, identity)
-        if items:
-            runs = latest_runs(db, identity)
-            for item in items.values():
-                idle(item["id"], runs)
-            db.execute("UPDATE project_items SET title=%s,notes=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s", (body.title, body.notes, body.archived, identity))
-            from .project_automation import pause_related
-            pause_related(db, identity, identity)
-        changed(db, identity, {"id": str(identity)})
-        return public(dict(row, role=old["role"]))
+        return edit_locked(db,identity,body)
+
+
+def edit_locked(db,identity,body):
+    old = project(db, identity, True, body.revision)
+    row = db.execute("UPDATE project_collections SET title=%s,notes=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *", (body.title, body.notes, body.archived, identity)).fetchone()
+    from .projects import locked_items, idle, latest_runs
+    items = locked_items(db, identity)
+    if items:
+        runs = latest_runs(db, identity)
+        for item in items.values():
+            idle(item["id"], runs)
+        db.execute("UPDATE project_items SET title=%s,notes=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s", (body.title, body.notes, body.archived, identity))
+        from .project_automation import pause_related
+        pause_related(db, identity, identity)
+    changed(db, identity, {"id": str(identity)})
+    return public(dict(row, role=old["role"]))
 
 
 @bridge.post("/{identity}/links")
@@ -423,6 +427,55 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=12000)
     sources: list[QuestionSource] = Field(default_factory=list, max_length=20)
     project_chat: bool = False
+
+
+class Capture(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    operation_id: UUID
+    revision: int = Field(ge=1)
+    title: str = Field(min_length=1,max_length=200)
+    text: str = Field(default="",max_length=12000)
+    source_url: str = Field(min_length=47,max_length=47,pattern=r"^lumen://object/[a-f0-9]{32}$")
+    files: list[QuestionSource] = Field(default_factory=list,max_length=20)
+
+
+@router.post("/{identity}/capture")
+def capture(identity: UUID, body: Capture, user=Depends(current_user)):
+    """One reviewed native capture; source metadata never grants original access."""
+    import hashlib,json
+    from psycopg.errors import InsufficientPrivilege
+    from .mobile_devices import lock
+    if any(ref.kind!='file' for ref in body.files) or len({ref.id for ref in body.files})!=len(body.files):
+        raise HTTPException(422,'Nur verschiedene bestätigte Drive-Dateien übernehmen.')
+    fingerprint=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    with connection(user['id']) as db:
+        lock(db,user,'projects')
+        current=project(db,identity,write=True)
+        previous=db.execute("SELECT payload FROM events WHERE project_id=%s AND kind='project.capture' AND payload->>'operation_id'=%s ORDER BY id LIMIT 1",
+                            (identity,str(body.operation_id))).fetchone()
+        if previous:
+            if previous['payload']['sha256']!=fingerprint:raise HTTPException(409,'Diese Übernahme wurde bereits mit anderem Inhalt bestätigt.')
+            lock(db,user,'projects')
+            return dict(project=public(current),operation_id=body.operation_id)
+        if current['revision']!=body.revision or current['archived']:
+            raise HTTPException(409,'Das Projekt wurde geändert. Die Übernahme erneut prüfen.')
+        text=body.title+'\n\n'+body.text+'\n\nQuelle: '+body.source_url
+        notes=(current['notes']+'\n\n' if current['notes'] else '')+text
+        if len(notes)>12000:raise HTTPException(413,'Der Projektinhalt überschreitet 12.000 Zeichen. Einen kleineren Text auswählen.')
+        for ref in body.files:
+            grant(user,'file')
+            value=resource(db,'file',ref.id)
+            if not value or value['revision']!=ref.revision:raise HTTPException(409,'Eine bestätigte Drive-Datei wurde geändert oder entzogen.')
+            if not file_link_anchor(db,identity,ref.id):
+                db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'file',%s) ON CONFLICT DO NOTHING",(identity,ref.id))
+            try:db.execute('SELECT lumen_lock_project_source(%s,%s,%s,%s)',(identity,'file',ref.id,ref.revision))
+            except InsufficientPrivilege:raise HTTPException(403,'Die bestätigte Drive-Datei ist nicht mehr freigegeben.') from None
+        row=edit_locked(db,identity,Edit(revision=current['revision'],title=current['title'],notes=notes,archived=False))
+        db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.capture',%s)",
+                   (identity,Jsonb(dict(operation_id=str(body.operation_id),sha256=fingerprint))))
+        changed(db,identity,{'id':str(identity)})
+        lock(db,user,'projects')
+        return dict(project=row,operation_id=body.operation_id)
 
 
 @router.get("/{identity}/question-sources")

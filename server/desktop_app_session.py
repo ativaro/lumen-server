@@ -159,6 +159,7 @@ def authorize(request, user):
         return  # Catalogue writers retain their current app publication lock.
     if app == 'projects' and (request.method, path) in {
         ('POST', '/api/project-collections/{identity}/questions'),
+        ('POST', '/api/project-collections/{identity}/capture'),
         ('POST', '/api/tasks'), ('POST', '/api/tasks/{identity}/cancel'),
         ('POST', '/api/project-collections/{project_id}/source-preview'),
         ('POST', '/api/project-collections'),
