@@ -113,7 +113,11 @@ def test_project_and_code_reads_keep_existing_object_rls_and_deny_other_app_rout
     assert projects.get('/api/project-collections/' + created.json()['id']).json()['project']['title'] == 'App project'
     saved = code.post('/api/code-library', json={'kind': 'tool', 'title': 'Lumen draft'})
     assert saved.status_code == 200, saved.text
-    assert code.post('/api/code-library/' + saved.json()['id'] + '/runs', json={}).status_code == 403
+    # Saved tools now have a typed run path, but Code alone must not gain Tasks.
+    assert code.post('/api/code-library/' + saved.json()['id'] + '/runs', json={
+        'input': 'Lumen restricted run', 'revision': saved.json()['revision'],
+        'target': 'server', 'idempotency_key': str(uuid4()),
+    }).status_code == 403
 
 
 @pytest.mark.parametrize('app,area', APPS.items())

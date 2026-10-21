@@ -148,6 +148,10 @@ def authorize(request, user):
         ('POST', '/api/code-library/{identity}/block-proposal'),
         ('POST', '/api/code-library/{identity}/block-preview'),
         ('POST', '/api/tasks/{identity}/cancel'),
+        ('POST', '/api/tasks/{identity}/proposals'),
+        ('POST', '/api/proposals/{identity}/approve'),
+        ('POST', '/api/proposals/{identity}/undo'),
+        ('DELETE', '/api/proposals/{identity}'),
     }:
         return  # Catalogue writers retain their current app publication lock.
     if app == 'projects' and (request.method, path) in {
@@ -176,6 +180,7 @@ def authorize(request, user):
                      '/api/code-library/{identity}/tool-usages',
                      '/api/code-library/{identity}/block-trigger',
                      '/api/tasks/{identity}',
+                     '/api/tasks/{identity}/proposals',
                      '/api/code-library/creation-plan/{identity}',
                      '/api/code-library/block-proposal/{task_id}',
                      '/api/code-library/{identity}/block-proposal/{task_id}',

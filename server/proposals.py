@@ -1,10 +1,11 @@
-"""Immutable, bounded note changes. Only a browser session can approve the exact preview."""
+"""Immutable note changes with explicit approval and original task authority."""
 
 from uuid import UUID, uuid4
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from psycopg.types.json import Jsonb
+from psycopg.errors import InsufficientPrivilege
 from .auth import current_user
 from .content import access, event, personal_storage
 from .context import ensure_audience
@@ -55,7 +56,14 @@ def mobile_access(db, user, proposal, *, writing=False):
             mobile_lock(db, user, name)
 
 
-def _task_write(db, identity, user, generation=None):
+def _task_write(db, identity, user, generation=None, *, recovery=False):
+    from .code_app_access import proposal_task
+    device = proposal_task(db, identity, recovery=recovery)
+    if device is not None:
+        if generation is None:
+            from .desktop_app_tasks import check_reader
+            check_reader(db, user)
+        return device
     if generation is None:
         bound = _control_access(db, identity, user)
     else:
@@ -65,13 +73,59 @@ def _task_write(db, identity, user, generation=None):
         raise HTTPException(403, 'Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.')
 
 
+def _target_access(db, device, before):
+    if device is None:
+        return
+    areas = {'memory'}
+    if before.get('kind') == 'note' or before.get('review', {}).get('targets'):
+        areas.add('notes')
+    try:
+        with db.transaction():
+            for area in sorted(areas):
+                db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (device, area))
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Das Ziel des Vorschlags ist für das ursprüngliche Code-Gerät nicht freigegeben.') from None
+
+
+def accepted_revision(db, task_id, source, revision):
+    """Only this actor's exact approved CAS writes may succeed its earlier read.
+
+    A manual edit creates a missing revision edge. Current title/body and the
+    current document revision must also match; consent is checked by sources().
+    """
+    return db.execute(
+        """WITH RECURSIVE accepted(revision,title,body) AS (
+          SELECT %s::int,NULL::text,NULL::text UNION
+          SELECT p.document_revision+CASE WHEN p.state='undone' THEN 2 ELSE 1 END,
+            CASE WHEN p.state='undone' THEN p.before->>'title' ELSE p.title END,
+            CASE WHEN p.state='undone' THEN p.before->>'body' ELSE p.body END
+          FROM proposals p JOIN accepted a ON p.document_revision=a.revision
+          WHERE p.task_id=%s AND p.document_id=%s AND p.author_id=lumen_uid()
+          AND p.applied_by=lumen_uid() AND p.operation='remember'
+          AND (p.state='applied' OR p.state='undone' AND p.before->>'kind'='note')
+        ) SELECT 1 FROM documents d JOIN accepted a
+          ON a.revision=d.revision AND a.title=d.title AND a.body=d.body
+          WHERE d.id=%s AND d.revision=%s AND NOT d.deleted FOR SHARE OF d""",
+        (revision, task_id, source['id'], source['id'], source['revision']),
+    ).fetchone() is not None
+
+
 @router.get("/tasks/{identity}/proposals")
 def proposals(identity: UUID, user=Depends(current_user)):
-    get_task(identity, user)
     with connection(user["id"]) as db:
+        if not db.execute('SELECT id FROM tasks WHERE id=%s', (identity,)).fetchone():
+            raise HTTPException(404, 'Auftrag nicht gefunden.')
+        from .code_app_access import proposal_task
+        device = proposal_task(db, identity)
+        if device is None:
+            get_task(identity, user, transaction=db)
+        else:
+            from .desktop_app_tasks import check_reader
+            check_reader(db, user)
         result = []
         for row in db.execute("SELECT *,expires<=now() AS expired FROM proposals WHERE task_id=%s ORDER BY created", (identity,)).fetchall():
             try:
+                _target_access(db, device, row['before'])
                 mobile_access(db, user, row)
             except HTTPException as error:
                 if error.status_code != 403:
@@ -86,7 +140,7 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["workspace_id"], True)
     with connection(user["id"]) as db:
-        _task_write(db, task['id'], user)
+        device = _task_write(db, task['id'], user)
         from .memory_lifecycle import lock
 
         storage = write_destination(db, user, body.document_id)
@@ -156,6 +210,7 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
                 ensure_audience(db, [item["workspace_id"]], storage)
                 targets.append(dict(id=str(item["id"]), title=item["title"], revision=item["revision"]))
             before["review"] = dict(reason=body.reason, manual=body.manual_review or bool(targets) or audience_expanded, targets=targets, audience_expanded=audience_expanded)
+        _target_access(db, device, before)
         row = db.execute(
             """INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,memory_meta,operation)
           VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
@@ -189,7 +244,8 @@ def apply(identity, user, generation=None):
         visible = db.execute("SELECT task_id,workspace_id,document_id,state,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
-        _task_write(db, visible['task_id'], user, generation)
+        device = _task_write(db, visible['task_id'], user, generation)
+        _target_access(db, device, visible['before'])
         mobile_access(db, user, visible, writing=True)
         if visible["state"] != "pending":
             raise HTTPException(409, "Vorschlag ist bereits abgeschlossen.")
@@ -342,7 +398,8 @@ def revoke(identity: UUID, user=Depends(current_user)):
         visible = db.execute("SELECT task_id,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
-        _task_write(db, visible['task_id'], user)
+        device = _task_write(db, visible['task_id'], user)
+        _target_access(db, device, visible['before'])
         mobile_access(db, user, visible, writing=True)
         row = db.execute(
             "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND task_id=%s AND state='pending' RETURNING workspace_id",
@@ -359,10 +416,12 @@ def undo(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT task_id,workspace_id,document_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT task_id,workspace_id,document_id,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
-        _task_write(db, visible['task_id'], user)
+        device = _task_write(db, visible['task_id'], user, recovery=True)
+        _target_access(db, device, visible['before'])
+        mobile_access(db, user, visible, writing=True)
         storage = write_destination(db, user, visible["document_id"])
         for boundary in sorted({str(storage), str(visible["workspace_id"])}):
             lock(db, boundary)

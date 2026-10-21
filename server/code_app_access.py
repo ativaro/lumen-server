@@ -198,22 +198,59 @@ def source_areas(db,user):
     return available
 
 
-def tool_guard(db,identity,*,hold_task=True):
+def _tool_task(db,identity,*,hold_task=True):
     try:
         if not db.execute('SELECT lumen_lock_code_tool_task(%s,%s) AS bound',(identity,hold_task)).fetchone()['bound']:
-            return False
+            return None
     except InsufficientPrivilege:
         raise HTTPException(403,'Die ursprüngliche Werkzeug- oder Gerätefreigabe ist nicht mehr gültig.') from None
     task=db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
+    return task
+
+
+def _tool_sources(db,task):
     source_access(db,{'device_id':task['tool_device_id']},task['context_ids'],task['attachments'])
     from .context import sources,validate
     sources(db,task['context_ids'],destination=task['workspace_id'])
-    validate(db,task['attachments'],destination=task['workspace_id'])
+    from .proposals import accepted_revision
+    refs=[]
+    for original in task['attachments']:
+        ref=original
+        if original['kind']=='note' and original['mode']=='reference':
+            current=sources(db,[original['id']],destination=task['workspace_id'])[0]
+            if current['revision']!=original['revision'] and accepted_revision(db,task['id'],current,original['revision']):
+                # Validate the current exact own result without rewriting the
+                # original selected-reference contract stored in this task.
+                ref={**original,'revision':current['revision']}
+        refs.append(ref)
+    validate(db,refs,destination=task['workspace_id'])
     # A bound assistant uses normal live tools. It must not inherit the pure-plan
     # worker shortcut which has no dynamic reads to validate.
     from .assistant_tools import validate_reads
-    validate_reads(db,task,[str(identity)])
+    validate_reads(db,task,[str(task['id'])])
+
+
+def tool_guard(db,identity,*,hold_task=True):
+    task=_tool_task(db,identity,hold_task=hold_task)
+    if task is None:
+        return False
+    _tool_sources(db,task)
     return True
+
+
+def proposal_task(db,identity,*,recovery=False):
+    """Only a saved assistant tool may author proposals; pure app jobs may not.
+
+    Human undo uses the immutable proposal's own CAS, not the old read
+    receipt: applying that exact proposal has intentionally advanced its source.
+    The original device, entry revision and task contract still remain locked.
+    """
+    task=_tool_task(db,identity)
+    if task is None:
+        return None
+    if not recovery:
+        _tool_sources(db,task)
+    return task['tool_device_id']
 
 
 def bind_tool(db,task,user,item):
