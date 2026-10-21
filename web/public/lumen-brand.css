@@ -2,7 +2,7 @@
 .brandmark.brandmark, .lf-mark.lf-mark {
   display: inline-block;
   flex-shrink: 0;
-  background: url("/app-icons/web/lumen-mark.svg") center / contain no-repeat;
+  background: url("/app-icons/web/lumen-mark.svg?v=halo-20261022") center / contain no-repeat;
   border: 0;
   border-radius: 0;
   transform: none;
@@ -10,7 +10,7 @@
   color-scheme: inherit;
 }
 .brandmark.brandmark { width: 32px; height: 32px; }
-.lf-mark.lf-mark { width: 32px; height: 32px; background-image: url("/app-icons/web/lumen-drive.svg"); }
+.lf-mark.lf-mark { width: 32px; height: 32px; background-image: url("/app-icons/web/lumen-drive.svg?v=halo-20261022"); }
 .lumen-app-icon {
   display: inline-block;
   flex-shrink: 0;
@@ -26,7 +26,7 @@
 .lumen-app-icon[src="/app-icons/lumen-backups.png"] { content: url("/app-icons/web/lumen-backups.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-companion.png"] { content: url("/app-icons/web/lumen-companion.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-desktop.png"] { content: url("/app-icons/web/lumen-desktop.svg"); }
-.lumen-app-icon[src="/app-icons/lumen-drive.png"] { content: url("/app-icons/web/lumen-drive.svg"); }
+.lumen-app-icon[src="/app-icons/lumen-drive.png"] { content: url("/app-icons/web/lumen-drive.svg?v=halo-20261022"); }
 .lumen-app-icon[src="/app-icons/lumen-files.png"] { content: url("/app-icons/web/lumen-files.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-household.png"] { content: url("/app-icons/web/lumen-household.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-inbox.png"] { content: url("/app-icons/web/lumen-inbox.svg"); }
@@ -46,3 +46,10 @@
 .lumen-app-icon[src="/app-icons/lumen-vault.png"] { content: url("/app-icons/web/lumen-vault.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-wissen.png"] { content: url("/app-icons/web/lumen-wissen.svg"); }
 .lumen-app-icon[src="/app-icons/lumen-workbench.png"] { content: url("/app-icons/web/lumen-workbench.svg"); }
+
+/* The mark rotates, never the app tile or its surrounding control. */
+.lumen-halo { display: inline-block; flex-shrink: 0; object-fit: contain; vertical-align: middle; }
+.lumen-thinking-status { display: flex; align-items: center; gap: 10px; }
+.lumen-halo.is-thinking { animation: lumen-halo-turn 1.6s linear infinite; }
+@keyframes lumen-halo-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .lumen-halo.is-thinking { animation: none; } }

@@ -2,6 +2,7 @@ import { Answer } from "./conversations";
 import type { Attachment } from "./context-picker";
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, X, LoaderCircle } from "lucide-react";
+import { LumenHalo } from "./lumen-halo";
 import { api, csrf, type Task } from "./api";
 import { recordAudio, pcmWav } from "./audio";
 import { locale, tr } from "./i18n";
@@ -528,7 +529,7 @@ export function Dictation({
                   </button>
                 </>
               ) : (
-                <LoaderCircle className="spin" aria-hidden="true" />
+                phase === "thinking" ? <LumenHalo active size={32}/> : <LoaderCircle className="spin" aria-hidden="true" />
               )}
               {phase === "speaking" && !playNeeded && (
                 <span className="voice-orb" aria-hidden="true" />

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LumenHalo } from "./lumen-halo";
 import { ArrowDown, ListTree, MessageCircle, Plus, Square, X } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
@@ -86,7 +87,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           <div className="conversation-current-turn" ref={turn}>
           <div className="user-message">{selected.prompt}</div>
           {selected.result && <Answer key={"answer-" + selected.id} text={selected.result}/>}
-          <p className="muted" role="status">{tr(states[selected.state] ?? selected.state)}</p>
+          <p className="muted lumen-thinking-status" role="status"><LumenHalo active={selected.state === "running"}/>{tr(states[selected.state] ?? selected.state)}</p>
           {selected.error && <p className="error" role="alert">{tr(selected.error)}</p>}
           <div className="inline-actions">
             {active && writable && <button disabled={stopping} onClick={async () => {
