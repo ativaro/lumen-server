@@ -45,18 +45,24 @@ def latest(identity: UUID, user=Depends(current_user)):
 @router.post("/{identity}/text")
 def extract(identity: UUID, body: Request, user=Depends(current_user)):
     from .jobs import NewTask, submit, get_task, public_task
+    from .desktop_app_tasks import check_reader, read_result
 
-    photo = original(identity, user)
-    return public_task(get_task(submit(
-        NewTask(
-            workspace_id=photo["workspace_id"],
-            kind="photo_ocr",
-            media_file=identity,
-            prompt="Text aus Foto erkennen: " + photo["name"],
-            idempotency_key="photo-ocr:" + str(body.request_id),
-        ),
-        user,
-    )["id"], user))
+    with connection(user['id']) as db:
+        check_reader(db, user)
+        photo = original(identity, user)
+        task = submit(
+            NewTask(
+                workspace_id=photo["workspace_id"],
+                kind="photo_ocr",
+                media_file=identity,
+                prompt="Text aus Foto erkennen: " + photo["name"],
+                idempotency_key="photo-ocr:" + str(body.request_id),
+            ),
+            user, transaction=db,
+        )
+        result = public_task(get_task(task['id'], user, transaction=db))
+        read_result(db, task['id'], user)
+        return result
 
 
 class SaveText(NoteOptions):
