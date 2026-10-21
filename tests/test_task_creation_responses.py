@@ -133,14 +133,21 @@ def test_revoke_wins_before_source_or_task_locks(creation):
         with connection() as blocker:
             blocker.execute('SELECT csrf FROM sessions WHERE csrf=%s FOR UPDATE', (actor['csrf'],))
             attempt = pool.submit(client.post, path, json=body)
-            wait_blocked(blocker.info.backend_pid, attempt)
+            response = attempt.result(timeout=3)
+            assert response.status_code == 503, response.text
+            assert response.headers['Retry-After'] == '1'
             observed = snapshot()
             unlocked = blocker.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok',
                                        ('task-user:' + str(actor['id']),)).fetchone()['ok']
             blocker.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
-        response = attempt.result(timeout=8)
-    assert response.status_code == 403, response.text
     assert unlocked and observed == before and snapshot() == before
+    assert client.post(path, json=body).status_code == 401
+    from server import desktop_app_tasks
+    with connection(actor['id']) as db:
+        with pytest.raises(HTTPException) as denied:
+            desktop_app_tasks.check_reader(db, actor)
+        assert denied.value.status_code == 403
+    assert snapshot() == before
 
 
 def test_current_reader_holds_logout_until_creation_commit(creation, monkeypatch):
