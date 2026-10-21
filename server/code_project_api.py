@@ -132,6 +132,7 @@ class ApplyCandidate(BaseModel):
     entry_revision: int = Field(ge=1)
     repo_revision: int = Field(ge=1)
     sha256: str = Field(pattern='^[a-f0-9]{64}$')
+    confirm_unverified: bool = False
 
 
 def _initialize(identity, body, user, request):
