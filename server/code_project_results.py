@@ -44,17 +44,32 @@ def manifest(run, files, diff, test):
                 files={name:hashlib.sha256(text.encode()).hexdigest() for name,text in files.items()},diff=diff,test=test)
 
 
-def file_access(identity, user):
-    # RLS deliberately hides foreign code bindings; this lookup only narrows generic file access.
-    with connection() as db:
-        bound=db.execute('SELECT r.owner_id FROM code_project_runs r JOIN tasks t ON t.id=r.task_id WHERE t.artifact_id=%s',(identity,)).fetchone()
-    if bound:
-        if str(bound['owner_id'])!=str(user['id']):raise HTTPException(404,'Datei nicht gefunden.')
-        if user.get('device_id'):
-            from .devices import require
-            require(user,'code');require(user,'artifacts')
-        with connection(user['id']) as db:
-            lock(db,user,'code');lock(db,user,'artifacts')
+def file_access(db, identity, user, *, expected=None):
+    from .files import _artifact_tasks
+
+    actor=db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone()
+    if actor['role']!='lumen_app' or actor['actor']!=str(user['id']):
+        raise HTTPException(403,'Die Dateitransaktion gehört nicht zu diesem Benutzer.')
+    tasks=tuple(sorted((row['id'] for row in _artifact_tasks(db,identity)),key=str))
+    if len(tasks)>1:
+        raise HTTPException(404,'Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.')
+    bindings=()
+    if tasks:
+        # Only classification rolls back privilege changes; positive authority stays outside.
+        with db.transaction(force_rollback=True):
+            db.execute('RESET ROLE')
+            db.execute("SELECT set_config('lumen.user_id','',true)")
+            rows=db.execute('''SELECT id,task_id,owner_id FROM code_project_runs
+                WHERE task_id=ANY(%s::uuid[]) ORDER BY id''',(list(tasks),)).fetchall()
+            bindings=tuple((row['id'],row['task_id'],row['owner_id']) for row in rows)
+    if any(str(owner)!=str(user['id']) for _,_,owner in bindings):
+        raise HTTPException(404,'Datei nicht gefunden.')
+    proof=(tasks,bindings)
+    if expected is not None and proof!=expected:
+        raise HTTPException(409,'Die Coding-Dateizuordnung wurde während des Lesens geändert.')
+    if bindings:
+        current_reader(db,user,result=True)
+    return proof
 
 
 def read(db, run, task):
