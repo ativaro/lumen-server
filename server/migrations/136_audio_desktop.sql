@@ -136,3 +136,20 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION lumen_bind_audio_task(uuid,uuid,integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lumen_bind_audio_task(uuid,uuid,integer) TO lumen_app;
+
+-- Account-owned metadata only. Text/context payloads use the budgeted app_data store.
+CREATE TABLE audio_records (
+ id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title text NOT NULL CHECK(length(title) BETWEEN 1 AND 200),
+ mode text NOT NULL CHECK(mode IN ('meeting','radio')),
+ revision integer NOT NULL DEFAULT 1 CHECK(revision>0),
+ payload_revision integer NOT NULL CHECK(payload_revision>0),
+ payload_id uuid NOT NULL REFERENCES files(id),
+ creation_hash text NOT NULL CHECK(creation_hash ~ '^[a-f0-9]{64}$'),
+ archived boolean NOT NULL DEFAULT false,
+ created timestamptz NOT NULL DEFAULT now(), updated timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE audio_records ENABLE ROW LEVEL SECURITY;
+CREATE POLICY audio_records_owner ON audio_records USING(user_id=lumen_uid()) WITH CHECK(user_id=lumen_uid());
+GRANT SELECT,INSERT,UPDATE ON audio_records TO lumen_app;
+CREATE INDEX audio_records_owner_updated ON audio_records(user_id,archived,updated DESC);

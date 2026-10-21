@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { Headphones, Upload, RefreshCw } from "lucide-react";
+import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw } from "lucide-react";
 import { api, csrf, states, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { monoWav } from "./audio";
@@ -10,18 +10,21 @@ import { CodeTaskDetails } from "./code-task-details";
 import { audioImport } from "./media-import";
 
 type Recording = { id: string; name: string; mime: string; size: number };
+type AudioRecord = {id:string;title:string;mode:"meeting"|"radio";revision:number;archived:boolean;text:string;attachments:Attachment[];recording:string|null};
 export function Media({
   canCreate,
   admin,
   onDirty,
   openTask,
   embedded = false,
+  initialRecord,
 }: {
   canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
   openTask: (task: Task) => void;
   embedded?: boolean;
+  initialRecord?: string;
 }) {
   const [tab, setTab] = useState("meeting"),
     [files, setFiles] = useState<Recording[]>([]),
@@ -42,6 +45,11 @@ export function Media({
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [records, setRecords] = useState<AudioRecord[]>([]), [record, setRecord] = useState<AudioRecord | null>(null);
+  const [recordTitle, setRecordTitle] = useState(""), [trash, setTrash] = useState(false);
+  const newId = useRef(crypto.randomUUID()), savedDraft = useRef("");
+  const recordRequest = useRef<AbortController | null>(null), requestedRecord = useRef<string | undefined>(undefined);
+  useEffect(() => () => { recordRequest.current?.abort(); requestedRecord.current = undefined; }, []);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const uploadAttempt = useRef<{blob: Blob; name: string; key: string} | null>(null);
   const contentPath = (id: string) => embedded ? "/api/media/recordings/" + id + "/content" : "/api/files/" + id + "/content";
@@ -80,7 +88,8 @@ export function Media({
     return api(path, { ...payload, idempotency_key: attempt.current.key });
   }
   const [recordingDirty, setRecordingDirty] = useState(false);
-  const dirty = !!text || !!attachments.length || recordingDirty;
+  const signature = JSON.stringify([recordTitle, tab, text, attachments, file?.id ?? null]);
+  const dirty = recordingDirty || (record ? signature !== savedDraft.current : !!text || !!attachments.length || !!recordTitle);
   useEffect(() => {
     onDirty(dirty);
     const warn = (e: BeforeUnloadEvent) => {
@@ -102,7 +111,7 @@ export function Media({
     [audio],
   );
   const draft = useRef("");
-  draft.current = JSON.stringify([text, attachments, recordingDirty]);
+  draft.current = JSON.stringify([recordTitle, tab, text, attachments, recordingDirty, file?.id ?? null]);
   useEffect(() => {
     if (!embedded) return;
     let active = true;
@@ -127,6 +136,7 @@ export function Media({
           blob = await response.blob();
         }
         if (!active || controller.signal.aborted || draft.current !== previousDraft) return false;
+        setRecord(null); setRecordTitle(""); newId.current = crypto.randomUUID();
         setTab(payload.mode); setText(payload.text); setAttachments(payload.attachments);
         if (recording && blob) { setFile(recording); setAudio(URL.createObjectURL(new Blob([blob], {type: recording.mime}))); }
         else { setFile(null); setAudio(""); }
@@ -143,12 +153,14 @@ export function Media({
     };
   }, [embedded, busy, dirty, recordingDirty]);
   async function refresh() {
-    const [f, t, s, v] = await Promise.all([
+    const [f, t, s, v, r] = await Promise.all([
       api("/media/library"),
       api("/media/tasks"),
       api("/speech/status"),
       api("/voice/status"),
+      api("/media/records?archived=" + trash),
     ]);
+    setRecords(r);
     setFiles(f);
     setJobs(t);
     setSelectedTask(current => { const next = t.find((task: Task) => task.id === current?.id); return next && (!current || next.revision >= current.revision) ? next : current; });
@@ -162,14 +174,51 @@ export function Media({
     try {
       await fn();
     } catch (e) {
-      setError((e as Error).message);
+      if ((e as Error).name !== "AbortError") setError((e as Error).message);
     } finally {
       setBusy(false);
     }
   }
   useEffect(() => {
     void run(refresh);
-  }, []);
+  }, [trash]);
+  function clearRecord() {
+    setRecord(null); setRecordTitle(""); setText(""); setAttachments([]); setFile(null); setAudio("");
+    newId.current = crypto.randomUUID();
+  }
+  async function loadRecord(id: string, ask = true) {
+    if (recordingDirty || ask && dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    recordRequest.current?.abort();
+    const controller = new AbortController(); recordRequest.current = controller;
+    const previousDraft = draft.current;
+    const row = await api<AudioRecord>("/media/records/" + id, undefined, undefined, controller.signal);
+    let recording: Recording | null = null, url = "";
+    if (row.recording) {
+      recording = await api<Recording>("/media/recordings/" + row.recording, undefined, undefined, controller.signal);
+      const response = await fetch(contentPath(row.recording), {signal: controller.signal});
+      if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
+      const blob = await response.blob();
+      if (!controller.signal.aborted) url = URL.createObjectURL(new Blob([blob], {type: recording.mime}));
+    }
+    if (controller.signal.aborted || draft.current !== previousDraft) { if (url) URL.revokeObjectURL(url); return; }
+    savedDraft.current = JSON.stringify([row.title, row.mode, row.text, row.attachments, row.recording]);
+    setRecord(row); setRecordTitle(row.title); setText(row.text); setAttachments(row.attachments);
+    setFile(recording); setAudio(url); setTab(row.mode);
+  }
+  useEffect(() => {
+    if (initialRecord && !busy && requestedRecord.current !== initialRecord) {
+      requestedRecord.current = initialRecord;
+      void run(() => loadRecord(initialRecord, false));
+    }
+  }, [initialRecord, busy]);
+  async function saveRecord() {
+    const payload = {title: recordTitle.trim(), mode: tab, text, attachments: attachments.map(({id,kind,revision,mode}) => ({id,kind,revision,mode})), recording: file?.id ?? null};
+    const saved = await api<AudioRecord>(record ? "/media/records/" + record.id : "/media/records",
+      record ? {...payload, revision: record.revision} : {...payload, id: newId.current}, record ? "PUT" : "POST");
+    savedDraft.current = JSON.stringify([saved.title, saved.mode, saved.text, saved.attachments, saved.recording]);
+    setRecord(saved); setRecordTitle(saved.title); setText(saved.text); setAttachments(saved.attachments);
+    await refresh();
+  }
   async function preview(value: Recording) {
     const response = await fetch(contentPath(value.id));
     if (!response.ok)
@@ -205,6 +254,24 @@ export function Media({
           {tr("Aktualisieren")}
         </button>
       </div>
+      <section className="panel inbox-accounts media-records">
+        <div className="panel-heading"><h2>{tr(trash ? "Papierkorb" : "Deine Inhalte")}</h2>
+          <div className="inline-actions">
+            <button disabled={busy || recordingDirty} aria-pressed={trash} onClick={() => setTrash(!trash)}><Trash2 size={16}/>{tr(trash ? "Zurück" : "Papierkorb")}</button>
+            <button disabled={busy || recordingDirty} onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) clearRecord(); }}><Plus size={16}/>{tr("Neuer Inhalt")}</button>
+          </div></div>
+        {!records.length && <p className="muted">{tr(trash ? "Der Papierkorb ist leer." : "Speichere eine Agenda oder die Quellen für dein nächstes Hörstück.")}</p>}
+        {records.map(value => <div className="list-row" key={value.id}>
+          <button disabled={busy || recordingDirty} onClick={() => run(() => loadRecord(value.id))}>{value.title}</button>
+          <button disabled={busy || recordingDirty} aria-label={tr(value.archived ? "Wiederherstellen" : "In Papierkorb verschieben") + ": " + value.title}
+            onClick={() => run(async () => {
+              if (record?.id === value.id && dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+              await api("/media/records/" + value.id + "/archive", {revision:value.revision,archived:!value.archived}, "PATCH");
+              if (record?.id === value.id) clearRecord();
+              await refresh();
+            })}>{value.archived ? <RotateCcw size={16}/> : <Trash2 size={16}/>}{tr(value.archived ? "Wiederherstellen" : "In Papierkorb")}</button>
+        </div>)}
+      </section>
       {error && (
         <p role="alert" className="error">
           {error}
@@ -422,8 +489,10 @@ export function Media({
         >
           <fieldset
             className="calendar-fields"
-            disabled={busy || recordingDirty || !canCreate}
+            disabled={busy || recordingDirty || !canCreate || record?.archived}
           >
+            <label>{tr("Titel")}<input aria-label={tr("Audio-Titel")} value={recordTitle} maxLength={200} onChange={event => setRecordTitle(event.target.value)}/></label>
+            <button type="button" disabled={!recordTitle.trim() || !dirty} onClick={() => run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button>
             <label>
               {tr(tab === "meeting" ? "Transkript" : "Quelltext")}
               <textarea

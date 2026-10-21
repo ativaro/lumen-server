@@ -2990,3 +2990,6 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-card p {white-space:pre-wrap;overflow-wrap:anywhere}
 .notification-actions {margin-top:16px}
 .notification-actions button {display:flex;align-items:center;gap:8px;font-size:13px}
+
+.media-records .list-row > button:first-child { min-width:0; flex:1; overflow-wrap:anywhere; text-align:left; justify-content:flex-start; }
+@media(max-width:600px) { .media-records .list-row > button:first-child { flex-basis:100%; } }

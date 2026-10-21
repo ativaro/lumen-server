@@ -16,6 +16,31 @@ AUDIO_MIMES = {'audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/og
 MAX_RECORDING = 64 * 1024**2
 
 
+@router.get('/sources/{identity}')
+def selected_source(identity: UUID, kind: Literal['note', 'file', 'conversation'], user=Depends(current_user)):
+    """Resolve only an explicitly selected identity to its current granted ContextRef."""
+    from .context import source_metadata
+    from .audio_records import authorize
+    queries = {
+        'note': "SELECT revision FROM documents WHERE id=%s AND kind='note' AND NOT deleted",
+        'file': "SELECT version AS revision FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed",
+        'conversation': "SELECT context_revision AS revision FROM tasks WHERE id=%s AND kind='assistant' AND state='completed' AND NOT dismissed",
+    }
+    with connection(user['id']) as db:
+        authorize(db, user)
+        value = db.execute(queries[kind], (identity,)).fetchone()
+        if not value:
+            raise HTTPException(404, 'Die ausgewählte Quelle ist nicht verfügbar.')
+        ref = dict(id=str(identity), kind=kind, revision=value['revision'], mode='reference')
+        if user.get('device_kind') == 'desktop':
+            audio_app_access.source_access(db, user, [], [ref])
+        result = source_metadata(db, ref, current_user_file=True)
+        if kind != 'file':
+            result['readable'] = True  # Metadata checks already validated the bounded text row.
+        authorize(db, user)
+        return result
+
+
 @router.post('/recordings')
 async def upload_recording(request: Request, name: str = Query(min_length=1, max_length=200),
                            request_id: UUID = Query(), user=Depends(current_user)):
@@ -43,6 +68,8 @@ async def upload_recording(request: Request, name: str = Query(min_length=1, max
             from .mobile_devices import lock
             lock(db, user, 'media')
             lock(db, user, 'drive')
+        from .desktop_app_tasks import check_reader
+        check_reader(db, user)
 
     with connection(user['id']) as db:
         authorize(db)
@@ -77,6 +104,8 @@ def recording_record(db, identity, user):
     from .mobile_devices import file_area
     if user.get('desktop_app') == 'audio':
         audio_app_access.reader(db, user)
+    from .desktop_app_tasks import check_reader
+    check_reader(db, user)
     row, _ = files._read_file(db, identity, user)
     if row['mime'] not in AUDIO_MIMES or row['purpose'] not in ('user', 'task_result') or row['trashed']:
         raise HTTPException(404, 'Die Aufnahme ist nicht verfügbar.')
@@ -86,6 +115,7 @@ def recording_record(db, identity, user):
         photo = db.execute('SELECT lumen_photo_contains(%s,%s) AS photo', (row['workspace_id'], row['folder_id'])).fetchone()['photo']
         audio_app_access.grant(db, user, file_area(dict(row, photo=photo)))
         audio_app_access.reader(db, user)
+    check_reader(db, user)
     return row
 
 

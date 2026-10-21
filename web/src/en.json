@@ -4094,5 +4094,19 @@
   "Projektgespräche geben keine Dateien anderer Apps frei.": "Project conversations do not grant access to files from other apps.",
   "Dieses Gespräch gehört nicht zum Projekt.": "This conversation does not belong to the project.",
   "Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen.": "Please ask a question in the project or open an existing project conversation.",
-  "Bitte ein projektgebundenes Gespräch starten.": "Please start a project conversation."
+  "Bitte ein projektgebundenes Gespräch starten.": "Please start a project conversation.",
+  "Neuer Inhalt": "New content",
+  "Deine Inhalte": "Your content",
+  "Audio-Titel": "Audio title",
+  "Speichere eine Agenda oder die Quellen für dein nächstes Hörstück.": "Save an agenda or the sources for your next audio piece.",
+  "Der Audio-Inhalt wurde nicht gefunden.": "Audio content was not found.",
+  "Der gespeicherte Audio-Inhalt ist nicht vollständig.": "The saved audio content is incomplete.",
+  "Die gespeicherte Audio-Fassung wurde verändert.": "The saved audio version was changed.",
+  "Dieser Audio-Inhalt ist zu groß.": "This audio content is too large.",
+  "Diese Audio-Kennung wurde bereits anders verwendet.": "This audio ID was already used differently.",
+  "Die Audio-Sammlung hat ihr Eintragslimit erreicht.": "The audio collection has reached its entry limit.",
+  "Der Audio-Inhalt wurde geändert oder liegt im Papierkorb.": "The audio content was changed or is in the trash.",
+  "Der Audio-Inhalt wurde inzwischen geändert.": "The audio content has changed.",
+  "Für Aufnahmen fehlt ein separates Verarbeitungsvolume.": "A separate processing volume is required for recordings.",
+  "Die Aufnahme ist nicht verfügbar.": "The recording is unavailable."
 }

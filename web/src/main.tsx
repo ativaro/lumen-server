@@ -956,6 +956,7 @@ function App() {
             <Media
               key={profile.user.id}
               embedded={desktop}
+              initialRecord={jump?.kind === "record" ? jump.id : undefined}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}

@@ -191,6 +191,9 @@ def test_original_audio_worker_authority_cannot_be_regranted_or_mutated(audio, c
 
 def test_context_picker_and_reference_revision_remain_real_granted_sources(audio):
     note = audio.owner.post('/api/documents', json={'title': 'Audio notes', 'body': 'Selected source', 'ai_allowed': True}).json()
+    resolved = audio.client.get('/api/media/sources/' + note['id'], params={'kind': 'note'})
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()['revision'] == note['revision'] and resolved.json()['readable'] is True and 'text' not in resolved.json() and 'body' not in resolved.json()
     ref = {'id': note['id'], 'kind': 'note', 'revision': note['revision'], 'mode': 'reference'}
     assert audio.client.post('/api/context/preview', json=ref).status_code == 200
     assert note['id'] in [row['id'] for row in audio.client.get('/api/context/sources').json()['items']]
@@ -248,3 +251,72 @@ def test_audio_session_and_upload_fail_closed(audio, change):
     with connection() as db:
         assert not db.execute('SELECT 1 FROM files').fetchone()
     assert not list((audio.root / 'scratch').iterdir())
+
+
+def test_audio_records_persist_account_payload_without_starting_jobs_and_restore(audio):
+    identity = str(uuid4())
+    body = {'id': identity, 'title': 'Lumen Agenda', 'mode': 'meeting', 'text': 'test\n\n\n\n\ntest1', 'attachments': []}
+    created = audio.client.post('/api/media/records', json=body)
+    assert created.status_code == 200, created.text
+    assert created.json()['id'] == identity and created.json()['revision'] == 1
+    assert audio.client.post('/api/media/records', json=body).json()['id'] == identity
+    assert audio.owner.get('/api/media/records/' + identity).json()['text'] == body['text']
+    assert audio.client.post('/api/media/records', json={**body, 'text': 'Different request'}).status_code == 409
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM tasks').fetchone(), 'Saving must not submit an AI task'
+        payload = db.execute('SELECT f.* FROM files f JOIN audio_records a ON a.payload_id=f.id').fetchone()
+        assert payload['purpose'] == 'context'
+        assert payload['storage_target'] == db.execute("SELECT target_id FROM storage_classes WHERE name='app_data'").fetchone()['target_id']
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1, 'Replay rewrote the payload'
+    other, _ = account()
+    assert other.get('/api/media/records/' + identity).status_code == 404
+    assert other.get('/api/media/records').json() == []
+    edit = {'title': 'Lumen Agenda ergänzt', 'mode': 'meeting', 'text': 'Edited\n\n\ncontent', 'attachments': [], 'revision': 1}
+    changed = audio.client.put('/api/media/records/' + identity, json=edit)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()['revision'] == 2 and changed.json()['text'] == edit['text']
+    assert audio.client.put('/api/media/records/' + identity, json=edit).status_code == 409
+    assert other.put('/api/media/records/' + identity, json={**edit, 'revision': 2}).status_code == 404
+    path = '/api/media/records/' + identity + '/archive'
+    assert audio.client.patch(path, json={'revision': 2, 'archived': True}).json()['revision'] == 3
+    assert audio.client.get('/api/media/records').json() == []
+    assert audio.client.get('/api/media/records?archived=true').json()[0]['id'] == identity
+    assert audio.client.put('/api/media/records/' + identity, json={**edit, 'revision': 3}).status_code == 409
+    assert audio.client.patch(path, json={'revision': 3, 'archived': False}).json()['revision'] == 4
+    restored = audio.client.get('/api/media/records/' + identity)
+    assert restored.status_code == 200 and restored.json()['text'] == edit['text'] and restored.json()['revision'] == 4
+    assert other.patch(path, json={'revision': 4, 'archived': True}).status_code == 404
+    assert audio.client.delete('/api/media/records/' + identity).status_code == 405
+
+
+def test_audio_record_publication_rechecks_live_cookie_and_keeps_gc_receipt(audio, monkeypatch):
+    from threading import Event
+    from server import storage
+    actual = storage.Objects.put
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '2 seconds' WHERE csrf=%s", (audio.client.headers['X-Lumen-CSRF'],))
+    def delayed(store, *args, **kwargs):
+        result = actual(store, *args, **kwargs)
+        Event().wait(2.1)
+        return result
+    monkeypatch.setattr(storage.Objects, 'put', delayed)
+    response = audio.client.post('/api/media/records', json={'id': str(uuid4()), 'mode': 'radio', 'title': 'Lumen Entwurf', 'text': 'Own source'})
+    assert response.status_code == 403, response.text
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM audio_records').fetchone()
+        assert not db.execute('SELECT 1 FROM files').fetchone()
+        assert db.execute('SELECT 1 FROM storage_gc').fetchone()
+
+
+def test_audio_record_sources_and_payload_budget_fail_closed(audio):
+    note = audio.owner.post('/api/documents', json={'title': 'Private note', 'body': 'Secret', 'ai_allowed': False}).json()
+    body = {'id': str(uuid4()), 'title': 'Lumen Quellen', 'mode': 'radio', 'attachments': [
+        {'kind': 'note', 'id': note['id'], 'revision': note['revision'], 'mode': 'reference'}]}
+    assert audio.client.post('/api/media/records', json=body).status_code == 403
+    with connection() as db:
+        db.execute("UPDATE storage_targets SET budget_bytes=1048576 WHERE id=(SELECT target_id FROM storage_classes WHERE name='app_data')")
+    audio.owner.post('/api/files', files={'file': ('Budget.bin', b'x' * (1048576 - 50), 'application/octet-stream')}).raise_for_status()
+    response = audio.client.post('/api/media/records', json={**body, 'attachments': [], 'text': 'Within input limit, beyond configured storage budget'})
+    assert response.status_code == 507, response.text
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM audio_records').fetchone()

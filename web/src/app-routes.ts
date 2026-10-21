@@ -2,13 +2,13 @@ import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string } | null };
-const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code" };
+const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const ref = value as Record<string, unknown>;
   if (Object.keys(ref).sort().join(",") !== "app,id" || ref.app !== referenceApps[app] ||
       typeof ref.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref.id)) return null;
-  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : "code" } };
+  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code" } };
 }
 
 declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null } }
@@ -40,9 +40,11 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const requested = app === "spaces" ? "projects" : app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
+  const record = page === "media" ? query.get("record") : null;
+  const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" && app !== "spaces" ? query.get("project") || query.get("workspace") : null;
-  return { page, jump: page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
+  return { page, jump: page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
 }
 
 // Browser history holds navigation only, never conversation text or credentials.
@@ -65,6 +67,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     url.searchParams.delete("note");
     if(route.page === "note" && route.jump?.kind === "note") url.searchParams.set("note",route.jump.id);
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
+    url.searchParams.delete("record");
+    if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
     url.searchParams.delete("project");
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);
     if (route.page !== "devices") url.searchParams.delete("device");

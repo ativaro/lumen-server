@@ -131,6 +131,10 @@ def authorize(request, user):
     if app == 'audio' and (request.method, path) in {
         ('GET', '/api/media/library'), ('GET', '/api/media/tasks'),
         ('POST', '/api/media/transcribe'), ('POST', '/api/media/script'), ('POST', '/api/media/speak'),
+        ('GET', '/api/media/sources/{identity}'),
+        ('GET', '/api/media/records'), ('POST', '/api/media/records'),
+        ('GET', '/api/media/records/{identity}'), ('PUT', '/api/media/records/{identity}'),
+        ('PATCH', '/api/media/records/{identity}/archive'),
         ('POST', '/api/media/recordings'), ('GET', '/api/media/recordings/{identity}'),
         ('GET', '/api/media/recordings/{identity}/content'),
         ('GET', '/api/speech/status'), ('GET', '/api/voice/status'),

@@ -33,5 +33,23 @@ mit gemockten API-Antworten für Upload, Vorbereitung, Ergebnis/Polling und Entw
 Vier Themes und schmale Ansicht verwenden die bestehenden Panorama-Abstände/Bausteine.
 Keine Aussage über echte Inferenz, Hardware-Mikrofon oder installierten nativen Host.
 
-Noch separat: persistente bearbeitbare Audio-Inhalte mit Papierkorb für die bisherigen
-nativen Agenda-/Radio-Übergaben. Ein bloßer JS-Entwurf ersetzt diesen Bestand nicht.
+Audio-Inhalte werden unter `/api/media/records` pro Konto gespeichert. Die API liefert
+stabile IDs, exaktes Create-Replay, Revision-CAS, Papierkorb und Wiederherstellen; Speichern
+startet keinen LLM-Auftrag. Titel/Revision und Payload-Pointer sind kleine SQL-Metadaten,
+Text und ContextRefs liegen als geprüfte unveränderliche JSON-Fassung auf dem eingerichteten,
+budgetierten `app_data`-Store. Ein fehlender/voller Store wird nicht lokal ersetzt.
+
+`GET /api/media/sources/{id}?kind=note|file|conversation` liefert für eine explizit ausgewählte
+Identität nur aktuelle grantgeprüfte ContextRef-Metadaten. Der Native Host kann damit einen
+bekannten Note-ID auf dessen tatsächliche Revision auflösen. Keine allgemeine Documents-Route
+oder implizite Inhaltsfreigabe wird geöffnet. Quellen-Titel in einem gespeicherten Entwurf
+sind Metadaten; bei tatsächlicher Skripterstellung gelten die aktuellen Source-/AI-Freigaben.
+
+Der Web-Editor kann gespeicherte Inhalte laden, ändern, wieder öffnen und aus dem Papierkorb
+wiederherstellen. `?app=media&record=UUID` und die gebundene Native-Referenz `app=media`
+öffnen denselben Inhalt. Der getrennte Native-Capture-Schnitt muss diese persistente API
+verwenden; ein bloßer JS-Entwurf ersetzt keinen gespeicherten Agenda-/Radio-Bestand.
+
+Grenze: für diese Audio-Devicewege gelten `media` und `tasks`; byte-/quellbezogene Rechte
+kommen konkret hinzu. Task-Opt-out wird nicht durch eine geliehene Browseridentität umgangen.
+Die Native-Host-Capture-/Dateiauswahl-/Mikrofon-Abnahme ist ein getrennter Installationsbeleg.
