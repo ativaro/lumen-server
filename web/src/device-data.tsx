@@ -6,7 +6,7 @@ export const dataAreas: Record<string, string> = {
   projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien",
   vault_sync: "Verschlüsselter Tresor", memory: "Bestätigtes Servergedächtnis lesen",
   memory_sync: "Persönliches Gedächtnis abgleichen", tasks: "Gespräche und Serveraufträge",
-  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Compose", media: "Lumen Audio",
+  code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Compose", media: "Lumen Audio Studio",
   artifacts: "Ergebnisdateien", preferences_sync: "Persönliche Einstellungen",
   inbox: "Mailkonten", household: "Haushaltseinträge", services: "Freigegebene Dienstzugänge", photos: "Alle Photos",
 };
@@ -59,7 +59,7 @@ export function DeviceData({ device, devices, onChoose, onChanged }: {
     </>}
     {data && <fieldset className="device-rights" disabled={busy || !!retired}>
       <legend>{tr(retired ? "Frühere Datenfreigaben" : "Verfügbare Datenbereiche")}</legend>
-      {Object.entries(dataAreas).filter(([key]) => device.kind === "mobile" ? mobileAreas.has(key) : key !== "media").map(([key, label]) => <label key={key}>
+      {Object.entries(dataAreas).filter(([key]) => device.kind !== "mobile" || mobileAreas.has(key)).map(([key, label]) => <label key={key}>
         <input type="checkbox" checked={areas.includes(key)} onChange={e => {
           setAreas(e.target.checked ? [...areas, key] : areas.filter(a => a !== key)); setSaved(false);
         }} />{tr(label)}
