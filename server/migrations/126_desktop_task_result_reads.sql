@@ -17,7 +17,15 @@ BEGIN
   IF reader_device IS NULL OR reader_csrf IS NOT NULL THEN
    RAISE EXCEPTION 'incomplete native reader' USING ERRCODE='42501';
   END IF;
-  PERFORM lumen_lock_desktop_device(reader_device,reader_area);
+  IF reader_area='tasks' THEN
+   PERFORM lumen_lock_desktop_device(reader_device,reader_area);
+  ELSE
+   -- The existing artifact transport has its own read grant, not a tasks grant.
+   PERFORM 1 FROM devices d JOIN users u ON u.id=d.user_id
+   WHERE d.id=reader_device AND d.user_id=lumen_uid() AND d.kind='desktop'
+   AND NOT d.revoked AND u.active AND 'artifacts'=ANY(d.capabilities) FOR SHARE OF d,u;
+   IF NOT FOUND THEN RAISE EXCEPTION 'artifact permission revoked' USING ERRCODE='42501'; END IF;
+  END IF;
  ELSIF reader_kind='mobile' THEN
   IF reader_device IS NULL OR reader_csrf IS NULL OR reader_csrf='' THEN
    RAISE EXCEPTION 'incomplete mobile reader' USING ERRCODE='42501';

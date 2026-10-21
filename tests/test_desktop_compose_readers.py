@@ -525,3 +525,79 @@ def test_normal_assistant_conversation_pagination_and_response_survive(environme
     assert {r['id'] for r in first['items'] + second['items']} == {str(row['id']) for row in tasks}
     response = owner.get('/api/conversations/' + str(tasks[-1]['id']))
     assert response.status_code == 200 and response.json()['id'] == str(tasks[-1]['id'])
+
+
+@pytest.mark.parametrize('foreign_editor', [False, True])
+@pytest.mark.parametrize('channel', ['detail', 'list', 'conversation', 'conversations'])
+def test_joined_root_title_is_a_fenced_payload_contributor(environment, result, foreign_editor, channel):
+    client = environment[0]
+    if foreign_editor:
+        client, person = account()
+        with connection() as db:
+            db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+    actor = principal(client)
+    child = jobs.submit(jobs.NewTask(workspace_id=result['workspace_id'], prompt='Legacy child', idempotency_key=str(uuid4())), actor)
+    marker = 'ROOT-TITLE-MUST-STAY-PRIVATE'
+    with connection() as db:
+        db.execute('UPDATE tasks SET title=%s WHERE id=%s', (marker, result['id']))
+        if not foreign_editor:
+            db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (result['id'],))
+        db.execute('UPDATE tasks SET conversation_id=%s WHERE id=%s', (result['id'], child['id']))
+    assert client.get('/api/tasks/' + str(result['id'])).status_code == 403
+    paths = dict(detail='/api/tasks/' + str(child['id']), list='/api/tasks',
+                 conversation='/api/conversations/' + str(result['id']), conversations='/api/conversations')
+    before = snapshot()
+    response = client.get(paths[channel])
+    if channel in ('detail', 'conversation'):
+        assert response.status_code == 403, response.text
+    else:
+        response.raise_for_status()
+        values = response.json()['items'] if channel == 'conversations' else response.json()
+        assert str(child['id']) not in {row['id'] for row in values}
+    assert marker not in response.text and snapshot() == before
+
+
+def test_root_outside_actual_workspace_join_keeps_null_metadata_fallback(environment, result):
+    stranger, _ = account()
+    actor = principal(stranger)
+    child = jobs.submit(jobs.TaskRequest(prompt='Own legacy child', idempotency_key=str(uuid4())), actor)
+    with connection() as db:
+        db.execute('UPDATE tasks SET conversation_id=%s WHERE id=%s', (result['id'], child['id']))
+    assert stranger.get('/api/tasks/' + str(result['id'])).status_code == 404
+    row = stranger.get('/api/tasks/' + str(child['id']))
+    assert row.status_code == 200 and row.json()['conversation_title'] is None
+
+
+def test_native_artifacts_only_reader_does_not_gain_tasks_dto_or_history(environment, result):
+    grant(environment, ['artifacts'])
+    actor = token_user(environment[2]['token'])
+    assert 'device_kind' not in actor and actor['capabilities'] == ['artifacts']
+    before = snapshot()
+    assert read(result['id'], actor, 'artifacts') is True
+    for action in (lambda: jobs.get_task(result['id'], actor), lambda: jobs.task_history(result['id'], actor)):
+        with pytest.raises(HTTPException) as error:
+            action()
+        assert error.value.status_code == 403
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize('change', ['revoke', 'kind', 'foreign_device', 'account'])
+def test_artifacts_only_reader_rechecks_actual_device_account_and_grant(environment, result, change):
+    grant(environment, ['artifacts'])
+    actor = token_user(environment[2]['token'])
+    assert read(result['id'], actor, 'artifacts') is True
+    if change == 'revoke':
+        grant(environment, [])
+    elif change == 'foreign_device':
+        stranger, _ = account()
+        device = stranger.post('/api/devices', json=dict(name='Foreign artifact reader', capabilities=['artifacts'])).json()
+        actor = dict(actor, device_id=device['id'])
+    else:
+        with connection() as db:
+            if change == 'kind':
+                db.execute("UPDATE devices SET kind='mobile' WHERE id=%s", (actor['device_id'],))
+            else:
+                db.execute('UPDATE users SET active=false WHERE id=%s', (actor['id'],))
+    with pytest.raises(HTTPException) as error:
+        read(result['id'], actor, 'artifacts')
+    assert error.value.status_code == 403
