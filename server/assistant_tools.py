@@ -731,8 +731,14 @@ def checked_sources(db, row, destination, *, user=None):
     revisions = row.get("source_revisions", {})
     from .code_automation_tools import check_receipts
     check_receipts(db,revisions,row.get('task_id'))
-    if any(revisions.get(str(item["id"])) != item["revision"] for item in current):
-        raise HTTPException(409, "Eine verwendete Quelle wurde geändert. Die aktuelle Fassung erneut lesen.")
+    from .proposals import accepted_revision
+    for item in current:
+        revision = revisions.get(str(item['id']))
+        if revision != item['revision'] and not (
+            type(revision) is int and row.get('task_id')
+            and accepted_revision(db, row['task_id'], item, revision)
+        ):
+            raise HTTPException(409, "Eine verwendete Quelle wurde geändert. Die aktuelle Fassung erneut lesen.")
     for kind in RESOURCE_QUERIES:
         identities = [key.removeprefix(kind + ":") for key in revisions if key.startswith(kind + ":")]
         if identities:
