@@ -282,13 +282,25 @@ def device_conversations(before: UUID | None = None, user=Depends(device_user)):
 @bridge.get("/task-receipts/{key}")
 def task_receipt(key: UUID, user=Depends(device_user)):
     """Resolve an uncertain submission without submitting its prompt again."""
+    from .desktop_app_tasks import check_reader, read_result
+
     require(user, "tasks")
     with connection(user["id"]) as db:
-        row = db.execute(
-            "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
+        check_reader(db, user)
+        candidate = db.execute(
+            "SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
             (user["id"], str(key)),
         ).fetchone()
-    return public_task(row) if row else None
+        if not candidate:
+            check_reader(db, user)
+            return None
+        read_result(db, candidate['id'], user)
+        # Keep the receipt DTO; the general task getter adds unrelated metadata.
+        row = db.execute('SELECT * FROM tasks WHERE id=%s AND actor_id=%s AND idempotency_key=%s',
+                         (candidate['id'], user['id'], str(key))).fetchone()
+        result = public_task(row) if row else None
+        read_result(db, candidate['id'], user)
+        return result
 
 
 @bridge.get("/tasks/{identity}")
