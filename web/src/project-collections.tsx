@@ -146,7 +146,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     if (!data) return;
     if (!remove && (!picking || !editable || !assignable[pickView].includes(ref.kind) ||
       !resources.some(r => r.id === ref.resource_id && r.kind === ref.kind && (pickView !== "results" || resultKinds.includes(r.task_kind || ""))))) return;
-    await api(`/project-collections/${data.project.id}/links`, { ...ref, revision: data.project.revision }, remove ? "DELETE" : "POST");
+    await api(`/project-collections/${data.project.id}/links`, { revision: data.project.revision, kind: ref.kind, resource_id: ref.resource_id }, remove ? "DELETE" : "POST");
     setPicking(false); setRefresh(x => x + 1);
   }
   function openReference(ref: ProjectReference) {
