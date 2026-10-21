@@ -7,7 +7,7 @@ async page => {
  let entry={id,kind:'tool',title:'Lumen Prüfwerkzeug',description:'Synthetischer Inhalt',definition:{prompt:'Prüfe diesen Text.'},project_id:projectId,favorite:false,archived:false,revision:1,last_task:null};
  const start={id:'00000000000000000000000000000001',kind:'manual',title:'Start',config:JSON.stringify({kind:'text',text:'Prüftext',trigger:{kind:'clock',timezone:'Europe/Zurich',clock:{kind:'daily',time:'09:00',date:'2026-10-21',days:[],month_day:1,minutes:60}}})};
  const plan={version:3,nodes:[start,{id:'00000000000000000000000000000002',kind:'save_note',title:'Notiz speichern',config:'Ergebnis'}]};
- let embedded=true;
+ let embedded=true;const tasks={};let job=0;
  let runs=[],trigger={entry_id:id,entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,error:null,daily_budget:24,max_parallel:1};
  page.setDefaultTimeout(8000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
@@ -17,6 +17,10 @@ async page => {
   if(path==='/api/code-library'&&method==='GET')return send({items:[entry],next:null});
   if(path==='/api/code-library/'+id&&method==='GET')return send(entry);
   if(path==='/api/code-library/'+id&&method==='PUT'){assert(body.revision===entry.revision,'Catalogue CAS missing');writes.push(body);entry={...entry,...body,revision:entry.revision+1};return send(entry);}
+  if(path==='/api/code-library/'+id+'/tool-usages'&&method==='GET')return send([]);
+  if(path==='/api/code-library/'+id+'/tool-test'&&method==='POST'){assert(body.input==='Lumen Beispiel','Example input missing');const task={id:'task-example-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Beispiel geprüft'};return send(task);}
+  if(path==='/api/code-library/'+id+'/runs'&&method==='POST'){assert(body.revision===entry.revision,'Saved tool revision missing');assert(body.target==='server'&&!body.parent_id&&!body.service_ids.length&&!body.attachments.length,'Tool escaped qualified server contract');assert(body.input==='Lumen neue Eingabe','Run input missing');const task={id:'task-run-'+(++job),state:'queued',result:'',error:null};tasks[task.id]={...task,state:'completed',result:'Lumen Werkzeug Ergebnis'};return send(task);}
+  if(path.startsWith('/api/tasks/')&&method==='GET'&&tasks[path.split('/').at(-1)])return send(tasks[path.split('/').at(-1)]);
   if(path==='/api/code-library/clock-preview')return send({next_runs:['2026-10-22T07:00:00Z']});
   if(path==='/api/code-library/capabilities')return send({kinds:{manual:{title:'Start',group:'Steuern',description:'Auslöser'},save_note:{title:'Notiz speichern',group:'Handeln',description:'Notiz speichern'}},triggers:{manual:{},clock:{},file:{},folder:{},project:{}},legacy_version2:{kinds:[]}});
   if(path.endsWith('/block-trigger')){if(method==='PATCH'){assert(body.trigger_revision===trigger.revision,'Trigger CAS missing');trigger={...trigger,enabled:body.enabled,revision:trigger.revision+1};}return send(trigger);}
@@ -40,8 +44,29 @@ async page => {
  await page.getByRole('textbox',{name:'Name',exact:true}).fill('Lumen Prüfwerkzeug geändert');
  await page.getByRole('button',{name:'Speichern',exact:true}).click();
  await page.getByText('Gespeichert.',{exact:true}).waitFor();assert(writes.at(-1).title==='Lumen Prüfwerkzeug geändert','Draft did not save');
- assert(await page.getByRole('button',{name:'Mit Lumen ausführen',exact:true}).isDisabled(),'Unavailable execution was offered');
- assert(await page.getByText('Aufträge für Werkzeuge sind in diesem Desktopfenster noch nicht verfügbar.',{exact:true}).isVisible(),'Missing execution explanation');
+ assert(await page.getByRole('button',{name:'Mit Lumen ausführen',exact:true}).isEnabled(),'Qualified server tool execution is unavailable');
+ await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();
+ await page.getByRole('heading',{name:'Werkzeug bearbeiten',exact:true}).waitFor();
+ await page.getByRole('textbox',{name:'Regel 1',exact:true}).fill('Prüfe die Zahlen und nenne offene Fragen.');
+ await page.getByRole('textbox',{name:'Beispieleingabe',exact:true}).fill('Lumen Beispiel');
+ await page.getByRole('button',{name:'Beispiel prüfen',exact:true}).click();
+ await page.getByText('Lumen Beispiel geprüft',{exact:true}).waitFor();
+ const toolImages=[];for(const theme of ['graphite','atelier','glass','midnight'])for(const width of [320,1440]){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);await page.setViewportSize({width,height:1000});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Tool editor horizontal overflow');assert(await page.locator('.lc-tool-editor .text-button').evaluate(async el=>{getComputedStyle(el).color;await Promise.all(el.getAnimations().map(a=>a.finished.catch(()=>{})));const sample=document.createElement('span');sample.style.color='var(--accent)';el.append(sample);const expected=getComputedStyle(sample).color;sample.remove();return getComputedStyle(el).color===expected;}),'Tool back action ignores theme');assert(await page.getByRole('button',{name:'Regel entfernen 1',exact:true}).evaluate(el=>el.getBoundingClientRect().width>=36&&el.getBoundingClientRect().height>=36),'Rule action touch target too small');const path='output/playwright/desktop-code/tool-editor-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});toolImages.push(path);}
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
+ await page.getByRole('heading',{name:'Edit tool',exact:true}).waitFor();
+ assert(await page.getByRole('button',{name:'Test example',exact:true}).isEnabled(),'English example action unavailable');
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
+ await page.getByRole('button',{name:'Änderungen prüfen',exact:true}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Version speichern',exact:true}).click();
+ await page.getByRole('textbox',{name:'Neue Eingabe',exact:true}).fill('Lumen neue Eingabe');
+ await page.getByRole('button',{name:'Mit Lumen ausführen',exact:true}).click();
+ await page.getByText('Lumen Werkzeug Ergebnis',{exact:true}).waitFor();
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
+ assert(await page.getByText('Uses your permitted Lumen features. You cannot select additional sources in this window yet.',{exact:true}).isVisible(),'Capability explanation was not translated');
+ assert(await page.getByRole('button',{name:'Run with Lumen',exact:true}).isEnabled(),'English direct run unavailable');
+ await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
+ assert(entry.definition.tool_spec&&JSON.parse(entry.definition.tool_spec).rules[0]==='Prüfe die Zahlen und nenne offene Fragen.','Rule changes were not persisted');
+ assert(await page.getByRole('button',{name:'Auftrag und Änderungen öffnen',exact:true}).isDisabled(),'Unqualified global task detail was opened');
  assert(!blocked.length,'Details eagerly requested another app: '+JSON.stringify(blocked));
  await page.screenshot({path:'output/playwright/desktop-code/tool-capability.png',fullPage:true,animations:'disabled'});
  entry={...entry,kind:'code',definition:{prompt:'Ein Code-Projekt',draft_prompt:''},last_task:null};
@@ -50,7 +75,7 @@ async page => {
  await page.getByRole('textbox',{name:'Dein Auftrag',exact:true}).fill('Behalte meinen Coding-Entwurf.');
  await page.getByRole('button',{name:'Entwurf speichern',exact:true}).click();
  assert(writes.at(-1).definition.draft_prompt==='Behalte meinen Coding-Entwurf.','Coding draft did not save');
- assert(writes.length===2&&writes.every(write=>write.project_id===projectId),'Saving a desktop draft changed its existing project ID');
+ assert(writes.length===3&&writes.every(write=>write.project_id===projectId),'Saving a desktop draft changed its existing project ID');
  assert(await page.getByRole('button',{name:'Auftrag starten',exact:true}).isDisabled(),'Unqualified coding runtime enabled');
  assert(await page.getByText('Die Coding-Laufzeit ist in diesem Desktopfenster noch nicht verfügbar. Deinen Auftrag kannst du als Entwurf speichern.',{exact:true}).isVisible(),'Missing coding runtime explanation');
  await page.screenshot({path:'output/playwright/desktop-code/coding-capability.png',fullPage:true,animations:'disabled'});
@@ -71,11 +96,11 @@ async page => {
  await page.getByRole('button',{name:'Aktivieren',exact:true}).click();
  await page.getByRole('button',{name:'Pausieren',exact:true}).waitFor();assert(trigger.enabled,'Clock activation failed');
  assert(!blocked.length,'Embedded Code escaped its app API: '+JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));
- const images=[];for(const theme of ['graphite','atelier'])for(const width of [390,1440]){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);await page.setViewportSize({width,height:1000});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow');const path='output/playwright/desktop-code/code-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
+ const images=[];for(const theme of ['graphite','atelier','glass','midnight'])for(const width of [320,1440]){await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);await page.setViewportSize({width,height:1000});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal overflow');const path='output/playwright/desktop-code/code-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);}
  entry={...entry,project_id:null};await page.evaluate(()=>window.wiringFixture.unmount());await page.locator('.lc-block-editor').waitFor({state:'detached'});await page.evaluate(()=>window.wiringFixture.library(null));await page.getByRole('button',{name:'Öffnen: Lumen tägliche Notiz',exact:true}).waitFor();
  assert(await page.locator('.lc-row-meta small').nth(1).textContent()==='Ohne Projekt','Unassigned row lost its neutral label');assert(await page.locator('.lc-selection dd').first().textContent()==='Ohne Projekt','Unassigned selection lost its neutral label');
  embedded=false;await page.goto(origin+'/tests/code-wiring.html');entry={...entry,kind:'tool',definition:{prompt:'Prüfe diesen Text.'}};await page.evaluate(e=>window.wiringFixture.library(e),entry);await page.getByRole('textbox',{name:'Name',exact:true}).waitFor();
  for(const path of ['/api/project-collections','/api/routines','/api/services','/api/devices'])assert(calls.some(c=>c.path===path),'Normal browser lost its existing access path: '+path);
  assert(!blocked.length,'Unexpected request: '+JSON.stringify(blocked));
- return {passed:true,apiMocked:true,normalBrowserPreserved:true,calls,writes:writes.length,blocked,errors,images};
+ return {passed:true,apiMocked:true,normalBrowserPreserved:true,qualifiedToolExample:true,qualifiedDirectToolRun:true,toolImages,calls,writes:writes.length,blocked,errors,images};
 }
