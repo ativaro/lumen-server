@@ -1,5 +1,6 @@
 async page => {
  const assert=(value,message)=>{if(!value)throw Error(message);};
+ await page.unrouteAll({behavior:'wait'});page.removeAllListeners('dialog');page.removeAllListeners('pageerror');
  const origin=new URL(page.url()).origin,calls=[],blocked=[],errors=[],writes=[];
  if(origin!=='http://127.0.0.1:45949')throw Error('Private loopback fixture required');
  const id='10000000-0000-4000-8000-000000000001';
@@ -16,6 +17,7 @@ async page => {
   if(path==='/api/code-library'&&method==='GET')return send({items:[entry],next:null});
   if(path==='/api/code-library/'+id&&method==='GET')return send(entry);
   if(path==='/api/code-library/'+id&&method==='PUT'){assert(body.revision===entry.revision,'Catalogue CAS missing');writes.push(body);entry={...entry,...body,revision:entry.revision+1};return send(entry);}
+  if(path==='/api/code-library/clock-preview')return send({next_runs:['2026-10-22T07:00:00Z']});
   if(path==='/api/code-library/capabilities')return send({kinds:{manual:{title:'Start',group:'Steuern',description:'Auslöser'},save_note:{title:'Notiz speichern',group:'Handeln',description:'Notiz speichern'}},triggers:{manual:{},clock:{},file:{},folder:{},project:{}},legacy_version2:{kinds:[]}});
   if(path.endsWith('/block-trigger')){if(method==='PATCH'){assert(body.trigger_revision===trigger.revision,'Trigger CAS missing');trigger={...trigger,enabled:body.enabled,revision:trigger.revision+1};}return send(trigger);}
   if(path.endsWith('/block-runs')&&method==='GET')return send(runs);
@@ -57,6 +59,7 @@ async page => {
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=clock]').evaluate(o=>!o.disabled),'Clock trigger disabled');
  for(const value of ['file','project','folder'])assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value='+value+']').evaluate(o=>o.disabled),'Unavailable trigger offered: '+value);
  assert(await dialog.getByText('Datei- und Projektquellen können in diesem Desktopfenster noch nicht neu ausgewählt werden. Bestehende Zuordnungen bleiben erhalten.',{exact:true}).isVisible(),'Missing source capability explanation');
+ await dialog.getByText('Vorschau wird geladen …',{exact:true}).waitFor({state:'detached'});
  await page.screenshot({path:'output/playwright/desktop-code/source-capability.png',fullPage:true,animations:'disabled'});
  await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
  await page.getByRole('button',{name:'Bearbeitung beenden',exact:true}).click();

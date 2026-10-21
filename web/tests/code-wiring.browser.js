@@ -1,6 +1,7 @@
 async page=>{
  const origin='http://127.0.0.1:45949',evidence='/home/user/.local/state/lumen/server-code-wiring-20261020/evidence';
  if(new URL(page.url()).origin!==origin)throw Error('Isolated fixture required');
+ await page.unrouteAll({behavior:'wait'});page.removeAllListeners('dialog');page.removeAllListeners('pageerror');page.removeAllListeners('console');
  const assert=(v,m)=>{if(!v)throw Error(m);},errors=[],consoleErrors=[],requests=[];
  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'&&!/Failed to load resource.*(?:403|409)/.test(m.text()))consoleErrors.push(m.text());});page.on('dialog',d=>d.accept());
  const nid=i=>String(i).padStart(32,'0'),eid='10000000-0000-4000-8000-000000000001';
@@ -13,6 +14,7 @@ async page=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname,method=req.method(),body=req.postDataJSON();requests.push({path,method,body});
   const send=(v,status=200)=>route.fulfill({status,json:v});
   if(revoke)return send({detail:'Zugriff widerrufen.'},403);
+  if(path==='/api/code-library/capabilities')return send({kinds:{manual:{title:'Start',group:'Steuern',description:'Auslöser'},delay:{title:'Warten',group:'Steuern',description:'Die Wartezeit dauerhaft speichern und danach fortsetzen.'}},triggers:{manual:{},clock:{},file:{},folder:{},project:{}},legacy_version2:{kinds:['manual','delay']}});
   if(path==='/api/code-library/'+entry.id&&method==='GET')return send(gateConflict?{...entry,revision:entry.revision+1}:entry);if(path==='/api/code-library/10000000-0000-4000-8000-000000000002'&&method==='GET')return send({...entry,id:'10000000-0000-4000-8000-000000000002',title:'Sauberer Eintrag B'});if(path==='/api/code-library'&&method==='GET')return send({items:[entry],next:null});
   if(path==='/api/code-library/'+entry.id&&method==='PUT'){if(stale||body.revision!==entry.revision)return send({detail:'Eintrag inzwischen geändert. Bitte neu laden.'},409);entry={...entry,...body,revision:entry.revision+1};trigger={...trigger,entry_revision:entry.revision,enabled:false,test_run_id:null,revision:trigger.revision+1};return send(entry);}
   if(path.endsWith('/block-trigger')){if(method==='PATCH'){if(pauseConflict)return send({detail:'Auslöser inzwischen geändert.'},409);if(holdPause){pauseStarted?.();await new Promise(resolve=>releasePause=resolve);}if(body.revision!==entry.revision||body.trigger_revision!==trigger.revision)return send({detail:'Auslöser inzwischen geändert.'},409);if(body.enabled&&(!trigger.test_run_id||runs.some(open)))return send({detail:'Erneut testen'},409);trigger={...trigger,enabled:body.enabled,revision:trigger.revision+1,next_run:body.enabled?'2026-10-21T07:00:00Z':null};if(body.pause_runs)runs.filter(r=>['running','waiting_approval'].includes(r.state)).forEach(r=>{r.state='paused';r.revision++;});return send(trigger);}return send(trigger);}
@@ -29,7 +31,7 @@ async page=>{
  assert(await page.locator('.ls-sentence-line').count()===1,'new automation has only source');
  await page.getByRole('button',{name:'Weiter zur Prüfung',exact:true}).click();assert(await page.getByRole('alert').getByText('Bitte eine Aktion ergänzen.',{exact:true}).isVisible(),'source only cannot save');
  await page.getByRole('button',{name:'Aktion ergänzen',exact:true}).click();
- const action=page.getByRole('dialog');await action.getByRole('combobox',{name:'Aktion',exact:true}).selectOption('delay');await action.getByRole('button',{name:'Übernehmen',exact:true}).click();
+ const action=page.getByRole('dialog');await action.getByRole('button',{name:'Warten Die Wartezeit dauerhaft speichern und danach fortsetzen.',exact:true}).click();await action.getByRole('button',{name:'Übernehmen',exact:true}).click();
  await page.getByRole('button',{name:'Weiter zur Prüfung',exact:true}).click();await page.getByRole('button',{name:'Entwurf anlegen',exact:true}).click();
  const created=await page.evaluate(()=>window.wiringFixture.created()),createdPlan=JSON.parse(created.definition.flow);assert(createdPlan.version===3&&createdPlan.nodes.length===2&&JSON.parse(createdPlan.nodes[0].config).text==='','explicit delay allows empty draft save');
  await page.evaluate(e=>window.wiringFixture.entry(e),entry);
