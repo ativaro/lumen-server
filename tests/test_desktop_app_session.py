@@ -500,3 +500,67 @@ def test_other_desktop_app_sessions_cannot_read_note_connections_or_collection_r
     assert result.status_code == 200, result.text
     assert client.get('/api/documents/' + note['id'] + '/connections').status_code == 403
     assert client.get('/api/knowledge-permissions').status_code == 403
+
+
+def exchange_snapshot(user):
+    with connection() as db:
+        return {
+            'sessions': db.execute('SELECT * FROM sessions WHERE user_id=%s ORDER BY token_hash', (user['id'],)).fetchall(),
+            'logins': db.execute('SELECT * FROM desktop_app_logins WHERE user_id=%s ORDER BY token_hash', (user['id'],)).fetchall(),
+        }
+
+
+@pytest.mark.parametrize('row', ['device', 'ticket', 'old_session'])
+def test_notes_exchange_deadline_crossed_during_real_row_wait_rolls_back(row):
+    from threading import Event
+    from time import monotonic
+    from server.identity import digest
+    _, user, device, native, client, _, _ = connect()
+    body = ticket(native, user, device)
+    with connection() as db:
+        db.execute("UPDATE desktop_app_logins SET expires=clock_timestamp()+interval '1 second' WHERE token_hash=%s", (digest(body['ticket']),))
+    before = exchange_snapshot(user)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            if row == 'device':
+                blocker.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE', (device['id'],))
+            elif row == 'ticket':
+                blocker.execute('SELECT token_hash FROM desktop_app_logins WHERE token_hash=%s FOR UPDATE', (digest(body['ticket']),))
+            else:
+                blocker.execute('SELECT token_hash FROM sessions WHERE token_hash=%s FOR UPDATE', (digest(client.cookies.get('lumen_session')),))
+            attempt = pool.submit(web().post, EXCHANGE, json=body)
+            deadline = monotonic() + 4
+            while monotonic() < deadline:
+                with connection() as db:
+                    blocked = db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker.info.backend_pid,)).fetchone()
+                if blocked:
+                    break
+                Event().wait(0.01)
+            assert blocked and not attempt.done(), 'Exchange must reach the intended row wait'
+            Event().wait(1.05)
+        result = attempt.result(timeout=5)
+    assert result.status_code == 410, result.text
+    assert 'set-cookie' not in result.headers
+    assert exchange_snapshot(user) == before
+
+
+def test_notes_exchange_final_response_deadline_preserves_previous_session(monkeypatch):
+    from threading import Event
+    from fastapi import Response
+    from server.identity import digest
+    _, user, device, native, _, _, _ = connect()
+    body = ticket(native, user, device)
+    with connection() as db:
+        db.execute("UPDATE desktop_app_logins SET expires=clock_timestamp()+interval '1 second' WHERE token_hash=%s", (digest(body['ticket']),))
+    before = exchange_snapshot(user)
+    original = Response.set_cookie
+    visited = []
+    def delayed(response, *args, **kwargs):
+        original(response, *args, **kwargs)
+        visited.append(True)
+        Event().wait(1.05)
+    monkeypatch.setattr(Response, 'set_cookie', delayed)
+    result = web().post(EXCHANGE, json=body)
+    assert visited and result.status_code == 410, result.text
+    assert 'set-cookie' not in result.headers
+    assert exchange_snapshot(user) == before

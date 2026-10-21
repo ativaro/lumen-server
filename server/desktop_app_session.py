@@ -73,7 +73,7 @@ def exchange(body: Exchange, request: Request, response: Response):
     with connection() as db:
         revision = live_device(db, body.user_id, body.device_id, body.app)
         row = db.execute(
-            'SELECT * FROM desktop_app_logins WHERE token_hash=%s AND expires>now() AND NOT consumed FOR UPDATE',
+            'SELECT * FROM desktop_app_logins WHERE token_hash=%s AND expires>clock_timestamp() AND NOT consumed FOR UPDATE',
             (digest(body.ticket),),
         ).fetchone()
         if not row:
@@ -94,11 +94,16 @@ def exchange(body: Exchange, request: Request, response: Response):
         ).fetchone()
         db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
                    (digest(token), digest(body.ticket)))
-    response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
-                        secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
-    response.headers['Cache-Control'] = 'no-store'
-    return {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-            'app': body.app, 'access': 'read_write' if body.app == 'notes' else 'read', 'expires': session['expires']}
+        result = {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
+                  'app': body.app, 'access': 'read_write' if body.app == 'notes' else 'read', 'expires': session['expires']}
+        response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
+                            secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
+        response.headers['Cache-Control'] = 'no-store'
+        # Session rotation and response preparation can wait beyond the ticket deadline.
+        if not db.execute('SELECT %s>clock_timestamp() AND %s>clock_timestamp() AS live',
+                          (row['expires'], session['expires'])).fetchone()['live']:
+            raise HTTPException(410, 'Die App-Anmeldung ist abgelaufen oder bereits verwendet.')
+        return result
 
 
 def authorize(request, user):
