@@ -7,12 +7,14 @@ import {newRoutine,routineError} from "./code-sentence-plan";
 import ideas from "./code-creation-ideas.json";
 import {GoalEntry,type Recommendation} from "./code-goal";
 import {FirstProposal} from "./code-first-proposal";
+import {isDesktopPresentation} from "./app-routes";
 
 const choices={tool:{title:"Werkzeug",text:"Einen Auftrag mit neuen Eingaben wiederverwenden.",icon:WandSparkles},routine:{title:"Zeitpläne & Routinen",text:"Mehrere feste Schritte, die manuell oder nach Zeitplan starten.",icon:Clock3},automation:{title:"Automation",text:"Einen Auslöser mit Aktionen verbinden.",icon:Workflow},code:{title:"Code im Projekt",text:"Im Chat entwickeln und Änderungen daneben prüfen.",icon:Code2}};
 type Draft={title:string;prompt:string;project_id:string;idea:string;blocks:SentencePlan;modified?:boolean};
 const routine=()=>{const plan=newRoutine();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title),config:n.kind==="ai"?tr(n.config):n.config}))};};
 const blank=():Draft=>({title:"",prompt:"",project_id:"",idea:"",blocks:newSentence()});
 export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{initialKind?:CreationKind;projects:Project[];close:()=>void;create:(body:object)=>void;busy:boolean;onDirty:(dirty:boolean)=>void}){
+  const embedded=isDesktopPresentation();
   const [automatic,setAutomatic]=useState(false),[touched,setTouched]=useState(false),[goal,setGoal]=useState(""),[goalFirst,setGoalFirst]=useState(!initialKind);
   const [kind,setKind]=useState<CreationKind|null>(initialKind||null),[review,setReview]=useState(false),[error,setError]=useState("");
   const [drafts,setDrafts]=useState<Record<CreationKind,Draft>>(()=>({tool:blank(),routine:{...blank(),blocks:routine()},automation:blank(),code:blank()}));
@@ -43,7 +45,7 @@ export function NewCreation({projects,close,create,busy,onDirty,initialKind}:{in
           {(kind==="automation"||kind==="routine")?<SentenceBuilder value={draft.blocks} change={blocks=>change({blocks})} projects={projects} disabled={busy} routine={kind==="routine"}/>:<label>{tr(kind==="tool"?"Was soll dein Werkzeug erledigen?":"Dein Auftrag")}<textarea rows={5} maxLength={20000} autoFocus value={draft.prompt} onChange={e=>change({prompt:e.target.value,idea:""})}/></label>}
           {idea&&<section className="lc-create-example"><h3>{tr(idea.title)}</h3><p>{tr(idea.input)} → {tr("Dein gespeicherter Auftrag")} → {tr(idea.output)}</p></section>}
           {kind==="tool"&&<p className="muted">{tr("Die Anleitung bleibt gleich. Material und Eingaben wählst du bei jedem Durchlauf neu.")}</p>}
-          <details className="lc-create-context"><summary>{tr("Name und Lumen-Projekt")}</summary><label>{tr("Name")}<input maxLength={160} placeholder={tr(choices[kind].title)} value={draft.title} onChange={e=>change({title:e.target.value})}/></label><label>{tr("Zu einem Lumen-Projekt hinzufügen")}<select value={draft.project_id} onChange={e=>change({project_id:e.target.value})}><option value="">{tr("Ohne Projekt")}</option>{projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label></details>
+          <details className="lc-create-context"><summary>{tr("Name und Lumen-Projekt")}</summary><label>{tr("Name")}<input maxLength={160} placeholder={tr(choices[kind].title)} value={draft.title} onChange={e=>change({title:e.target.value})}/></label><label>{tr("Zu einem Lumen-Projekt hinzufügen")}<select disabled={embedded} value={draft.project_id} onChange={e=>change({project_id:e.target.value})}><option value="">{tr("Ohne Projekt")}</option>{projects.map(p=><option key={p.id} value={p.id}>{p.title}</option>)}</select></label>{embedded&&<p className="muted">{tr("Die Projektwahl ist in diesem Desktopfenster noch nicht verfügbar. Der Entwurf bleibt in deiner persönlichen Code-Sammlung.")}</p>}</details>
           {error&&<p className="error" role="alert">{error}</p>}<div className="lc-actions"><button type="button" onClick={()=>setKind(null)}>{tr("Zurück")}</button><button type="button" className="primary" onClick={check}>{tr("Weiter zur Prüfung")}<ArrowRight size={16}/></button></div>
         </fieldset></div></>}
     </div></div>
