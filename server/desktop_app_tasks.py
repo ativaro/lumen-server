@@ -1,6 +1,6 @@
 """Persistent Compose task fences; callers keep their actor transaction through publish."""
 from fastapi import HTTPException
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import InsufficientPrivilege, LockNotAvailable
 
 
 class Denied(HTTPException):
@@ -88,8 +88,12 @@ def check_reader(db, user, *, area='tasks'):
     """Validate a list reader even when no task rows are visible."""
     from .desktop_app_session import origin
     try:
-        db.execute('SELECT lumen_lock_task_result_reader(%s,%s,%s,%s,%s)',
-                   (origin(), *_reader(user), area))
+        with db.transaction():
+            db.execute('SELECT lumen_lock_task_result_reader(%s,%s,%s,%s,%s)',
+                       (origin(), *_reader(user), area))
+    except LockNotAvailable:
+        raise HTTPException(503, 'Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.',
+                            headers={'Retry-After': '1'}) from None
     except InsufficientPrivilege:
         raise Denied() from None
 
@@ -98,7 +102,11 @@ def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
     from .desktop_app_session import origin
     try:
-        return db.execute('SELECT lumen_lock_desktop_task_result(%s,%s,%s,%s,%s,%s) AS bound',
-                          (identity, origin(), *_reader(user), area)).fetchone()['bound']
+        with db.transaction():
+            return db.execute('SELECT lumen_lock_desktop_task_result(%s,%s,%s,%s,%s,%s) AS bound',
+                              (identity, origin(), *_reader(user), area)).fetchone()['bound']
+    except LockNotAvailable:
+        raise HTTPException(503, 'Die Lesefreigabe ist gerade beschäftigt. Bitte erneut versuchen.',
+                            headers={'Retry-After': '1'}) from None
     except InsufficientPrivilege:
         raise Denied() from None
