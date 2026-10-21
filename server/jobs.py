@@ -363,7 +363,13 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
 @router.post("/tasks")
 def create_task(body: TaskRequest, user=Depends(current_user)):
-    return public_task(get_task(submit(body, user)["id"], user))
+    from .desktop_app_tasks import check_reader, read_result
+    with connection(user['id']) as db:
+        check_reader(db, user)
+        task = submit(body, user, transaction=db)
+        result = public_task(get_task(task['id'], user, transaction=db))
+        read_result(db, task['id'], user)
+        return result
 
 
 TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
