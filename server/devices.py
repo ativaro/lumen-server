@@ -407,6 +407,16 @@ def artifact(identity: UUID, user=Depends(device_user), request: Request = None)
 
     require(user, "artifacts")
     row = file_record(identity, user)
+    if row["purpose"] == "user":
+        from .desktop_actions import _file_action_reader
+        from .files import _download
+
+        proof = None
+        def authorize(db):
+            nonlocal proof
+            proof, file = _file_action_reader(db, identity, user, proof)
+            return file
+        return _download(identity, False, user, request, authorize=authorize)
     if row["purpose"] != "task_result":
         raise HTTPException(404, "Datei nicht gefunden.")
     return download(identity, False, user, request)

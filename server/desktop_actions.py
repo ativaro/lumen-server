@@ -151,6 +151,64 @@ def _file_action_live(db, row):
         raise HTTPException(410, "Die Desktop-Anfrage ist abgelaufen.")
 
 
+def _file_action_reader(db, identity, user, expected=None):
+    """Authorize one claimed file action on the download's existing actor transaction."""
+    require(user, "desktop")
+    require(user, "artifacts")
+    actor = db.execute("SELECT current_role role,lumen_uid()::text actor").fetchone()
+    if actor["role"] != "lumen_app" or actor["actor"] != str(user["id"]):
+        raise HTTPException(403, "Die Dateitransaktion gehört nicht zu diesem Benutzer.")
+    with db.transaction():
+        db.execute("RESET ROLE")
+        native = db.execute(
+            """SELECT d.id FROM devices d JOIN users u ON u.id=d.user_id
+            WHERE d.id=%s AND d.user_id=%s AND d.kind='desktop' AND NOT d.revoked AND u.active
+            AND ARRAY['desktop','artifacts']::text[] <@ d.capabilities FOR SHARE OF d,u""",
+            (user.get("device_id"), user["id"]),
+        ).fetchone()
+        db.execute("SET LOCAL ROLE lumen_app")
+    if not native:
+        raise HTTPException(403, "Die Desktop-Dateifreigabe wurde entzogen.")
+    file = _consumer_file(db, identity, user)
+    if file["purpose"] != "user" or file["trashed"]:
+        raise HTTPException(404, "Datei nicht gefunden.")
+    if file["mime"] not in SAFE_TYPES or not 0 <= file["size"] <= 64 * 1024**2:
+        raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
+    with db.transaction():
+        db.execute("RESET ROLE")
+        private = db.execute(
+            "SELECT id FROM workspaces WHERE id=%s AND owner_id=%s AND private FOR SHARE",
+            (file["workspace_id"], user["id"]),
+        ).fetchone()
+        candidate = expected[0] if expected else None
+        if candidate is None:
+            found = db.execute(
+                """SELECT id FROM desktop_actions WHERE file_id=%s AND user_id=%s AND device_id=%s
+                AND app IS NULL AND state='claimed' AND NOT dismissed AND expires>clock_timestamp()
+                ORDER BY created,id LIMIT 1""", (identity, user["id"], user["device_id"]),
+            ).fetchone()
+            candidate = found["id"] if found else None
+        action = record(db, candidate, user) if candidate else None
+        db.execute("SET LOCAL ROLE lumen_app")
+    if not private or not action:
+        raise HTTPException(404, "Keine aktuelle Dateianfrage für diesen Desktop.")
+    fields = ("id", "revision", "expires", "user_id", "device_id", "file_id", "app")
+    proof = tuple(action[key] for key in fields)
+    if (action["file_id"] != identity or action["app"] is not None
+            or action["state"] != "claimed" or action["dismissed"] or (expected and proof != expected)):
+        raise HTTPException(409, "Die Dateianfrage wurde geändert.")
+    file = _consumer_file(db, identity, user)
+    with db.transaction():
+        db.execute("RESET ROLE")
+        current = record(db, action["id"], user)
+        db.execute("SET LOCAL ROLE lumen_app")
+    if (tuple(current[key] for key in fields) != proof
+            or current["state"] != "claimed" or current["dismissed"]):
+        raise HTTPException(409, "Die Dateianfrage wurde geändert.")
+    _file_action_live(db, current)
+    return proof, file
+
+
 @contextmanager
 def _action_record(identity, user):
     require(user, "desktop")

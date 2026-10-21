@@ -615,8 +615,13 @@ def file_access(identity: UUID, user=Depends(current_user)):
 
 @router.get("/files/{identity}/content")
 def download(identity: UUID, preview: bool = False, user=Depends(current_user), request: Request = None):
+    return _download(identity, preview, user, request)
+
+
+def _download(identity, preview, user, request, *, authorize=None):
+    """Share the stream; an action reader returns only an authorized ordinary file."""
     with connection(user["id"]) as db:
-        row, bound = _read_file(db, identity, user)
+        row, bound = (authorize(db), False) if authorize else _read_file(db, identity, user)
     safe = {
         "image/png",
         "image/jpeg",
@@ -641,19 +646,21 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user), 
         if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.")
         source = io.BytesIO(data)
+    elif authorize:
+        source = Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"]))
     else:
         source = open_content(identity)
     fields = ("id", "family", "version", "revision", "purpose", "author_id", "workspace_id", "mime",
               "current", "trashed", "size", "sha256", "storage_target", "storage_key")
     def validate():
         with connection(user["id"]) as db:
-            current, current_bound = _read_file(db, identity, user)
+            current, current_bound = (authorize(db), False) if authorize else _read_file(db, identity, user)
             if current_bound != bound or any(current[key] != row[key] for key in fields):
                 raise HTTPException(409, "Die Ergebnisdatei wurde während des Lesens geändert oder entzogen.")
     from .file_ranges import response
     return response(
         source, row["size"], row["sha256"], request,
-        validate=validate if bound or row["purpose"] == "task_result" else None,
+        validate=validate if authorize or bound or row["purpose"] == "task_result" else None,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
             "Content-Security-Policy": "default-src 'none'; sandbox",
