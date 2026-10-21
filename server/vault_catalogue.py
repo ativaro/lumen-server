@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
+from .mobile_devices import lock
 from . import service_access
 
 router = APIRouter(prefix="/api/vault/assistant")
@@ -78,6 +79,7 @@ def publish(body: Catalogue, user=Depends(current_user)):
     if len({e.id for e in body.entries}) != len(body.entries):
         raise HTTPException(422, "Doppelte Eintragsreferenz.")
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         if current_version(db, body.scope) != body.version_id:
             raise HTTPException(409, "Tresor inzwischen geändert. Erst abgleichen.")
         db.execute(
@@ -85,12 +87,14 @@ def publish(body: Catalogue, user=Depends(current_user)):
             "ON CONFLICT(user_id,scope) DO UPDATE SET version_id=excluded.version_id,entries=excluded.entries,updated=now()",
             (user["id"], body.scope, body.version_id, Jsonb([e.model_dump() for e in body.entries])),
         )
+        lock(db, user, 'vault_sync')
     return {"ok": True}
 
 
 @router.get("/catalogue")
 def catalogues(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         rows = db.execute(
             "SELECT scope,version_id,entries,updated FROM vault_catalogues ORDER BY scope"
         ).fetchall()
@@ -109,7 +113,9 @@ def catalogues(user=Depends(current_user)):
 @router.delete("/catalogue")
 def remove(scope: str, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         db.execute("DELETE FROM vault_catalogues WHERE scope=%s", (scope,))
+        lock(db, user, 'vault_sync')
     return {"ok": True}
 
 
@@ -178,6 +184,7 @@ def propose(user, identity, scope, entry_id, action, reason):
 def requests(user=Depends(current_user)):
     visible = {(c["scope"], c["version_id"], e["id"]) for c in catalogues(user) for e in c["entries"]}
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         db.execute(
             "UPDATE vault_use_requests SET state='uncertain' WHERE state='executing' AND started<now()-interval '2 minutes'"
         )
@@ -198,9 +205,11 @@ def status(identity: UUID, user=Depends(current_user)):
 @router.post("/requests/{identity}/decline")
 def decline(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         db.execute(
             "UPDATE vault_use_requests SET state='declined' WHERE id=%s AND state='pending'", (identity,)
         )
+        lock(db, user, 'vault_sync')
     return {"ok": True}
 
 
@@ -319,7 +328,6 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
 
 
 def execute(identity, value, user):
-    from .mobile_devices import lock
     with connection(user["id"]) as db:
         lock(db, user, 'vault_sync')
         row = db.execute(
@@ -343,6 +351,7 @@ def execute(identity, value, user):
         except (ValueError, ValidationError):
             raise HTTPException(422, "Ungültiger Dienstzugang.") from None
         db.execute("UPDATE vault_use_requests SET state='executing',started=now() WHERE id=%s", (identity,))
+        lock(db, user, 'vault_sync')
     # Consume before network I/O: retries and concurrent confirmations cannot resend.
     result = None
     state = "uncertain"

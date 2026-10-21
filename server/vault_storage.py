@@ -3,14 +3,15 @@
 import hashlib
 import os
 import tempfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from starlette.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from .auth import current_user, admin_user
 from .db import connection
-from .storage import Objects, target, dedicated, capacity, storage_errors
+from .mobile_devices import lock
+from .storage import Objects, target, dedicated, capacity, storage_errors, _register_publication, _publication_lock
 
 router = APIRouter(prefix="/api/vault/storage")
 TABLES = ("vault_versions", "shared_vault_versions")
@@ -50,16 +51,29 @@ async def upload_body(request, maximum):
         yield body, size, digest.hexdigest()
 
 
-def store(body):
+@contextmanager
+def store(body, transaction):
     row = destination()
     key = "vault-" + uuid4().hex
-    Objects(row).put(key, body)
-    return row["id"], key
+    with connection() as marker, marker.transaction():
+        _register_publication(marker, row['id'], key)
+    with _publication_lock(transaction, row['id'], key):
+        Objects(row).put(key, body)
+        yield row['id'], key
+        transaction.execute('RESET ROLE')
+        if not transaction.execute(
+            'SELECT 1 FROM vault_versions WHERE storage_target=%s AND object_key=%s '
+            'UNION ALL SELECT 1 FROM shared_vault_versions WHERE storage_target=%s AND object_key=%s',
+            (row['id'], key, row['id'], key),
+        ).fetchone():
+            raise RuntimeError('Die Tresorfassung wurde nicht veröffentlicht.')
+        transaction.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s', (row['id'], key))
 
 
 def download(table, identity, user, vault=None):
     assert table in TABLES
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         row = db.execute(
             "SELECT storage_target,object_key,size,sha256 FROM "
             + table
@@ -94,6 +108,7 @@ def download(table, identity, user, vault=None):
     # Keep the legacy row locked during export so a concurrent migration cannot clear it.
     def legacy():
         with connection(user["id"]) as db:
+            lock(db, user, 'vault_sync')
             current = db.execute(
                 "SELECT storage_target,object_key FROM " + table + " WHERE id=%s FOR SHARE", (identity,)
             ).fetchone()
@@ -117,6 +132,7 @@ def download(table, identity, user, vault=None):
 @router.get("")
 def status(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         legacy = sum(
             db.execute("SELECT count(*) n FROM " + table + " WHERE data IS NOT NULL").fetchone()["n"]
             for table in TABLES

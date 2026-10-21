@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from .db import connection
 from .devices import device_user, require
 from .auth import current_user
+from .mobile_devices import lock
 from . import vault_storage
 
 router = APIRouter(prefix="/bridge/vault")
@@ -21,6 +22,7 @@ def locked(db, user):
         require(user, "vault_sync")
     # serialize one personal vault per user; split by vault ID if multi-vault is added.
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("vault:" + str(user["id"]),))
+    lock(db, user, 'vault_sync')
 
 
 @router.get("")
@@ -32,6 +34,7 @@ def versions(user=Depends(device_user)):
 @browser.get("")
 def list_versions(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         return db.execute(
             "SELECT " + FIELDS + " FROM vault_versions ORDER BY created DESC,id LIMIT 200"
         ).fetchall()
@@ -75,17 +78,19 @@ def persist_version(identity, body, size, digest, expected, user):
         if quota["n"] >= 200 or quota["size"] + size > 512 * 1024**2:
             raise HTTPException(413, "Tresorspeicher voll. Frühere Fassungen prüfen und gezielt entfernen.")
         applied = expected == (head["id"] if head else None)
-        destination, key = vault_storage.store(body)
-        if applied:
-            db.execute("UPDATE vault_versions SET current=false WHERE current")
-        row = db.execute(
-            "INSERT INTO vault_versions(id,user_id,parent,current,sha256,storage_target,object_key,size) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING "
-            + FIELDS,
-            (identity, user["id"], expected, applied, digest, destination, key, size),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Uploadkennung nicht verfügbar.")
-        return dict(version=row, head=row if applied else head, applied=applied)
+        with vault_storage.store(body, db) as (destination, key):
+            lock(db, user, 'vault_sync')
+            if applied:
+                db.execute("UPDATE vault_versions SET current=false WHERE current")
+            row = db.execute(
+                "INSERT INTO vault_versions(id,user_id,parent,current,sha256,storage_target,object_key,size) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING "
+                + FIELDS,
+                (identity, user["id"], expected, applied, digest, destination, key, size),
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Uploadkennung nicht verfügbar.")
+            lock(db, user, 'vault_sync')
+            return dict(version=row, head=row if applied else head, applied=applied)
 
 
 @router.delete("/{identity}")
@@ -111,4 +116,5 @@ def delete_version(identity: UUID, user=Depends(current_user)):
                 (row["storage_target"], row["object_key"]),
             )
         db.execute("DELETE FROM vault_versions WHERE id=%s", (identity,))
+        lock(db, user, 'vault_sync')
     return {"ok": True}

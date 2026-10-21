@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
+from .mobile_devices import lock
 from .vault_sync import FIELDS, MAX_FILE
 from . import vault_storage
 from starlette.concurrency import run_in_threadpool
@@ -22,8 +23,10 @@ class Member(BaseModel):
     role: Literal["reader", "editor"] = "reader"
 
 
-def access(db, identity, roles=("owner", "editor", "reader")):
+def access(db, identity, user, roles=("owner", "editor", "reader")):
+    lock(db, user, 'vault_sync')
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("shared-vault:" + str(identity),))
+    lock(db, user, 'vault_sync')
     row = db.execute(
         "SELECT *,lumen_vault_role(id) AS role FROM shared_vaults WHERE id=%s", (identity,)
     ).fetchone()
@@ -37,6 +40,7 @@ def access(db, identity, roles=("owner", "editor", "reader")):
 @router.get("")
 def vaults(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         return db.execute(
             "SELECT id,title,epoch,lumen_vault_role(id) AS role FROM shared_vaults ORDER BY created,id LIMIT 100"
         ).fetchall()
@@ -46,6 +50,7 @@ def vaults(user=Depends(current_user)):
 def create(body: NewVault, user=Depends(current_user)):
     vault_storage.destination()
     with connection(user["id"]) as db:
+        lock(db, user, 'vault_sync')
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("shared-vault-owner:" + str(user["id"]),)
         )
@@ -56,16 +61,18 @@ def create(body: NewVault, user=Depends(current_user)):
             >= 20
         ):
             raise HTTPException(413, "Maximal 20 gemeinsame Tresore.")
-        return db.execute(
+        row = db.execute(
             "INSERT INTO shared_vaults(id,owner_id,title) VALUES(%s,%s,%s) RETURNING id,title,epoch,'owner' AS role",
             (uuid4(), user["id"], body.title.strip() or "Tresor"),
         ).fetchone()
+        lock(db, user, 'vault_sync')
+        return row
 
 
 @router.get("/{identity}/members")
 def members(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        access(db, identity)
+        access(db, identity, user)
         return db.execute(
             "SELECT user_id,name,role FROM vault_members WHERE vault_id=%s ORDER BY name,user_id", (identity,)
         ).fetchall()
@@ -74,7 +81,7 @@ def members(identity: UUID, user=Depends(current_user)):
 @router.post("/{identity}/members")
 def add_member(identity: UUID, body: Member, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        vault = access(db, identity, ("owner",))
+        vault = access(db, identity, user, ("owner",))
         if (
             db.execute("SELECT count(*) n FROM vault_members WHERE vault_id=%s", (identity,)).fetchone()["n"]
             >= 50
@@ -87,17 +94,19 @@ def add_member(identity: UUID, body: Member, user=Depends(current_user)):
             ).fetchone()
         if not person or person["id"] == vault["owner_id"]:
             raise HTTPException(400, "Aktives anderes Lumen-Konto erforderlich.")
+        lock(db, user, 'vault_sync')
         db.execute(
             "INSERT INTO vault_members VALUES(%s,%s,%s,%s) ON CONFLICT(vault_id,user_id) DO UPDATE SET role=excluded.role,name=excluded.name",
             (identity, person["id"], person["name"], body.role),
         )
+        lock(db, user, 'vault_sync')
     return {"ok": True}
 
 
 @router.get("/{identity}/versions")
 def versions(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        access(db, identity)
+        access(db, identity, user)
         return db.execute(
             "SELECT "
             + FIELDS
@@ -109,7 +118,7 @@ def versions(identity: UUID, user=Depends(current_user)):
 @router.get("/{identity}/versions/{version}/content")
 def content(identity: UUID, version: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        access(db, identity)
+        access(db, identity, user)
     return vault_storage.download("shared_vault_versions", version, user, vault=identity)
 
 
@@ -124,7 +133,7 @@ async def upload(
     user=Depends(current_user),
 ):
     with connection(user["id"]) as db:
-        access(db, identity, ("owner",) if revoke else ("owner", "editor"))
+        access(db, identity, user, ("owner",) if revoke else ("owner", "editor"))
     async with vault_storage.upload_body(request, MAX_FILE) as (body, size, digest):
         return await run_in_threadpool(
             persist_version, identity, version, body, size, digest, epoch, expected, revoke, user
@@ -133,9 +142,7 @@ async def upload(
 
 def persist_version(identity, version, body, size, digest, epoch, expected, revoke, user):
     with connection(user["id"]) as db:
-        from .mobile_devices import lock
-        lock(db, user, 'vault_sync')
-        vault = access(db, identity, ("owner",) if revoke else ("owner", "editor"))
+        vault = access(db, identity, user, ("owner",) if revoke else ("owner", "editor"))
         old = db.execute(
             "SELECT " + FIELDS + ",epoch FROM shared_vault_versions WHERE vault_id=%s AND id=%s",
             (identity, version),
@@ -170,26 +177,28 @@ def persist_version(identity, version, body, size, digest, epoch, expected, revo
                 raise HTTPException(404, "Tresormitglied nicht gefunden.")
             db.execute("UPDATE shared_vaults SET epoch=epoch+1 WHERE id=%s", (identity,))
             epoch += 1
-        destination, key = vault_storage.store(body)
-        if applied:
-            db.execute(
-                "UPDATE shared_vault_versions SET current=false WHERE vault_id=%s AND current", (identity,)
-            )
-        row = db.execute(
-            "INSERT INTO shared_vault_versions(id,vault_id,epoch,parent,current,sha256,storage_target,object_key,size) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING "
-            + FIELDS
-            + ",epoch",
-            (version, identity, epoch, expected, applied, digest, destination, key, size),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Uploadkennung nicht verfügbar.")
-        return dict(version=row, head=row if applied else head, applied=applied)
+        with vault_storage.store(body, db) as (destination, key):
+            lock(db, user, 'vault_sync')
+            if applied:
+                db.execute(
+                    "UPDATE shared_vault_versions SET current=false WHERE vault_id=%s AND current", (identity,)
+                )
+            row = db.execute(
+                "INSERT INTO shared_vault_versions(id,vault_id,epoch,parent,current,sha256,storage_target,object_key,size) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING "
+                + FIELDS
+                + ",epoch",
+                (version, identity, epoch, expected, applied, digest, destination, key, size),
+            ).fetchone()
+            if not row:
+                raise HTTPException(409, "Uploadkennung nicht verfügbar.")
+            lock(db, user, 'vault_sync')
+            return dict(version=row, head=row if applied else head, applied=applied)
 
 
 @router.delete("/{identity}/versions/{version}")
 def remove(identity: UUID, version: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        access(db, identity, ("owner",))
+        access(db, identity, user, ("owner",))
         row = db.execute(
             "SELECT current,storage_target,object_key FROM shared_vault_versions WHERE vault_id=%s AND id=%s",
             (identity, version),
@@ -204,4 +213,5 @@ def remove(identity: UUID, version: UUID, user=Depends(current_user)):
                 (row["storage_target"], row["object_key"]),
             )
         db.execute("DELETE FROM shared_vault_versions WHERE vault_id=%s AND id=%s", (identity, version))
+        lock(db, user, 'vault_sync')
     return {"ok": True}
