@@ -8,6 +8,7 @@ import "./project-collections.css";
 import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
+import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
 export type ResourceKind = "file" | "note" | "conversation" | "task" | "project_task" | "folder" | "url";
@@ -24,6 +25,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   initialId?: string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
+  const embedded=isDesktopPresentation();
   const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
@@ -107,7 +109,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
   }
   async function sendQuestion() {
-    if(!data||busy||!question.trim()||!beforeQuestion())return;
+    if(embedded||!data||busy||!question.trim()||!beforeQuestion())return;
     const request=detailRequest.current, project=data.project, text=question.trim();
     let submission=questionRequest.current;
     if(!submission||submission.project!==project.id||submission.question!==text) {
@@ -150,7 +152,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     setPicking(false); setRefresh(x => x + 1);
   }
   function openReference(ref: ProjectReference) {
-    if (!ref.available || !ref.resource) return;
+    if (!ref.available || !ref.resource || embedded&&ref.kind!=="project_task") return;
     if (ref.kind === "folder") setFolder(ref.resource);
     else if (ref.kind !== "url") {
       const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;

@@ -119,13 +119,15 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    if user.get('desktop_app')=='code':
+        if db.execute("SELECT 1 FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone():
+            raise Denied()
+        from .code_app_access import read_task
+        return read_task(db,identity,user,area=area)
     from .compose_pdf_jobs import read as pdf_read
     if pdf_read(db, identity, user, area=area) is not None:
         check_reader(db, user, area=area)
         return True
-    if user.get('desktop_app')=='code':
-        from .code_app_access import read_task
-        return read_task(db,identity,user,area=area)
     from .desktop_app_session import origin
     try:
         with db.transaction():
