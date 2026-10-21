@@ -421,3 +421,107 @@ def test_initial_absence_cannot_become_legacy_after_concurrent_fresh_binding(env
             attempt.result(timeout=5)
     assert error.value.status_code == 403
     assert read(task['id'], actor) is True
+
+
+@pytest.mark.parametrize('foreign_editor', [False, True])
+def test_conversation_routes_reject_corrupt_known_bound_provenance(environment, result, foreign_editor):
+    client = environment[0]
+    if foreign_editor:
+        client, person = account()
+        with connection() as db:
+            db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+    with connection() as db:
+        db.execute("UPDATE tasks SET kind='assistant',conversation_id=id WHERE id=%s", (result['id'],))
+    before = snapshot()
+    assert client.get('/api/tasks/' + str(result['id'])).status_code == 403
+    response = client.get('/api/conversations/' + str(result['id']))
+    assert response.status_code == 403, response.text
+    listing = client.get('/api/conversations')
+    listing.raise_for_status()
+    assert str(result['id']) not in {r['id'] for r in listing.json()['items']}
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize('source_mode', ['context', 'attachment'])
+@pytest.mark.parametrize('channel', ['detail', 'history', 'list', 'fence'])
+def test_compose_rejects_real_unbound_source_tasks_after_source_revocation(environment, source_mode, channel):
+    owner, user, device, native, *_ = environment
+    note = owner.post('/api/documents', json=dict(title='Source', body='Synthetic private source', ai_allowed=True)).json()
+    values = dict(context_ids=[note['id']]) if source_mode == 'context' else dict(attachments=[dict(id=note['id'], kind='note', revision=note['revision'], mode='copy')])
+    response = owner.post('/api/tasks', json=dict(prompt='Source-bearing transform', kind='text_transform', idempotency_key=str(uuid4()), **values))
+    response.raise_for_status()
+    task = response.json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Derived source result' WHERE id=%s", (task['id'],))
+    owner.patch('/api/documents/' + note['id'], json=dict(title=note['title'], body=note['body'], revision=note['revision'], ai_allowed=False)).raise_for_status()
+    actor = principal(environment[4])
+    before = snapshot()
+    if channel == 'list':
+        assert task['id'] not in {str(row['id']) for row in jobs.tasks(actor)}
+    else:
+        with pytest.raises(HTTPException) as error:
+            if channel == 'detail':
+                jobs.get_task(task['id'], actor)
+            elif channel == 'history':
+                jobs.task_history(task['id'], actor)
+            else:
+                read(task['id'], actor)
+        assert error.value.status_code == 403
+    assert snapshot() == before
+    # This series restricts the Compose pilot, not existing normal object readers.
+    assert owner.get('/api/tasks/' + task['id']).json()['result'] == 'Derived source result'
+    grant(environment, ['tasks'])
+    assert jobs.get_task(task['id'], token_user(device['token']))['result'] == 'Derived source result'
+
+
+def test_old_browser_plaintext_and_native_plaintext_replay_remain_readable(environment):
+    from server.task_control import Rerun, rerun
+
+    owner, user, device, native, *_ = environment
+    browser = jobs.submit(jobs.TaskRequest(prompt='Browser plaintext', kind='text_transform', idempotency_key=str(uuid4())), principal(owner))
+    assert browser['tool_device_id'] is None
+    grant(environment, ['tasks', 'translate'])
+    actor = token_user(device['token'])
+    original = jobs.submit(jobs.TaskRequest(prompt='Native plaintext', kind='text_transform', idempotency_key=str(uuid4())), actor)
+    with connection() as db:
+        original = db.execute("UPDATE tasks SET state='completed' WHERE id=%s RETURNING *", (original['id'],)).fetchone()
+    replay = rerun(original['id'], Rerun(revision=original['revision'], request_id=uuid4()), actor)
+    current = principal(app_client(native, user, device, 'compose'))
+    before = snapshot()
+    for value in (browser, original, replay):
+        assert read(value['id'], current) is False
+        assert jobs.get_task(value['id'], current)['id'] == value['id']
+    assert snapshot() == before
+
+
+def test_history_parent_change_while_ancestor_waits_cannot_add_unchecked_bound_result(environment, result):
+    stranger, person = account()
+    actor = principal(stranger)
+    values = [jobs.submit(jobs.TaskRequest(prompt='Legacy chain', idempotency_key=str(uuid4())), actor) for _ in range(3)]
+    middle, tail, root = sorted(values, key=lambda row: row['id'])
+    with connection() as db:
+        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+        db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (middle['id'], root['id']))
+        db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (tail['id'], middle['id']))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (middle['id'],))
+            attempt = pool.submit(stranger.get, '/api/tasks/' + str(root['id']) + '/history')
+            wait_blocked(blocker.info.backend_pid, attempt)
+            blocker.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (result['id'], middle['id']))
+        response = attempt.result(timeout=5)
+    assert response.status_code == 409, response.text
+    assert result['result'] not in response.text
+
+
+def test_normal_assistant_conversation_pagination_and_response_survive(environment):
+    owner = environment[0]
+    actor = principal(owner)
+    tasks = [jobs.submit(jobs.TaskRequest(prompt='Assistant ' + str(i), idempotency_key=str(uuid4())), actor) for i in range(7)]
+    first = owner.get('/api/conversations').json()
+    assert len(first['items']) == 5 and first['next'] == first['items'][-1]['id']
+    second = owner.get('/api/conversations', params=dict(before=first['next'])).json()
+    assert len(second['items']) == 2 and second['next'] is None
+    assert {r['id'] for r in first['items'] + second['items']} == {str(row['id']) for row in tasks}
+    response = owner.get('/api/conversations/' + str(tasks[-1]['id']))
+    assert response.status_code == 200 and response.json()['id'] == str(tasks[-1]['id'])
