@@ -37,13 +37,28 @@ def list_library(user, *, destination=None):
 
 @router.get("/tasks")
 def tasks(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        selection = "id,title,state,kind,revision,conversation_id" if user.get('device_kind') == 'mobile' else "*"
-        rows = db.execute(
-            "SELECT " + selection + ",lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM tasks WHERE kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed ORDER BY created DESC LIMIT 100",
-        ).fetchall()
+    from .desktop_app_tasks import check_reader, read_result
+    from .mobile_devices import lock
 
-    return [public_task(row) for row in rows]
+    mobile = user.get('device_kind') == 'mobile'
+    with connection(user["id"]) as db:
+        check_reader(db, user)
+        if mobile:
+            lock(db, user, 'media')
+        condition = "kind IN ('transcription','speech','radio_script','meeting_summary') AND NOT dismissed"
+        order = " ORDER BY created DESC LIMIT 100"
+        candidates = db.execute("SELECT id FROM tasks WHERE " + condition + order).fetchall()
+        identities = [row['id'] for row in candidates]
+        for identity in identities:
+            read_result(db, identity, user)
+        selection = "id,title,state,kind,revision,conversation_id" if mobile else "*"
+        rows = db.execute(
+            "SELECT " + selection + ",lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM tasks WHERE id=ANY(%s::uuid[]) AND " + condition + order,
+            (identities,),
+        ).fetchall()
+        result = [public_task(row) for row in rows]
+        check_reader(db, user)
+        return result
 
 class Transcription(BaseModel):
     file_id: UUID
