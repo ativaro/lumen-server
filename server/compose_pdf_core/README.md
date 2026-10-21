@@ -23,6 +23,10 @@ receives a fixed environment without service credentials. Limits: 50 MiB input,
 64 MiB output, 4 MiB JSON, 90 CPU seconds, 1.5 GiB address space or any lower
 inherited limit, 180 seconds wall time. Cancellation kills/reaps the process
 group and removes owned temporary files. Kernel sandbox failure is an error.
+The PDF child also denies process creation and process-group/namespace changes.
+Its owned process group is stopped even when the leader has already exited,
+before output is read. The parent opens output without following symlinks or
+blocking on FIFOs, checks the regular-file size and reads/verifies one bound FD.
 These process checks are not a container qualification or a dependency license
 certification.
 

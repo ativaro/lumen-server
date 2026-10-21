@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -163,6 +164,14 @@ def audited_inspect(source):
   else:
    value.close()
    raise AssertionError('Boundary did not deny a forbidden operation')
+ for operation in (lambda: os.fork(),lambda: os.setpgid(0,0),lambda: os.setsid()):
+  try: value=operation()
+  except OSError: pass
+  else:
+   if isinstance(value,int):
+    if value==0: os._exit(200)
+    os.waitpid(value,0)
+   raise AssertionError('Boundary allowed process creation or group changes')
  return original_inspect(source)
 workflow.inspect=audited_inspect
 '''
@@ -209,6 +218,85 @@ workflow.inspect=audited_inspect
         writer.save(signed)
         with self.assertRaisesRegex(ValueError, 'signierte'):
             process.run('inspect', signed, self.scratch, lambda: None)
+
+    def test_child_output_symlink_cannot_make_parent_read_private_host_pdf(self):
+        canary = self.root / 'synthetic-private.pdf'
+        private = b'%PDF-1.7\nSynthetic private canary; never a real credential.\n'
+        canary.write_bytes(private)
+        manifest = self.run_pdf()
+        original = subprocess.Popen
+        probe = f'''import server.compose_pdf_core.workflow as workflow
+def forged_write(manifest, translations, output):
+ output.symlink_to({str(canary)!r})
+ return dict(pages=1,reduced=[])
+workflow.write=forged_write
+'''
+
+        def forged(command, **kwargs):
+            command = list(command)
+            command[4] = command[4].replace(';child()', ';exec(' + repr(probe) + ');child()')
+            return original(command, **kwargs)
+
+        with patch.object(process.subprocess, 'Popen', forged):
+            with self.assertRaises((OSError, ValueError)):
+                self.run_pdf('write', manifest=manifest, translations={item['id']: ['Hallo'] for item in manifest['segments']})
+        self.assertEqual(canary.read_bytes(), private)
+
+    def test_nonregular_or_empty_child_output_is_not_read_by_parent(self):
+        manifest = self.run_pdf()
+        original = subprocess.Popen
+        for statement in ('os.mkfifo(output)', 'output.mkdir()', "output.write_bytes(b'')"):
+            with self.subTest(statement=statement):
+                probe = '''import os
+import server.compose_pdf_core.workflow as workflow
+def forged_write(manifest, translations, output):
+ ''' + statement + '''
+ return dict(pages=1,reduced=[])
+workflow.write=forged_write
+'''
+
+                def forged(command, **kwargs):
+                    command = list(command)
+                    command[4] = command[4].replace(';child()', ';exec(' + repr(probe) + ');child()')
+                    return original(command, **kwargs)
+
+                with patch.object(process.subprocess, 'Popen', forged):
+                    with self.assertRaises((OSError, ValueError)):
+                        self.run_pdf('write', manifest=manifest,
+                                     translations={item['id']: ['Hallo'] for item in manifest['segments']})
+
+    def test_exited_leader_does_not_leave_its_process_group_alive(self):
+        record = self.root / 'synthetic-descendant.pid'
+        original = subprocess.Popen
+        probe = f'''import os,time
+descendant=os.fork()
+if descendant==0:
+ while True: time.sleep(30)
+open({str(record)!r},'w').write(str(descendant))
+'''
+
+        def with_descendant(command, **kwargs):
+            command = list(command)
+            command[4] = command[4].replace(';child()', ';exec(' + repr(probe) + ');child()')
+            return original(command, **kwargs)
+
+        try:
+            with patch.object(process.subprocess, 'Popen', with_descendant):
+                self.assertEqual(self.run_pdf()['pages'], 2)
+            identity = int(record.read_text())
+            for _ in range(30):
+                state = Path('/proc/' + str(identity) + '/stat')
+                if not state.exists() or state.read_text().rsplit(')', 1)[1].split()[0] == 'Z':
+                    break
+                time.sleep(.01)
+            else:
+                self.fail('The PDF leader exited but its owned descendant remained alive')
+        finally:
+            if record.exists():
+                try:
+                    os.kill(int(record.read_text()), 9)
+                except ProcessLookupError:
+                    pass
 
 
 class PdfProtocol(unittest.TestCase):

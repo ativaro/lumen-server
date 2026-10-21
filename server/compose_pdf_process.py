@@ -25,6 +25,29 @@ def _limit(kind, maximum):
     resource.setrlimit(kind, (value, value))
 
 
+def _single_process():
+    """Reuse the coding boundary's fixed-process seccomp policy for PDF parsing."""
+    seccomp = ctypes.CDLL('libseccomp.so.2')
+    seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
+    seccomp.seccomp_init.restype = ctypes.c_void_p
+    seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
+    seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
+    policy = seccomp.seccomp_init(0x7FFF0000)
+    if not policy:
+        raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
+    try:
+        for name in ('clone', 'clone3', 'fork', 'vfork', 'setsid', 'setpgid', 'unshare', 'setns', 'mount', 'umount2'):
+            number = seccomp.seccomp_syscall_resolve_name(name.encode())
+            if number >= 0 and seccomp.seccomp_rule_add(policy, 0x50001, number, 0) != 0:
+                raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
+        if seccomp.seccomp_load(policy) != 0:
+            raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
+    finally:
+        seccomp.seccomp_release(policy)
+
+
 def child():
     """Only trusted bootstrap executes before the process boundary is installed."""
     from .sandbox import restrict
@@ -45,6 +68,7 @@ def child():
         restrict(str(work), sys.executable, 0, network=False,
                  read_only=[str(source), str(Path(__file__).with_name('__init__.py')),
                             *map(str, package.glob('*.py'))])
+        _single_process()
         _limit(resource.RLIMIT_AS, 1536 * 1024**2)
         _limit(resource.RLIMIT_CPU, 90)
         _limit(resource.RLIMIT_FSIZE, MAX_OUTPUT)
@@ -122,12 +146,19 @@ def run(action, source, scratch, check, *, manifest=None, translations=None, tim
             process = subprocess.Popen(command, stdin=input, stdout=output, stderr=errors, env=environment,
                                        close_fds=True, start_new_session=True)
             started = time.monotonic()
+            group_stopped = False
             try:
                 while process.poll() is None:
                     check()
                     if time.monotonic() - started > timeout:
                         raise TimeoutError('PDF-Verarbeitung hat das Zeitlimit erreicht.')
                     time.sleep(.05)
+                # A finished leader does not prove that its process group is gone.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                group_stopped = True
                 check()
                 output.seek(0)
                 encoded = output.read(MAX_JSON + 1)
@@ -142,14 +173,20 @@ def run(action, source, scratch, check, *, manifest=None, translations=None, tim
                     if hashlib.file_digest(unchanged, 'sha256').hexdigest() != digest.hexdigest():
                         raise ValueError('Die isolierte PDF-Quelle wurde verändert.')
                 if action == 'write':
-                    with (work / 'result.pdf').open('rb') as pdf:
+                    with os.fdopen(os.open(work / 'result.pdf', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as pdf:
+                        before = os.fstat(pdf.fileno())
+                        if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_OUTPUT:
+                            raise ValueError('PDF-Ergebnis benötigt eine reguläre Datei innerhalb der Größenbegrenzung.')
                         content = pdf.read(MAX_OUTPUT + 1)
-                    if not content.startswith(b'%PDF-') or len(content) > MAX_OUTPUT:
+                        after = os.fstat(pdf.fileno())
+                    if (not content.startswith(b'%PDF-') or len(content) != before.st_size
+                            or (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                            != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
                         raise ValueError('Ungültige oder zu große Ergebnis-PDF.')
                     return dict(pdf=content, report=result, profile=PROFILE)
                 return result
             finally:
-                if process.poll() is None:
+                if not group_stopped:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
                     except ProcessLookupError:
