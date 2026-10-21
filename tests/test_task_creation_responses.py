@@ -8,21 +8,27 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import jobs
 from server.app import app
+from server.content import personal_storage
 from server.db import connection
 from test_auth import account
 from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_pause import principal, wait_blocked
 from test_mobile_login import phone, start
+from test_photo_import import scan, source as source
 from test_photos import upload
 
 
-@pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process'])
+@pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process', 'import'])
 def creation(request, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr('server.photos.ready', lambda: True)
     monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
     monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
+    if request.param == 'import':
+        inputs = request.getfixturevalue('source')
+        manifest = scan(inputs)
+        return inputs[0], principal(inputs[0]), '/api/photos/imports/' + manifest['id'] + '/start', {'request_id': str(uuid4())}
     client, user = account()
     if request.param == 'task':
         return client, principal(client), '/api/tasks', {
@@ -93,6 +99,8 @@ def test_normal_response_preserves_enrichment_and_replay(creation):
     assert replay.status_code == 200 and replay.json()['id'] == task['id'], replay.text
     assert snapshot() == after
     assert client.get('/api/tasks/' + task['id']).status_code == 200
+    stranger, person = account()
+    assert stranger.get('/api/tasks/' + task['id']).status_code == 404
 
 
 @pytest.mark.parametrize('boundary', ['event', 'payload'])
@@ -188,12 +196,32 @@ def test_bound_internal_creator_also_rolls_back_binding(environment, monkeypatch
     assert snapshot() == before
 
 
-def test_task_request_conflict_remains_409():
-    client, user = account()
-    body = {'kind': 'summary', 'prompt': 'Original', 'idempotency_key': str(uuid4())}
-    assert client.post('/api/tasks', json=body).status_code == 200
+def test_task_request_conflict_remains_409(creation):
+    client, actor, path, body = creation
+    first = client.post(path, json=body)
+    assert first.status_code == 200, first.text
+    if path == '/api/tasks':
+        body = {**body, 'prompt': 'Different'}
+    elif path.startswith('/api/photos/imports/'):
+        manifest = client.get(path.removesuffix('/start')).json()
+        other = client.post('/api/photos/imports', json={'source_id': manifest['source_id']})
+        other.raise_for_status()
+        path = path.replace(manifest['id'], other.json()['id'])
+    else:
+        other = upload(client, personal_storage(actor), 'Other.png')
+        path = path.replace(first.json()['media_file'], other['id'])
     before = snapshot()
-    assert client.post('/api/tasks', json={**body, 'prompt': 'Different'}).status_code == 409
+    response = client.post(path, json=body)
+    assert response.status_code == 409, response.text
+    assert snapshot() == before
+
+
+def test_creation_keeps_the_shared_queue_limit(creation, monkeypatch):
+    client, actor, path, body = creation
+    monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '0')
+    before = snapshot()
+    response = client.post(path, json=body)
+    assert response.status_code == 429, response.text
     assert snapshot() == before
 
 
