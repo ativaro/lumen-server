@@ -1,6 +1,7 @@
 """Two fixed offline operations. No shell, installs, remote Git, or inherited credentials."""
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import resource
@@ -14,6 +15,28 @@ import time
 MAX_OUTPUT = 128 * 1024
 PROFILE = 'coding-offline-single-process/1'
 READY = b'Lumen coding boundary ready v1\n'
+TEST_DONE = b'\n\x1eLumen unittest completion/1 '
+MAX_TEST_DONE = 256
+
+
+def _test_completion(output, returncode):
+    # shortcut: same-process Python can forge stdout; isolate an oracle for hostile test integrity.
+    parts = output.split(TEST_DONE)
+    body, valid, result = parts[0], False, {}
+    if len(parts) == 2:
+        frame = parts[1]
+        if 0 < len(frame) <= MAX_TEST_DONE and frame.startswith(b'{') and frame.endswith(b'\n') and b'\n' not in frame[:-1]:
+            try:
+                pairs = json.loads(frame, object_pairs_hook=list)
+                result = dict(pairs)
+                valid = (len(pairs) == 2 and set(result) == {'tests_run', 'successful'}
+                         and type(result['tests_run']) is int and type(result['successful']) is bool)
+            except (ValueError, TypeError):
+                pass
+    if valid:
+        return body, returncode or int(not (result['tests_run'] > 0 and result['successful'] is True))
+    message = b'\nLumen: unittest did not produce a valid completion record.\n'
+    return body[:MAX_OUTPUT-len(message)] + message, returncode or 1
 
 
 def child(operation):
@@ -49,9 +72,10 @@ def child(operation):
     environment = {'PATH':'/usr/bin:/bin', 'LANG':'C.UTF-8', 'HOME':'/work/tmp', 'TMPDIR':'/work/tmp',
                    'GIT_CONFIG_NOSYSTEM':'1', 'GIT_CONFIG_GLOBAL':'/dev/null', 'GIT_TERMINAL_PROMPT':'0'}
     if operation == 'test_python':
-        program = ("import sys,unittest;sys.path.insert(0,'/work/after');"
+        program = ("import sys,unittest,json;sys.path.insert(0,'/work/after');"
                    "suite=unittest.defaultTestLoader.discover('/work/after/tests',top_level_dir='/work/after/tests');"
                    "result=unittest.TextTestRunner().run(suite);"
+                   "sys.stderr.flush();print(" + repr(TEST_DONE.decode()) + "+json.dumps(dict(tests_run=result.testsRun,successful=result.wasSuccessful())),flush=True);"
                    "sys.exit(0 if result.testsRun and result.wasSuccessful() else 1)")
         command = ['/usr/bin/python3', '-I', '-B', '-c', program]
     elif operation == 'diff':
@@ -113,7 +137,10 @@ def execute(before, after, operation, check, *, timeout=10):
             del output[:len(READY)]
             if fingerprints != [hashlib.sha256(encode(side.snapshot())).hexdigest() for side in (before, after)]:
                 raise HTTPException(409, 'Projektdateien während der Prüfung verändert.')
-            return dict(operation=operation, exit_code=process.returncode, output=output.decode('utf-8', errors='replace'),
+            result_code = process.returncode
+            if operation == 'test_python':
+                output, result_code = _test_completion(bytes(output), result_code)
+            return dict(operation=operation, exit_code=result_code, output=output.decode('utf-8', errors='replace'),
                         output_sha256=hashlib.sha256(output).hexdigest(), before_sha256=fingerprints[0], after_sha256=fingerprints[1],
                         duration_ms=round((time.monotonic()-started)*1000), profile=PROFILE)
         finally:

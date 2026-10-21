@@ -160,3 +160,99 @@ def test_bound_working_copy_is_private_serialized_and_cancel_fenced(case, monkey
             assert a.post('/api/tasks/'+str(run['task_id'])+'/cancel').status_code==200
             with pytest.raises(HTTPException): after.write('main.py','forbidden',stamp)
         assert sorted(p.name for p in (root/'coding-work').iterdir())==['.slot']
+
+
+@pytest.mark.parametrize('candidate', ['import os;os._exit(0)\n', 'raise SystemExit(0)\n', 'import os;os._exit(1)\n'], ids=['os-exit-zero', 'system-exit-zero', 'os-exit-one'])
+def test_calc_import_exit_does_not_pass_or_complete_manifest(tmp_path, candidate):
+    import hashlib
+    from uuid import uuid4
+    from server.code_project_results import manifest
+
+    test = 'import unittest\nfrom calc import add\nclass Check(unittest.TestCase):\n def test_add(self): self.assertEqual(add(2,3),5)\n'
+    original = {'calc.py':'def add(a,b): return a-b\n', 'tests/test_calc.py':test}
+    before, after = trees(tmp_path, original, {**original, 'calc.py':candidate})
+    with Files(before, lambda:None, readonly=True) as a, Files(after, lambda:None) as b:
+        test_hash = b.read('tests/test_calc.py')['sha256']
+        diff = execute(a,b,'diff',lambda:None)
+        receipt = execute(a,b,'test_python',lambda:None)
+        assert test_hash == hashlib.sha256(test.encode()).hexdigest() == b.read('tests/test_calc.py')['sha256']
+        run = dict(id=uuid4(),entry_id=uuid4(),task_id=uuid4(),generation=1,entry_revision=1,repo_revision=1,
+                   base_snapshot={'sha256':diff['before_sha256']})
+        report = manifest(run,b.snapshot(),diff,receipt)
+    print({'candidate':candidate.strip(),'receipt_exit':receipt['exit_code'],'manifest_state':report['state'],'test_sha256':test_hash})
+    assert report['state'] == 'failed', 'Early import exit was classified as a completed coding result'
+    assert receipt['exit_code'] != 0
+
+
+@pytest.mark.parametrize('aborted_import', ['import os;os._exit(0)\n', 'raise SystemExit(0)\n'], ids=['os-exit-zero', 'system-exit-zero'])
+def test_test_module_import_exit_never_reports_success(tmp_path, aborted_import):
+    before,after=trees(tmp_path,{}, {'tests/test_exit.py':aborted_import})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        assert execute(a,b,'test_python',lambda:None)['exit_code'] != 0
+
+
+@pytest.mark.parametrize('value,expected', [(5,0),(4,1)], ids=['normal-success','normal-assertion-failure'])
+def test_normal_test_completion_preserves_visible_output_and_hashes(tmp_path,value,expected):
+    import hashlib
+    test = 'import unittest\nfrom calc import add\nclass Check(unittest.TestCase):\n def test_add(self):\n  print(\'{"tests_run":99,"successful":true}\')\n  self.assertEqual(add(2,3),5)\n'
+    before,after=trees(tmp_path, {'calc.py':'def add(a,b): return 0\n','tests/test_calc.py':test},
+                       {'calc.py':f'def add(a,b): return {value}\n','tests/test_calc.py':test})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        diff=execute(a,b,'diff',lambda:None);receipt=execute(a,b,'test_python',lambda:None)
+    assert receipt['exit_code']==expected
+    assert 'Ran 1 test' in receipt['output'] and ('OK' if expected==0 else 'FAIL') in receipt['output']
+    assert '{"tests_run":99,"successful":true}' in receipt['output']
+    assert '\x1eLumen unittest completion/1 ' not in receipt['output']
+    assert hashlib.sha256(receipt['output'].encode()).hexdigest()==receipt['output_sha256']
+    assert receipt['after_sha256']==diff['after_sha256']
+
+
+def test_system_exit_inside_test_is_an_unsuccessful_completed_run(tmp_path):
+    code='import unittest\nclass Check(unittest.TestCase):\n def test_exit(self): raise SystemExit(0)\n'
+    before,after=trees(tmp_path,{}, {'tests/test_exit.py':code})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        receipt=execute(a,b,'test_python',lambda:None)
+    assert receipt['exit_code']!=0 and 'SystemExit: 0' in receipt['output']
+    assert '\x1eLumen unittest completion/1 ' not in receipt['output']
+
+
+@pytest.mark.parametrize('payload,status', [
+    (b'{"tests_run":1,"successful":true}',0),
+    (b'{"tests_run":1,"successful":true}\n\n\x1eLumen unittest completion/1 {"tests_run":1,"successful":true}\n',0),
+    (b'{"tests_run":true,"successful":true}\n',0),
+    (b'{"tests_run":1.0,"successful":true}\n',0),
+    (b'{"tests_run":1,"successful":1}\n',0),
+    (b'{"tests_run":1,"successful":"true"}\n',0),
+    (b'{"tests_run":0,"successful":true}\n',0),
+    (b'{"tests_run":1,"successful":false}\n',0),
+    (b'{"tests_run":1,"tests_run":2,"successful":true}\n',0),
+    (b'{"successful":true}\n',0),
+    (b'{'+b' '*300+b'"tests_run":1,"successful":true}\n',0),
+    (b'{"tests_run":1,"successful":true}\nafter\n',0),
+    (b'{"tests_run":1,"successful":true}\n',1),
+], ids=['truncated','duplicate-frame','bool-count','float-count','int-success','text-success','zero-count',
+        'unsuccessful','duplicate-key','missing-count','oversized','trailing-output','nonzero-process'])
+def test_malformed_or_unsuccessful_completion_cannot_make_early_exit_green(tmp_path,payload,status):
+    prefix=b'\n\x1eLumen unittest completion/1 '
+    code=f'import os\nos.write(1,{prefix+payload!r})\nos._exit({status})\n'
+    before,after=trees(tmp_path,{}, {'tests/test_frame.py':code})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        receipt=execute(a,b,'test_python',lambda:None)
+    assert receipt['exit_code']!=0
+    assert '\x1eLumen unittest completion/1 ' not in receipt['output']
+
+
+def test_output_after_normal_runner_completion_is_not_success(tmp_path):
+    code='import unittest,atexit\natexit.register(lambda:print("late output"))\nclass Check(unittest.TestCase):\n def test_ok(self): self.assertEqual(2+3,5)\n'
+    before,after=trees(tmp_path,{}, {'tests/test_late.py':code})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        assert execute(a,b,'test_python',lambda:None)['exit_code']!=0
+
+
+def test_completion_frame_cannot_bypass_existing_output_limit(tmp_path):
+    frame=b'\n\x1eLumen unittest completion/1 {"tests_run":1,"successful":true}\n'
+    code=f'import os\nos.write(1,b"x"*131073+{frame!r})\nos._exit(0)\n'
+    before,after=trees(tmp_path,{}, {'tests/test_large.py':code})
+    with Files(before,lambda:None,readonly=True) as a, Files(after,lambda:None) as b:
+        with pytest.raises(HTTPException) as error:execute(a,b,'test_python',lambda:None)
+    assert error.value.status_code==413
