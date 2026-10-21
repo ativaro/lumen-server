@@ -274,6 +274,12 @@ def submit(body, user, *, transaction=None, snapshots=None):
             ).fetchone():
                 raise HTTPException(409, "Dieser Import läuft bereits.")
         check_limits(db, user["id"], body.workspace_id)
+        if body.kind in ("radio_script", "meeting_summary"):
+            from .routines import validate_sources
+
+            validate_sources(db, body.context_ids, destination=body.workspace_id)
+        sources(db, body.context_ids, destination=body.workspace_id)
+        attachments = prepare(db, body.attachments, destination=body.workspace_id) if snapshots is None else snapshots
         identity = uuid4()
         conversation = identity
         persona_choice = body.persona_choice or ""
@@ -304,12 +310,6 @@ def submit(body, user, *, transaction=None, snapshots=None):
             conversation = parent["conversation_id"]
             if body.persona_choice is None and parent["actor_id"] == user["id"]:
                 persona_choice = parent["persona_choice"]
-        if body.kind in ("radio_script", "meeting_summary"):
-            from .routines import validate_sources
-
-            validate_sources(db, body.context_ids, destination=body.workspace_id)
-        sources(db, body.context_ids, destination=body.workspace_id)
-        attachments = prepare(db, body.attachments, destination=body.workspace_id) if snapshots is None else snapshots
         from .service_tasks import references
 
         services = references(db, body.service_ids, user, body.workspace_id)

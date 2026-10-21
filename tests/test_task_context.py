@@ -1,5 +1,9 @@
 from uuid import uuid4
+import pytest
+from psycopg.errors import LockNotAvailable
 from test_auth import account
+from server import jobs
+from server.db import connection
 from server.worker import execute
 
 
@@ -135,3 +139,124 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
     copied = claim(tasks[1])
     assert copied.status_code == 200 and content in copied.json()["context"]
     assert claim(tasks[1]).status_code == 409
+
+
+@pytest.fixture
+def parent_context(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    monkeypatch.setattr(
+        "server.worker.respond",
+        lambda task, context, check, progress: '{"action":"answer","text":"Parent ready"}',
+    )
+    response = owner.post("/api/tasks", json=dict(prompt="Parent", idempotency_key=str(uuid4())))
+    response.raise_for_status()
+    execute(response.json()["id"])
+    parent = owner.get("/api/tasks/" + response.json()["id"]).json()
+    assert parent["state"] == "completed"
+    source = owner.post(
+        "/api/documents", json=dict(title="Selected context", body="Original context", ai_allowed=True)
+    )
+    source.raise_for_status()
+    ref = dict(id=source.json()["id"], kind="note", revision=1, mode="reference")
+    return owner, user, parent, ref
+
+
+def task_publication_snapshot(user):
+    with connection() as db:
+        return {
+            "tasks": db.execute(
+                "SELECT * FROM tasks WHERE actor_id=%s ORDER BY id", (user["id"],)
+            ).fetchall(),
+            "outbox": db.execute(
+                "SELECT o.* FROM outbox o JOIN tasks t ON t.id=o.task_id WHERE t.actor_id=%s ORDER BY o.task_id",
+                (user["id"],),
+            ).fetchall(),
+            "events": db.execute(
+                "SELECT * FROM events WHERE workspace_id=%s ORDER BY id", (user["workspace_id"],)
+            ).fetchall(),
+        }
+
+
+@pytest.mark.parametrize("source_error", [False, True], ids=["valid-source", "stale-source"])
+def test_prepare_retains_submit_advisories_before_parent_lock(
+    parent_context, monkeypatch, record_property, source_error
+):
+    owner, user, parent, ref = parent_context
+    original_prepare = jobs.prepare
+    calls = []
+
+    def checked_prepare(db, refs, **kwargs):
+        calls.append(1)
+        record_property("parent_id", parent["id"])
+        record_property("submit_backend_pid", db.info.backend_pid)
+        with connection() as probe:
+            record_property("probe_backend_pid", probe.info.backend_pid)
+            assert probe.info.backend_pid != db.info.backend_pid
+            for name, identity in (("task-user", user["id"]), ("task-space", user["workspace_id"])):
+                acquired = probe.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS acquired",
+                    (name + ":" + str(identity),),
+                ).fetchone()["acquired"]
+                record_property(name + "_held", not acquired)
+                assert not acquired, name + " must be held before source preparation"
+            try:
+                row = probe.execute(
+                    "SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT", (parent["id"],)
+                ).fetchone()
+            except LockNotAvailable:
+                pytest.fail("Parent row is already locked during source preparation")
+            assert str(row["id"]) == parent["id"]
+        return original_prepare(db, refs, **kwargs)
+
+    monkeypatch.setattr(jobs, "prepare", checked_prepare)
+    before = task_publication_snapshot(user)
+    response = owner.post(
+        "/api/tasks",
+        json=dict(
+            prompt="Follow up with selected context",
+            parent_id=parent["id"],
+            attachments=[{**ref, "revision": 2 if source_error else 1}],
+            idempotency_key=str(uuid4()),
+        ),
+    )
+    after = task_publication_snapshot(user)
+    assert calls == [1]
+    if source_error:
+        assert response.status_code == 409
+        assert after == before
+    else:
+        assert response.status_code == 200, response.text
+        child = response.json()
+        assert child["parent_id"] == parent["id"]
+        assert child["attachments"][0]["id"] == ref["id"]
+        assert len(after["tasks"]) == len(before["tasks"]) + 1
+        assert len(after["outbox"]) == len(before["outbox"]) + 1
+        assert len(after["events"]) == len(before["events"]) + 1
+        assert after["events"][-1]["kind"] == "task.created"
+
+
+def test_parent_replay_preserves_confirmed_copy_without_preparing_again(parent_context, monkeypatch):
+    owner, user, parent, ref = parent_context
+    payload = dict(
+        prompt="Copy selected context",
+        parent_id=parent["id"],
+        attachments=[{**ref, "mode": "copy"}],
+        idempotency_key=str(uuid4()),
+    )
+    first = owner.post("/api/tasks", json=payload)
+    first.raise_for_status()
+    assert first.json()["attachments"][0]["text"] == "Original context"
+    owner.delete("/api/documents/" + ref["id"], params={"revision": 1}).raise_for_status()
+    before = task_publication_snapshot(user)
+
+    def unexpected_prepare(*args, **kwargs):
+        pytest.fail("An identical replay must not prepare its deleted copy source again")
+
+    monkeypatch.setattr(jobs, "prepare", unexpected_prepare)
+    replay = owner.post("/api/tasks", json=payload)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == first.json()["id"]
+    assert replay.json()["request_hash"] == first.json()["request_hash"]
+    assert replay.json()["attachments"] == first.json()["attachments"]
+    assert task_publication_snapshot(user) == before
