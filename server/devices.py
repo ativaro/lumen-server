@@ -390,14 +390,14 @@ def cancel(identity: UUID, user=Depends(device_user)):
 
 
 @bridge.get("/artifacts/{identity}")
-def artifact(identity: UUID, user=Depends(device_user)):
+def artifact(identity: UUID, user=Depends(device_user), request: Request = None):
     from .files import file_record, download
 
     require(user, "artifacts")
     row = file_record(identity, user)
     if row["purpose"] != "task_result":
         raise HTTPException(404, "Datei nicht gefunden.")
-    return download(identity, False, user)
+    return download(identity, False, user, request)
 
 
 class SyncReceipt(BaseModel):

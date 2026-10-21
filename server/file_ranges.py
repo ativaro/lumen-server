@@ -6,7 +6,13 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 
-def response(source, size, checksum, request, *, headers, media_type):
+def response(source, size, checksum, request, *, headers, media_type, validate=None):
+    if validate:
+        try:
+            validate()
+        except BaseException:
+            source.close()
+            raise
     etag = '"' + checksum + '"'
     headers = dict(headers, **{"ETag": etag, "Accept-Ranges": "bytes"})
     start, end, status = 0, size - 1, 200
@@ -41,6 +47,8 @@ def response(source, size, checksum, request, *, headers, media_type):
             remaining = end - start + 1
             while remaining > 0:
                 data = source.read(min(128 * 1024, remaining))
+                if validate:
+                    validate()
                 if not data:
                     raise OSError("Datei unvollständig.")
                 remaining -= len(data)

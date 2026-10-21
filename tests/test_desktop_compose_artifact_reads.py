@@ -1,0 +1,329 @@
+"""Exact published Compose bytes under a real current reader, without route activation."""
+import asyncio
+import hashlib
+import io
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+from server import files, file_ranges
+from server.app import app
+from server.db import connection
+from server.devices import token_user
+from test_auth import account
+from test_desktop_app_tasks import environment as environment, queued
+from test_desktop_app_scopes import app_client
+from test_desktop_compose_pause import principal, wait_blocked
+
+
+@pytest.fixture
+def published(environment, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    task, _ = queued(environment)
+    data = ('Current published result: Grüezi 世界\n' * 10000).encode()
+    with connection(environment[1]['id']) as db:
+        task = db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s RETURNING *",
+                          (data.decode(), task['id'])).fetchone()
+        identity = files.result_artifact(db, task, data.decode())
+        db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s', (identity, task['id']))
+    return environment, task, identity, data
+
+
+def grant(environment, areas, device=None):
+    owner = environment[0]
+    path = '/api/devices/' + (device or environment[2])['id'] + '/data-access'
+    owner.put(path, json=dict(areas=areas, revision=owner.get(path).json()['revision'])).raise_for_status()
+
+
+def snapshot():
+    with connection() as db:
+        return {table: db.execute('SELECT to_jsonb(r) value FROM ' + table + ' r ORDER BY to_jsonb(r)::text').fetchall()
+                for table in ('tasks', 'outbox', 'desktop_app_tasks', 'desktop_app_task_inserts',
+                              'files', 'events', 'storage_objects', 'storage_gc')}
+
+
+def request(headers=()):
+    return Request({'type':'http', 'method':'GET', 'headers':[(k.encode(), v.encode()) for k,v in headers]})
+
+
+def consume(response):
+    async def read():
+        return b''.join([chunk async for chunk in response.body_iterator])
+    return asyncio.run(read())
+
+
+@pytest.mark.parametrize('reader', ['browser', 'fresh-compose', 'second-compose', 'native-artifacts'])
+def test_current_real_readers_receive_same_exact_result_without_rebinding(published, reader):
+    env, task, identity, data = published
+    if reader == 'browser':
+        actor = principal(env[0])
+        with connection() as db:
+            db.execute('DELETE FROM sessions WHERE csrf=%s', (principal(env[4])['csrf'],))
+    elif reader == 'native-artifacts':
+        grant(env, ['artifacts'])
+        actor = token_user(env[2]['token'])
+    else:
+        device, native = env[2], env[3]
+        if reader == 'second-compose':
+            device = env[0].post('/api/devices', json=dict(name='Lumen separate reader')).json()
+            grant(env, ['translate'], device)
+            native = TestClient(app, headers={'Authorization':'Bearer ' + device['token']})
+        client = app_client(native, env[1], device, 'compose')
+        actor = principal(client)
+        assert client.get('/api/files/' + str(identity) + '/content').status_code == 403
+    before = snapshot()
+    row = files.metadata(identity, actor)
+    assert row['id'] == identity and row['purpose'] == 'task_result' and row['version'] == 1
+    assert not {'session_hash', 'contract_hash', 'desktop_app_tasks'} & row.keys()
+    assert consume(files.download(identity, user=actor, request=request())) == data
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize('reader', ['browser', 'native'])
+def test_real_http_ranges_etag_no_store_and_if_range(published, reader):
+    env, _, identity, data = published
+    if reader == 'native':
+        grant(env, ['artifacts'])
+    client = env[0] if reader == 'browser' else env[3]
+    path = ('/api/files/' + str(identity) + '/content' if reader == 'browser'
+            else '/bridge/artifacts/' + str(identity))
+    etag = '"' + hashlib.sha256(data).hexdigest() + '"'
+    for value, expected in [('bytes=7-19', data[7:20]), ('bytes=-11', data[-11:]), ('bytes=370000-', data[370000:])]:
+        response = client.get(path, headers={'Range':value, 'If-Range':etag})
+        assert response.status_code == 206 and response.content == expected
+        assert response.headers['etag'] == etag and response.headers['cache-control'] == 'no-store'
+    full = client.get(path, headers={'Range':'bytes=7-19', 'If-Range':'"other"'})
+    assert full.status_code == 200 and full.content == data
+    invalid = client.get(path, headers={'Range':'bytes=99999999-'})
+    assert invalid.status_code == 416 and invalid.headers['content-range'] == 'bytes */' + str(len(data))
+
+
+@pytest.mark.parametrize('handler', [files.file_record, files.metadata, files.file_access, files.activity, files.versions, files.download])
+def test_wrong_real_app_cannot_read_result_through_any_file_handler(published, handler):
+    env, _, identity, _ = published
+    grant(env, ['translate', 'notes'])
+    actor = principal(app_client(env[3], env[1], env[2], 'notes'))
+    with pytest.raises(HTTPException) as error:
+        handler(identity, user=actor)
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize('change', ['session', 'expiry', 'grant', 'revoked'])
+def test_current_reader_loss_denies_before_headers_or_range_size(published, change):
+    env, _, identity, _ = published
+    actor = principal(env[4])
+    if change == 'grant':
+        grant(env, [])
+    else:
+        with connection() as db:
+            if change == 'session': db.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
+            elif change == 'expiry': db.execute("UPDATE sessions SET expires=clock_timestamp()-interval '1 second' WHERE csrf=%s", (actor['csrf'],))
+            else: db.execute('UPDATE devices SET revoked=true WHERE id=%s', (actor['device_id'],))
+    before = snapshot()
+    with pytest.raises(HTTPException) as error:
+        files.download(identity, user=actor, request=request([('range','bytes=99999999-')]))
+    assert error.value.status_code == 403 and 'Content-Range' not in (error.value.headers or {})
+    assert snapshot() == before
+
+
+def test_foreign_editor_never_inherits_private_result_read_rights(published):
+    _, task, identity, _ = published
+    stranger, person = account()
+    assert stranger.get('/api/files/' + str(identity)).status_code == 404
+    with connection() as db:
+        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (task['workspace_id'], person['id']))
+    before = snapshot()
+    response = stranger.get('/api/files/' + str(identity) + '/content')
+    assert response.status_code == 403 and snapshot() == before
+
+
+@pytest.mark.parametrize('field,value', [('family',uuid4()), ('purpose','user'), ('version',2),
+                                      ('current',False), ('trashed',True), ('sha256','0'*64),
+                                      ('size',1), ('mime','text/plain'), ('author_id',uuid4())])
+def test_bound_result_file_contract_is_checked_before_metadata(published, field, value):
+    env, _, identity, _ = published
+    if field == 'author_id':
+        _, person = account(); value = person['id']
+    from psycopg import sql
+    with connection() as db:
+        db.execute(sql.SQL('UPDATE files SET {}=%s WHERE id=%s').format(sql.Identifier(field)), (value, identity))
+    with pytest.raises(HTTPException) as error:
+        files.metadata(identity, principal(env[0]))
+    assert error.value.status_code in (403,404,409)
+
+
+@pytest.mark.parametrize('change', ['generation', 'mapping', 'replacement', 'proof'])
+def test_task_provenance_and_exact_artifact_pointer_never_fall_back(published, change):
+    env, task, identity, _ = published
+    if change == 'replacement':
+        replacement=files.immutable_file(uuid4(),task['workspace_id'],principal(env[0]),'Lumen other file',b'Other file','text/markdown')
+    with connection() as db:
+        if change == 'generation': db.execute('UPDATE tasks SET generation=2 WHERE id=%s', (task['id'],))
+        elif change == 'mapping': db.execute('UPDATE tasks SET artifact_id=NULL WHERE id=%s', (task['id'],))
+        elif change == 'replacement': db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s', (replacement['id'],task['id']))
+        else: db.execute("UPDATE desktop_app_tasks SET origin='https://wrong.invalid' WHERE task_id=%s", (task['id'],))
+    with pytest.raises(HTTPException) as error:
+        files.metadata(identity, principal(env[0]))
+    assert error.value.status_code in (403,404,409)
+    if change == 'replacement':
+        with pytest.raises(HTTPException) as error: files.metadata(replacement['id'],principal(env[0]))
+        assert error.value.status_code in (403,404,409)
+
+
+def test_bound_versions_do_not_expand_into_an_unrelated_family_sibling(published):
+    env, task, identity, _ = published
+    other=files.immutable_file(uuid4(),task['workspace_id'],principal(env[0]),'Lumen unrelated file',b'Other version')
+    with connection() as db:
+        db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s',(identity,other['id']))
+    assert [row['id'] for row in files.versions(identity,principal(env[0]))]==[identity]
+
+
+def test_download_checks_actual_local_bytes_before_releasing_even_a_small_range(published):
+    env, _, identity, data = published
+    from server.storage import Objects, target
+    with connection() as db:
+        row = db.execute('SELECT storage_target,coalesce(storage_key,id::text) key FROM files WHERE id=%s', (identity,)).fetchone()
+    store = Objects(target(row['storage_target']))
+    with store.directory() as directory:
+        import os
+        fd = os.open(store.key(row['key']), os.O_WRONLY | os.O_TRUNC, dir_fd=directory)
+        with os.fdopen(fd,'wb') as output: output.write(b'X' * len(data))
+    with pytest.raises(HTTPException) as error:
+        files.download(identity, user=principal(env[0]), request=request([('range','bytes=0-3')]))
+    assert error.value.status_code == 409
+
+
+@pytest.mark.parametrize('change', ['expiry', 'acl'])
+def test_real_file_row_wait_rechecks_before_payload(published, change):
+    env, _, identity, _ = published
+    actor = principal(env[4])
+    if change == 'expiry':
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM files WHERE id=%s FOR UPDATE', (identity,))
+            attempt = pool.submit(files.metadata, identity, actor)
+            wait_blocked(blocker.info.backend_pid, attempt)
+            if change == 'expiry': Event().wait(1.05)
+            else:
+                # Native reader authority locks may already be held; change the actual file ACL via its row.
+                _, person = account()
+                blocker.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (person['workspace_id'], identity))
+        with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+    assert error.value.status_code in (403,404,409)
+
+
+def test_real_current_reader_guard_wait_does_not_retain_revoked_grant(published):
+    env, _, identity, _ = published
+    actor=principal(env[4])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE',(actor['device_id'],))
+            attempt=pool.submit(files.metadata,identity,actor)
+            wait_blocked(blocker.info.backend_pid,attempt)
+            blocker.execute("UPDATE devices SET capabilities='{}',permissions_revision=permissions_revision+1 WHERE id=%s",(actor['device_id'],))
+        with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+    assert error.value.status_code==403
+
+
+def test_authorized_read_holds_real_revocation_only_through_short_payload_transaction(published):
+    env, _, identity, _ = published
+    actor=principal(env[4])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM files WHERE id=%s FOR UPDATE',(identity,))
+            attempt=pool.submit(files.metadata,identity,actor)
+            wait_blocked(blocker.info.backend_pid,attempt)
+            with connection() as db:
+                reader=db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))',(blocker.info.backend_pid,)).fetchone()['pid']
+            removal=pool.submit(grant,env,[])
+            wait_blocked(reader,removal)
+            with connection() as db:
+                assert db.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid)) AND wait_event_type='Lock' AND wait_event IN ('transactionid','tuple')",(reader,)).fetchone()
+        assert attempt.result(timeout=5)['id']==identity
+        removal.result(timeout=5)
+    with pytest.raises(HTTPException) as error: files.metadata(identity,actor)
+    assert error.value.status_code==403
+
+
+def test_revocation_is_not_blocked_by_slow_object_io_and_precedes_any_response(published, monkeypatch):
+    env, _, identity, _ = published
+    actor = principal(env[4]); entered=Event(); release=Event()
+    from server.storage import Objects
+    original = Objects.open
+    opened = []
+    class Slow(io.BufferedIOBase):
+        def __init__(self, source): self.source=source
+        def read(self, count=-1):
+            entered.set(); assert release.wait(5)
+            return self.source.read(count)
+        def seek(self, *args): return self.source.seek(*args)
+        def close(self): self.source.close(); super().close()
+    def opening(store,key):
+        value=Slow(original(store,key)); opened.append(value); return value
+    monkeypatch.setattr(Objects, 'open', opening)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        attempt=pool.submit(files.download, identity, False, actor, request())
+        try:
+            assert entered.wait(3), 'Bound bytes must actually be verified before a response exists'
+            grant(env, [])
+        finally: release.set()
+        with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+    assert error.value.status_code == 403 and all(source.closed for source in opened)
+
+
+def test_slow_read_after_first_sent_chunk_cannot_release_next_chunk_after_revoke(published, monkeypatch):
+    env, _, identity, data = published
+    actor=principal(env[4]); waiting=Event(); release=Event(); sent=[]; sources=[]
+    original=file_ranges.response
+    class Slow:
+        def __init__(self, source): self.source=source; self.reads=0
+        def seek(self, *args): return self.source.seek(*args)
+        def read(self, count):
+            self.reads+=1
+            if self.reads==2: waiting.set(); assert release.wait(5)
+            return self.source.read(count)
+        def close(self): self.source.close()
+    def response(source,*args,**kwargs):
+        slow=Slow(source); sources.append(slow)
+        return original(slow,*args,**kwargs)
+    monkeypatch.setattr(file_ranges,'response',response)
+    output=files.download(identity, user=actor, request=request())
+    async def stream():
+        async def send(message): sent.append(message)
+        async def receive(): raise AssertionError('ASGI2.4 streaming does not read a disconnect task')
+        await output({'type':'http','asgi':{'spec_version':'2.4'}},receive,send)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        attempt=pool.submit(asyncio.run, stream())
+        try:
+            assert waiting.wait(3)
+            assert sent[0]['type']=='http.response.start' and sent[0]['status']==200
+            assert b''.join(m.get('body',b'') for m in sent)==data[:128*1024]
+            grant(env, [])
+        finally: release.set()
+        with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+    assert error.value.status_code==403
+    assert b''.join(m.get('body',b'') for m in sent)==data[:128*1024]
+    assert all(source.source.closed for source in sources)
+
+
+def test_existing_legacy_and_previous_handoff_result_files_keep_exact_downloads(published):
+    env, _, _, _ = published
+    from server.jobs import submit, TaskRequest
+    actor=principal(env[0])
+    task=submit(TaskRequest(prompt='Legacy assistant', idempotency_key=str(uuid4())), actor)
+    with connection(env[1]['id']) as db:
+        first=files.result_artifact(db,task,'Legacy generation one')
+        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),task['id'],task['workspace_id'],first,str(uuid4()),'a'*64))
+        task={**task,'generation':2}
+        second=files.result_artifact(db,task,'Legacy generation two')
+        db.execute("UPDATE tasks SET artifact_id=%s,generation=2,state='completed',result='Legacy generation two' WHERE id=%s", (second,task['id']))
+    assert consume(files.download(first,user=actor,request=request()))==b'Legacy generation one'
+    assert consume(files.download(second,user=actor,request=request()))==b'Legacy generation two'
+

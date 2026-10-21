@@ -8,7 +8,7 @@ import tempfile
 import stat
 from pathlib import Path
 from urllib.parse import quote
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.errors import UniqueViolation
 from psycopg import sql
@@ -508,34 +508,73 @@ def user_file(row):
         )
 
 
-def file_record(identity, user):
-    with connection(user["id"]) as db:
-        row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE id=%s", (identity,)).fetchone()
-        if row and row["purpose"] == "photo_locked":
-            # Old Drive/preview IDs are opaque tombstones after a move into the locked folder.
-            if not db.execute("SELECT 1 FROM photo_locked_assets WHERE id=%s", (identity,)).fetchone():
-                row = None
+def _read_file(db, identity, user):
+    from .desktop_app_tasks import read_result
+
+    query = "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE id=%s"
+    row = db.execute(query, (identity,)).fetchone()
+    if row and row["purpose"] == "photo_locked":
+        # Old Drive/preview IDs are opaque tombstones after a move into the locked folder.
+        if not db.execute("SELECT 1 FROM photo_locked_assets WHERE id=%s", (identity,)).fetchone():
+            row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
-    return row
+    tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
+    if not tasks:
+        tasks = db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
+    if len(tasks) > 1 or (not tasks and row["purpose"] == "task_result"):
+        raise HTTPException(404, "Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.")
+    bound = False
+    if tasks:
+        task_id = tasks[0]["id"]
+        bound = read_result(db, task_id, user, area="artifacts")
+        # Reader authority precedes file locks; expiry is checked again after a row wait.
+        row = db.execute(query + " FOR SHARE", (identity,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Datei nicht gefunden.")
+        if bound:
+            task = db.execute("SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
+            suffix = ":" + str(task["generation"]) if task["generation"] > 1 else ""
+            expected = uuid5(NAMESPACE_URL, "lumen-result:" + str(task_id) + suffix)
+            values = dict(id=expected, family=expected, purpose="task_result", author_id=task["actor_id"],
+                          workspace_id=task["workspace_id"], version=1, mime="text/markdown", current=True, trashed=False)
+            if (task["state"] != "completed" or task["artifact_id"] != row["id"]
+                    or not isinstance(task["result"], str)
+                    or any(row[key] != value for key, value in values.items())):
+                raise HTTPException(409, "Die Ergebnisdatei gehört nicht zu dieser Auftragsfassung.")
+            data = task["result"].encode()
+            if len(data) > 2 * 1024**2 or row["size"] != len(data) or row["sha256"] != hashlib.sha256(data).hexdigest():
+                raise HTTPException(409, "Die Ergebnisdatei stimmt nicht mit dem Auftrag überein.")
+        read_result(db, task_id, user, area="artifacts")
+    return row, bound
+
+
+def file_record(identity, user):
+    with connection(user["id"]) as db:
+        return _read_file(db, identity, user)[0]
 
 
 @router.get("/files/{identity}")
 def metadata(identity: UUID, user=Depends(current_user)):
-    return public_file(file_record(identity, user))
+    with connection(user["id"]) as db:
+        return public_file(_read_file(db, identity, user)[0])
 
 
 @router.get("/files/{identity}/access")
 def file_access(identity: UUID, user=Depends(current_user)):
-    row = file_record(identity, user)
     with connection(user["id"]) as db:
-        return db.execute("""SELECT u.id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
+        row, bound = _read_file(db, identity, user)
+        result = db.execute("""SELECT u.id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
             WHERE m.workspace_id=%s ORDER BY u.name,u.id""", (row["workspace_id"],)).fetchall()
+        if bound:
+            _read_file(db, identity, user)
+        return result
 
 
 @router.get("/files/{identity}/content")
 def download(identity: UUID, preview: bool = False, user=Depends(current_user), request: Request = None):
-    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        row, bound = _read_file(db, identity, user)
     safe = {
         "image/png",
         "image/jpeg",
@@ -554,10 +593,25 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user), 
         "video/ogg",
     }
     inline = preview and row["mime"] in safe
-    source = open_content(identity)
+    if bound:
+        with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"])) as stored:
+            data = stored.read(2 * 1024**2 + 1)
+        if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+            raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.")
+        source = io.BytesIO(data)
+    else:
+        source = open_content(identity)
+    fields = ("id", "family", "version", "revision", "purpose", "author_id", "workspace_id", "mime",
+              "current", "trashed", "size", "sha256", "storage_target", "storage_key")
+    def validate():
+        with connection(user["id"]) as db:
+            current, current_bound = _read_file(db, identity, user)
+            if current_bound != bound or any(current[key] != row[key] for key in fields):
+                raise HTTPException(409, "Die Ergebnisdatei wurde während des Lesens geändert oder entzogen.")
     from .file_ranges import response
     return response(
         source, row["size"], row["sha256"], request,
+        validate=validate if bound or row["purpose"] == "task_result" else None,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
             "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -634,21 +688,26 @@ def result_artifact(db, task, result, audio=None):
 
 @router.get("/files/{identity}/activity")
 def activity(identity: UUID, user=Depends(current_user)):
-    row = file_record(identity, user)
     with connection(user["id"]) as db:
-        return db.execute(
+        row, bound = _read_file(db, identity, user)
+        result = db.execute(
             """SELECT kind,created FROM events WHERE workspace_id=%s
             AND kind LIKE 'file.%%' AND (payload->>'family'=%s OR payload->>'id' IN
             (SELECT id::text FROM files WHERE family=%s AND workspace_id=%s))
             ORDER BY id DESC LIMIT 50""",
             (row["workspace_id"], str(row["family"]), row["family"], row["workspace_id"]),
         ).fetchall()
+        if bound:
+            _read_file(db, identity, user)
+        return result
 
 
 @router.get("/files/{identity}/versions")
 def versions(identity: UUID, user=Depends(current_user)):
-    row = file_record(identity, user)
     with connection(user["id"]) as db:
+        row, bound = _read_file(db, identity, user)
+        if bound:
+            return [public_file(row)]
         rows = db.execute(
             "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
             (row["family"], row["workspace_id"]),
