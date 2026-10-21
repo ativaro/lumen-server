@@ -391,30 +391,68 @@ def tasks(
         from .mobile_devices import AUDIO_KINDS
         hidden_kinds = list(AUDIO_KINDS)
     with connection(user["id"]) as db:
+        from . import desktop_app_tasks
+        desktop_app_tasks.check_reader(db, user)
         selection = TASK_SELECT
         if mobile:
             selection = selection.replace("t.*", "t.id,t.title,t.state,t.kind,t.revision,t.conversation_id", 1)
-        rows = db.execute(
-            selection
-            + """WHERE (%s OR NOT t.dismissed) AND NOT (t.kind = ANY(%s::text[]))
-            ORDER BY (t.state NOT IN ('completed','failed','cancelled','interrupted')) DESC,
-            t.created DESC,t.id DESC LIMIT %s""",
-            (include_dismissed, hidden_kinds, limit),
-        ).fetchall()
-    return [public_task(row) for row in rows]
+        items, after = [], None
+        while len(items) < limit:
+            condition = "WHERE (%s OR NOT t.dismissed) AND NOT (t.kind = ANY(%s::text[]))"
+            params = [include_dismissed, hidden_kinds]
+            if user.get('desktop_app') == 'compose':
+                condition += " AND t.actor_id=%s AND t.kind='text_transform' AND t.target='server' AND NOT t.tools_enabled"
+                params.append(user['id'])
+            if after:
+                condition += " AND ((t.state NOT IN ('completed','failed','cancelled','interrupted')),t.created,t.id)<(%s,%s,%s)"
+                params.extend(after)
+            candidates = db.execute(
+                "SELECT t.id,t.created,(t.state NOT IN ('completed','failed','cancelled','interrupted')) AS active FROM tasks t "
+                + condition + " ORDER BY active DESC,t.created DESC,t.id DESC LIMIT %s",
+                (*params, min(limit, 100)),
+            ).fetchall()
+            if not candidates:
+                break
+            for candidate in candidates:
+                after = candidate['active'], candidate['created'], candidate['id']
+                try:
+                    with db.transaction():
+                        items.append(public_task(_task_result(db, candidate['id'], user, selection)))
+                except HTTPException as error:
+                    if error.status_code not in (403, 404):
+                        raise
+                if len(items) == limit:
+                    break
+        desktop_app_tasks.check_reader(db, user)
+        return items
 
 
 @router.get("/tasks/{identity}")
 def task_details(identity: UUID, user=Depends(current_user)):
-    return public_task(get_task(identity, user))
+    from .desktop_app_tasks import read_result
+    with connection(user['id']) as db:
+        result = public_task(get_task(identity, user, transaction=db))
+        read_result(db, identity, user)
+        return result
 
 
-def get_task(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        row = db.execute(TASK_SELECT + "WHERE t.id=%s", (identity,)).fetchone()
-    if not row:
+def _task_result(db, identity, user, selection):
+    from .desktop_app_tasks import read_result
+    # Preserve RLS 404 before the private provenance fence can reveal existence.
+    if not db.execute('SELECT id FROM tasks WHERE id=%s', (identity,)).fetchone():
         raise HTTPException(404, "Auftrag nicht gefunden.")
+    bound = read_result(db, identity, user)
+    row = db.execute(selection + 'WHERE t.id=%s', (identity,)).fetchone()
+    row['can_control'] = not bound and row['can_write']
+    read_result(db, identity, user)
     return row
+
+
+def get_task(identity: UUID, user=Depends(current_user), *, transaction=None):
+    if transaction is not None:
+        return _task_result(transaction, identity, user, TASK_SELECT)
+    with connection(user['id']) as db:
+        return _task_result(db, identity, user, TASK_SELECT)
 
 
 def _control_access(db, identity, user):
@@ -501,6 +539,18 @@ def history(db, identity):
 
 @router.get("/tasks/{identity}/history")
 def task_history(identity: UUID, user=Depends(current_user)):
-    get_task(identity, user)
+    from .desktop_app_tasks import read_result
     with connection(user["id"]) as db:
-        return history(db, identity)
+        get_task(identity, user, transaction=db)
+        identities = db.execute(
+            """WITH RECURSIVE chain AS (
+              SELECT id,parent_id,1 AS depth FROM tasks WHERE id=%s
+              UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10
+            ) SELECT id FROM chain ORDER BY id""", (identity,),
+        ).fetchall()
+        for row in identities:
+            read_result(db, row['id'], user)
+        result = history(db, identity)
+        for row in identities:
+            read_result(db, row['id'], user)
+        return result

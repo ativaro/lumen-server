@@ -94,7 +94,7 @@ def test_readable_foreign_editor_has_no_originating_app_authority(paused_task):
     stranger, person = account()
     with connection() as db:
         db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (task['workspace_id'], person['id']))
-    assert stranger.get('/api/tasks/' + str(task['id'])).status_code == 200
+    assert stranger.get('/api/tasks/' + str(task['id'])).status_code == 403
     before = snapshot(task['id'])
     response = stranger.post('/api/tasks/' + str(task['id']) + '/pause')
     assert response.status_code == 403, response.text
