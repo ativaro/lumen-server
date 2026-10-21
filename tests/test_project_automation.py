@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import pytest
 from test_auth import account
 from test_projects import create, save, collection
 from server.db import connection
@@ -183,3 +184,137 @@ def test_scheduler_waits_for_dependencies_and_never_deadlocks_project_edit(isola
     with ThreadPoolExecutor(max_workers=2) as pool:
         list(pool.map(lambda _: tick(), range(2)))
     assert len(client.get(f"/api/projects/{space}/items/{item['id']}/runs").json()) == 1
+
+
+def test_busy_collection_keeps_original_due_actor_and_later_runs_once(isolated_database):
+    from uuid import uuid5
+    from test_project_scheduler_borrower import payload
+
+    owner, _ = account()
+    editor, actor = account()
+    space = collection(owner)["id"]
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (space, actor['id']))
+    _, item = setup(owner, space)
+    schedule(editor, space, item)
+    now = datetime.now(timezone.utc)
+    with connection() as db:
+        original = db.execute("UPDATE routines SET next_run=%s,project_error='Previous finding' "
+                              "WHERE project_item_id=%s RETURNING *",
+                              (now - timedelta(seconds=1), item['id'])).fetchone()
+    before = payload()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection(actor['id']) as blocker:
+            blocker.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE', (space,))
+            pool.submit(tick, now).result(timeout=3)
+            assert payload() == before
+    # Neither retry rewrites next_run to manufacture another due occurrence.
+    retry_at = now + timedelta(seconds=2)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: tick(retry_at), range(2)))
+    tick(retry_at + timedelta(seconds=1))
+    with connection() as db:
+        current = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
+        tasks = db.execute('SELECT * FROM tasks WHERE routine_id=%s', (original['id'],)).fetchall()
+        assert len(tasks) == 1
+        task = tasks[0]
+        expected = uuid5(original['id'], original['next_run'].isoformat())
+        assert task['actor_id'] == actor['id'] and task['workspace_id'] == actor['workspace_id']
+        assert task['routine_revision'] == original['revision']
+        assert task['idempotency_key'] == 'project:' + str(expected)
+        run = db.execute('SELECT * FROM project_runs WHERE task_id=%s', (task['id'],)).fetchone()
+        assert run['request_id'] == expected
+        assert str(run['item_id']) == item['id']
+        assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['n'] == 1
+        assert current['next_run'] == retry_at + timedelta(minutes=60)
+        assert current['user_id'] == original['user_id'] and current['revision'] == original['revision']
+        assert current['enabled'] and current['project_error'] == ''
+
+
+def test_project_try_busy_retains_its_existing_fifteen_second_policy(isolated_database):
+    from uuid import uuid5
+    from test_project_scheduler_borrower import scheduled
+
+    _, project, _, original, now = scheduled()
+    with connection() as blocker:
+        blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('project:' + project,))
+        tick(now)
+    with connection() as db:
+        row = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
+        assert row['next_run'] == now + timedelta(seconds=15)
+        assert row['enabled'] and row['revision'] == original['revision']
+        assert row['project_error'] == original['project_error']
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
+    tick(now + timedelta(seconds=14))
+    tick(now + timedelta(seconds=16))
+    with connection() as db:
+        run = db.execute('SELECT request_id FROM project_runs').fetchone()
+        assert run['request_id'] == uuid5(original['id'], row['next_run'].isoformat())
+
+
+def test_project_quota_http_failure_still_deactivates(isolated_database, monkeypatch):
+    from test_project_scheduler_borrower import scheduled
+
+    _, _, _, original, now = scheduled()
+    monkeypatch.setenv('LUMEN_USER_PENDING_TASKS', '0')
+    tick(now)
+    with connection() as db:
+        row = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
+        assert not row['enabled'] and row['revision'] == original['revision'] + 1
+        assert row['project_error'].startswith('Auftragslimit erreicht.')
+        assert row['next_run'] == now + timedelta(minutes=60)
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 0
+
+
+@pytest.mark.parametrize('gate', ['quiet', 'daily_limit', 'queued', 'running', 'idle', 'dependency'])
+def test_project_skip_gates_keep_existing_advance_policy(isolated_database, gate):
+    from uuid import uuid4
+    from test_project_scheduler_borrower import scheduled
+    from server.routines import quiet_until
+
+    client, project, item, original, now = scheduled()
+    if gate == 'dependency':
+        prerequisite = create(client, project, item['parent_id'], 'Not done', 'manual')
+        item = save(client, project, item, depends=[prerequisite['id']]).json()
+        with connection() as db:
+            state = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
+        schedule(client, project, item, version=state['revision'])
+    elif gate == 'quiet':
+        with connection() as db:
+            db.execute("UPDATE routines SET timezone='UTC',quiet_start=%s,quiet_end=%s WHERE id=%s",
+                       (now.hour, (now.hour + 1) % 24, original['id']))
+    elif gate == 'idle':
+        response = client.post(f'/api/projects/{project}/items/{item["id"]}/runs',
+                               json={'revision': item['revision'], 'request_id': str(uuid4())})
+        assert response.status_code == 200, response.text
+    else:
+        tasks = []
+        for _ in range(24 if gate == 'daily_limit' else 1):
+            response = client.post('/api/tasks', json={'prompt': 'Synthetic quota fixture',
+                                                       'idempotency_key': uuid4().hex})
+            assert response.status_code == 200, response.text
+            tasks.append(response.json()['id'])
+            if gate == 'daily_limit':
+                with connection() as db:
+                    db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (tasks[-1],))
+        with connection() as db:
+            db.execute('UPDATE tasks SET routine_id=%s,state=%s WHERE id=ANY(%s::uuid[])',
+                       (original['id'], 'completed' if gate == 'daily_limit' else gate, tasks))
+    with connection() as db:
+        original = db.execute('UPDATE routines SET next_run=%s WHERE id=%s RETURNING *',
+                              (now - timedelta(seconds=1), original['id'])).fetchone()
+        before = db.execute('SELECT (SELECT count(*) FROM tasks) tasks,'
+                            '(SELECT count(*) FROM outbox) outbox,(SELECT count(*) FROM project_runs) runs').fetchone()
+    tick(now)
+    with connection() as db:
+        current = db.execute('SELECT * FROM routines WHERE id=%s', (original['id'],)).fetchone()
+        after = db.execute('SELECT (SELECT count(*) FROM tasks) tasks,'
+                           '(SELECT count(*) FROM outbox) outbox,(SELECT count(*) FROM project_runs) runs').fetchone()
+    assert before == after
+    assert current['enabled'] and current['revision'] == original['revision']
+    assert current['next_run'] == (quiet_until(original, now) if gate == 'quiet' else now + timedelta(minutes=60))
+    if gate in ('idle', 'dependency'):
+        assert current['project_error'] and current['project_error'] != original['project_error']
+    else:
+        assert current['project_error'] == original['project_error']

@@ -252,6 +252,8 @@ def tick(now=None):
             WHERE r.enabled AND u.active AND m.role IN ('manager','editor') AND r.next_run<=%s ORDER BY r.next_run FOR UPDATE OF r SKIP LOCKED LIMIT 20""",
             (now,),
         ).fetchall()
+        from .project_automation import _CollectionBusy
+
         for r in rows:
             entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
             if any(e['archived'] for e in entries):
@@ -261,63 +263,68 @@ def tick(now=None):
                 "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL AND created>now()-interval '24 hours'",
                 (r["user_id"],),
             ).fetchone()["n"]
-            db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (next_time(r, now), r["id"]))
-            wake = quiet_until(r, now)
-            if wake:
-                db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
-                continue
-            if count >= 24:
-                continue
-            if db.execute(
-                "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)
-            ).fetchone():
-                continue
-            if r["project_item_id"]:
-                from .project_automation import dispatch
+            # A busy collection must restore the due time and newly acquired project lock together.
+            try:
+                with db.transaction():
+                    db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (next_time(r, now), r["id"]))
+                    wake = quiet_until(r, now)
+                    if wake:
+                        db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
+                        continue
+                    if count >= 24:
+                        continue
+                    if db.execute(
+                        "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)
+                    ).fetchone():
+                        continue
+                    if r["project_item_id"]:
+                        from .project_automation import dispatch
 
-                dispatch(db, r, now)
-                continue
-            if r["watch_project"]:
-                from .project_watch import dispatch
+                        dispatch(db, r, now)
+                        continue
+                    if r["watch_project"]:
+                        from .project_watch import dispatch
 
-                dispatch(db, r, now)
-                continue
-            latest = db.execute(
-                "SELECT COALESCE(max(e.id),0) AS n FROM events e JOIN memberships m ON m.workspace_id=e.workspace_id AND m.user_id=%s WHERE e.kind=%s",
-                (r["user_id"], r["trigger"]),
-            ).fetchone()["n"]
-            if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
-                continue
-            db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, r["id"]))
-            task_id = uuid4()
-            # One wall-clock occurrence during a repeated DST hour; overdue runs coalesce.
-            slot = r["next_run"].astimezone(ZoneInfo(r["timezone"])).strftime("%Y-%m-%dT%H:%M")
-            occurrence = (
-                str(r["id"]) + ":" + (str(latest) if r["trigger"] not in ("interval", "schedule") else slot)
-            )
-            inserted = db.execute(
-                """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs)
+                        dispatch(db, r, now)
+                        continue
+                    latest = db.execute(
+                        "SELECT COALESCE(max(e.id),0) AS n FROM events e JOIN memberships m ON m.workspace_id=e.workspace_id AND m.user_id=%s WHERE e.kind=%s",
+                        (r["user_id"], r["trigger"]),
+                    ).fetchone()["n"]
+                    if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
+                        continue
+                    db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, r["id"]))
+                    task_id = uuid4()
+                    # One wall-clock occurrence during a repeated DST hour; overdue runs coalesce.
+                    slot = r["next_run"].astimezone(ZoneInfo(r["timezone"])).strftime("%Y-%m-%dT%H:%M")
+                    occurrence = (
+                        str(r["id"]) + ":" + (str(latest) if r["trigger"] not in ("interval", "schedule") else slot)
+                    )
+                    inserted = db.execute(
+                        """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs)
               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
-                (
-                    task_id,
-                    r["workspace_id"],
-                    r["user_id"],
-                    r["name"],
-                    r["prompt"] or r["name"],
-                    r["kind"],
-                    occurrence,
-                    occurrence,
-                    r["id"],
-                    r["revision"],
-                    Jsonb(r["source_ids"]),
-                    task_id,
-                    Jsonb(r["service_refs"]),
-                ),
-            )
-            if inserted.fetchone():
-                if r.get('code_plan'):
-                    db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
-                db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
+                        (
+                            task_id,
+                            r["workspace_id"],
+                            r["user_id"],
+                            r["name"],
+                            r["prompt"] or r["name"],
+                            r["kind"],
+                            occurrence,
+                            occurrence,
+                            r["id"],
+                            r["revision"],
+                            Jsonb(r["source_ids"]),
+                            task_id,
+                            Jsonb(r["service_refs"]),
+                        ),
+                    )
+                    if inserted.fetchone():
+                        if r.get('code_plan'):
+                            db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
+                        db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
+            except _CollectionBusy:
+                continue
 
 
 def validate_sources(db, identities, *, destination=None):

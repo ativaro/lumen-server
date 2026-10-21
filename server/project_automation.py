@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4, uuid5
 from fastapi import HTTPException
+from psycopg.errors import LockNotAvailable
 from .content import personal_storage
 from .project_collections import project as collection, changed
 from .context import prepare
@@ -19,6 +20,10 @@ from .projects import (
     run_context,
     start_run,
 )
+
+
+class _CollectionBusy(Exception):
+    pass
 
 
 def pause_related(db, project_id, identity):
@@ -108,6 +113,14 @@ def dispatch(db, routine, now):
                     revision=item["revision"],
                     request_id=uuid5(routine["id"], routine["next_run"].isoformat()),
                 )
+                try:
+                    with db.transaction():
+                        db.execute(
+                            "SELECT id FROM project_collections WHERE id=%s FOR UPDATE NOWAIT",
+                            (routine["project_id"],),
+                        )
+                except LockNotAvailable:
+                    raise _CollectionBusy from None
                 task = start_run(db, routine["project_id"], item["id"], request, {"id": routine["user_id"]})
                 db.execute(
                     "UPDATE tasks SET routine_id=%s,routine_revision=%s WHERE id=%s",
