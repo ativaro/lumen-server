@@ -72,7 +72,12 @@ BEGIN
   RAISE EXCEPTION 'result classification changed; retry' USING ERRCODE='42501';
  END IF;
  IF reader_kind='compose' AND (job.actor_id IS DISTINCT FROM lumen_uid()
- OR job.kind<>'text_transform' OR job.target<>'server' OR job.tools_enabled) THEN
+ OR job.kind<>'text_transform' OR job.target<>'server' OR job.tools_enabled
+ OR job.parent_id IS NOT NULL OR job.conversation_id IS DISTINCT FROM job.id
+ OR job.context_ids IS DISTINCT FROM '[]'::jsonb OR job.attachments IS DISTINCT FROM '[]'::jsonb
+ OR job.service_refs IS DISTINCT FROM '[]'::jsonb OR job.history_snapshot IS DISTINCT FROM '[]'::jsonb
+ OR job.routine_id IS NOT NULL OR job.media_file IS NOT NULL OR job.photo_import_id IS NOT NULL
+ OR job.photo_recipe IS NOT NULL OR job.model IS NOT NULL OR job.persona_choice IS DISTINCT FROM '') THEN
   RAISE EXCEPTION 'result outside Compose scope' USING ERRCODE='42501';
  END IF;
  IF known_bound THEN
@@ -80,6 +85,8 @@ BEGIN
   OR lumen_desktop_text_contract(job) IS DISTINCT FROM proof.contract_hash THEN
    RAISE EXCEPTION 'result contract changed' USING ERRCODE='42501';
   END IF;
+ END IF;
+ IF known_bound OR reader_kind='compose' THEN
   PERFORM 1 FROM workspaces WHERE id=job.workspace_id AND owner_id=lumen_uid() AND private FOR SHARE;
   IF NOT FOUND THEN RAISE EXCEPTION 'result storage unavailable' USING ERRCODE='42501'; END IF;
  END IF;

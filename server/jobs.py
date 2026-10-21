@@ -493,33 +493,56 @@ def dismiss_task(identity: UUID, user=Depends(current_user)):
 
 @router.get("/conversations")
 def conversations(before: UUID | None = None, user=Depends(current_user)):
+    from . import desktop_app_tasks
     with connection(user["id"]) as db:
-        rows = db.execute(
-            """WITH latest AS (
-          SELECT DISTINCT ON (conversation_id) * FROM tasks
-          WHERE kind='assistant' AND NOT dismissed
-          ORDER BY conversation_id,created DESC,id DESC
-        ) SELECT latest.id,root.title,latest.state,latest.created,latest.conversation_id,
-          lumen_role(latest.workspace_id) IN ('manager','editor') AS can_write
-        FROM latest
-        JOIN tasks root ON root.id=latest.conversation_id AND root.workspace_id=latest.workspace_id
-        WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s))
-        ORDER BY latest.created DESC,latest.id DESC LIMIT 6""",
-            (before, before),
-        ).fetchall()
-    return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
+        desktop_app_tasks.check_reader(db, user)
+        rows, after = [], before
+        selection = TASK_SELECT.replace('t.*', 't.id,t.kind,t.state,t.created,t.conversation_id', 1)
+        while len(rows) < 6:
+            candidates = db.execute(
+                """WITH latest AS (
+                  SELECT DISTINCT ON (conversation_id) id,conversation_id,workspace_id,created FROM tasks
+                  WHERE kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC
+                ) SELECT latest.id FROM latest
+                JOIN tasks root ON root.id=latest.conversation_id AND root.workspace_id=latest.workspace_id
+                WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s))
+                ORDER BY latest.created DESC,latest.id DESC LIMIT 6""", (after, after),
+            ).fetchall()
+            if not candidates:
+                break
+            for candidate in candidates:
+                after = candidate['id']
+                try:
+                    with db.transaction():
+                        row = _task_result(db, candidate['id'], user, selection)
+                        if row['kind'] == 'assistant':
+                            rows.append(dict(id=row['id'], title=row['conversation_title'], state=row['state'],
+                                             created=row['created'], conversation_id=row['conversation_id'], can_write=row['can_write']))
+                except HTTPException as error:
+                    if error.status_code not in (403, 404):
+                        raise
+                if len(rows) == 6:
+                    break
+        desktop_app_tasks.check_reader(db, user)
+        return {"items": rows[:5], "next": str(rows[4]["id"]) if len(rows) > 5 else None}
 
 
 @router.get("/conversations/{identity}")
 def latest_conversation(identity: UUID, user=Depends(current_user)):
+    from .desktop_app_tasks import read_result
     with connection(user["id"]) as db:
         row = db.execute(
-            TASK_SELECT + """WHERE t.conversation_id=%s AND t.kind='assistant' AND NOT t.dismissed
-            ORDER BY t.created DESC,t.id DESC LIMIT 1""", (identity,),
+            """SELECT id FROM tasks WHERE conversation_id=%s AND kind='assistant' AND NOT dismissed
+            ORDER BY created DESC,id DESC LIMIT 1""", (identity,),
         ).fetchone()
-    if not row:
-        raise HTTPException(404, "Gespräch nicht gefunden.")
-    return public_task(row)
+        if not row:
+            raise HTTPException(404, "Gespräch nicht gefunden.")
+        task = get_task(row['id'], user, transaction=db)
+        if task['kind'] != 'assistant' or task['conversation_id'] != identity or task['dismissed']:
+            raise HTTPException(409, 'Gespräch inzwischen geändert. Bitte neu laden.')
+        result = public_task(task)
+        read_result(db, task['id'], user)
+        return result
 
 
 def history(db, identity):
@@ -542,14 +565,15 @@ def task_history(identity: UUID, user=Depends(current_user)):
     from .desktop_app_tasks import read_result
     with connection(user["id"]) as db:
         get_task(identity, user, transaction=db)
-        identities = db.execute(
-            """WITH RECURSIVE chain AS (
+        chain = """WITH RECURSIVE chain AS (
               SELECT id,parent_id,1 AS depth FROM tasks WHERE id=%s
               UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM tasks t JOIN chain c ON t.id=c.parent_id WHERE c.depth<10
-            ) SELECT id FROM chain ORDER BY id""", (identity,),
-        ).fetchall()
+            ) SELECT id,parent_id FROM chain ORDER BY id"""
+        identities = db.execute(chain, (identity,)).fetchall()
         for row in identities:
             read_result(db, row['id'], user)
+        if db.execute(chain, (identity,)).fetchall() != identities:
+            raise HTTPException(409, 'Gesprächsverlauf inzwischen geändert. Bitte neu laden.')
         result = history(db, identity)
         for row in identities:
             read_result(db, row['id'], user)
