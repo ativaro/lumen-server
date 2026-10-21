@@ -53,3 +53,36 @@ verwenden; ein bloßer JS-Entwurf ersetzt keinen gespeicherten Agenda-/Radio-Bes
 Grenze: für diese Audio-Devicewege gelten `media` und `tasks`; byte-/quellbezogene Rechte
 kommen konkret hinzu. Task-Opt-out wird nicht durch eine geliehene Browseridentität umgangen.
 Die Native-Host-Capture-/Dateiauswahl-/Mikrofon-Abnahme ist ein getrennter Installationsbeleg.
+
+## Bibliothek & Studio (21.10.2026)
+
+Audio Studio verwendet eine gemeinsame Bibliothek links und einen Editor rechts. Die
+Tabs Transkript/Skript, Ergebnis und Quellen ersetzen die gleichzeitig offenen
+Formularblöcke. Aufnahme und Verarbeitung öffnen eigene Dialoge. Vorhandene
+Aufnahmen, gespeicherte Inhalte, Revisionen, Papierkorb und Native-Hooks bleiben
+beim selben Server-Vertrag; es gibt keine zweite Desktop-Implementierung.
+
+Der Player zeigt eine echte, optional aus der gewählten Aufnahme berechnete Wellenform,
+Position und Geschwindigkeit. Die Analyse bleibt auf 15 Minuten/32 MiB begrenzt und
+blockiert keine Wiedergabe. Kein vorgetäuschtes Signal bei nicht dekodierbaren Dateien.
+Ergebnisse bleiben im Editor; laufende Aufträge werden dort abgefragt. Übernehmen eines
+Ergebnisses ersetzt vorhandenen Text nur nach Bestätigung. Speichern startet keine KI.
+
+`GET /api/media/processing` liefert für das berechtigte Konto die lokalen ASR-Daten
+und die nutzbaren Textmodelle ohne Schlüssel. Anbieterermittlung erfolgt erst beim
+Öffnen des Dialogs und blockiert die Bibliothek nicht. Die Modellwahl gilt für neue
+Textaufträge dieser Sitzung und wird tatsächlich an den vorhandenen Producer übergeben.
+Der zusätzliche freie Nachbearbeitungsauftrag geht direkt an das LLM; keine Wortfilter
+oder anwendungsspezifische Interpretation. Modell/Prompt sind Teil des unveränderlichen
+Auftragsvertrags. Bestehende Null-Modell-Verträge behalten ihre Prüfsumme.
+
+Spracherkennung ist weiterhin lokal (whisper.cpp), Textaufbereitung verwendet die
+gewählte bestehende KI-Anbindung. Deren Inferenzort wird nicht aus dem Namen geraten.
+Cloud-ASR ist nicht implementiert und wird im Dialog ausdrücklich so bezeichnet.
+Aufnahmen aus Mobile/Drive erscheinen über die bestehende persönliche Medienbibliothek;
+ein nativer iPhone-Mikrofonrecorder oder ein neuer iOS-Build ist nicht Teil dieser Web-Änderung.
+
+Verifikation: PostgreSQL/ACL-/Contract-Tests sowie Browserregression mit synthetischen
+API-Antworten für Player/Wellenform, Textmodell und Auftrag, Blankzeilen/Persistenz,
+verspätete Native-Imports, Papierkorb und Wiederherstellen. Vergleich in vier Themes
+bei 390/1440 Pixeln. Keine Behauptung einer echten Inferenz- oder Hardware-Mikrofonabnahme.

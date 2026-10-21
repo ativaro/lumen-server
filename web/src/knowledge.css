@@ -439,7 +439,7 @@ img.ProseMirror-separator {
 .panorama[data-page=note] .knowledge-notes > :not(.knowledge-note-list) { margin-right: 16px; }
 .panorama[data-page=note] .knowledge-notes > input { flex-shrink: 0; width: auto; }
 .panorama[data-page=note] .knowledge-list-heading h2 { font-size: 12px; }
-.panorama[data-page=note] .knowledge-note-list { flex: 1; min-height: 0; max-height: none; }
+.panorama[data-page=note] .knowledge-note-list { flex: 1; min-height: 0; max-height: none; padding-inline-end: 16px; }
 .panorama[data-page=note] .knowledge-editor { display: flex; flex-direction: column; min-height: 0; overflow: auto; gap: 0; padding: 0; }
 .panorama[data-page=note] .knowledge-note-heading { position: relative; display: flex; flex-direction: column; flex-shrink: 0; gap: 4px; padding: 12px 24px; }
 .panorama[data-page=note] .knowledge-note-heading .inline-actions { margin: 0; gap: 8px; }
@@ -499,6 +499,7 @@ img.ProseMirror-separator {
  .panorama[data-page=note] .knowledge-workspace { display: flex; flex-direction: column; overflow: visible; }
  .panorama[data-page=note] .knowledge-navigation { flex-shrink: 0; }
  .panorama[data-page=note] .knowledge-notes { flex-shrink: 0; max-height: 280px; padding: 0 0 16px; border: 0; }
+ .panorama[data-page=note] .knowledge-note-list { padding-inline: 8px; }
  .panorama[data-page=note] .knowledge-editor { flex: none; min-height: 70dvh; border-left: 0; }
  .panorama[data-page=note] .knowledge-note-heading { padding: 16px; }
  .panorama[data-page=note] .note-rich-text { min-height: 24rem; padding: 16px; }

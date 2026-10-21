@@ -1,0 +1,100 @@
+.panorama[data-page=media] .audio-studio{min-width:0}
+.panorama[data-page=media] .audio-studio .page-title{margin-bottom:22px}
+.panorama[data-page=media] .audio-studio .page-actions{flex-wrap:wrap;gap:8px}
+.panorama[data-page=media] .audio-view-tabs{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
+.panorama[data-page=media] .audio-status{margin:8px 0;color:var(--muted);font-size:13px}
+.panorama[data-page=media] .audio-workbench{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:660px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface);overflow:hidden}
+.panorama[data-page=media] .audio-library{min-width:0;padding:20px 12px 12px;display:flex;flex-direction:column;gap:16px;border-right:1px solid var(--line)}
+.panorama[data-page=media] .audio-library-heading{display:flex;align-items:center;justify-content:space-between;padding:0 8px;gap:8px}
+.panorama[data-page=media] .audio-library-heading h2{font-size:16px;font-weight:500;margin:0}
+.panorama[data-page=media] .audio-library-heading button,.panorama[data-page=media] .audio-row-action{padding:8px;min-width:34px;min-height:34px}
+.panorama[data-page=media] .audio-library-items{display:flex;flex-direction:column;gap:5px;max-height:560px;overflow-y:auto;padding:1px 4px 4px}
+.panorama[data-page=media] .audio-library-row{display:flex;align-items:center;gap:2px;border:1px solid transparent;border-radius:12px;min-width:0}
+.panorama[data-page=media] .audio-library-row.selected,.panorama[data-page=media] .audio-history-item.selected{background:var(--soft);border-color:var(--line)}
+.panorama[data-page=media] .audio-library-item{display:flex;align-items:center;gap:12px;min-width:0;flex:1;text-align:left;padding:14px 10px;border:0;background:transparent;box-shadow:none;justify-content:flex-start}
+.panorama[data-page=media] .audio-library-item>svg{flex-shrink:0;color:var(--accent)}
+.panorama[data-page=media] .audio-library-item>span{display:flex;flex-direction:column;gap:6px;min-width:0}
+.panorama[data-page=media] .audio-library-item strong{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500}
+.panorama[data-page=media] .audio-library-item small{color:var(--muted);font-size:12px}
+.panorama[data-page=media] .audio-row-action{margin-right:4px;opacity:.72;background:transparent;border-color:transparent;box-shadow:none}
+.panorama[data-page=media] .audio-row-action:hover,.panorama[data-page=media] .audio-row-action:focus-visible{opacity:1;border-color:var(--line)}
+.panorama[data-page=media] .audio-library-empty{margin:0;padding:10px;font-size:13px;line-height:1.6}
+.panorama[data-page=media] .audio-history{border-top:1px solid var(--line);padding:14px 8px;margin-top:auto}
+.panorama[data-page=media] .audio-history summary{font-size:13px;color:var(--muted);cursor:pointer}
+.panorama[data-page=media] .audio-history summary span{float:right}
+.panorama[data-page=media] .audio-history-item{display:flex;flex-direction:column;gap:5px;text-align:left;width:100%;padding:10px 8px;margin-top:8px;border:1px solid transparent;background:transparent;box-shadow:none}
+.panorama[data-page=media] .audio-history-item strong{font-size:12px;font-weight:500;overflow-wrap:anywhere}
+.panorama[data-page=media] .audio-history-item small{font-size:12px;color:var(--muted)}
+.panorama[data-page=media] .audio-trash{justify-content:flex-start;align-self:flex-start;margin:0 8px;background:transparent;border:0;box-shadow:none;font-size:13px}
+.panorama[data-page=media] .audio-editor{min-width:0;padding:24px;display:flex;flex-direction:column;gap:20px}
+.panorama[data-page=media] .audio-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.panorama[data-page=media] .audio-editor-heading>div{min-width:0}
+.panorama[data-page=media] .audio-editor-heading h2{margin:6px 0 0;font-size:22px;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
+.panorama[data-page=media] .audio-editor-heading>button{flex-shrink:0}
+.panorama[data-page=media] .audio-processing-summary{display:flex;justify-content:flex-start;flex-wrap:wrap;gap:10px 20px;padding:0;min-height:26px;font-size:12px;background:none;border:0;box-shadow:none;color:var(--muted);text-align:left}
+.panorama[data-page=media] .audio-processing-summary>span{display:flex;align-items:center;gap:7px;min-width:0;overflow-wrap:anywhere}
+.audio-dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex-shrink:0}.audio-dot.ready{background:var(--accent)}
+.panorama[data-page=media] .audio-welcome{padding:24px 16px;text-align:center;max-width:540px;align-self:center;color:var(--muted)}
+.panorama[data-page=media] .audio-welcome>svg{color:var(--accent)}
+.panorama[data-page=media] .audio-welcome h3{font-size:18px;font-weight:500;color:var(--text);margin:12px 0 8px}
+.panorama[data-page=media] .audio-welcome p{font-size:13px;line-height:1.6;margin:0}
+.panorama[data-page=media] .audio-detail-tabs{display:flex;gap:20px;border-bottom:1px solid var(--line)}
+.panorama[data-page=media] .audio-detail-tabs>button{padding:10px 0 12px;background:none;box-shadow:none;border:0;border-bottom:2px solid transparent;border-radius:0;color:var(--muted);gap:7px}
+.panorama[data-page=media] .audio-detail-tabs>button[aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
+.panorama[data-page=media] .audio-detail-tabs span{font-size:11px;color:var(--muted)}
+.panorama[data-page=media] .audio-detail-content{min-width:0;flex:1}
+.panorama[data-page=media] .audio-fields{display:flex;flex-direction:column;gap:20px;padding:0;margin:0;border:0;min-width:0}
+.panorama[data-page=media] .audio-fields label{display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--muted)}
+.panorama[data-page=media] .audio-fields input,.panorama[data-page=media] .audio-fields textarea{margin:0;width:100%}
+.panorama[data-page=media] .audio-fields textarea{min-height:248px;resize:vertical;line-height:1.8;font-family:inherit;font-size:14px;border-color:var(--line);background:var(--window);padding:16px}
+.panorama[data-page=media] .audio-transcript-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:-12px}
+.panorama[data-page=media] .audio-transcript-heading button{font-size:12px;padding:7px 10px}
+.panorama[data-page=media] .audio-create{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.panorama[data-page=media] .audio-create p{color:var(--muted);font-size:12px;line-height:1.6;margin:0;max-width:330px}
+.panorama[data-page=media] .audio-create button{flex-shrink:0}
+.panorama[data-page=media] .audio-options summary,.panorama[data-page=media] .audio-voice summary{cursor:pointer;color:var(--muted);font-size:13px}
+.panorama[data-page=media] .audio-options label{margin-top:14px}
+.panorama[data-page=media] .audio-refine{border-top:1px solid var(--line);padding-top:18px}
+.panorama[data-page=media] .audio-refine label{display:block;font-size:13px;margin-bottom:10px}
+.panorama[data-page=media] .audio-refine>div{display:flex;gap:8px}
+.panorama[data-page=media] .audio-refine input{min-width:0;flex:1;margin:0}
+.panorama[data-page=media] .audio-refine button{flex-shrink:0}
+.panorama[data-page=media] .audio-editor-footer{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:16px;font-size:12px;color:var(--muted)}
+.panorama[data-page=media] .audio-result-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.panorama[data-page=media] .audio-result h3{font-weight:500;font-size:18px}
+.panorama[data-page=media] .audio-result .answer{margin:16px 0}
+.panorama[data-page=media] .audio-all-tasks{margin:12px 0 0 8px}
+.panorama[data-page=media] .audio-job-progress{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--muted)}
+.panorama[data-page=media] .audio-sources p{font-size:13px;line-height:1.6}
+.panorama[data-page=media] .audio-sources fieldset{padding:0;border:0;margin:18px 0}
+.panorama[data-page=media] .audio-voice{border-top:1px solid var(--line);padding-top:18px}
+.panorama[data-page=media] .audio-voice summary svg{vertical-align:middle;margin-right:8px}
+.panorama[data-page=media] .audio-player{border:1px solid var(--line);border-radius:12px;background:var(--window);padding:18px}
+.audio-native{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.audio-waveform{display:flex;align-items:center;justify-content:center;gap:3px;height:80px;overflow:hidden}
+.audio-waveform>span:not(.audio-waveform-label){min-width:2px;max-width:6px;flex:1;border-radius:3px;background:var(--line)}
+.audio-waveform>span.played{background:var(--accent)}.audio-waveform-label{color:var(--muted);font-size:12px}
+.audio-transport{display:flex;align-items:center;gap:12px;margin-top:12px}
+.audio-transport>span{font-size:12px;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
+.audio-transport input[type=range]{flex:1;min-width:40px;padding:0;margin:0;accent-color:var(--accent)}
+.audio-transport select{width:74px;margin:0;padding:8px;font-size:12px}
+.audio-transport button{flex-shrink:0;padding:9px;min-width:38px;min-height:38px}
+.audio-record-dialog,.audio-processing-dialog{width:min(620px,calc(100vw - 32px));max-height:calc(100dvh - 48px);overflow-y:auto;padding:24px;background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 24px 80px #0005}
+.audio-record-dialog::backdrop,.audio-processing-dialog::backdrop{background:#0007}
+.audio-dialog-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px}
+.audio-dialog-heading h2{margin:6px 0 0;font-size:22px;font-weight:500}
+.audio-dialog-heading>button{flex-shrink:0;padding:8px}
+.audio-record-dialog>p,.audio-processing-dialog p{font-size:13px;line-height:1.6}
+.audio-record-dialog .recorder{margin:20px 0 0;padding:0;border:0;background:none}.audio-record-dialog .recorder h2{display:none}
+.audio-processing-dialog section{border-top:1px solid var(--line);padding:20px 0 0;margin-top:22px}
+.audio-processing-dialog h3{font-size:15px;font-weight:500;margin:0}
+.audio-processing-dialog label{display:flex;flex-direction:column;gap:8px;font-size:13px}
+.audio-processing-dialog select{width:100%;margin:0}
+.audio-engine-row{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:13px;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
+.audio-engine-row>span:first-child{display:flex;align-items:center;gap:8px}.audio-engine-row>span:last-child{color:var(--muted);font-size:12px}
+.audio-dialog-footer{display:flex;justify-content:flex-end;margin-top:24px}
+@media(max-width:1000px){.panorama[data-page=media] .audio-workbench{grid-template-columns:224px minmax(0,1fr)}.panorama[data-page=media] .audio-editor{padding:20px}.panorama[data-page=media] .audio-create{flex-direction:column;align-items:flex-start}}
+@media(max-width:700px){.panorama[data-page=media] .audio-studio .page-title{align-items:flex-start;flex-direction:column;gap:16px}.panorama[data-page=media] .audio-workbench{grid-template-columns:minmax(0,1fr);min-height:0}.panorama[data-page=media] .audio-library{border-right:0;border-bottom:1px solid var(--line);padding:16px 12px;gap:12px}.panorama[data-page=media] .audio-library-items{max-height:200px}.panorama[data-page=media] .audio-editor{padding:20px 16px;gap:16px}.panorama[data-page=media] .audio-editor-heading{align-items:flex-start}.panorama[data-page=media] .audio-editor-heading h2{font-size:20px}.panorama[data-page=media] .audio-editor-heading>button{padding:9px}.panorama[data-page=media] .audio-view-tabs{flex-wrap:wrap}.audio-transport{flex-wrap:wrap;gap:8px}.audio-transport input[type=range]{order:5;flex-basis:100%;min-height:28px}.audio-transport select{margin-left:auto}.audio-record-dialog,.audio-processing-dialog{padding:20px}.panorama[data-page=media] .audio-transcript-heading{align-items:flex-start;flex-direction:column}}
+
+.panorama[data-page=media] .audio-studio .media-upload{flex-direction:row;flex-wrap:nowrap;white-space:nowrap;min-height:44px;padding:10px 14px;gap:8px}
+@media(max-width:700px){.panorama[data-page=media] .audio-studio .page-actions{justify-content:flex-start;width:100%}}

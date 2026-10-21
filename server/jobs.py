@@ -233,7 +233,7 @@ def _request(body, user):
         from .engine import models
 
         if (
-            body.kind != "assistant"
+            body.kind not in ("assistant", "meeting_summary", "radio_script")
             or body.target != "server"
             or body.model not in {m["id"] for m in models(user=user)}
         ):

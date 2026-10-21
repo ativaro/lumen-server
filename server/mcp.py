@@ -639,8 +639,10 @@ def lumen_media_script(
     language: str = "",
     minutes: int = 5,
     attachments: list[dict] | None = None,
+    model: str | None = None,
+    instruction: str = "",
 ) -> dict:
-    """Queue a meeting summary or radio script from expressly selected text/notes. These contents go to the configured model provider. No microphone or automatic playback. mode is meeting or radio."""
+    """Queue a meeting summary or radio script from expressly selected text/notes. These contents go to the configured model provider. No microphone or automatic playback. mode is meeting or radio. Optional model selects an available account model; instruction is an explicit user refinement request."""
     from .devices import require
     from .media import script, Script
 
@@ -653,6 +655,8 @@ def lumen_media_script(
             Script(
                         mode=mode,
                 text=text,
+                model=model,
+                instruction=instruction,
                 source_ids=source_ids or [],
                 attachments=attachments or [],
                 language=language,

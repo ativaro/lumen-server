@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from "react";
-import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw } from "lucide-react";
+import { Headphones, Upload, RefreshCw, Plus, Save, Trash2, RotateCcw, Mic, SlidersHorizontal, X, FileText, ArrowRight } from "lucide-react";
 import { api, csrf, states, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { monoWav } from "./audio";
@@ -8,8 +8,12 @@ import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import { CodeTaskDetails } from "./code-task-details";
 import { audioImport } from "./media-import";
+import { AudioPlayer } from "./audio-player";
+import { AudioProcessing, type Processing } from "./media-processing";
+import { Answer } from "./answer";
+import "./media.css";
 
-type Recording = { id: string; name: string; mime: string; size: number };
+type Recording = { id: string; name: string; mime: string; size: number; created?:string };
 type AudioRecord = {id:string;title:string;mode:"meeting"|"radio";revision:number;archived:boolean;text:string;attachments:Attachment[];recording:string|null};
 export function Media({
   canCreate,
@@ -54,7 +58,12 @@ export function Media({
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const uploadAttempt = useRef<{blob: Blob; name: string; key: string} | null>(null);
   const contentPath = (id: string) => embedded ? "/api/media/recordings/" + id + "/content" : "/api/files/" + id + "/content";
-  function showTask(task: Task) { if (embedded) setSelectedTask(task); else openTask(task); }
+  function showTask(task: Task) { setSelectedTask(task); setTaskReload(value=>value+1); setDetail("result"); }
+  const [detail,setDetail]=useState("transcript"),[recordingOpen,setRecordingOpen]=useState(false),[settingsOpen,setSettingsOpen]=useState(false);
+  const [model,setModel]=useState(""),[processing,setProcessing]=useState<Processing|null>(null),[instruction,setInstruction]=useState("");
+  const [taskDetails,setTaskDetails]=useState(false),[taskReload,setTaskReload]=useState(0);
+  const recordingDialog=useRef<HTMLDialogElement>(null),[recordSaving,setRecordSaving]=useState(false);
+  useEffect(()=>{if(!recordingOpen)return;const opener=document.activeElement;const dialog=recordingDialog.current;dialog?.showModal();return()=>{dialog?.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[recordingOpen]);
   async function uploadRecording(blob: Blob, name: string) {
     if (!embedded) { const form = new FormData(); form.set("file", blob, name); return api("/files", form); }
     if (blob.size > 64 * 1024 ** 2) throw Error(tr("Maximal 64 MB pro Datei."));
@@ -68,19 +77,25 @@ export function Media({
     return result;
   }
   useEffect(() => {
-    if (!embedded || !selectedTask || ["completed", "failed", "cancelled", "interrupted"].includes(selectedTask.state)) return;
+    if (!selectedTask) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout>,failures=0,pollError="";
     const poll = async () => {
       try {
         const value = await api<Task>("/tasks/" + selectedTask.id, undefined, undefined, controller.signal);
-        if (!controller.signal.aborted) setSelectedTask(current => current?.id === value.id && value.revision >= current.revision ? value : current);
-      } catch (error) { if (!controller.signal.aborted) setError((error as Error).message); }
-      if (!controller.signal.aborted) timer = setTimeout(poll, 1200);
+        if (controller.signal.aborted) return;
+        failures=0;
+        if(pollError){const recovered=pollError;setError(current=>current===recovered?"":current);pollError="";}
+        setSelectedTask(current => current?.id === value.id && value.revision >= current.revision ? value : current);
+        if (!["completed", "failed", "cancelled", "interrupted"].includes(value.state)) timer = setTimeout(poll, 1200);
+      } catch (error) { if (!controller.signal.aborted) {
+        pollError=(error as Error).message;setError(pollError);
+        if(![401,403,404].includes((error as {status?:number}).status??0)&&failures++<3)timer=setTimeout(poll,2000*failures);
+      } }
     };
-    timer = setTimeout(poll, 1200);
+    void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [embedded, selectedTask?.id, selectedTask?.state]);
+  }, [selectedTask?.id, selectedTask?.state,taskReload]);
   const attempt = useRef({ payload: "", key: "" });
   async function submit(path: string, payload: Record<string, unknown>) {
     const signature = path + JSON.stringify(payload);
@@ -90,7 +105,7 @@ export function Media({
   }
   const [recordingDirty, setRecordingDirty] = useState(false);
   const signature = JSON.stringify([recordTitle, tab, text, attachments, file?.id ?? null]);
-  const dirty = recordingDirty || (record ? signature !== savedDraft.current : !!text || !!attachments.length || !!recordTitle);
+  const dirty = recordingDirty || !!instruction.trim() || (record ? signature !== savedDraft.current : !!text || !!attachments.length || !!recordTitle);
   useEffect(() => {
     onDirty(dirty);
     const warn = (e: BeforeUnloadEvent) => {
@@ -112,7 +127,7 @@ export function Media({
     [audio],
   );
   const draft = useRef("");
-  draft.current = JSON.stringify([recordTitle, tab, text, attachments, recordingDirty, file?.id ?? null]);
+  draft.current = JSON.stringify([recordTitle, tab, text, attachments, recordingDirty, file?.id ?? null,instruction]);
   useEffect(() => {
     if (!embedded) return;
     let active = true;
@@ -137,8 +152,8 @@ export function Media({
           blob = await response.blob();
         }
         if (!active || controller.signal.aborted || draft.current !== previousDraft) return false;
-        setRecord(null); setRecordTitle(""); newId.current = crypto.randomUUID();
-        setTab(payload.mode); setText(payload.text); setAttachments(payload.attachments);
+        setRecord(null); setRecordTitle(""); setInstruction(""); newId.current = crypto.randomUUID();
+        setTab(payload.mode); setText(payload.text); setAttachments(payload.attachments); setDetail("transcript"); setSelectedTask(null);
         if (recording && blob) { setFile(recording); setAudio(URL.createObjectURL(new Blob([blob], {type: recording.mime}))); }
         else { setFile(null); setAudio(""); }
         return true;
@@ -161,10 +176,10 @@ export function Media({
       api("/voice/status"),
       api("/media/records?archived=" + trash),
     ]);
-    setRecords(r);
+    setRecords(r);setTaskReload(value=>value+1);
     setFiles(f);
     setJobs(t);
-    setSelectedTask(current => { const next = t.find((task: Task) => task.id === current?.id); return next && (!current || next.revision >= current.revision) ? next : current; });
+    setSelectedTask(current => { const next = t.find((task: Task) => task.id === current?.id); return next && (!current || next.revision > current.revision) ? {...current,...next} : current; });
     setReady(s.ready);
     setVoice(v);
   }
@@ -184,7 +199,7 @@ export function Media({
     void run(refresh);
   }, [trash]);
   function clearRecord() {
-    setRecord(null); setRecordTitle(""); setText(""); setAttachments([]); setFile(null); setAudio("");
+    setRecord(null); setRecordTitle(""); setInstruction(""); setText(""); setAttachments([]); setFile(null); setAudio("");
     newId.current = crypto.randomUUID();
   }
   async function loadRecord(id: string, ask = true) {
@@ -204,7 +219,7 @@ export function Media({
     if (controller.signal.aborted || draft.current !== previousDraft) { if (url) URL.revokeObjectURL(url); return; }
     savedDraft.current = JSON.stringify([row.title, row.mode, row.text, row.attachments, row.recording]);
     setRecord(row); setRecordTitle(row.title); setText(row.text); setAttachments(row.attachments);
-    setFile(recording); setAudio(url); setTab(row.mode);
+    setFile(recording); setAudio(url); setInstruction(""); setTab(row.mode); setDetail("transcript"); setSelectedTask(null);
   }
   useEffect(() => {
     if (initialRecord && !busy && requestedRecord.current !== initialRecord) {
@@ -228,473 +243,128 @@ export function Media({
     setAudio(URL.createObjectURL(new Blob([blob], { type: value.mime })));
     setFile(value);
   }
-  return (
-    <>
-      <PageTitle
-        eyebrow={tr("AUFNEHMEN, VERSTEHEN, WEITERVERWENDEN")}
-        title={tr("Lumen Audio Studio")}
-      />
-      <div className="inbox-toolbar">
-        <div className="segmented" aria-label={tr("Medien-Ansichten")}>
-          {[
-            ["meeting", "Aufnahmen"],
-            ["radio", "Hörstücke"],
-          ].map(([id, title]) => (
-            <button
-              key={id}
-              aria-pressed={tab === id}
-              disabled={recordingDirty}
-              onClick={() => setTab(id)}
-            >
-              {tr(title)}
-            </button>
-          ))}
+  async function transcribe() {
+    if (!file) return;
+    const response=await fetch(contentPath(file.id));
+    if(!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
+    const converted=await monoWav(await response.blob());
+    const name=file.name.slice(0,130)+" – Spracherkennung "+file.id.slice(0,8)+".wav";
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await converted.arrayBuffer()))).map(v=>v.toString(16).padStart(2,"0")).join("");
+    const existing=await api((embedded?"/media/library?name=":"/files?name=")+encodeURIComponent(name));
+    let input=existing[0];
+    if(input&&input.sha256!==hash)throw Error(tr("Eine andere vorbereitete Aufnahme existiert bereits. Bitte in Drive prüfen."));
+    if(!input)input=await uploadRecording(converted,name);
+    showTask(await submit("/media/transcribe",{file_id:input.id}));
+    await refresh();
+  }
+  function canLeave() {return !recordingDirty&&(!dirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")));}
+  function fresh() {if(canLeave()){clearRecord();setSelectedTask(null);setDetail("transcript");}}
+  async function chooseFile(value:Recording) {
+    if(!canLeave())return;
+    const previous=draft.current;
+    const response=await fetch(contentPath(value.id));
+    if(!response.ok)throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
+    const blob=await response.blob();
+    if(previous!==draft.current)return;
+    clearRecord();setFile(value);setAudio(URL.createObjectURL(new Blob([blob],{type:value.mime})));
+    setSelectedTask(null);setDetail("transcript");
+  }
+  function closeRecording() {
+    if(recordSaving)return;
+    if(recordingDirty&&!confirm(tr("Aufnahme verwerfen? Noch nicht gespeichertes Audio geht verloren.")))return;
+    setRecordingOpen(false);setRecordingDirty(false);
+  }
+  const immutable=busy||recordingDirty||!canCreate||record?.archived===true;
+  const currentTitle=recordTitle||file?.name||tr(tab==="meeting"?"Neue Aufnahme":"Neues Hörstück");
+  return <div className="audio-studio">
+    <PageTitle eyebrow={tr("AUFNEHMEN, VERSTEHEN, WEITERVERWENDEN")} title={tr("Lumen Audio Studio")}>
+      <button type="button" onClick={()=>setSettingsOpen(true)}><SlidersHorizontal size={16}/>{tr("Verarbeitung")}</button>
+      <label className="media-upload"><Upload size={16}/>{tr("Importieren")}
+        <input className="sr-only" aria-label={tr("Aufnahme hochladen")} type="file" accept="audio/*" disabled={busy||!canCreate||recordingDirty}
+          onChange={event=>{const value=event.target.files?.[0];event.target.value="";if(!value)return;void run(async()=>{
+            if(value.size>64*1024**2)throw Error(tr("Maximal 64 MB pro Datei."));
+            await uploadRecording(value,value.name);await refresh();
+          });}}/>
+      </label>
+      <button className="primary" disabled={busy||!canCreate||recordingDirty} onClick={()=>{if(canLeave()){clearRecord();setSelectedTask(null);setRecordingOpen(true);}}}><Mic size={17}/>{tr("Aufnehmen")}</button>
+    </PageTitle>
+    <div className="audio-view-tabs inbox-toolbar">
+      <div className="segmented" aria-label={tr("Medien-Ansichten")}>{[["meeting","Aufnahmen"],["radio","Hörstücke & Radio"]].map(([id,title])=>
+        <button key={id} aria-pressed={tab===id} disabled={recordingDirty||busy} onClick={()=>{if(id!==tab&&canLeave()){clearRecord();setTab(id);setSelectedTask(null);setDetail("transcript");}}}>{tr(title)}</button>)}</div>
+      <button className="audio-refresh" disabled={busy} onClick={()=>void run(refresh)} aria-label={tr("Aktualisieren")}><RefreshCw size={16}/></button>
+    </div>
+    {error&&<p role="alert" className="error">{error}</p>}
+    {busy&&<p role="status" className="audio-status">{tr("Wird verarbeitet …")}</p>}
+    <div className="audio-workbench">
+      <aside className="audio-library" aria-label={tr("Audio-Bibliothek")}>
+        <div className="audio-library-heading"><h2>{tr(trash?"Papierkorb":"Bibliothek")}</h2><button aria-label={tr("Neuer Inhalt")} disabled={busy||recordingDirty||!canCreate} onClick={fresh}><Plus size={18}/></button></div>
+        <div className="audio-library-items">
+          {visibleRecords.filter(value=>value.mode===tab).map(value=><div className={"audio-library-row "+(record?.id===value.id?"selected":"")} key={value.id}>
+            <button className="audio-library-item" disabled={busy||recordingDirty} onClick={()=>void run(()=>loadRecord(value.id))}><FileText size={19}/><span><strong>{value.title}</strong><small>{tr(value.mode==="meeting"?"Transkript & Notizen":"Hörstück")}</small></span></button>
+            <button className="audio-row-action" disabled={busy||recordingDirty||!canCreate} aria-label={tr(value.archived?"Wiederherstellen":"In Papierkorb verschieben")+": "+value.title} onClick={()=>void run(async()=>{
+              if(record?.id===value.id&&dirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;
+              await api("/media/records/"+value.id+"/archive",{revision:value.revision,archived:!value.archived},"PATCH");
+              if(record?.id===value.id)clearRecord();await refresh();
+            })}>{value.archived?<RotateCcw size={15}/>:<Trash2 size={15}/>}</button>
+          </div>)}
+          {!trash&&tab==="meeting"&&files.map(value=><div className={"audio-library-row "+(!record&&file?.id===value.id?"selected":"")} key={value.id}>
+            <button className="audio-library-item" disabled={busy||recordingDirty} onClick={()=>void run(()=>chooseFile(value))}><Mic size={19}/><span><strong>{value.name}</strong><small>{(value.size/1024**2).toFixed(1)} MB · {tr("Audio")}</small></span></button>
+          </div>)}
+          {!visibleRecords.some(value=>value.mode===tab)&&(trash||tab!=="meeting"||!files.length)&&<p className="muted audio-library-empty">{tr(trash?"Der Papierkorb ist leer.":"Deine Aufnahmen und gespeicherten Texte erscheinen hier.")}</p>}
         </div>
-        <button disabled={busy} onClick={() => run(refresh)}>
-          <RefreshCw size={16} />
-          {tr("Aktualisieren")}
-        </button>
-      </div>
-      <section className="panel inbox-accounts media-records">
-        <div className="panel-heading"><h2>{tr(trash ? "Papierkorb" : "Deine Inhalte")}</h2>
-          <div className="inline-actions">
-            <button disabled={busy || recordingDirty} aria-pressed={trash} onClick={() => setTrash(!trash)}><Trash2 size={16}/>{tr(trash ? "Zurück" : "Papierkorb")}</button>
-            <button disabled={busy || recordingDirty} onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) clearRecord(); }}><Plus size={16}/>{tr("Neuer Inhalt")}</button>
-          </div></div>
-        {!visibleRecords.length && <p className="muted">{tr(trash ? "Der Papierkorb ist leer." : "Speichere eine Agenda oder die Quellen für dein nächstes Hörstück.")}</p>}
-        {visibleRecords.map(value => <div className="list-row" key={value.id}>
-          <button disabled={busy || recordingDirty} onClick={() => run(() => loadRecord(value.id))}>{value.title}</button>
-          <button disabled={busy || recordingDirty} aria-label={tr(value.archived ? "Wiederherstellen" : "In Papierkorb verschieben") + ": " + value.title}
-            onClick={() => run(async () => {
-              if (record?.id === value.id && dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
-              await api("/media/records/" + value.id + "/archive", {revision:value.revision,archived:!value.archived}, "PATCH");
-              if (record?.id === value.id) clearRecord();
-              await refresh();
-            })}>{value.archived ? <RotateCcw size={16}/> : <Trash2 size={16}/>}{tr(value.archived ? "Wiederherstellen" : "In Papierkorb")}</button>
-        </div>)}
-      </section>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {busy && <p role="status">{tr("Wird verarbeitet …")}</p>}
-      {tab === "meeting" && (
-        <Recorder
-          disabled={busy || !canCreate}
-          onDirty={setRecordingDirty}
-          save={async (blob, name) => {
-            const saved = await uploadRecording(blob, name);
-            // Upload is committed: a failed refresh must not make a retry duplicate it.
-            void run(async () => {
-              await refresh();
-              await preview(saved);
-            });
-          }}
-        />
-      )}
-      {tab === "meeting" && (
-        <div className="inbox-columns media-library">
-          <section className="panel inbox-list">
-            <div className="panel-heading">
-              <h2>{tr("Aufnahmen")}</h2>
-              <label className="media-upload">
-                <Upload size={17} />
-                {tr("Hochladen")}
-                <input
-                  aria-label={tr("Aufnahme hochladen")}
-                  className="sr-only"
-                  type="file"
-                  accept="audio/*"
-                  disabled={busy || !canCreate}
-                  onChange={(e) => {
-                    const recording = e.target.files?.[0];
-                    e.target.value = "";
-                    if (!recording) return;
-                    void run(async () => {
-                      if (recording.size > 64 * 1024 ** 2)
-                        throw Error(tr("Maximal 64 MB pro Datei."));
-                      await uploadRecording(recording, recording.name);
-                      await refresh();
-                    });
-                  }}
-                />
-              </label>
-            </div>
-            {!files.length && (
-              <p className="muted">
-                {tr("Lade eine Aufnahme hoch, die du hier verarbeiten darfst.")}
-              </p>
-            )}
-            {files.map((f) => (
-              <button
-                className={
-                  "inbox-message " + (file?.id === f.id ? "active" : "")
-                }
-                disabled={busy}
-                key={f.id}
-                onClick={() => run(() => preview(f))}
-              >
-                <strong>{f.name}</strong>
-                <small>{(f.size / 1024 ** 2).toFixed(1)} MB</small>
-              </button>
-            ))}
-          </section>
-          <section className="panel inbox-reading">
-            {file ? (
-              <>
-                <span className="eyebrow">{tr("AUFNAHME")}</span>
-                <h2>{file.name}</h2>
-                <audio
-                  controls
-                  preload="metadata"
-                  src={audio}
-                  className="media-player"
-                  aria-label={tr("Aufnahme abspielen")}
-                />
-                <p>
-                  {tr(
-                    "Die Aufnahme wird im Browser vorbereitet und als eigene WAV-Datei gespeichert. Erkennung auf deinem Server · maximal 15 Minuten / 32 MB.",
-                  )}
-                </p>
-                <button
-                  className="primary"
-                  disabled={busy || !ready || !canCreate}
-                  onClick={() =>
-                    run(async () => {
-                      const response = await fetch(
-                        contentPath(file.id),
-                      );
-                      if (!response.ok)
-                        throw Error(
-                          tr("Die Aufnahme konnte nicht geladen werden."),
-                        );
-                      let converted: Blob;
-                      try {
-                        converted = await monoWav(await response.blob());
-                      } catch (e) {
-                        throw Error(tr((e as Error).message));
-                      }
-                      const name =
-                        file.name.slice(0, 130) +
-                        " – Spracherkennung " +
-                        file.id.slice(0, 8) +
-                        ".wav";
-                      const hash = Array.from(
-                        new Uint8Array(
-                          await crypto.subtle.digest(
-                            "SHA-256",
-                            await converted.arrayBuffer(),
-                          ),
-                        ),
-                      )
-                        .map((v) => v.toString(16).padStart(2, "0"))
-                        .join("");
-                      const existing = await api(
-                        (embedded ? "/media/library?name=" : "/files?name=") +
-                          encodeURIComponent(name),
-                      );
-                      let input = existing[0];
-                      if (input && input.sha256 !== hash)
-                        throw Error(
-                          tr(
-                            "Eine andere vorbereitete Aufnahme existiert bereits. Bitte in Drive prüfen.",
-                          ),
-                        );
-                      if (!input) {
-                        input = await uploadRecording(converted, name);
-                      }
-                      const task = await submit("/media/transcribe", {
-
-                        file_id: input.id,
-                      });
-                      await refresh();
-                      if (!dirty) showTask(task);
-                    })
-                  }
-                >
-                  {tr("Lokal transkribieren")}
-                </button>
-              </>
-            ) : (
-              <Empty
-                title={tr("Eine Aufnahme auswählen.")}
-                text={tr("Die Wiedergabe startet erst durch dich.")}
-                icon={Headphones}
-              />
-            )}
-            {!ready && (
-              <div className="inbox-send-review">
-                <h3>{tr("Lokale Spracherkennung einrichten")}</h3>
-                <p>
-                  {tr(
-                    "Einmalig rund 190 MB herunterladen. Danach wird die Sprache ohne Cloud-Anbieter auf dem Server erkannt.",
-                  )}
-                </p>
-                {admin ? (
-                  <button
-                    disabled={busy}
-                    onClick={() =>
-                      run(async () => {
-                        await api("/speech/setup", {});
-                        await refresh();
-                      })
-                    }
-                  >
-                    {tr("Sprachmodell installieren")}
-                  </button>
-                ) : (
-                  <p>
-                    {tr(
-                      "Die Serververwaltung kann das Sprachmodell installieren.",
-                    )}
-                  </p>
-                )}
-              </div>
-            )}
-          </section>
+        <details className="audio-history"><summary>{tr("Ergebnisse & Verlauf")} <span>{jobs.length}</span></summary>
+          {!jobs.length&&<p className="muted">{tr("Noch keine Audio-Ergebnisse.")}</p>}
+          {jobs.map(task=><button className={"audio-history-item "+(selectedTask?.id===task.id?"selected":"")} key={task.id} onClick={()=>showTask(task)}><strong>{task.title}</strong><small>{tr(states[task.state]||task.state)}</small></button>)}
+        </details>
+        <button className="audio-trash" aria-pressed={trash} disabled={busy||recordingDirty} onClick={()=>{if(canLeave()){clearRecord();setTrash(!trash);}}}><Trash2 size={16}/>{tr(trash?"Zur Bibliothek":"Papierkorb")}</button>
+      </aside>
+      <section className="audio-editor" aria-label={tr("Audio bearbeiten")}>
+        <div className="audio-editor-heading"><div><span className="eyebrow">{tr(tab==="meeting"?"AUFNAHME & TRANSKRIPT":"HÖRSTÜCK & RADIO")}</span><h2>{currentTitle}</h2></div>
+          <button className="secondary" disabled={immutable||!recordTitle.trim()||!dirty} onClick={()=>void run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button></div>
+        <button className="audio-processing-summary" onClick={()=>setSettingsOpen(true)}><span><span className={"audio-dot "+(ready?"ready":"")}/>{tr(ready?"Spracherkennung: lokal auf dem Server":"Spracherkennung einrichten")}</span><span>{tr("Text-KI")}: {model||processing?.generation.model||tr("Kontoeinstellung")}<SlidersHorizontal size={13}/></span></button>
+        {audio&&<AudioPlayer src={audio}/>}
+        {!audio&&!record&&!text&&!attachments.length&&<div className="audio-welcome"><Headphones size={28}/><h3>{tr(tab==="meeting"?"Aus Gesprächen wird Klarheit.":"Deine Quellen. Dein Hörstück.")}</h3><p>{tr("Wähle einen Inhalt aus der Bibliothek oder beginne mit einem neuen Text. Audio aus deinem persönlichen Lumen Drive ist auch hier verfügbar.")}</p></div>}
+        <div className="audio-detail-tabs" role="tablist" aria-label={tr("Inhalt der Aufnahme")}>{[["transcript",tab==="meeting"?"Transkript":"Skript"],["result","Ergebnis"],["sources","Quellen"]].map(([id,title])=>
+          <button type="button" role="tab" key={id} id={"audio-tab-"+id} aria-controls={"audio-panel-"+id} aria-selected={detail===id} tabIndex={detail===id?0:-1} onKeyDown={event=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;event.preventDefault();const ids=["transcript","result","sources"];const index=ids.indexOf(id);const next=event.key==="Home"?0:event.key==="End"?2:(index+(event.key==="ArrowRight"?1:2))%3;setDetail(ids[next]);document.getElementById("audio-tab-"+ids[next])?.focus();}} onClick={()=>setDetail(id)}>{tr(title)}{id==="sources"&&attachments.length>0&&<span>{attachments.length}</span>}</button>)}</div>
+        <div role="tabpanel" id={"audio-panel-"+detail} aria-labelledby={"audio-tab-"+detail} className="audio-detail-content">
+          {detail==="transcript"&&<>
+            <fieldset disabled={immutable} className="audio-fields">
+              <label>{tr("Titel")}<input aria-label={tr("Audio-Titel")} value={recordTitle} placeholder={file?.name||tr("Wie heißt dieser Inhalt?")} maxLength={200} onChange={event=>setRecordTitle(event.target.value)}/></label>
+              <div className="audio-transcript-heading"><label htmlFor="audio-transcript">{tr(tab==="meeting"?"Transkript":"Quelltext")}</label>
+                {file&&tab==="meeting"&&<button type="button" disabled={busy||!ready||!canCreate} onClick={()=>void run(transcribe)}><Mic size={15}/>{tr("Lokal transkribieren")}</button>}</div>
+              <textarea id="audio-transcript" aria-label={tr(tab==="meeting"?"Transkript":"Quelltext")} value={text} rows={12} maxLength={18000} placeholder={tr("Füge Text ein oder übernimm das Ergebnis einer Spracherkennung.")} onChange={event=>setText(event.target.value)}/>
+              <details className="audio-options"><summary>{tr("Sprache & Länge")}</summary><label>{tr("Ergebnissprache · leer übernimmt die Quellsprache")}<input value={language} maxLength={100} onChange={event=>setLanguage(event.target.value)}/></label>
+                {tab==="radio"&&<label>{tr("Ungefähre Länge")} · {minutes} min<input type="range" aria-label={tr("Ungefähre Länge")} min={1} max={20} value={minutes} onChange={event=>setMinutes(Number(event.target.value))}/></label>}</details>
+              <div className="audio-create"><p>{tr("Gewählte Texte gehen an deinen eingerichteten KI-Anbieter.")}</p><button className="primary" disabled={!text.trim()&&!attachments.length} onClick={()=>void run(async()=>{showTask(await submit("/media/script",{mode:tab,text,attachments,language,minutes,model:model||null}));await refresh();})}>{tr(tab==="meeting"?"Zusammenfassen":"Hörskript erstellen")}<ArrowRight size={16}/></button></div>
+            </fieldset>
+          </>}
+          {detail==="sources"&&<div className="audio-sources"><h3>{tr("Material für diesen Inhalt")}</h3><p className="muted">{tr("Füge Notizen und Textdateien hinzu. Ihre Originale bleiben an ihrem Ort.")}</p><fieldset disabled={immutable}><ContextPicker value={attachments} change={setAttachments}/></fieldset>{attachments.map(value=><p key={value.id}>{value.title}</p>)}
+            {file&&<p><Mic size={16}/> {file.name}</p>}</div>}
+          {detail==="result"&&<div className="audio-result">
+            {selectedTask?<><div className="audio-result-heading"><div><span className="eyebrow">{tr(states[selectedTask.state]||selectedTask.state)}</span><h3>{selectedTask.title}</h3></div><button onClick={()=>setTaskDetails(true)}>{tr("Details")}</button></div>
+              {!["completed","failed","cancelled","interrupted"].includes(selectedTask.state)&&<p role="status" className="audio-job-progress"><RefreshCw size={16}/>{tr("Dein Auftrag läuft auf dem Server weiter.")}</p>}
+              {selectedTask.error&&<p role="alert" className="error">{tr(selectedTask.error)}</p>}
+              {selectedTask.kind==="speech"&&selectedTask.state==="completed"&&selectedTask.artifact_id&&<SpokenAudio file={selectedTask.artifact_id} embedded={embedded}/>}
+              {selectedTask.result&&<Answer text={selectedTask.result}/>}
+              {selectedTask.result&&selectedTask.state==="completed"&&selectedTask.kind!=="speech"&&<button disabled={immutable||selectedTask.result.length>18000} onClick={()=>{if(text&&text!==selectedTask.result&&!confirm(tr("Vorhandenen Text durch dieses Ergebnis ersetzen?")))return;setText(selectedTask.result||"");setDetail("transcript");}}><FileText size={16}/>{tr("Text übernehmen")}</button>}
+              {!embedded&&<button className="audio-all-tasks" onClick={()=>{if(canLeave())openTask(selectedTask);}}>{tr("In Aufträgen öffnen")}</button>}
+            </>:<Empty title={tr("Hier entsteht dein Ergebnis.")} text={tr("Transkribiere eine Aufnahme oder erstelle eine Zusammenfassung aus deinem Text.")} icon={FileText}/>}
+          </div>}
         </div>
-      )}
-      <section className="panel inbox-compose">
-        <h2>
-          {tr(
-            tab === "meeting"
-              ? "Aus Gespräch wird Klarheit."
-              : "Deine Quellen. Deine Radioausgabe.",
-          )}
-        </h2>
-        <p>
-          {tr(
-            tab === "meeting"
-              ? "Füge ein Transkript ein oder übernimm ein fertiges Ergebnis aus der Liste."
-              : "Wähle Texte und Notizen für ein natürliches Hörskript.",
-          )}
-        </p>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void run(async () => {
-              const task = await submit("/media/script", {
-
-                mode: tab,
-                text,
-                attachments,
-                language,
-                minutes,
-              });
-              setText("");
-              setAttachments([]);
-              showTask(task);
-            });
-          }}
-        >
-          <fieldset
-            className="calendar-fields"
-            disabled={busy || recordingDirty || !canCreate || record?.archived}
-          >
-            <label>{tr("Titel")}<input aria-label={tr("Audio-Titel")} value={recordTitle} maxLength={200} onChange={event => setRecordTitle(event.target.value)}/></label>
-            <button type="button" disabled={!recordTitle.trim() || !dirty} onClick={() => run(saveRecord)}><Save size={16}/>{tr("Speichern")}</button>
-            <label>
-              {tr(tab === "meeting" ? "Transkript" : "Quelltext")}
-              <textarea
-                aria-label={tr(tab === "meeting" ? "Transkript" : "Quelltext")}
-                value={text}
-                rows={8}
-                maxLength={18000}
-                onChange={(e) => setText(e.target.value)}
-              />
-            </label>
-            <div className="inline-actions">
-              <ContextPicker
-                value={attachments}
-                change={setAttachments}
-              />
-              <span>{tr("Notizen und Textdateien auswählen")}</span>
-            </div>
-            {attachments.length > 0 && (
-              <p className="muted">
-                {attachments.map((a) => a.title).join(" · ")}
-              </p>
-            )}
-            <label>
-              {tr("Ergebnissprache · leer übernimmt die Quellsprache")}
-              <input
-                value={language}
-                maxLength={100}
-                onChange={(e) => setLanguage(e.target.value)}
-              />
-            </label>
-            {tab === "radio" && (
-              <label>
-                {tr("Ungefähre Länge")} · {minutes} min
-                <input
-                  type="range"
-                  aria-label={tr("Ungefähre Länge")}
-                  min={1}
-                  max={20}
-                  value={minutes}
-                  onChange={(e) => setMinutes(Number(e.target.value))}
-                />
-              </label>
-            )}
-            <p className="muted">
-              {tr(
-                "Nur gewählte Texte gehen an deinen eingerichteten KI-Anbieter. Prüfe das Ergebnis vor der Weitergabe.",
-              )}
-            </p>
-            <button
-              className="primary"
-              disabled={!text.trim() && !attachments.length}
-            >
-              {tr(
-                tab === "meeting"
-                  ? "Zusammenfassung erstellen"
-                  : "Hörskript erstellen",
-              )}
-            </button>
-          </fieldset>
-        </form>
+        {(text.trim()||attachments.length>0)&&<form className="audio-refine" onSubmit={event=>{event.preventDefault();void run(async()=>{showTask(await submit("/media/script",{mode:tab,text,attachments,language,minutes,model:model||null,instruction}));setInstruction("");await refresh();});}}>
+          <label htmlFor="audio-instruction">{tr("Mit Lumen nacharbeiten")}</label><div><input id="audio-instruction" value={instruction} maxLength={2000} placeholder={tr("Was soll Lumen aus diesem Inhalt machen?")} disabled={immutable} onChange={event=>setInstruction(event.target.value)}/><button className="primary" disabled={immutable||!instruction.trim()} aria-label={tr("Auftrag an Lumen senden")}><ArrowRight size={18}/></button></div>
+        </form>}
+        {tab==="radio"&&<details className="audio-voice"><summary><Headphones size={17}/>{tr("Text vertonen")}</summary><p className="muted">{tr("Die Vertonung läuft lokal auf deinem Server weiter.")}</p>
+          {!voice.ready?<><p>{tr(!voice.resources?"Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.":"Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme nötig.")}</p>{admin&&<button disabled={busy||!voice.resources} onClick={()=>void run(async()=>{await api("/voice/setup",{});await refresh();})}>{tr("Stimme installieren")}</button>}</>:<div className="inline-actions"><label>{tr("Gesprochene Sprache")}<select aria-label={tr("Gesprochene Sprache")} value={voiceLanguage} disabled={busy} onChange={event=>setVoiceLanguage(event.target.value)}>{[["de","Deutsch"],["en","English"],["fr","Français"],["it","Italiano"],["es","Español"],["pt","Português"],["ru","Русский"],["zh","中文"],["ja","日本語"],["ko","한국어"]].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label><button disabled={immutable||!text.trim()||!voice.resources} onClick={()=>void run(async()=>{showTask(await submit("/media/speak",{text,language:voiceLanguage}));await refresh();})}>{tr("Text vertonen")}</button></div>}
+        </details>}
+        <footer className="audio-editor-footer"><span>{tr(record?"Gespeicherter Inhalt":"Entwurf")}{dirty?" · "+tr("Ungespeicherte Änderungen"):""}</span><span>{tr("Persönlicher Lumen Drive")}</span></footer>
       </section>
-      {tab === "radio" && (
-        <section className="panel inbox-compose">
-          <h2>{tr("Aus Text wird Stimme.")}</h2>
-          <p className="muted">
-            {tr(
-              "Übernimm ein Hörskript aus den fertigen Aufträgen oder füge oben deinen Text ein. Die Vertonung läuft lokal weiter, auch wenn du den Browser schließt.",
-            )}
-          </p>
-          {!voice.resources && (
-            <p>
-              {tr(
-                "Die lokale Sprachausgabe benötigt mindestens 8 GB Server-RAM.",
-              )}
-            </p>
-          )}
-          {!voice.ready ? (
-            <>
-              <p>
-                {tr(
-                  "Einmalig rund 1,5 GB herunterladen. Keine Cloud-Stimme und keine Aufnahme einer Person nötig.",
-                )}
-              </p>
-              {admin ? (
-                <button
-                  disabled={busy || !voice.resources}
-                  onClick={() =>
-                    run(async () => {
-                      await api("/voice/setup", {});
-                      await refresh();
-                    })
-                  }
-                >
-                  {tr("Stimme installieren")}
-                </button>
-              ) : (
-                <p>
-                  {tr(
-                    "Die Serververwaltung kann das Sprachmodell installieren.",
-                  )}
-                </p>
-              )}
-            </>
-          ) : (
-            <div className="inline-actions">
-              <label>
-                {tr("Gesprochene Sprache")}
-                <select
-                  aria-label={tr("Gesprochene Sprache")}
-                  value={voiceLanguage}
-                  disabled={busy}
-                  onChange={(e) => setVoiceLanguage(e.target.value)}
-                >
-                  {[
-                    ["de", "Deutsch"],
-                    ["en", "English"],
-                    ["fr", "Français"],
-                    ["it", "Italiano"],
-                    ["es", "Español"],
-                    ["pt", "Português"],
-                    ["ru", "Русский"],
-                    ["zh", "中文"],
-                    ["ja", "日本語"],
-                    ["ko", "한국어"],
-                  ].map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                className="primary"
-                disabled={
-                  busy ||
-                  !voice.resources ||
-                  !text.trim() ||
-                  !canCreate
-                }
-                onClick={() =>
-                  run(async () => {
-                    const task = await submit("/media/speak", {
-
-                      text,
-                      language: voiceLanguage,
-                    });
-                    setText("");
-                    showTask(task);
-                  })
-                }
-              >
-                <Headphones size={17} />
-                {tr("Text vertonen")}
-              </button>
-            </div>
-          )}
-        </section>
-      )}
-      <section className="panel inbox-accounts">
-        <div className="panel-heading">
-          <h2>{tr("Ergebnisse & Verlauf")}</h2>
-          <button disabled={busy} onClick={() => run(refresh)}>
-            {tr("Aktualisieren")}
-          </button>
-        </div>
-        {!jobs.length && (
-          <p className="muted">{tr("Noch keine Audio-Ergebnisse.")}</p>
-        )}
-        {jobs.map((t) => (
-          <div className="list-row" key={t.id}>
-            <div>
-              <strong>{t.title}</strong>
-              <p>{tr(states[t.state] || t.state)}</p>
-            </div>
-            <div className="inline-actions">
-              {t.kind === "speech" &&
-                t.state === "completed" &&
-                t.artifact_id && <SpokenAudio file={t.artifact_id} embedded={embedded} />}
-              {t.kind !== "speech" && t.state === "completed" && t.result && (
-                <button
-                  disabled={busy || dirty || t.result.length > 18000}
-                  onClick={() => setText(t.result || "")}
-                >
-                  {tr("Text übernehmen")}
-                </button>
-              )}
-              <button onClick={() => showTask(t)} disabled={busy || dirty}>
-                {tr("Ansehen")}
-              </button>
-            </div>
-          </div>
-        ))}
-      </section>
-      {embedded && selectedTask && <CodeTaskDetails task={selectedTask}
-        close={() => { setSelectedTask(null); void run(refresh); }}
-        changed={value => setSelectedTask(current => current?.id === value.id && value.revision >= current.revision ? value : current)}>
-        {selectedTask.kind === "speech" && selectedTask.state === "completed" && selectedTask.artifact_id &&
-          <SpokenAudio file={selectedTask.artifact_id} embedded />}
-      </CodeTaskDetails>}
-    </>
-  );
+    </div>
+    {settingsOpen&&<AudioProcessing admin={admin} model={model} change={setModel} ready={ready} asrChanged={setReady} loaded={value=>{setProcessing(value);setReady(value.transcription.ready);}} close={()=>setSettingsOpen(false)}/>}
+    {recordingOpen&&<dialog ref={recordingDialog} className="audio-record-dialog" aria-labelledby="audio-record-title" onCancel={event=>{event.preventDefault();closeRecording();}}><div className="audio-dialog-heading"><h2 id="audio-record-title">{tr("Neue Aufnahme")}</h2><button disabled={recordSaving} aria-label={tr("Aufnahme schließen")} onClick={closeRecording}><X size={18}/></button></div><p className="muted">{tr("Audio bleibt bis zum Speichern auf diesem Gerät. Danach ist es im persönlichen Lumen Drive verfügbar.")}</p><Recorder disabled={busy||!canCreate} onDirty={setRecordingDirty} save={async(blob,name)=>{setRecordSaving(true);try{const saved=await uploadRecording(blob,name);void run(async()=>{await preview(saved);await refresh();});}finally{setRecordSaving(false);}}}/></dialog>}
+    {taskDetails&&selectedTask&&<CodeTaskDetails task={selectedTask} close={()=>setTaskDetails(false)} changed={value=>setSelectedTask(current=>current?.id===value.id&&value.revision>=current.revision?value:current)}>
+      {selectedTask.kind==="speech"&&selectedTask.state==="completed"&&selectedTask.artifact_id&&<SpokenAudio file={selectedTask.artifact_id} embedded={embedded}/>}</CodeTaskDetails>}
+  </div>;
 }
 
 export function SpokenAudio({ file, embedded = false }: { file: string; embedded?: boolean }) {

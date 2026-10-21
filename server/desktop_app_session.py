@@ -165,6 +165,7 @@ def authorize(request, user):
             return
         raise HTTPException(403, 'Dieser Zugriff ist für die Lumen-App-Sitzung nicht freigegeben.')
     if app == 'audio' and (request.method, path) in {
+        ('GET', '/api/media/processing'),
         ('GET', '/api/media/library'), ('GET', '/api/media/tasks'),
         ('POST', '/api/media/transcribe'), ('POST', '/api/media/script'), ('POST', '/api/media/speak'),
         ('GET', '/api/media/sources/{identity}'),
