@@ -33,6 +33,12 @@ class Exchange(BaseModel):
     app: App = 'notes'
 
 
+class Renewal(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    app: App
+    session_hash: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
 def origin():
     return os.environ.get('LUMEN_ORIGIN', 'https://localhost:18443')
 
@@ -47,6 +53,28 @@ def live_device(db, user_id, device_id, app):
     if not row:
         raise HTTPException(403, 'Die App-Gerätefreigabe ist nicht verfügbar.')
     return row['permissions_revision']
+
+
+@bridge.post('/session-renew')
+def renew(body: Renewal, response: Response, user=Depends(device_user)):
+    with connection() as db:
+        revision = live_device(db, user['id'], user['device_id'], body.app)
+        row = db.execute(
+            """SELECT s.token_hash FROM desktop_app_logins a JOIN sessions s ON s.token_hash=a.session_hash
+            WHERE a.session_hash=%s AND a.user_id=%s AND a.device_id=%s AND a.app=%s
+            AND a.origin=%s AND a.permissions_revision=%s AND a.consumed
+            AND s.user_id=a.user_id AND s.device_id=a.device_id FOR UPDATE OF s FOR SHARE OF a""",
+            (body.session_hash, user['id'], user['device_id'], body.app, origin(), revision),
+        ).fetchone()
+        if not row:
+            raise HTTPException(410, 'Die App-Sitzung ist beendet oder nicht mehr freigegeben.')
+        # Native device proof renews this existing app only; logout/rotation deletes that proof.
+        expires = db.execute(
+            "UPDATE sessions SET expires=clock_timestamp()+interval '15 minutes' WHERE token_hash=%s RETURNING expires",
+            (row['token_hash'],),
+        ).fetchone()['expires']
+    response.headers['Cache-Control'] = 'no-store'
+    return {'user_id': user['id'], 'device_id': user['device_id'], 'app': body.app, 'expires': expires}
 
 
 @bridge.post('/session-ticket')

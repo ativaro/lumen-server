@@ -12,6 +12,7 @@ from test_auth import account
 
 ISSUE = '/bridge/apps/session-ticket'
 EXCHANGE = '/api/auth/desktop/exchange'
+RENEW = '/bridge/apps/session-renew'
 
 
 def web():
@@ -45,6 +46,65 @@ def connect():
     assert result.status_code == 200, result.text
     client.headers['X-Lumen-CSRF'] = result.json()['csrf']
     return owner, user, device, native, client, body, result
+
+
+@pytest.mark.parametrize('expired', [False, True])
+def test_native_renewal_keeps_the_same_cookie_csrf_and_app(expired):
+    owner, user, device, native, client, body, result = connect()
+    token = client.cookies.get('lumen_session')
+    session_hash = hashlib.sha256(token.encode()).hexdigest()
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=now()+(%s * interval '1 second') WHERE token_hash=%s", (-1 if expired else 10, session_hash))
+    renewal = native.post(RENEW, json={'app': 'notes', 'session_hash': session_hash})
+    assert renewal.status_code == 200, renewal.text
+    assert renewal.headers['cache-control'] == 'no-store'
+    assert renewal.json()['user_id'] == str(user['id'])
+    assert renewal.json()['device_id'] == device['id'] and renewal.json()['app'] == 'notes'
+    assert token not in renewal.text and device['token'] not in renewal.text
+    profile = client.get('/api/me').json()['user']
+    assert profile['csrf'] == result.json()['csrf'] and profile['admin'] is False
+    assert profile['capabilities'] == ['notes'] and client.cookies.get('lumen_session') == token
+    assert client.post(RENEW, json={'app': 'notes', 'session_hash': session_hash}).status_code == 401
+
+
+@pytest.mark.parametrize('change', ['logout', 'revoked', 'disabled', 'permissions', 'wrong_device', 'wrong_app', 'origin'])
+def test_renewal_cannot_restore_withdrawn_or_foreign_access(change, monkeypatch):
+    owner, user, device, native, client, body, result = connect()
+    session_hash = hashlib.sha256(client.cookies.get('lumen_session').encode()).hexdigest()
+    if change == 'logout':
+        assert client.post('/api/auth/logout').status_code == 200
+    elif change == 'wrong_device':
+        _, _, _, native = paired()
+    elif change == 'origin':
+        monkeypatch.setenv('LUMEN_ORIGIN', 'https://other.invalid')
+    else:
+        with connection() as db:
+            if change == 'revoked': db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
+            elif change == 'disabled': db.execute('UPDATE users SET active=false WHERE id=%s', (user['id'],))
+            elif change == 'permissions': db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (device['id'],))
+    response = native.post(RENEW, json={'app': 'code' if change == 'wrong_app' else 'notes', 'session_hash': session_hash})
+    assert response.status_code in (401, 403, 410), response.text
+    assert session_hash not in response.text and device['token'] not in response.text
+
+
+@pytest.mark.parametrize('app_name,area', [('notes','notes'),('projects','projects'),('code','code'),('compose','translate'),('audio','media'),('vault','vault_sync'),('inbox','inbox')])
+def test_each_app_renews_and_rejects_a_rotated_session(app_name, area):
+    owner, user, device, native = paired()
+    with connection() as db:
+        db.execute('UPDATE devices SET capabilities=%s WHERE id=%s', (list({'notes',area}),device['id']))
+    verifier=secrets.token_urlsafe(32)
+    issued=native.post(ISSUE,json={'app':app_name,'challenge':hashlib.sha256(verifier.encode()).hexdigest()}).json()
+    client=web()
+    exchanged=client.post(EXCHANGE,json={'app':app_name,'ticket':issued['ticket'],'verifier':verifier,'user_id':str(user['id']),'device_id':device['id']})
+    assert exchanged.status_code==200,exchanged.text
+    token_hash=hashlib.sha256(client.cookies.get('lumen_session').encode()).hexdigest()
+    assert native.post(RENEW,json={'app':app_name,'session_hash':token_hash}).status_code==200
+    assert client.get('/api/me').json()['user']['capabilities']==[area]
+    # Once explicitly rotated, the old proof can never be revived.
+    verifier=secrets.token_urlsafe(32)
+    issued=native.post(ISSUE,json={'app':app_name,'challenge':hashlib.sha256(verifier.encode()).hexdigest()}).json()
+    assert web().post(EXCHANGE,json={'app':app_name,'ticket':issued['ticket'],'verifier':verifier,'user_id':str(user['id']),'device_id':device['id']}).status_code==200
+    assert native.post(RENEW,json={'app':app_name,'session_hash':token_hash}).status_code==410
 
 
 def test_bound_session_reads_notes_without_admin_or_other_areas():

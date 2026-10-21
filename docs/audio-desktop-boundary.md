@@ -86,3 +86,16 @@ Verifikation: PostgreSQL/ACL-/Contract-Tests sowie Browserregression mit synthet
 API-Antworten für Player/Wellenform, Textmodell und Auftrag, Blankzeilen/Persistenz,
 verspätete Native-Imports, Papierkorb und Wiederherstellen. Vergleich in vier Themes
 bei 390/1440 Pixeln. Keine Behauptung einer echten Inferenz- oder Hardware-Mikrofonabnahme.
+
+## Gemeinsame App-Sitzung erneuern
+
+`POST /bridge/apps/session-renew` benötigt die bestehende native
+Geräteauthentifizierung sowie `app` und den SHA256-Hash der bestehenden
+App-Sitzung. Es verlängert nur diese vorhandene Sitzung um 15 Minuten,
+auch nach rein zeitlichem Ablauf. Konto, Desktop-Gerät, Ursprung, App,
+aktuelle Gerätefreigabe und deren Revision müssen übereinstimmen. Nach
+Abmeldung oder Rotation ist der alte Nachweis gelöscht und nicht erneuerbar.
+Cookie und CSRF werden nicht gewechselt; laufende Editoren und bestehende
+Auftragsnachweise bleiben gebunden. Kein Geräte-Bearer gelangt an die Webseite,
+kein Fachauftrag wird wiederholt. Der gemeinsame native Host erneuert eine
+Minute vor Ablauf und verwendet denselben Weg bei „Erneut prüfen“.
