@@ -531,3 +531,53 @@ def test_revocation_after_real_code_object_read_denies_before_response(result, m
     with pytest.raises(HTTPException) as denied:
         files.download(result.identity, user=user)
     assert changed and denied.value.status_code == 403
+
+
+def test_code_expiry_after_actual_range_response_dto_closes_source(result, monkeypatch):
+    from server import file_ranges
+    _, user, _ = credential(result.case, 'browser')
+    with connection() as db:
+        deadline = expiry(db, user, .4)
+    original = file_ranges.response
+    sources = []
+    def response(source, *args, **kwargs):
+        value = original(source, *args, **kwargs)
+        assert value.status_code == 200 and value.headers['content-length'] == str(len(result.data))
+        assert value.headers['etag'] == '"' + hashlib.sha256(result.data).hexdigest() + '"'
+        sources.append(source)
+        with connection() as db:
+            elapsed(db, deadline)
+        return value
+    monkeypatch.setattr(file_ranges, 'response', response)
+    with pytest.raises(HTTPException) as denied:
+        files.download(result.identity, user=user)
+    assert denied.value.status_code == 403 and sources and all(source.closed for source in sources)
+
+
+def test_empty_visible_member_set_never_queries_users_and_rechecks_source(result, monkeypatch):
+    _, user, _ = credential(result.case, 'browser')
+    identity = files.immutable_file(uuid4(), result.row['workspace_id'], {'id': user['id']},
+                                    'Synthetic disappearing scope', b'Ordinary file')['id']
+    with connection(user['id']) as db:
+        original = db.execute
+        observed = []
+        def execute(query, params=None, **kwargs):
+            if isinstance(query, str) and query.startswith('SELECT user_id,role FROM memberships'):
+                with connection() as writer:
+                    writer.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',
+                                   (result.row['workspace_id'], user['id']))
+                cursor = original(query, params, **kwargs)
+                assert cursor.fetchall() == []
+                observed.append('actual empty RLS set')
+                return SimpleNamespace(fetchall=lambda: [])
+            assert not (isinstance(query, str) and query.startswith('SELECT id,name FROM users'))
+            return original(query, params, **kwargs)
+        monkeypatch.setattr(db, 'execute', execute)
+        @contextmanager
+        def borrowed(actor):
+            assert str(actor) == str(user['id'])
+            yield db
+        monkeypatch.setattr(files, 'connection', borrowed)
+        with pytest.raises(HTTPException) as denied:
+            files.file_access(identity, user=user)
+        assert observed and denied.value.status_code == 404
