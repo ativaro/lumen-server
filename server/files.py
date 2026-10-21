@@ -888,7 +888,77 @@ def immutable_file(
 def save_in_files(identity: UUID, user=Depends(current_user)):
     from uuid import uuid5, NAMESPACE_URL
 
-    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        row, bound = _read_file(db, identity, user)
+        if bound:
+            copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
+            fields = ("id", "family", "version", "revision", "purpose", "author_id", "workspace_id", "name",
+                      "mime", "current", "trashed", "size", "sha256", "storage_target", "storage_key")
+
+            def validate(db):
+                current = _consumer_file(db, identity, user)
+                _, current_bound = _read_file(db, identity, user)
+                if not current_bound or any(current[key] != row[key] for key in fields):
+                    raise HTTPException(409, "Die Ergebnisdatei wurde während des Speicherns geändert.")
+
+            def receipt(db):
+                previous = db.execute(
+                    "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE id=%s",
+                    (copy_id,),
+                ).fetchone()
+                if previous and (previous["purpose"] != "user" or previous["author_id"] != user["id"]
+                                 or previous["saved_from"] != identity):
+                    raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
+                return previous
+
+            previous = receipt(db)
+            if previous:
+                validate(db)
+                return public_file(previous)
+    if bound:
+        with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(identity)) as stored:
+            data = stored.read(2 * 1024**2 + 1)
+        if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
+            raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
+        destination = personal_storage(user)
+        with io.BytesIO(data) as source, connection(user["id"]) as db:
+            validate(db)
+            if destination != row["workspace_id"]:
+                raise HTTPException(409, "Der persönliche Dateibereich wurde geändert.")
+            # A rerun holds the source task before event() takes this same quota key.
+            if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok",
+                              (str(destination),)).fetchone()["ok"]:
+                raise HTTPException(503, "Speicher ist beschäftigt. Bitte später erneut versuchen.")
+            check_quota(db, destination, 0)
+            previous = receipt(db)
+            if previous:
+                validate(db)
+                return public_file(previous)
+
+            def publish(name):
+                with db.transaction():
+                    source.seek(0)
+                    return immutable_file(copy_id, destination, user, name, source, row["mime"],
+                                          saved_from=identity, transaction=db)
+
+            try:
+                saved = publish(row["name"])
+            except UniqueViolation as error:
+                if error.diag.constraint_name != "files_current_name":
+                    raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.") from None
+                validate(db)
+                original = Path(row["name"])
+                name = original.stem[:145] + " · " + str(copy_id)[:8] + original.suffix[:15]
+                try:
+                    saved = publish(name)
+                except UniqueViolation:
+                    raise HTTPException(409, "Dieser Dateiname ist bereits belegt.") from None
+            if (saved["id"] != copy_id or saved["purpose"] != "user" or saved["author_id"] != user["id"]
+                    or saved["saved_from"] != identity or saved["size"] != row["size"]
+                    or saved["sha256"] != row["sha256"]):
+                raise HTTPException(409, "Die gespeicherte Kopie stimmt nicht mit der Ergebnisdatei überein.")
+            validate(db)
+            return public_file({**saved, "can_write": True})
     if row["purpose"] == "user":
         return public_file(row)
     copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
