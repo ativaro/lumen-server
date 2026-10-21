@@ -1,0 +1,372 @@
+"""Internal Compose pipeline on real PG/queue; model output is a deterministic fixture."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from time import monotonic
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from server import desktop_app_tasks as bound, worker
+from server.db import connection
+from server.jobs import TaskRequest, submit
+from server.translate import TextRequest, transform
+from test_desktop_app_tasks import environment as environment, binding
+from test_desktop_app_scopes import app_client
+from test_desktop_app_session import paired
+
+
+@pytest.fixture
+def pipeline(environment, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    owner, user, device, native, *_ = environment
+    path = '/api/devices/' + device['id'] + '/data-access'
+    owner.put(path, json={'areas': ['translate', 'tasks'], 'revision': owner.get(path).json()['revision']}).raise_for_status()
+    client = app_client(native, user, device, 'compose')
+    actor = client.get('/api/me').json()['user']
+    assert actor['capabilities'] == ['translate']
+    with connection() as db:
+        db.execute(worker.queue.schema_manager.get_schema())
+        db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
+    return owner, user, device, native, client, actor
+
+
+def request():
+    return TextRequest(text='Synthetic Grüezi 世界', mode='correct', idempotency_key=str(uuid4()))
+
+
+def seeded(pipeline):
+    *_, actor = pipeline
+    with connection(actor['id']) as db:
+        task = submit(TaskRequest(prompt='Synthetic original', kind='text_transform', idempotency_key=str(uuid4())), actor, transaction=db)
+        assert bound.bind(db, task['id'], actor)
+    return task
+
+
+def revoke(pipeline):
+    owner, user, device, *_ = pipeline
+    path = '/api/devices/' + device['id'] + '/data-access'
+    owner.put(path, json={'areas': ['tasks'], 'revision': owner.get(path).json()['revision']}).raise_for_status()
+
+
+def test_actual_transform_binds_in_the_insert_outbox_transaction(pipeline):
+    *_, client, actor = pipeline
+    body = request()
+    assert client.post('/api/translate', json=body.model_dump()).status_code == 403
+    task = transform(body, actor)
+    original = binding(task['id'])
+    assert transform(body, actor)['id'] == task['id']
+    assert original is not None, 'The actual Compose producer must bind before its INSERT transaction commits'
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
+        assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 1
+        assert db.execute('SELECT count(*) n FROM desktop_app_task_inserts').fetchone()['n'] == 1
+    assert transform(body, actor)['id'] == task['id'] and binding(task['id']) == original
+
+
+def test_worker_cannot_publish_after_real_grant_revocation(pipeline, monkeypatch):
+    task = seeded(pipeline)
+    original = binding(task['id'])
+    reached, release = Event(), Event()
+
+    def model(row, context, check, progress):
+        check()
+        reached.set()
+        assert release.wait(5)
+        progress('REVOKED-PROGRESS-MARKER')
+        return 'REVOKED-FINAL-MARKER'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        execution = pool.submit(worker.execute, str(task['id']))
+        try:
+            assert reached.wait(5)
+            revoke(pipeline)
+        finally:
+            release.set()
+        execution.result(timeout=5)
+    with connection() as db:
+        row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert 'REVOKED' not in row['result'], 'Revoked app progress must never commit'
+        assert row['state'] in ('cancelled', 'failed') and row['artifact_id'] is None
+        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
+        assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
+    assert binding(task['id']) == original
+
+
+@pytest.mark.parametrize('boundary', ['bind', 'event'])
+def test_failed_producer_rolls_back_binding_outbox_and_event(pipeline, monkeypatch, boundary):
+    from server import jobs
+    *_, actor = pipeline
+    original = bound.bind if boundary == 'bind' else jobs.event
+
+    def fail(*args, **kwargs):
+        original(*args, **kwargs)
+        raise RuntimeError('synthetic producer rollback')
+
+    monkeypatch.setattr(bound if boundary == 'bind' else jobs, boundary, fail)
+    with pytest.raises(RuntimeError, match='synthetic producer rollback'):
+        transform(request(), actor)
+    with connection() as db:
+        for table in ('tasks', 'outbox', 'desktop_app_tasks', 'desktop_app_task_inserts'):
+            assert db.execute('SELECT count(*) n FROM ' + table).fetchone()['n'] == 0
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.created'").fetchone()['n'] == 0
+
+
+def test_binding_receipt_matches_the_real_producer_transaction(pipeline, monkeypatch):
+    *_, actor = pipeline
+    original, seen = bound.bind, []
+
+    def observe(db, identity, user):
+        seen.append(db.execute('SELECT pg_current_xact_id()::text xid').fetchone()['xid'])
+        return original(db, identity, user)
+
+    monkeypatch.setattr(bound, 'bind', observe)
+    task = transform(request(), actor)
+    with connection() as db:
+        receipt = db.execute('SELECT created_xact::text xid FROM desktop_app_task_inserts WHERE task_id=%s', (task['id'],)).fetchone()
+    assert seen == [receipt['xid']]
+
+
+def test_replay_requires_original_app_session_and_preserves_one_operation(pipeline):
+    owner, user, device, native, client, actor = pipeline
+    body = request()
+    task = transform(body, actor)
+    original = binding(task['id'])
+    assert transform(body, actor)['id'] == task['id']
+    replacement = app_client(native, user, device, 'compose').get('/api/me').json()['user']
+    for principal in (actor, replacement, dict(id=user['id']), dict(id=user['id'], device_id=device['id'], device_kind='desktop')):
+        with pytest.raises(HTTPException) as error:
+            transform(body, principal)
+        assert error.value.status_code == 403
+    with pytest.raises(HTTPException) as error:
+        transform(body.model_copy(update={'text': 'Changed request'}), actor)
+    assert error.value.status_code == 409
+    assert binding(task['id']) == original
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
+        assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 1
+
+
+def test_real_queue_receipt_and_ack_roll_back_and_retry_once(pipeline, monkeypatch):
+    from test_worker_enqueue_db import dispatch_once
+    *_, actor = pipeline
+    task = transform(request(), actor)
+    row = dict(task_id=str(task['id']), generation=1)
+    with pytest.raises(RuntimeError, match='before commit'):
+        with connection() as db:
+            worker._enqueue(db, row)
+            assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 1
+            raise RuntimeError('before commit')
+    with connection() as db:
+        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
+        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
+    dispatch_once(monkeypatch)
+    with connection() as db:
+        worker._enqueue(db, row)
+        worker._enqueue(db, row)
+        assert db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
+        jobs = db.execute('SELECT queueing_lock,args FROM procrastinate_jobs').fetchall()
+        assert jobs == [dict(queueing_lock=str(task['id'])+':1', args=row)]
+
+
+def test_denied_enqueue_restores_actor_and_does_not_block_another_user(pipeline):
+    first = seeded(pipeline)
+    original = binding(first['id'])
+    owner, user, device, native = paired()
+    path = '/api/devices/' + device['id'] + '/data-access'
+    owner.put(path, json={'areas': ['translate'], 'revision': owner.get(path).json()['revision']}).raise_for_status()
+    actor = app_client(native, user, device, 'compose').get('/api/me').json()['user']
+    second = transform(request(), actor)
+    revoke(pipeline)
+    sentinel = str(uuid4())
+    with connection() as db:
+        db.execute("SELECT set_config('lumen.user_id',%s,true)", (sentinel,))
+        for task in (first, second):
+            worker._enqueue(db, dict(task_id=str(task['id']), generation=1))
+            assert db.execute('SELECT lumen_uid()::text actor').fetchone()['actor'] == sentinel
+        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 1
+        assert db.execute('SELECT args FROM procrastinate_jobs').fetchone()['args']['task_id'] == str(second['id'])
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (first['id'],)).fetchone()['state'] == 'cancelled'
+        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (first['id'],)).fetchone()['queued']
+    assert binding(first['id']) == original
+
+
+def test_translate_only_app_completes_without_assistant_task_capability(pipeline, monkeypatch):
+    owner, user, device, native, *_ = pipeline
+    path = '/api/devices/' + device['id'] + '/data-access'
+    owner.put(path, json={'areas': ['translate'], 'revision': owner.get(path).json()['revision']}).raise_for_status()
+    actor = app_client(native, user, device, 'compose').get('/api/me').json()['user']
+    task = transform(request(), actor)
+    calls = []
+
+    def model(row, context, check, progress):
+        calls.append(row['id'])
+        assert not row['tools_enabled'] and context == ''
+        check()
+        progress('Allowed progress')
+        return 'Allowed result'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(task['id'])
+    with connection() as db:
+        result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert result['state'] == 'completed' and result['result'] == 'Allowed result' and result['artifact_id']
+        assert len(calls) == 1
+        assert not db.execute('SELECT 1 FROM assistant_tool_calls WHERE task_id=%s', (task['id'],)).fetchone()
+
+
+def test_concurrent_deliveries_claim_once_without_locks_across_model(pipeline, monkeypatch):
+    task = seeded(pipeline)
+    reached, release = Event(), Event()
+    calls = []
+
+    def model(row, context, check, progress):
+        check()
+        calls.append(row['id'])
+        reached.set()
+        assert release.wait(5)
+        return 'One execution'
+
+    monkeypatch.setattr(worker, 'respond', model)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        runs = [pool.submit(worker.execute, str(task['id'])) for _ in range(2)]
+        try:
+            assert reached.wait(5)
+            deadline = monotonic() + 3
+            while not any(run.done() for run in runs) and monotonic() < deadline:
+                Event().wait(0.01)
+            assert sum(run.done() for run in runs) == 1
+            with connection() as db:
+                db.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE NOWAIT', (pipeline[2]['id'],))
+                db.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT', (task['id'],))
+        finally:
+            release.set()
+        for run in runs:
+            run.result(timeout=5)
+    assert len(calls) == 1
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'completed'
+
+
+def wait_blocked(blocker, future):
+    deadline = monotonic() + 4
+    while monotonic() < deadline:
+        with connection() as db:
+            if db.execute('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone():
+                return
+        if future.done():
+            break
+        Event().wait(0.01)
+    raise AssertionError('No actual database blocker observed')
+
+
+def test_authorized_final_publication_holds_revoke_until_commit(pipeline, monkeypatch):
+    from server import files
+    task = seeded(pipeline)
+    reached, release = Event(), Event()
+    publishers = []
+    original = files.result_artifact
+
+    def artifact(db, *args, **kwargs):
+        result = original(db, *args, **kwargs)
+        publishers.append(db.info.backend_pid)
+        reached.set()
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(files, 'result_artifact', artifact)
+    monkeypatch.setattr(worker, 'respond', lambda *args: 'Authorized final')
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        execution = pool.submit(worker.execute, str(task['id']))
+        try:
+            assert reached.wait(5)
+            removal = pool.submit(revoke, pipeline)
+            wait_blocked(publishers[0], removal)
+        finally:
+            release.set()
+        execution.result(timeout=5)
+        removal.result(timeout=5)
+    with connection() as db:
+        result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert result['state'] == 'completed' and result['result'] == 'Authorized final' and result['artifact_id']
+    with pytest.raises(HTTPException):
+        with connection(task['actor_id']) as db:
+            bound.lock(db, task['id'])
+
+
+@pytest.mark.parametrize('stage', ['progress', 'final'])
+def test_revoke_between_check_and_writing_transaction_prevents_publication(pipeline, monkeypatch, stage):
+    import inspect
+    task = seeded(pipeline)
+    reached, release = Event(), Event()
+    armed = []
+    original = bound.lock
+
+    def fence(db, identity):
+        caller = inspect.currentframe().f_back.f_code.co_name
+        if armed and caller == ('progress' if stage == 'progress' else 'execute'):
+            reached.set()
+            assert release.wait(5)
+        return original(db, identity)
+
+    def model(row, context, check, progress):
+        check()
+        armed.append(True)
+        if stage == 'progress':
+            progress('REVOKED-PROGRESS')
+        return 'REVOKED-FINAL'
+
+    monkeypatch.setattr(bound, 'lock', fence)
+    monkeypatch.setattr(worker, 'respond', model)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        execution = pool.submit(worker.execute, str(task['id']))
+        try:
+            assert reached.wait(5)
+            revoke(pipeline)
+        finally:
+            release.set()
+        execution.result(timeout=5)
+    with connection() as db:
+        result = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert result['state'] == 'cancelled' and result['result'] == '' and result['artifact_id'] is None
+
+
+def test_expiry_while_queue_fence_waits_cancels_without_ack_or_retry(pipeline):
+    task = seeded(pipeline)
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+
+    def enqueue():
+        with connection() as db:
+            worker._enqueue(db, dict(task_id=str(task['id']), generation=1))
+            assert db.execute('SELECT lumen_uid() actor').fetchone()['actor'] is None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as writer:
+            writer.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (task['id'],))
+            attempt = pool.submit(enqueue)
+            wait_blocked(writer.info.backend_pid, attempt)
+            Event().wait(1.05)
+        attempt.result(timeout=5)
+    worker.execute(str(task['id']))
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
+        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
+        assert db.execute('SELECT count(*) n FROM procrastinate_jobs').fetchone()['n'] == 0
+
+
+def test_old_native_text_task_stays_unbound_and_runs_its_legacy_path(pipeline, monkeypatch):
+    owner, user, device, native, client, actor = pipeline
+    body = request()
+    principal = dict(id=user['id'], device_id=device['id'], device_kind='desktop')
+    task = transform(body, principal)
+    assert binding(task['id']) is None
+    with pytest.raises(HTTPException) as error:
+        transform(body, actor)
+    assert error.value.status_code == 403 and binding(task['id']) is None
+    monkeypatch.setattr(worker, 'respond', lambda *args: 'Existing native result')
+    worker.execute(str(task['id']))
+    with connection() as db:
+        row = db.execute('SELECT state,result FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row['state'] == 'completed' and row['result'] == 'Existing native result'
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
