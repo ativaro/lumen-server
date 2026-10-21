@@ -135,7 +135,9 @@ def test_replacement_before_metadata_snapshot_is_not_current(source, monkeypatch
     finally:
         for thread in threads:thread.join(2)
     assert committed.is_set()
+    monkeypatch.setattr(native_conversations, 'source_metadata', original)
     assert native.post(PATH, json=ref).status_code == 404
+    assert len(threads) == 1, 'The final recheck must not start an unjoined second writer'
 
 
 def test_replacement_after_metadata_snapshot_preserves_that_snapshot(source, monkeypatch):
