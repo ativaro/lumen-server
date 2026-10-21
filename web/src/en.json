@@ -4180,5 +4180,7 @@
   "In Papierkorb verschieben": "Move to trash",
   "Audio-Bibliothek durchsuchen": "Search audio library",
   "Aufnahme suchen …": "Search recordings …",
-  "Zur Aufnahme springen": "Jump to recording"
+  "Zur Aufnahme springen": "Jump to recording",
+  "Entwurf": "Draft",
+  "Maximal 64 MB pro Datei.": "Maximum 64 MB per file."
 }
