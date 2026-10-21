@@ -69,11 +69,26 @@ def file_access(db, identity, user, *, expected=None):
         raise HTTPException(409,'Die Coding-Dateizuordnung wurde während des Lesens geändert.')
     if bindings:
         current_reader(db,user,result=True)
+    try:
+        for task in tasks:
+            runs.task_origin(db, task)
+    except HTTPException:
+        # Detect a changed classification before adopting or reporting its new
+        # authority. Failed origin probes release their savepoint first.
+        with db.transaction(force_rollback=True):
+            db.execute('RESET ROLE')
+            current=db.execute('SELECT id,task_id,owner_id FROM code_project_runs WHERE task_id=ANY(%s::uuid[]) ORDER BY id',
+                               (list(tasks),)).fetchall()
+            current=tuple((row['id'],row['task_id'],row['owner_id']) for row in current)
+        if current != bindings:
+            raise HTTPException(409,'Die Coding-Dateizuordnung wurde während des Lesens geändert.') from None
+        raise
     return proof
 
 
 def read(db, run, task):
     from .storage import Objects, dedicated, target
+    runs.origin(db, run['id'])
     if (run['state'] not in ('completed','failed') or task['state']!=run['state']
             or task['generation']!=run['generation'] or task['artifact_id']!=artifact_id(run) or not run['result_snapshot']):
         conflict()
@@ -93,6 +108,7 @@ def read(db, run, task):
         expected=manifest(run,files,report['diff'],report['test'])
     except (ValueError,KeyError,TypeError):conflict()
     if report!=expected or report['state']!=run['state']:conflict()
+    runs.origin(db, run['id'])
     return dict(artifact_id=str(row['id']),manifest=report,files=files)
 
 

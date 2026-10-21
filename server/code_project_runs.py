@@ -3,7 +3,9 @@ import hashlib
 import json
 from uuid import uuid4
 from psycopg.types.json import Jsonb
+from psycopg import sql
 from fastapi import HTTPException
+from psycopg.errors import InsufficientPrivilege, UndefinedFunction, UndefinedTable
 from .code_library import record
 from . import code_project_storage as snapshots
 
@@ -36,6 +38,12 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
             or not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 80):
         raise HTTPException(422, 'Ungültiger Coding-Auftrag.')
     request_hash = hashlib.sha256(json.dumps([prompt, entry_revision, repo_revision], separators=(',', ':')).encode()).hexdigest()
+    from .code_project_results import current_reader
+    current_reader(db, user, result=True)
+    revision = None
+    if user.get('device_id'):
+        from .code_app_access import device, REVISION
+        revision = device(db, user)[REVISION]
     item = entry(db, identity, user)
     repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
     if not repo:
@@ -44,6 +52,8 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     if previous:
         if previous['request_hash'] != request_hash:
             raise HTTPException(409, 'Auftrags-ID wurde bereits anders verwendet.')
+        origin(db, previous['id'])
+        current_reader(db, user, result=True)
         return previous
     if item['revision'] != entry_revision or repo['revision'] != repo_revision:
         raise HTTPException(409, 'Code-Projekt oder Dateien inzwischen geändert.')
@@ -55,39 +65,69 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
         raise HTTPException(409, 'Für dieses Code-Projekt läuft bereits ein Auftrag.')
     # A public /tasks caller cannot pre-seed the private run's random task key.
     run_id = uuid4()
-    task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), user, transaction=db)
+    # The actual request was checked above. Only this captured actor crosses the
+    # generic queue producer; the private origin is bound in the same transaction.
+    delegated = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
+    task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
     db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s', (task['id'],))
     run = db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']))).fetchone()
+    try:
+        db.execute('SELECT lumen_bind_code_project_origin(%s,%s,%s,%s)',
+                   (run['id'], user.get('device_id'), revision, user.get('csrf')))
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Der Coding-Auftrag benötigt seine ursprüngliche Konto- oder Gerätefreigabe.') from None
+    except (UndefinedFunction, UndefinedTable):
+        raise HTTPException(503, 'Die Coding-Freigabeverwaltung ist noch nicht verfügbar.') from None
     db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s', (task['id'], identity))
+    current_reader(db, user, result=True)
     return run
 
 
-def execution_origin(db, task, areas=('code', 'tasks')):
-    from psycopg.errors import InsufficientPrivilege, UndefinedFunction
-    from .mobile_devices import task_scope, lock
-
-    if not task or task['actor_id'] != db.execute('SELECT lumen_uid() AS id').fetchone()['id']:
-        raise HTTPException(403, 'Die Coding-Ausführung gehört nicht zu diesem Konto.')
+def origin(db, identity):
     try:
-        scopes = task_scope(dict(task))
-    except RuntimeError:
-        raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.') from None
-    if scopes is not None:
-        if not set(areas) <= scopes:
-            raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.')
-        user = dict(id=task['actor_id'], device_id=task['tool_device_id'], device_kind='mobile')
-        for area in areas:
-            lock(db, user, area)
-    elif task['tool_device_id'] is not None:
-        try:
-            for area in areas:
-                db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (task['tool_device_id'], area))
-        except InsufficientPrivilege:
-            raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.') from None
-        except UndefinedFunction:
-            raise HTTPException(503, 'Die Native-Coding-Voraussetzung ist nicht verfügbar.') from None
+        with db.transaction():
+            if not db.execute('SELECT lumen_lock_code_project_origin(%s) AS valid', (identity,)).fetchone()['valid']:
+                raise InsufficientPrivilege()
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Die ursprüngliche Coding-Freigabe ist nicht mehr gültig.') from None
+    except (UndefinedFunction, UndefinedTable):
+        raise HTTPException(503, 'Die Coding-Freigabeverwaltung ist noch nicht verfügbar.') from None
+
+
+def task_origin(db, identity):
+    role = db.execute('SELECT current_role AS role').fetchone()['role']
+    if role != 'lumen_app':
+        with db.transaction():
+            db.execute('SET LOCAL ROLE lumen_app')
+            valid = task_origin(db, identity)
+            db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+            return valid
+    try:
+        with db.transaction():
+            if not db.execute('SELECT lumen_lock_code_project_task_origin(%s) AS valid', (identity,)).fetchone()['valid']:
+                return False
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Die ursprüngliche Coding-Freigabe ist nicht mehr gültig.') from None
+    except (UndefinedFunction, UndefinedTable):
+        raise HTTPException(503, 'Die Coding-Freigabeverwaltung ist noch nicht verfügbar.') from None
+    task = db.execute('SELECT * FROM tasks WHERE id=%s', (identity,)).fetchone()
+    from .assistant_tools import validate_reads
+    validate_reads(db, task, [str(identity)])
+    return True
+
+
+def execution_origin(db, task, areas=('code', 'tasks')):
+    if not task or not set(areas) <= {'code', 'tasks', 'artifacts'}:
+        raise HTTPException(403, 'Die Coding-Ausführung gehört nicht zu diesem Konto.')
+    run = db.execute('SELECT id FROM code_project_runs WHERE task_id=%s', (task['id'],)).fetchone()
+    if not run:
+        raise HTTPException(403, 'Der Coding-Auftrag hat keine ursprüngliche Freigabe.')
+    origin(db, run['id'])
+    current = db.execute('SELECT actor_id,tool_device_id,generation FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+    if not current or any(task[key] != current[key] for key in ('actor_id','tool_device_id','generation')):
+        raise HTTPException(403, 'Die ursprüngliche Coding-Freigabe wurde geändert.')
     return task['actor_id'], task['tool_device_id'], task['generation']
 
 
