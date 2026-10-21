@@ -508,6 +508,17 @@ def user_file(row):
         )
 
 
+def _artifact_tasks(db, identity):
+    # Roll back this ID-only lookup's role/GUC changes on success and error alike.
+    with db.transaction(force_rollback=True):
+        db.execute("RESET ROLE")
+        db.execute("SELECT set_config('lumen.user_id','',true)")
+        tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
+        if not tasks:
+            tasks = db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
+        return tasks
+
+
 def _read_file(db, identity, user):
     from .desktop_app_tasks import read_result
 
@@ -519,9 +530,7 @@ def _read_file(db, identity, user):
             row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
-    tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
-    if not tasks:
-        tasks = db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
+    tasks = _artifact_tasks(db, identity)
     if len(tasks) > 1 or (not tasks and row["purpose"] == "task_result"):
         raise HTTPException(404, "Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.")
     bound = False
@@ -532,6 +541,11 @@ def _read_file(db, identity, user):
         row = db.execute(query + " FOR SHARE", (identity,)).fetchone()
         if not row:
             raise HTTPException(404, "Datei nicht gefunden.")
+        linked = db.execute("""SELECT 1 FROM tasks t WHERE t.id=%s AND
+            (t.artifact_id=%s OR EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.artifact_id=%s))""",
+                            (task_id, identity, identity)).fetchone()
+        if not linked:
+            raise HTTPException(404, "Die Datei ist diesem Auftrag nicht mehr zugeordnet.")
         if bound:
             task = db.execute("SELECT * FROM tasks WHERE id=%s", (task_id,)).fetchone()
             suffix = ":" + str(task["generation"]) if task["generation"] > 1 else ""

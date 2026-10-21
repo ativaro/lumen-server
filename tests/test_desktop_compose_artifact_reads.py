@@ -327,3 +327,138 @@ def test_existing_legacy_and_previous_handoff_result_files_keep_exact_downloads(
     assert consume(files.download(first,user=actor,request=request()))==b'Legacy generation one'
     assert consume(files.download(second,user=actor,request=request()))==b'Legacy generation two'
 
+
+def test_hidden_foreign_bound_pointer_does_not_reclassify_visible_ordinary_file(published):
+    env, task, _, _ = published
+    actor=principal(env[0])
+    visible=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen visible ordinary file',b'Already visible own bytes')
+    assert files.metadata(visible['id'],actor)['purpose']=='user'
+    from test_desktop_app_session import paired
+    owner, person, device, native=paired()
+    foreign=(owner,person,device,native)
+    grant(foreign,['translate'])
+    client=app_client(native,person,device,'compose')
+    hidden,_=queued((*foreign,client,principal(client)))
+    with connection() as db:
+        # One deliberately corrupt fixture pointer; no public writer/exploit is claimed.
+        db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s',(visible['id'],hidden['id']))
+    with connection(actor['id']) as db:
+        assert db.execute('SELECT id FROM tasks WHERE id=%s',(hidden['id'],)).fetchone() is None
+    before=snapshot()
+    with pytest.raises(HTTPException) as error: files.metadata(visible['id'],actor)
+    assert error.value.status_code==403 and str(hidden['id']) not in error.value.detail
+    assert snapshot()==before
+
+
+@pytest.mark.parametrize('retained_handoff',[False,True])
+def test_legacy_pointer_is_rechecked_after_actual_task_row_wait(published,retained_handoff):
+    env, task, _, _ = published
+    actor=principal(env[0])
+    from server.jobs import submit,TaskRequest
+    legacy=submit(TaskRequest(prompt='Legacy pointer fixture',idempotency_key=str(uuid4())),actor)
+    with connection(actor['id']) as db:
+        old=files.result_artifact(db,legacy,'Old legacy result')
+        db.execute("UPDATE tasks SET state='completed',result='Old legacy result',artifact_id=%s WHERE id=%s",(old,legacy['id']))
+    other=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen replacement pointer',b'Replacement')
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE',(legacy['id'],))
+            attempt=pool.submit(files.metadata,old,actor)
+            wait_blocked(blocker.info.backend_pid,attempt)
+            if retained_handoff:
+                blocker.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                                (uuid4(),legacy['id'],legacy['workspace_id'],old,str(uuid4()),'b'*64))
+            blocker.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s',(other['id'],legacy['id']))
+        if retained_handoff:
+            assert attempt.result(timeout=5)['id']==old
+        else:
+            with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+            assert error.value.status_code in (403,404,409)
+
+
+def classification_query(query):
+    return isinstance(query,str) and ('FROM tasks WHERE artifact_id=' in query or 'JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=' in query)
+
+
+def test_id_only_classification_uses_protected_role_and_restores_actual_actor(published,monkeypatch):
+    env, task, _, _ = published
+    actor=dict(principal(env[0]),role='not_a_database_role',database_role='also_not_a_role',actor_id=uuid4())
+    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen classification scope',b'Visible')
+    with connection(actor['id']) as db:
+        execute=db.execute; captured=[]
+        before=execute("SELECT current_role role,session_user login,current_setting('lumen.user_id',true) actor").fetchone()
+        def observed(query,params=None,**kwargs):
+            if classification_query(query):
+                assert query.startswith(('SELECT id FROM tasks','SELECT DISTINCT t.id FROM tasks'))
+                captured.append(execute("SELECT current_role role,current_setting('lumen.user_id',true) actor").fetchone())
+            return execute(query,params,**kwargs)
+        monkeypatch.setattr(db,'execute',observed)
+        row,bound=files._read_file(db,ordinary['id'],actor)
+        after=execute("SELECT current_role role,session_user login,current_setting('lumen.user_id',true) actor").fetchone()
+        assert row['id']==ordinary['id'] and bound is False
+        assert before==after and before['role']=='lumen_app' and before['actor']==str(actor['id'])
+        assert len(captured)==2 and all(state==dict(role=before['login'],actor='') for state in captured)
+
+
+def test_failed_classification_restores_role_guc_and_outer_transaction(published,monkeypatch):
+    env, task, _, _ = published
+    actor=principal(env[0])
+    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen classification failure',b'Visible')
+    from psycopg.errors import DivisionByZero
+    with connection(actor['id']) as db:
+        execute=db.execute; fail=True
+        before=execute("SELECT current_role role,current_setting('lumen.user_id',true) actor").fetchone()
+        def failing(query,params=None,**kwargs):
+            nonlocal fail
+            if fail and classification_query(query):
+                fail=False
+                return execute('SELECT 1/0')
+            return execute(query,params,**kwargs)
+        monkeypatch.setattr(db,'execute',failing)
+        with pytest.raises(DivisionByZero): files._read_file(db,ordinary['id'],actor)
+        assert execute("SELECT current_role role,current_setting('lumen.user_id',true) actor").fetchone()==before
+        assert files._read_file(db,ordinary['id'],actor)[0]['id']==ordinary['id']
+
+
+def test_actual_classification_nonmatches_use_indexes_without_forcing_planner(published,monkeypatch,tmp_path):
+    env, task, _, _ = published
+    actor=principal(env[0])
+    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen index nonmatch',b'Visible')
+    history=[(uuid4(),uuid4()) for _ in range(1024)]
+    with connection() as db:
+        cursor=db.cursor()
+        cursor.executemany("INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,purpose) VALUES(%s,%s,%s,%s,'text/markdown',0,%s,%s,'task_result')",
+                           [(file,task['workspace_id'],actor['id'],'Lumen synthetic history '+str(file),hashlib.sha256(b'').hexdigest(),file) for _,file in history])
+        cursor.executemany("INSERT INTO tasks(id,conversation_id,workspace_id,actor_id,title,prompt,kind,state,idempotency_key,request_hash,artifact_id) VALUES(%s,%s,%s,%s,'Lumen synthetic history','Synthetic artifact index history','summary','completed',%s,%s,%s)",
+                           [(job,job,task['workspace_id'],actor['id'],str(job),'c'*64,file) for job,file in history])
+        cursor.executemany("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                           [(uuid4(),job,task['workspace_id'],file,str(job),'d'*64) for job,file in history])
+        db.execute('ANALYZE tasks'); db.execute('ANALYZE handoffs')
+    queries=[]
+    with connection(actor['id']) as db:
+        execute=db.execute
+        def observed(query,params=None,**kwargs):
+            if classification_query(query):
+                state=execute("SELECT current_role role,current_setting('lumen.user_id',true) actor").fetchone()
+                queries.append((query,params,state))
+            return execute(query,params,**kwargs)
+        monkeypatch.setattr(db,'execute',observed)
+        assert files._read_file(db,ordinary['id'],actor)[0]['id']==ordinary['id']
+    import json
+    plans=[]
+    with connection() as db:
+        assert db.execute('SHOW enable_seqscan').fetchone()['enable_seqscan']=='on'
+        assert db.execute('SHOW enable_indexscan').fetchone()['enable_indexscan']=='on'
+        for query,params,state in queries:
+            plan=db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+query,params).fetchone()['QUERY PLAN'][0]
+            plans.append(dict(query=query,actual_classification_state=state,plan=plan))
+    (tmp_path/'classification-query-plans.json').write_text(json.dumps(dict(history_rows=1024,enable_seqscan='on',enable_indexscan='on',plans=plans),indent=2)+'\n')
+    def nodes(plan):
+        yield plan
+        for child in plan.get('Plans',[]): yield from nodes(child)
+    assert len(plans)==2
+    for value,index in zip(plans,['tasks_artifact_read_idx','handoffs_artifact_read_idx']):
+        tree=list(nodes(value['plan']['Plan']))
+        assert value['plan']['Plan']['Actual Rows']==0
+        assert any(node.get('Index Name')==index and node['Actual Loops']>0 for node in tree), value
+        assert not any(node['Node Type']=='Seq Scan' and node['Actual Loops']>0 and node.get('Relation Name') in ('tasks','handoffs') for node in tree)
