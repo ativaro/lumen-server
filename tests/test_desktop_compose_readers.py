@@ -140,7 +140,10 @@ def test_fresh_current_compose_session_reads_without_rebinding(environment, resu
         with connection(user['id']) as db:
             bound.access(db, result['id'], actor)
     assert error.value.status_code == 403 and snapshot() == before
-    assert client.get('/api/tasks/' + str(result['id'])).status_code == 403, 'No app HTTP gate is opened here'
+    response = client.get('/api/tasks/' + str(result['id']))
+    assert response.status_code == 200, response.text
+    assert response.json()['id'] == str(result['id']) and response.json()['result'] == result['result']
+    assert snapshot() == before
 
 
 @pytest.mark.parametrize('shape', ['token', 'tool'])

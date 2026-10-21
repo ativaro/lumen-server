@@ -61,7 +61,19 @@ def test_one_real_queued_task_keeps_an_immutable_private_binding_on_replay(envir
     for sql in ('SELECT * FROM desktop_app_tasks', 'UPDATE desktop_app_tasks SET app=app', 'DELETE FROM desktop_app_tasks'):
         with pytest.raises(InsufficientPrivilege):
             with connection(user['id']) as db:db.execute(sql)
-    assert client.post('/api/translate', json={'mode': 'correct', 'text': 'Still closed', 'idempotency_key': str(uuid4())}).status_code == 403
+    response = client.post('/api/translate', json={'mode': 'correct', 'text': 'Still closed', 'idempotency_key': str(uuid4())})
+    assert response.status_code == 200, response.text
+    created = binding(response.json()['id'])
+    assert created is not None and created['task_id'] != original['task_id']
+    assert created['user_id'] == original['user_id'] and created['device_id'] == original['device_id']
+    assert created['app'] == 'compose' and created['origin'] == 'http://testserver'
+    with connection(user['id']) as db:
+        private = db.execute('SELECT w.private FROM tasks t JOIN workspaces w ON w.id=t.workspace_id WHERE t.id=%s AND t.actor_id=%s',
+                             (response.json()['id'], user['id'])).fetchone()
+        assert private is not None and private['private'] is True
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 2
+        assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 2
+    assert binding(task['id']) == original
 
 
 @pytest.mark.parametrize('mode', ['logout', 'delete_session', 'delete_login', 'expired', 'revoked', 'grant', 'revision', 'inactive', 'storage_acl', 'storage_owner'])

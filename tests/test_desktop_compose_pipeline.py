@@ -52,8 +52,10 @@ def revoke(pipeline):
 def test_actual_transform_binds_in_the_insert_outbox_transaction(pipeline):
     *_, client, actor = pipeline
     body = request()
-    assert client.post('/api/translate', json=body.model_dump()).status_code == 403
+    response = client.post('/api/translate', json=body.model_dump())
+    assert response.status_code == 200, response.text
     task = transform(body, actor)
+    assert str(task['id']) == response.json()['id']
     original = binding(task['id'])
     assert transform(body, actor)['id'] == task['id']
     assert original is not None, 'The actual Compose producer must bind before its INSERT transaction commits'
