@@ -10,7 +10,7 @@ import {ActionPicker,useBlockCatalog,type BlockCatalog} from './code-action-pick
 import {FolderSource} from './code-folder-source';
 import './code-sentence-editor.css';
 import {isDesktopPresentation} from './app-routes';
-const sourceLimit='Datei- und Projektquellen können in diesem Desktopfenster noch nicht neu ausgewählt werden. Bestehende Zuordnungen bleiben erhalten.';
+const sourceLimit='Projekt- und Ordnerquellen sind hier noch nicht verfügbar. Bestehende Zuordnungen bleiben erhalten.';
 export const newSentence=():SentencePlan=>{const plan=newPlan();return {...plan,nodes:plan.nodes.map(n=>({...n,title:tr(n.title)}))};};
 export const sentenceError=(plan:SentencePlan)=>tr(planError(plan));
 function translatedNode(kind:string){const n=makeNode(kind);return {...n,title:tr(n.title),...(n.end?{end:{...n.end,title:tr(n.end.title)}}:{})};}
@@ -53,7 +53,7 @@ function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefin
  const [rows,setRows]=useState<SourceCapability[]>([]),[offset,setOffset]=useState<number|null>(0),[loading,setLoading]=useState(false),[error,setError]=useState(''),[selection,setSelection]=useState<SourceCapability|null>(null);
  const refKey=(ref:Record<string,any>)=>[ref.kind,ref.id,ref.revision,ref.mode===undefined?'reference':ref.mode].join(':');
  const catalog=useRef<AbortController|null>(null),checking=useRef<AbortController|null>(null),live=useRef(true),generation=useRef(0);
- useEffect(()=>{live.current=true;if(!isDesktopPresentation())void load(0);return()=>{live.current=false;generation.current++;catalog.current?.abort();checking.current?.abort();};},[]);
+ useEffect(()=>{live.current=true;void load(0);return()=>{live.current=false;generation.current++;catalog.current?.abort();checking.current?.abort();};},[]);
  async function load(next:number){
   catalog.current?.abort();const c=new AbortController();catalog.current=c;setLoading(true);setError('');
   try{const page=await api<{items:SourceCapability[];next_offset:number|null}>('/context/sources?offset='+next,undefined,undefined,c.signal);if(!c.signal.aborted&&live.current){setRows(old=>next?[...old,...page.items]:page.items);setOffset(page.next_offset);}}
@@ -68,7 +68,6 @@ function SourcePicker({value,change,onPending}:{value:Record<string,any>|undefin
    setSelection(checked);change({id:row.id,kind:row.kind,revision:row.revision,mode:row.mode});onPending(false);
   }catch(e){if(!c.signal.aborted&&live.current&&token===generation.current)setError((e as Error).message);}
  }
- if(isDesktopPresentation())return <p className="muted" role="status">{tr(sourceLimit)}</p>;
  const selected=value?refKey(value):'';
  return <section className="ls-source"><label>{tr('Ausgewählte Quelle')}<select value={selected} onChange={e=>void select(e.target.value)}><option value="">{tr('Quelle auswählen')}</option>{value&&!rows.some(r=>refKey(r)===selected)&&<option value={selected}>{value.kind} · {tr('Fassung')} {value.revision}</option>}{rows.map(r=><option key={refKey(r)} value={refKey(r)} disabled={!r.supported}>{r.title} · {r.kind} · v{r.revision}{r.supported?'':' · '+r.reason}</option>)}</select></label>
  {selection&&<p role="status">{selection.title} · {tr('Fassung')} {selection.revision} · {selection.format}</p>}
@@ -92,10 +91,10 @@ function SourceEditor({value,change,projects,onPending,catalog}:{value:Record<st
  const trigger=value.trigger,clock=trigger?.kind==='clock'?trigger.clock:defaultClock();
  const flow:Flow={...newFlow(),clock,timezone:trigger?.timezone||'Europe/Zurich'};
  const patch=(p:Record<string,any>)=>change({...latest.current,...p});
- return <><label>{tr('Auslöser')}<select autoFocus disabled={!catalog} value={trigger?.kind||'manual'} onChange={e=>{onPending(false);change(sourceWithTrigger(value,e.target.value==='manual'?null:e.target.value==='clock'?{kind:'clock',clock:defaultClock(),timezone:'Europe/Zurich'}:e.target.value==='folder'?{kind:'folder',folder_id:'',revision:0}:{kind:e.target.value}));}}>{Object.entries({manual:'Auf Knopfdruck',clock:'Zu einem Zeitpunkt',file:'Bei Dateiänderung',project:'Bei Projektänderung',folder:'Drive-Ordner beobachten'}).filter(([k])=>!catalog||k in catalog.triggers).map(([k,t])=><option key={k} value={k} disabled={embedded&&['file','project','folder'].includes(k)}>{tr(t)}</option>)}</select></label>{embedded&&<p className="muted">{tr(sourceLimit)}</p>}
+ return <><label>{tr('Auslöser')}<select autoFocus disabled={!catalog} value={trigger?.kind||'manual'} onChange={e=>{onPending(false);change(sourceWithTrigger(value,e.target.value==='manual'?null:e.target.value==='clock'?{kind:'clock',clock:defaultClock(),timezone:'Europe/Zurich'}:e.target.value==='folder'?{kind:'folder',folder_id:'',revision:0}:{kind:e.target.value}));}}>{Object.entries({manual:'Auf Knopfdruck',clock:'Zu einem Zeitpunkt',file:'Bei Dateiänderung',project:'Bei Projektänderung',folder:'Drive-Ordner beobachten'}).filter(([k])=>!catalog||k in catalog.triggers).map(([k,t])=><option key={k} value={k} disabled={embedded&&['project','folder'].includes(k)}>{tr(t)}</option>)}</select></label>{embedded&&<p className="muted">{tr(sourceLimit)}</p>}
  {trigger?.kind==='file'&&<p className="muted">{tr('Beobachtet die ausdrücklich gewählte Drive-Datei. Neue Dateien in einem Ordner sind damit nicht abgedeckt.')}</p>}
  {trigger?.kind==='clock'&&<ClockEditor flow={flow} change={next=>change(sourceWithTrigger(value,next.clock?.kind==='manual'?null:{kind:'clock',clock:next.clock||clock,timezone:next.timezone}))}/>}
- <label>{tr('Eingabequelle')}<select value={value.kind||'text'} onChange={e=>{onPending(false);change(sourceWithKind(value,e.target.value));}}>{Object.entries(sourceNames).map(([k,t])=><option value={k} key={k} disabled={embedded&&['file','project'].includes(k)||(trigger?.kind==='folder'&&k!=='file')||['file','project'].includes(trigger?.kind)&&trigger.kind!==k}>{tr(t)}</option>)}</select></label>
+ <label>{tr('Eingabequelle')}<select value={value.kind||'text'} onChange={e=>{onPending(false);change(sourceWithKind(value,e.target.value));}}>{Object.entries(sourceNames).map(([k,t])=><option value={k} key={k} disabled={embedded&&k==='project'||(trigger?.kind==='folder'&&k!=='file')||['file','project'].includes(trigger?.kind)&&trigger.kind!==k}>{tr(t)}</option>)}</select></label>
  {trigger?.kind==='folder'?embedded?<p className="muted" role="status">{tr(sourceLimit)}</p>:<FolderSource value={value} change={change} onPending={onPending}/>:value.kind==='file'?<SourcePicker value={value.ref} change={ref=>patch({ref})} onPending={onPending}/>:value.kind==='project'?<ProjectPicker value={value} change={p=>change({kind:'project',...p,...(latest.current.trigger?{trigger:latest.current.trigger}:{})})} projects={projects} onPending={onPending}/>:<>
  {value.kind==='message'&&<><label>{tr('Absender')}<input value={value.sender||''} maxLength={8000} onChange={e=>patch({sender:e.target.value})}/></label><label>{tr('Betreff')}<input value={value.subject||''} maxLength={8000} onChange={e=>patch({subject:e.target.value})}/></label><label className="ls-check"><input type="checkbox" checked={!!value.has_attachment} onChange={e=>patch({has_attachment:e.target.checked})}/>{tr('Anhang vorhanden')}</label></>}
  {value.kind==='calendar'&&<label>{tr('Betreff')}<input value={value.subject||''} maxLength={8000} onChange={e=>patch({subject:e.target.value})}/></label>}

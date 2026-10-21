@@ -4083,6 +4083,6 @@
   "Bitte eine gültige Zielsprache und Bearbeitung angeben.": "Please select a valid target language and operation.",
   "Das PDF-Ergebnis ist noch nicht bereit.": "The PDF result is not ready yet.",
   "Die PDF-Dateifreigabe wurde geändert.": "The PDF file permission has changed.",
-  "Verwendet deine freigegebenen Lumen-Funktionen. Zusätzliche Quellen lassen sich hier noch nicht auswählen.": "Uses your permitted Lumen features. You cannot select additional sources in this window yet.",
-  "Diese Ausführungsart ist in diesem Desktopfenster noch nicht verfügbar.": "This type of execution is not available in this desktop window yet."
+  "Diese Ausführungsart ist in diesem Desktopfenster noch nicht verfügbar.": "This type of execution is not available in this desktop window yet.",
+  "Projekt- und Ordnerquellen sind hier noch nicht verfügbar. Bestehende Zuordnungen bleiben erhalten.": "Project and folder sources are not available here yet. Existing links are preserved."
 }

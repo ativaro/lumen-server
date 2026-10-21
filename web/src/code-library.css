@@ -126,3 +126,7 @@
 .lc-block-title{font-size:22px;font-weight:500;line-height:1.5;margin:24px 0 0;min-height:40px}.lc-block-name{display:block;margin:24px 0 0}.lc-block-name[hidden],.lc-block-title[hidden]{display:none}.lc-block-name input{font-size:22px;font-weight:500;line-height:1.5;padding:4px 10px;min-height:40px;width:100%;background:var(--surface)}.lc-block-editor [role=tabpanel]>.ls-builder{padding-top:0}.lc-block-editor .lc-review-dialog>ol{padding-left:24px}.lc-block-editor .lc-review-dialog li p{white-space:pre-wrap;overflow-wrap:anywhere}.lc-block-editor .lc-review-dialog>details{margin:16px 0}
 
 .lc-block-heading{padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)}.lc-block-heading h1{font-size:26px;font-weight:500;line-height:1.4;margin:0}.lc-block-heading p{font-size:12px;margin:8px 0 0}.lc-block-editor>.lc-actions{justify-content:space-between}.lc-block-editor>.lc-block-heading+.lc-actions>button:first-child{margin-right:auto}
+
+.lc-page .context-dialog{border-radius:var(--radius)}
+.lc-page .context-dialog::backdrop{background:rgb(0 0 0 / .45)}
+.lc-page .context-excerpt{background:var(--soft)}
