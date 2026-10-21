@@ -21,6 +21,19 @@ class Rerun(BaseModel):
     request_id: UUID
 
 
+def _check_rerun(db, current, body, project_item_id):
+    allowed = current["state"] in TERMINAL or (
+        current["state"] == "paused" and not current["routine_id"] and not project_item_id
+    )
+    if current["revision"] != body.revision or not allowed:
+        raise HTTPException(409, "Zuerst den laufenden Auftrag stoppen und den aktuellen Stand laden.")
+    if db.execute(
+        "SELECT 1 FROM tasks WHERE rerun_of=%s AND state NOT IN ('completed','failed','cancelled','interrupted')",
+        (current["id"],),
+    ).fetchone():
+        raise HTTPException(409, "Ein neuer Durchlauf dieses Auftrags ist bereits aktiv.")
+
+
 @router.post("/{identity}/rerun")
 def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     old = get_task(identity, user)
@@ -35,12 +48,13 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
         from .code_library import check_task_entry
         check_task_entry(db,identity)
         if old["project_item_id"]:
-            from .projects import locked_items
+            from .projects import collection, locked_items
 
             project = db.execute("SELECT project_id FROM project_items WHERE id=%s", (old["project_item_id"],)).fetchone()
             if not project:
                 raise HTTPException(404, "Projektaufgabe nicht mehr freigegeben.")
-            locked_items(db, project["project_id"])
+            collection(db, project["project_id"], write=True)
+            items = locked_items(db, project["project_id"])
         else:
             if old["actor_id"] != user["id"]:
                 raise HTTPException(403, "Nur eigene Aufträge können erneut ausgeführt werden.")
@@ -62,30 +76,29 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             check_reader(db, user)
             _control_access(db, identity, user)
             return result
-        current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
-        allowed = current["state"] in TERMINAL or (
-            current["state"] == "paused" and not current["routine_id"] and not old["project_item_id"]
-        )
-        if current["revision"] != body.revision or not allowed:
-            raise HTTPException(409, "Zuerst den laufenden Auftrag stoppen und den aktuellen Stand laden.")
-        if db.execute(
-            "SELECT 1 FROM tasks WHERE rerun_of=%s AND state NOT IN ('completed','failed','cancelled','interrupted')",
-            (identity,),
-        ).fetchone():
-            raise HTTPException(409, "Ein neuer Durchlauf dieses Auftrags ist bereits aktiv.")
+        candidate = db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
+        association = db.execute("SELECT item_id FROM project_runs WHERE task_id=%s", (identity,)).fetchone()
+        if (not candidate or candidate["workspace_id"] != old["workspace_id"]
+            or (association["item_id"] if association else None) != old["project_item_id"]):
+            raise HTTPException(409, "Auftrag oder Quellen inzwischen geändert. Bitte neu laden.")
+        _check_rerun(db, candidate, body, old["project_item_id"])
         if old["project_item_id"]:
-            from .projects import StartItem, start_run
+            from .projects import StartItem, _prepare_run
 
-            item = db.execute(
-                "SELECT revision FROM project_items WHERE id=%s", (old["project_item_id"],)
-            ).fetchone()
-            result = start_run(
-                db,
-                project["project_id"],
-                old["project_item_id"],
-                StartItem(revision=item["revision"], request_id=body.request_id),
-                user,
-            )
+            start = StartItem(revision=items[old["project_item_id"]]["revision"], request_id=body.request_id)
+            prepared = _prepare_run(db, project["project_id"], old["project_item_id"], start, user)
+        else:
+            selected_routine = db.execute(
+                "SELECT * FROM routines WHERE id=%s FOR SHARE", (candidate["routine_id"],)
+            ).fetchone() if candidate["routine_id"] else None
+            snapshots = [] if candidate["routine_id"] else candidate["attachments"]
+            validate(db, snapshots, destination=candidate["workspace_id"])
+        current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        _check_rerun(db, current, body, old["project_item_id"])
+        if old["project_item_id"]:
+            from .projects import _publish_run
+
+            result = _publish_run(db, project["project_id"], old["project_item_id"], start, user, prepared)
             routine = db.execute(
                 "SELECT * FROM routines WHERE project_item_id=%s FOR SHARE", (old["project_item_id"],)
             ).fetchone()
@@ -112,9 +125,16 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                     (routine["id"],),
                 ).fetchone():
                     raise HTTPException(409, "Ein Durchlauf dieser Automation ist bereits aktiv.")
-            refs = routine["service_refs"] if routine else current["service_refs"]
-            snapshots = [] if routine else current["attachments"]
+            selected_fields = (
+                "workspace_id", "actor_id", "routine_id", "attachments", "service_refs",
+                "kind", "prompt", "target", "model", "persona_choice", "context_ids",
+                "media_file", "photo_import_id", "photo_recipe", "speech_language",
+            )
+            if routine != selected_routine or any(current[field] != candidate[field] for field in selected_fields):
+                raise HTTPException(409, "Auftrag oder Quellen inzwischen geändert. Bitte neu laden.")
+            # Recheck only the same fixed references after the task wait; copies stay untouched.
             validate(db, snapshots, destination=current["workspace_id"])
+            refs = routine["service_refs"] if routine else current["service_refs"]
             from .service_tasks import references
 
             if references(db, [UUID(ref["id"]) for ref in refs], user, current["workspace_id"]) != refs:

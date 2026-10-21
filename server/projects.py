@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .content import personal_storage
-from .context import ContextRef, prepare
+from .context import ContextRef, prepare, validate
 from .db import connection
 from .jobs import NewTask, submit, public_task
 from .project_collections import project as collection, changed, linked_resources, resource, grant, visible_item
@@ -352,6 +352,11 @@ def start_item(project_id: UUID, identity: UUID, body: StartItem, user=Depends(c
 
 
 def start_run(db, project_id, identity, body, user):
+    prepared = _prepare_run(db, project_id, identity, body, user)
+    return _publish_run(db, project_id, identity, body, user, prepared)
+
+
+def _prepare_run(db, project_id, identity, body, user):
     collection(db, project_id, write=True)
     items = locked_items(db, project_id)
     item = item_in(items, identity)
@@ -367,7 +372,7 @@ def start_run(db, project_id, identity, body, user):
             or replay["snapshot"][-1]["revision"] != body.revision
         ):
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
-        return replay
+        return replay, None, None, None
     if db.execute("SELECT 1 FROM project_runs WHERE project_id=%s AND request_id=%s", (project_id, body.request_id)).fetchone():
         raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
     revision(item, body.revision)
@@ -380,16 +385,40 @@ def start_run(db, project_id, identity, body, user):
     idle(identity, runs)
     check_dependencies(item, items, runs)
     prompt, attachments, snapshot = run_context(db, project_id, item, items)
-    task = submit(
-        NewTask(
-            workspace_id=personal_storage(user),
-            prompt=prompt,
-            attachments=attachments,
-            idempotency_key="project:" + str(body.request_id),
-        ),
-        user,
-        transaction=db,
-    )
+    from .jobs import _request, _replay
+
+    request, request_hash = _request(NewTask(
+        workspace_id=personal_storage(user),
+        prompt=prompt,
+        attachments=attachments,
+        idempotency_key="project:" + str(body.request_id),
+    ), user)
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(request.workspace_id),))
+    replay = _replay(db, request, user, request_hash)
+    prepared = None
+    if not replay:
+        from .jobs import check_limits
+
+        check_limits(db, user["id"], request.workspace_id)
+        prepared = prepare(db, request.attachments, destination=request.workspace_id)
+    return replay, request, snapshot, prepared
+
+
+def _publish_run(db, project_id, identity, body, user, prepared):
+    replay, request, snapshot, attachments = prepared
+    if request is None:
+        return replay
+    if replay:
+        from .jobs import _request, _replay
+
+        request, request_hash = _request(request, user)
+        task = _replay(db, request, user, request_hash)
+        if not task:
+            raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+    else:
+        validate(db, attachments, destination=request.workspace_id)
+        task = submit(request, user, transaction=db, snapshots=attachments)
     db.execute(
         "INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,%s)",
         (task["id"], project_id, identity, body.request_id, Jsonb(snapshot)),
