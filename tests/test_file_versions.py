@@ -4,6 +4,9 @@ from server.files import storage
 
 
 def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated_database, monkeypatch, tmp_path):
+    from server import storage as objects
+    from server.db import connection
+
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()
     b, _ = account()
@@ -13,6 +16,29 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
         if replaces:
             data["replaces"] = replaces
         return a.post("/api/files", data=data, files={"file": ("report.txt", content, "text/plain")})
+
+    def collect_unpublished(expected):
+        destination = objects.target(category="data")["id"]
+        with connection() as db:
+            published = db.execute(
+                "SELECT id,family,version,current,coalesce(storage_key,id::text) AS key FROM files WHERE storage_target=%s",
+                (destination,),
+            ).fetchall()
+            assert {str(row["id"]): (row["version"], row["current"]) for row in published} == expected
+            assert {str(row["family"]) for row in published} == {first["id"]}
+            assert {row["key"] for row in published} == set(expected)
+            reserved = {row["key"] for row in db.execute("SELECT key FROM storage_objects WHERE target_id=%s", (destination,))}
+            pending = {row["key"] for row in db.execute("SELECT key FROM storage_gc WHERE target_id=%s", (destination,))}
+        raw = {path.name for path in storage().iterdir()}
+        assert set(expected) <= raw and set(expected) <= reserved
+        assert raw - set(expected) <= reserved & pending
+        assert reserved - set(expected) <= pending
+        # Rejected publications retain committed reservations/journal entries until normal GC.
+        objects.collect_deleted()
+        assert {path.name for path in storage().iterdir()} == set(expected)
+        with connection() as db:
+            assert {row["key"] for row in db.execute("SELECT key FROM storage_objects WHERE target_id=%s", (destination,))} == set(expected)
+            assert not db.execute("SELECT 1 FROM storage_gc WHERE target_id=%s", (destination,)).fetchone()
 
     first = upload(b"first").json()
     assert upload(b"no permission").status_code == 409
@@ -24,6 +50,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
     current = next(r.json() for r in responses if r.status_code == 200)
     assert current["version"] == 2 and current["family"] == first["id"]
     assert a.get("/api/files/" + first["id"] + "/content").content == b"first"
+    collect_unpublished({first["id"]: (1, False), current["id"]: (2, True)})
     assert len(list(storage().iterdir())) == 2
     assert b.get("/api/files/" + first["id"] + "/versions").status_code == 404
     restored = a.post("/api/files/" + first["id"] + "/restore", params={"replaces": current["id"]}, json={})
@@ -41,6 +68,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
     assert len(visible) == 1 and visible[0]["id"] == restored.json()["id"]
     monkeypatch.setenv("LUMEN_WORKSPACE_QUOTA_BYTES", "1")
     assert upload(b"full", restored.json()["id"]).status_code == 413
+    collect_unpublished({first["id"]: (1, False), current["id"]: (2, False), restored.json()["id"]: (3, True)})
     assert len(list(storage().iterdir())) == 3
 
 
