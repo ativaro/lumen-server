@@ -51,7 +51,7 @@ replacement/debugging rights, license/source notices, and font embedding terms
 must be included/qualified before container distribution. Native third-party
 notices remain applicable; no AGPL dependency is introduced by this extraction.
 
-## Scope B: durable typed PDF jobs and UI
+## Durable typed PDF jobs and UI
 
 1. Add a PDF job/asset schema with owner, originating app/device/session,
    immutable source ID/hash, options, generation and deterministic result IDs.
@@ -74,7 +74,65 @@ notices remain applicable; no AGPL dependency is introduced by this extraction.
    to make embedded Compose work. Qualify staged functional and Panorama visuals
    before the Desktop Compose switch and native caller retirement.
 
-This change implements none of Scope B, no content migration and no deployment.
+The separate follow-up implementation is in `server/compose_pdf_jobs.py`, SQL132,
+the existing queue/worker and `web/src/compose-pdf.tsx`. It implements explicit
+PDF uploads, typed immutable source/output records, strict structured model
+batches without external tools, isolated layout processing, scoped history,
+original/result previews, layout report and new-file download. The text-only
+SQL123 contract is unchanged. Files consumers retain current typed source/output
+fences and an explicit Drive copy uses the existing immutable file publisher.
+There is no automatic Drive enumeration and no content migration.
+
+Uploads use the existing process-independent upload admission and 180-second
+deadline before request-body reading. PDF read snapshots have two admission
+slots across API workers, read in 128 KiB chunks into an unlinked temporary file
+on the configured external processing volume, and retain their slot through the
+response. Streaming stops and closes resources after 180 seconds, on disconnect
+or failure. No full PDF/BytesIO copy is retained for slow downloads. The explicit
+`LUMEN_COMPOSE_SCRATCH` directory must already exist on a different device from
+`LUMEN_DATA`, have no symlink components and retain 256 MiB free; no system-disk
+fallback is selected. PDFs are limited to one simultaneous processing worker.
+
+Source-level PG/HTTP/worker tests and an isolated real-browser run have exercised
+this path with a synthetic account and PDFs; only the external model answer was
+stubbed. This is not a Stage/Prod deployment or container qualification. The
+shipped image still lacks the dependencies below. The actual OpenCode provider,
+container sandbox, native Desktop upload/download boundary and non-Latin font
+coverage remain release gates.
+
+### Exact runtime qualification work still required
+
+- `requirements.lock`, `requirements-hashed.txt`, `deploy/Dockerfile`: pin compatible
+  PySide6 Essentials and shiboken6 (host verification used 6.12.0 on Python 3.14),
+  resolve every ELF dependency of QtCore/Gui/Widgets and the offscreen platform
+  and required image-format plugins against the actual pinned image. Do not add
+  PySide Addons/QtPdf or copy a developer site-packages tree. Verify operation as
+  UID 10001 with the existing sandbox and actual container CPU/RAM limits; the
+  child currently caps address space at 1.5 GiB and CPU at 90 seconds.
+- Mount/allowlist a dedicated app-data store and a separate bounded processing
+  volume, configure `LUMEN_COMPOSE_SCRATCH`, and prove missing/full/read-only
+  volumes fail without local fallback. Retain the existing publication marker,
+  reservation, immutable object and GC qualification gates.
+- Supply qualified static, embeddable TrueType families selected by
+  `lumen_pdf_text.py`: Liberation Sans, DejaVu Sans, Noto Sans, Noto Sans Math.
+  Test the supported script/style combinations and supply the exact selected
+  font files' licenses (Liberation OFL, DejaVu/Bitstream, and the exact chosen
+  Noto package's OFL/Apache notices as applicable; do not infer a license from
+  the family name). Variable/CFF/embedding-restricted/incomplete fonts and RTL output
+  still fail explicitly. The UI's bundled DM Sans is not the PDF font runtime.
+- `THIRD_PARTY_NOTICES.md`, `licenses/`, image packaging and replacement/rebuild
+  instructions: preserve the exact PySide/shiboken/Qt upstream license and
+  third-party notices, LGPL/GPL base texts, corresponding-source access/offer
+  where required, and compatible library replacement/debugging rights. Existing
+  native guidance is at `THIRD_PARTY_NOTICES.md` and
+  `native/vault-ui/LICENSES.md` in the Desktop source. Its statement that Qt is
+  separately installed does not cover a future container that bundles Qt.
+  Preserve existing pdfjs/font notices. No AGPL PDF engine is added by this code,
+  but this source-only extraction is not license clearance for a binary image.
+- Run real-provider multi-batch PDFs, original/output independent text/render
+  checks, cancellation/revocation and read admission in the actual image, then
+  Stage Panorama screenshots and the native Compose host boundary. Personal
+  production devices and accounts are not test fixtures.
 
 ## Focused host verification
 
