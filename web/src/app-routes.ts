@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
+const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
@@ -37,13 +37,13 @@ export function desktopSessionApp(page: string): string | undefined {
 export function readAppRoute(url = new URL(location.href)): AppRoute {
   const query = url.searchParams;
   const app = query.get("app") || "conversations";
-  const requested = app === "spaces" ? "projects" : app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
+  const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
-  const project = page === "projects" && app !== "spaces" ? query.get("project") || query.get("workspace") : null;
+  const project = page === "projects" ? query.get("project") : null;
   return { page, jump: page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project" } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
 }
 

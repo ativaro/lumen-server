@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { desktopReferenceRoute } from "../src/app-routes.ts";
+import { desktopReferenceRoute, readAppRoute } from "../src/app-routes.ts";
 
 const id = "720000ab-0000-4000-8000-000000000001";
 test("native selection is bounded to the current app and canonical object identity", () => {
-  for (const [app, page, kind] of [["notes", "note", "note"], ["projects", "projects", "project"], ["code", "code", "code"]])
+  for (const [app, page, kind] of [["notes", "note", "note"], ["projects", "projects", "project"], ["code", "code", "code"], ["audio", "media", "record"]])
     assert.deepEqual(desktopReferenceRoute({app: page, id}, app), {page, jump: {id, kind}});
 });
 test("selection never supplies credentials, paths, alternate apps or browser code", () => {
@@ -14,4 +14,10 @@ test("selection never supplies credentials, paths, alternate apps or browser cod
   assert.equal(desktopReferenceRoute({app:"note",id},undefined),null);
   assert.equal(desktopReferenceRoute({app:"note",id},"compose"),null);
   assert.equal(desktopReferenceRoute({app:"note",id},"__proto__"),null);
+});
+
+test("projects have no global workspace or spaces alias", () => {
+  assert.equal(readAppRoute(new URL("https://lumen.example/?app=spaces")).page, "missing");
+  assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=projects&workspace="+id)), {page:"projects",jump:null});
+  assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=projects&project="+id)), {page:"projects",jump:{id,kind:"project"}});
 });
