@@ -335,6 +335,8 @@ class Objects(RawObjects):
             ).fetchone()
             if item and (item["sha256"] != digest or item["size"] != size):
                 raise HTTPException(409, "Dieses Speicherobjekt existiert bereits mit anderem Inhalt.")
+            if item and encrypt and item["header"] is None:
+                raise HTTPException(409, "Eine Klartextreservierung kann nicht als verschlüsseltes Objekt wiederverwendet werden.")
             if item:
                 try:
                     with self.open(key) as current:

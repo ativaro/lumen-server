@@ -3,7 +3,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 import hashlib
 import io
+import json
 import os
+from pathlib import Path
 from threading import Event
 from time import monotonic
 from types import SimpleNamespace
@@ -18,6 +20,7 @@ from fastapi.testclient import TestClient
 from server import files, storage
 from server.app import app
 from server.db import connection
+from server.engine import cipher
 from server.storage_crypto import encoded_size
 from test_auth import account
 
@@ -36,6 +39,35 @@ def env(isolated_database, monkeypatch, tmp_path):
 def publish(env, **kwargs):
     return files.immutable_file(env.identity, env.user['workspace_id'], env.user, 'Immutable.txt', env.raw,
                                 'text/plain', **kwargs)
+
+
+def filesystem_target(env, monkeypatch):
+    identity = str(uuid4())
+    root = env.root / ('volume-' + identity)
+    root.mkdir()
+    (root / '.lumen-storage').write_text('immutable-fixture')
+    name = 'immutable-' + identity
+    roots = json.loads(os.getenv('LUMEN_STORAGE_ROOTS', '{}'))
+    roots[name] = dict(path=str(root), marker='immutable-fixture')
+    monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps(roots))
+    with connection() as db:
+        db.execute("""INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,reserve_bytes,reserve_percent)
+          VALUES(%s,'Dedicated fixture','filesystem',%s,clock_timestamp(),0,0)""",
+          (identity, cipher().encrypt(json.dumps(dict(root=name)).encode()).decode()))
+    return storage.target(identity)
+
+
+@pytest.fixture
+def dedicated_env(env, monkeypatch):
+    local = Path('/tmp') / ('immutable-local-' + str(uuid4()))
+    monkeypatch.setenv('LUMEN_DATA', str(local))
+    env.target = filesystem_target(env, monkeypatch)
+    with connection() as db:
+        db.execute("UPDATE storage_classes SET target_id=%s WHERE name='app_data'", (env.target['id'],))
+    assert storage.dedicated(env.target) == env.target
+    with storage.RawObjects(env.target).directory() as fd:
+        assert os.fstat(fd).st_dev != local.stat().st_dev
+    return env
 
 
 def encrypt_target(env, encrypted):
@@ -171,7 +203,8 @@ def test_actual_legacy_native_context_caller_replays_without_new_options(env):
 
 @pytest.mark.parametrize('encrypted', [False, True])
 @pytest.mark.parametrize('ending', ['commit', 'python_rollback', 'sql_rollback'])
-def test_borrowed_publication_keeps_principal_xid_and_marker_until_outer_end(env, encrypted, ending):
+def test_borrowed_publication_keeps_principal_xid_and_marker_until_outer_end(dedicated_env, encrypted, ending):
+    env = dedicated_env
     encrypt_target(env, encrypted)
     failure = {'python_rollback': RuntimeError, 'sql_rollback': DivisionByZero}.get(ending)
     with (pytest.raises(failure) if failure else nullcontext()):
@@ -513,3 +546,178 @@ def test_unexpected_insert_return_never_clears_journal_or_rolls_back_caller(env,
             publish(env, transaction=db)
         assert error.value.status_code == 409 and principal(db) == before
     collect_orphan(env, False)
+
+
+@pytest.mark.parametrize('invalid', ['local', 'unchecked', 'same_device', 'missing_marker', 'missing_class'])
+def test_followup_contract_task_result_checks_dedicated_before_journal_or_put(env, monkeypatch, invalid):
+    if invalid not in ('local', 'missing_class'):
+        env.target = filesystem_target(env, monkeypatch)
+    with connection() as db:
+        if invalid == 'missing_class':
+            db.execute("DELETE FROM storage_classes WHERE name='app_data'")
+        else:
+            db.execute("UPDATE storage_classes SET target_id=%s WHERE name='app_data'", (env.target['id'],))
+        if invalid == 'unchecked':
+            db.execute('UPDATE storage_targets SET checked_at=NULL WHERE id=%s', (env.target['id'],))
+    if invalid == 'same_device':
+        with storage.RawObjects(env.target).directory() as fd:
+            assert os.fstat(fd).st_dev == env.root.stat().st_dev
+    if invalid == 'missing_marker':
+        roots = storage.roots()
+        (Path(roots[env.target['config']['root']]['path']) / '.lumen-storage').unlink()
+    puts, writes = [], []
+    original_put, original_raw = storage.Objects.put, storage.RawObjects.put
+
+    def put(*args, **kwargs):
+        puts.append(True)
+        return original_put(*args, **kwargs)
+
+    def raw(*args):
+        writes.append(True)
+        return original_raw(*args)
+
+    monkeypatch.setattr(storage.Objects, 'put', put)
+    monkeypatch.setattr(storage.RawObjects, 'put', raw)
+    with pytest.raises(HTTPException) as error:
+        publish(env, purpose='task_result', encrypt=True)
+    assert error.value.status_code in (409, 503)
+    assert not puts and not writes, 'Invalid task_result destination must fail before any object Put'
+    assert state(env) == (None, None, None)
+
+
+@pytest.mark.parametrize('layer', ['objects', 'immutable'])
+@pytest.mark.parametrize('raw_present', [False, True])
+def test_followup_contract_force_plain_reservation_never_reads_or_writes_plain_raw(env, monkeypatch, layer, raw_present):
+    key = str(env.identity)
+    store = storage.Objects(env.target)
+    store.put(key, io.BytesIO(env.raw))
+    if not raw_present:
+        storage.RawObjects(env.target).delete(key)
+    reserved = state(env)[1]
+    budget = storage.capacity(env.target)['used']
+    writes, reads = [], []
+    original_raw, original_open = storage.RawObjects.put, storage.RawObjects.open
+
+    def raw(*args):
+        writes.append(True)
+        return original_raw(*args)
+
+    def opened(*args):
+        reads.append(True)
+        return original_open(*args)
+
+    monkeypatch.setattr(storage.RawObjects, 'put', raw)
+    monkeypatch.setattr(storage.RawObjects, 'open', opened)
+    status = None
+    try:
+        if layer == 'objects':
+            store.put(key, io.BytesIO(env.raw), encrypt=True)
+        else:
+            publish(env, encrypt=True)
+    except HTTPException as error:
+        status = error.status_code
+    assert not writes, 'Forced retry of a plain reservation must not create even a transient plaintext object'
+    assert not reads, 'Plain reservation must be rejected under the existing lock before replay/open'
+    assert status == 409
+    marker, item, row = state(env)
+    assert row is None and item == reserved and item['header'] is None
+    assert storage.capacity(env.target)['used'] == budget
+    physical = env.root / 'files' / key
+    assert physical.exists() == raw_present
+    if raw_present:
+        assert physical.read_bytes() == env.raw
+    if layer == 'immutable':
+        assert marker == dict(target_id=env.target['id'], key=key)
+        collect_orphan(env, False)
+    else:
+        assert marker is None
+
+
+@pytest.mark.parametrize('raw_present', [False, True])
+def test_followup_contract_encrypted_retry_keeps_encoding_header_and_budget(env, monkeypatch, raw_present):
+    key = str(env.identity)
+    store = storage.Objects(env.target)
+    store.put(key, io.BytesIO(env.raw), encrypt=True)
+    reserved = state(env)[1]
+    budget = storage.capacity(env.target)['used']
+    if not raw_present:
+        storage.RawObjects(env.target).delete(key)
+    writes = []
+    original = storage.RawObjects.put
+
+    def raw(*args):
+        writes.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(storage.RawObjects, 'put', raw)
+    store.put(key, io.BytesIO(env.raw), encrypt=True)
+    assert len(writes) == (0 if raw_present else 1)
+    assert state(env)[1] == reserved and reserved['header'] is not None
+    assert storage.capacity(env.target)['used'] == budget
+    assert (env.root / 'files' / key).read_bytes().startswith(b'LUMOBJ01')
+    with store.open(key) as source:
+        assert source.read() == env.raw
+
+
+@pytest.mark.parametrize('encrypted', [False, True])
+def test_followup_contract_dedicated_saved_target_survives_invalid_current_class(dedicated_env, encrypted):
+    env = dedicated_env
+    row = publish(env, purpose='task_result', encrypt=encrypted)
+    before = state(env)
+    with connection() as db:
+        db.execute("UPDATE storage_classes SET target_id='local-data' WHERE name='app_data'")
+    assert publish(env, purpose='task_result', encrypt=encrypted) == row
+    assert state(env) == before
+
+
+@pytest.mark.parametrize('invalid', ['unchecked', 'missing_marker'])
+def test_followup_contract_replay_rechecks_saved_target_even_when_new_class_is_valid(dedicated_env, monkeypatch, invalid):
+    env = dedicated_env
+    publish(env, purpose='task_result', encrypt=True)
+    replacement = filesystem_target(env, monkeypatch)
+    assert storage.dedicated(replacement) == replacement
+    with connection() as db:
+        db.execute("UPDATE storage_classes SET target_id=%s WHERE name='app_data'", (replacement['id'],))
+        if invalid == 'unchecked':
+            db.execute('UPDATE storage_targets SET checked_at=NULL WHERE id=%s', (env.target['id'],))
+    if invalid == 'missing_marker':
+        root = Path(storage.roots()[env.target['config']['root']]['path'])
+        (root / '.lumen-storage').unlink()
+    before = state(env)
+    opens = []
+    original = storage.Objects.open
+
+    def opened(*args):
+        opens.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(storage.Objects, 'open', opened)
+    status = None
+    try:
+        publish(env, purpose='task_result', encrypt=True)
+    except HTTPException as error:
+        status = error.status_code
+    assert not opens, 'Saved task_result destination must pass dedicated validation before object open'
+    assert status in (409, 503) and state(env) == before
+
+
+def test_followup_contract_replay_refuses_legacy_local_task_result_without_open(env, monkeypatch):
+    publish(env, purpose='context', encrypt=True)
+    with connection() as db:
+        db.execute("UPDATE files SET purpose='task_result' WHERE id=%s", (env.identity,))
+    before = state(env)
+    opens = []
+    original = storage.Objects.open
+
+    def opened(*args):
+        opens.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(storage.Objects, 'open', opened)
+    status = None
+    try:
+        publish(env, purpose='task_result', encrypt=True)
+    except HTTPException as error:
+        status = error.status_code
+    assert not opens and status == 409
+    assert state(env) == before
