@@ -28,7 +28,7 @@ export function NoteCapture({disabled, collection, created}: {disabled: boolean;
     finally { setBusy(false); }
   }
   return <>
-    <div className="inline-actions">
+    <div className="inline-actions" data-lumen-notes-busy={busy || open}>
       <button disabled={disabled || busy} onClick={() => run(() => {
         const now = new Date(), day = [now.getFullYear(), String(now.getMonth()+1).padStart(2,"0"), String(now.getDate()).padStart(2,"0")].join("-");
         return api<Doc>("/notes/daily", {day});
