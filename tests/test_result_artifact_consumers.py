@@ -85,9 +85,9 @@ def test_file_guards_and_action_sql_share_actual_actor_transaction(native_files,
         return original_execute(db, "SELECT pg_backend_pid() pid,txid_current() tx,current_role role,"
                                 "lumen_uid()::text actor,current_setting('lumen.user_id',true) guc").fetchone()
 
-    def reading(db, identity, user):
+    def reading(db, identity, user, **kwargs):
         before = state(db)
-        row = original_read(db, identity, user)
+        row = original_read(db, identity, user, **kwargs)
         assert state(db) == before
         reads.append(before)
         return row

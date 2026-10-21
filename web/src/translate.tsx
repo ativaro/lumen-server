@@ -195,7 +195,7 @@ export function Translate({
         <section className="panel translation-result" aria-live="polite">
           <div className="section-title">
             <h2>{tr("Ergebnis")}</h2>
-            {task?.result && (
+            {!desktop && task?.result && (
               <button
                 className={desktop ? "secondary" : "text-button"}
                 onClick={async () => {
