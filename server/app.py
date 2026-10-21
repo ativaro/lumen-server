@@ -37,7 +37,6 @@ from .task_control import router as task_control_router
 from .engine import router as engine_router
 from .devices import router as devices_router, bridge
 from .note_sync import router as note_sync_router
-from .note_import import router as note_import_router
 from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
@@ -175,7 +174,6 @@ app.include_router(engine_router)
 app.include_router(devices_router)
 app.include_router(bridge)
 app.include_router(note_sync_router)
-app.include_router(note_import_router)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
