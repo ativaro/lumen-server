@@ -49,7 +49,7 @@ class InboxTaskEdit(BaseModel):
 
 
 def task_lock(db,user):
-    scoped(user)
+    scoped(user,db)
     try:db.execute('SELECT lumen_lock_inbox_task(%s)',(user.get('device_id'),))
     except InsufficientPrivilege:
         raise HTTPException(403,'Die Inbox-Freigabe wurde entzogen.') from None
@@ -154,6 +154,7 @@ class Target(BaseModel):
 
 @router.get("/targets")
 def targets(user=Depends(current_user)):
+    scoped(user)
     with connection() as db:
         return db.execute(
             "SELECT * FROM mail_targets WHERE NOT revoked ORDER BY protocol,host,port"
@@ -219,18 +220,25 @@ class Account(BaseModel):
         return self
 
 
-def scoped(user):
+def scoped(user, db=None):
     if "device_id" in user:
         from .devices import require
 
         require(user, "inbox")
+        if user.get('device_kind') == 'desktop' or 'desktop_app' in user:
+            from .desktop_app_session import lock
+            if db is None:
+                with connection(user['id']) as guard:
+                    lock(guard, user, 'inbox')
+            else:
+                lock(db, user, 'inbox')
     with connection() as db:
         if not db.execute("SELECT 1 FROM users WHERE id=%s AND active", (user["id"],)).fetchone():
             raise HTTPException(403, "Dieses Konto ist nicht aktiv.")
 
 
 def owned(db, identity, user):
-    scoped(user)
+    scoped(user, db)
     row = db.execute(
         "SELECT * FROM mail_accounts WHERE id=%s AND user_id=%s AND NOT revoked FOR SHARE",
         (identity, user["id"]),
@@ -261,6 +269,7 @@ def credentials(row):
 
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
+    scoped(user)
     workspace = personal_storage(user)
     target(body.imap_target, "imap")
     target(body.smtp_target, "smtp")
@@ -272,6 +281,7 @@ def create(body: Account, user=Depends(current_user)):
     }
     encrypted = service_cipher().encrypt(json.dumps(cfg).encode()).decode()
     with connection(user["id"]) as db:
+        scoped(user, db)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
         if not db.execute(
             "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
@@ -308,8 +318,8 @@ def create(body: Account, user=Depends(current_user)):
 
 @router.get("/accounts")
 def accounts(user=Depends(current_user)):
-    scoped(user)
     with connection(user["id"]) as db:
+        scoped(user, db)
         return [
             public(row)
             for row in db.execute(
@@ -462,8 +472,8 @@ def draft(body: Draft, user=Depends(current_user)):
 
 @router.get("/drafts")
 def drafts(user=Depends(current_user)):
-    scoped(user)
     with connection(user["id"]) as db:
+        scoped(user, db)
         db.execute(
             "UPDATE mail_drafts SET state='uncertain' WHERE user_id=%s AND state='sending' AND started<now()-interval '2 minutes'",
             (user["id"],),
@@ -480,6 +490,7 @@ def drafts(user=Depends(current_user)):
 @router.post("/drafts/{identity}/decline")
 def decline(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        scoped(user, db)
         row = db.execute(
             "UPDATE mail_drafts SET state='declined' WHERE id=%s AND user_id=%s AND state='pending' RETURNING id",
             (identity, user["id"]),
@@ -493,6 +504,7 @@ def decline(identity: UUID, user=Depends(current_user)):
 def approve(identity: UUID, user=Depends(current_user)):
     # No MCP approval route: only the authenticated browser may confirm this immutable message.
     with connection(user["id"]) as db:
+        scoped(user, db)
         item = db.execute(
             "SELECT * FROM mail_drafts WHERE id=%s AND user_id=%s AND state='pending' AND expires>now() FOR UPDATE",
             (identity, user["id"]),
@@ -507,8 +519,8 @@ def approve(identity: UUID, user=Depends(current_user)):
     try:
         with connection(user["id"]) as db:
             owned(db, item["account_id"], user)
-        target(row["smtp_target"], "smtp")
-        mail_transport.send(destination, cfg, item, row["address"])
+            target(row["smtp_target"], "smtp")
+            mail_transport.send(destination, cfg, item, row["address"])
         state = "accepted"
     except Exception:
         pass  # Never echo server replies/credentials or automatically replay a possibly sent email.

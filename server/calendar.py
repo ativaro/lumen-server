@@ -38,7 +38,7 @@ class Account(BaseModel):
 
 
 def owned(db, identity, user):
-    scoped(user)
+    scoped(user, db)
     row = db.execute(
         "SELECT * FROM calendar_accounts WHERE id=%s AND user_id=%s AND NOT revoked FOR SHARE",
         (identity, user["id"]),
@@ -66,6 +66,7 @@ def credentials(row):
 
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
+    scoped(user)
     workspace = personal_storage(user)
     destination = target(body.target_id, "caldav")
     try:
@@ -80,6 +81,7 @@ def create(body: Account, user=Depends(current_user)):
         "password": body.password.get_secret_value(),
     }
     with connection(user["id"]) as db:
+        scoped(user, db)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
         if not db.execute(
             "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
@@ -115,8 +117,8 @@ def create(body: Account, user=Depends(current_user)):
 
 @router.get("/accounts")
 def accounts(user=Depends(current_user)):
-    scoped(user)
     with connection(user["id"]) as db:
+        scoped(user, db)
         return [
             public(row)
             for row in db.execute(
@@ -250,8 +252,8 @@ def propose(body: Proposal, user=Depends(current_user)):
 
 @router.get("/proposals")
 def proposals(user=Depends(current_user)):
-    scoped(user)
     with connection(user["id"]) as db:
+        scoped(user, db)
         db.execute(
             "UPDATE calendar_proposals SET state='uncertain' WHERE user_id=%s AND state='sending' AND started<now()-interval '2 minutes'",
             (user["id"],),
@@ -268,6 +270,7 @@ def proposals(user=Depends(current_user)):
 @router.post("/proposals/{identity}/decline")
 def decline(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        scoped(user, db)
         if not db.execute(
             "UPDATE calendar_proposals SET state='declined' WHERE id=%s AND user_id=%s AND state='pending' RETURNING id",
             (identity, user["id"]),
@@ -279,6 +282,7 @@ def decline(identity: UUID, user=Depends(current_user)):
 @router.post("/proposals/{identity}/approve")
 def approve(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        scoped(user, db)
         item = db.execute(
             "SELECT * FROM calendar_proposals WHERE id=%s AND user_id=%s AND state='pending' AND expires>now() FOR UPDATE",
             (identity, user["id"]),
@@ -293,11 +297,11 @@ def approve(identity: UUID, user=Depends(current_user)):
     try:
         with connection(user["id"]) as db:
             owned(db, item["account_id"], user)
-        destination = target(row["target_id"], "caldav")
-        payload = item["payload"]
-        headers = {"Content-Type": "text/calendar; charset=utf-8"}
-        headers.update({"If-Match": payload["etag"]} if payload["etag"] else {"If-None-Match": "*"})
-        status, _, _ = dav.request(destination, cfg, "PUT", payload["path"], payload["ics"].encode(), headers)
+            destination = target(row["target_id"], "caldav")
+            payload = item["payload"]
+            headers = {"Content-Type": "text/calendar; charset=utf-8"}
+            headers.update({"If-Match": payload["etag"]} if payload["etag"] else {"If-None-Match": "*"})
+            status, _, _ = dav.request(destination, cfg, "PUT", payload["path"], payload["ics"].encode(), headers)
         state = "accepted" if status in (200, 201, 204) else "conflict" if status == 412 else "uncertain"
     except Exception:
         pass  # A timeout may follow a successful write. Never replay automatically or echo remote content.
