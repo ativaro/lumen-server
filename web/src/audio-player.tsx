@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Pause, Play, Volume2, VolumeX } from "lucide-react";
 import { tr } from "./i18n";
 
-export function AudioPlayer({src}: {src:string}) {
+export function AudioPlayer({src,seek}: {src:string;seek:{seconds:number}|null}) {
   const player=useRef<HTMLAudioElement>(null);
   const [duration,setDuration]=useState(0),[position,setPosition]=useState(0),[playing,setPlaying]=useState(false);
   const [peaks,setPeaks]=useState<number[]>([]),[error,setError]=useState(""),[muted,setMuted]=useState(false),[rate,setRate]=useState(1);
   useEffect(()=>{setDuration(0);setPosition(0);setPlaying(false);setPeaks([]);setError("");setMuted(false);setRate(1);},[src]);
+  useEffect(()=>{if(seek&&player.current)player.current.currentTime=Math.min(seek.seconds,duration||seek.seconds);},[seek]);
   useEffect(()=>{
     if(!src.startsWith('blob:')||duration<=0||duration>900) return;
     const controller=new AbortController();

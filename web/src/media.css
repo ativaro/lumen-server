@@ -98,3 +98,15 @@
 
 .panorama[data-page=media] .audio-studio .media-upload{flex-direction:row;flex-wrap:nowrap;white-space:nowrap;min-height:44px;padding:10px 14px;gap:8px}
 @media(max-width:700px){.panorama[data-page=media] .audio-studio .page-actions{justify-content:flex-start;width:100%}}
+
+.panorama[data-page=media] .audio-library>input{width:calc(100% - 16px);margin:0 8px;font-size:13px}
+.panorama[data-page=media] .audio-transcript-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;color:var(--muted);margin-bottom:12px}
+.panorama[data-page=media] .audio-transcript-tools button{font-size:12px;padding:6px 10px}
+.panorama[data-page=media] .audio-transcript-reading{min-height:180px;max-height:450px;overflow:auto;padding:4px 0 16px;font-size:14px;line-height:1.9}
+.panorama[data-page=media] .audio-transcript-reading p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.panorama[data-page=media] .audio-transcript-segment{display:grid;grid-template-columns:56px minmax(0,1fr);gap:16px;align-items:start;margin:12px 0}
+.panorama[data-page=media] .audio-transcript-segment>button{font-size:12px;font-variant-numeric:tabular-nums;padding:5px 8px;min-height:30px;color:var(--accent)}
+.audio-record-dialog .recorder-options{display:flex;align-items:flex-start;flex-direction:column;gap:16px}
+.audio-record-dialog .recorder-options label:has(input[type=checkbox]){display:flex;flex-direction:row;align-items:center;gap:10px;line-height:1.5;text-align:left}
+.audio-record-dialog .recorder-options input[type=checkbox]{width:16px;height:16px;flex:0 0 16px;margin:0;accent-color:var(--accent)}
+.audio-record-dialog .recorder .panel-heading{display:none}

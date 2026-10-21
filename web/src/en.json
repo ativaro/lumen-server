@@ -4172,5 +4172,13 @@
   "Text-Modell": "Text model",
   "Verfügbare Modelle werden geladen …": "Loading available models …",
   "Die Auswahl gilt für neue Aufträge in dieser Sitzung. Nur gewählte Texte und Quellen werden übermittelt; der Anbieter bestimmt, wo sein Modell läuft.": "The selection applies to new tasks in this session. Only selected text and sources are sent; the provider determines where its model runs.",
-  "Ausgewählter Text und Auftrag sind zusammen zu lang.": "The selected text and instruction are too long together."
+  "Ausgewählter Text und Auftrag sind zusammen zu lang.": "The selected text and instruction are too long together.",
+  "Fertig": "Done",
+  "Skript": "Script",
+  "Hörstück": "Audio story",
+  "Audio-Bibliothek": "Audio library",
+  "In Papierkorb verschieben": "Move to trash",
+  "Audio-Bibliothek durchsuchen": "Search audio library",
+  "Aufnahme suchen …": "Search recordings …",
+  "Zur Aufnahme springen": "Jump to recording"
 }
