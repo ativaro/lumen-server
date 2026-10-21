@@ -400,3 +400,126 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
         assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None
         assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
         assert not db.execute("SELECT id FROM events WHERE kind='task.completed'").fetchone()
+
+
+@pytest.mark.parametrize('wait_on', ['existing_receipt', 'fresh_ack'])
+def test_queue_expiry_after_initial_guard_rolls_back_receipt_and_ack(pipeline, monkeypatch, wait_on):
+    task = seeded(pipeline)
+    original = binding(task['id'])
+    row = dict(task_id=str(task['id']), generation=1)
+    with connection() as db:
+        if wait_on == 'existing_receipt':
+            worker._dispatch_queue.configure_task('lumen.execute', connection=db,
+                                                 queueing_lock=row['task_id']+':1').defer(**row)
+        historical = db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall()
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+    sentinel = str(uuid4())
+
+    def enqueue():
+        with connection() as db:
+            db.execute("SELECT set_config('lumen.user_id',%s,true)", (sentinel,))
+            worker._enqueue(db, row)
+            assert db.execute('SELECT lumen_uid()::text actor').fetchone()['actor'] == sentinel
+            assert db.execute('SELECT 1 healthy').fetchone()['healthy'] == 1
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as writer:
+            if wait_on == 'existing_receipt':
+                writer.execute('SELECT id FROM procrastinate_jobs WHERE id=%s FOR UPDATE', (historical[0]['id'],))
+            else:
+                writer.execute('SELECT task_id FROM outbox WHERE task_id=%s FOR UPDATE', (task['id'],))
+            attempt = pool.submit(enqueue)
+            wait_blocked(writer.info.backend_pid, attempt)
+            waiting = writer.execute('SELECT query FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))',
+                                     (writer.info.backend_pid,)).fetchone()['query']
+            assert ('FROM procrastinate_jobs' if wait_on == 'existing_receipt' else 'UPDATE outbox SET queued=true') in waiting
+            Event().wait(1.05)
+            assert writer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE csrf=%s',
+                                  (pipeline[-1]['csrf'],)).fetchone()['expired']
+        attempt.result(timeout=5)
+    with connection() as db:
+        assert not db.execute('SELECT queued FROM outbox WHERE task_id=%s', (task['id'],)).fetchone()['queued']
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
+        assert db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall() == historical
+        events = db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n']
+        assert events == 1
+
+    model_calls = []
+
+    def no_model(*args):
+        model_calls.append(True)
+        raise AssertionError('A terminal rejected task must not call the model')
+
+    monkeypatch.setattr(worker, 'respond', no_model)
+    with connection() as db:
+        worker._enqueue(db, row)
+    worker.execute(str(task['id']))
+    assert not model_calls
+    with connection() as db:
+        assert db.execute("SELECT count(*) n FROM events WHERE kind='task.changed'").fetchone()['n'] == events
+        assert db.execute('SELECT id,args,queueing_lock,status FROM procrastinate_jobs').fetchall() == historical
+    assert binding(task['id']) == original
+
+
+@pytest.mark.parametrize('stage', ['claim', 'lease'])
+def test_share_reader_cannot_let_expired_claim_or_lease_commit(pipeline, monkeypatch, stage):
+    from contextlib import contextmanager
+    import inspect
+    task = seeded(pipeline)
+    original_connection, original_guard = worker.connection, bound.worker_lock
+    reached, release = Event(), Event()
+    running_commits, model_calls = [], []
+
+    @contextmanager
+    def observe_connection(user_id=None):
+        with original_connection(user_id) as db:
+            yield db
+        if user_id is None:
+            with original_connection() as probe:
+                row = probe.execute('SELECT state,lease_until FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+                if row['state'] == 'running':
+                    running_commits.append(row['lease_until'])
+
+    def guard(db, identity):
+        if stage == 'lease' and inspect.currentframe().f_back.f_code.co_name == 'check' and not reached.is_set():
+            reached.set()
+            assert release.wait(5)
+        return original_guard(db, identity)
+
+    def no_model(*args):
+        model_calls.append(True)
+        return 'Unexpected model call'
+
+    monkeypatch.setattr(worker, 'connection', observe_connection)
+    monkeypatch.setattr(bound, 'worker_lock', guard)
+    monkeypatch.setattr(worker, 'respond', no_model)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if stage == 'lease':
+            execution = pool.submit(worker.execute, str(task['id']))
+            assert reached.wait(5)
+        with connection() as db:
+            db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+        try:
+            with connection(task['actor_id']) as reader:
+                assert bound.access(reader, task['id'], pipeline[-1])
+                if stage == 'claim':
+                    execution = pool.submit(worker.execute, str(task['id']))
+                else:
+                    release.set()
+                wait_blocked(reader.info.backend_pid, execution)
+                with connection() as observer:
+                    waiting = observer.execute('SELECT query FROM pg_stat_activity WHERE %s=ANY(pg_blocking_pids(pid))',
+                                               (reader.info.backend_pid,)).fetchone()['query']
+                assert ("SET state='running'" if stage == 'claim' else "SET lease_until=") in waiting
+                Event().wait(1.05)
+                with connection() as observer:
+                    assert observer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE csrf=%s',
+                                            (pipeline[-1]['csrf'],)).fetchone()['expired']
+        finally:
+            release.set()
+        execution.result(timeout=5)
+    assert len(running_commits) == (0 if stage == 'claim' else 1), 'No expired claim/lease mutation may commit'
+    assert not model_calls
+    with connection() as db:
+        row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None
