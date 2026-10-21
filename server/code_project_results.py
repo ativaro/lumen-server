@@ -90,18 +90,21 @@ def finalize(db, task_id, generation, files, diff, test):
         if not run:conflict()
         if str(db.execute('SELECT lumen_uid() AS id').fetchone()['id'])!=str(run['owner_id']):conflict()
         task=db.execute('SELECT * FROM tasks WHERE id=%s',(task_id,)).fetchone()
-        from .mobile_devices import task_scope
-        try: scopes=task_scope(dict(task))
-        except RuntimeError:raise HTTPException(403,'Die Coding-Gerätefreigabe wurde entzogen.') from None
-        if scopes is not None:
-            device_user=dict(id=run['owner_id'],device_id=task['tool_device_id'],device_kind='mobile')
-            for area in ('code','tasks','artifacts'):lock(db,device_user,area)
+        origin=runs.execution_origin(db,task,('code','tasks','artifacts'))
         report=manifest(run,files,diff,test)
         if run['state'] in ('completed','failed'):
+            run=db.execute('''SELECT r.* FROM code_project_runs r JOIN tasks t ON t.id=r.task_id
+                WHERE r.task_id=%s AND r.generation=%s FOR SHARE OF r,t''',(task_id,generation)).fetchone()
+            task=db.execute('SELECT * FROM tasks WHERE id=%s',(task_id,)).fetchone()
+            if (not run or run['state'] not in ('completed','failed')
+                    or (task['actor_id'],task['tool_device_id'],task['generation'])!=origin):conflict()
+            report=manifest(run,files,diff,test)
             saved=read(db,run,task)
             if saved['manifest']!=report:conflict()
             return {key:saved[key] for key in ('artifact_id','manifest')}
         run=runs.guard(db,task_id,generation)
+        task=db.execute('SELECT * FROM tasks WHERE id=%s',(task_id,)).fetchone()
+        if (task['actor_id'],task['tool_device_id'],task['generation'])!=origin:conflict()
         identity=artifact_id(run)
         if task['artifact_id'] or db.execute('SELECT 1 FROM files WHERE id=%s',(identity,)).fetchone():conflict()
         if report['state']=='completed':
@@ -121,8 +124,9 @@ def finalize(db, task_id, generation, files, diff, test):
         summary='Python-Test bestanden. Code-Ergebnis gespeichert.' if report['state']=='completed' else 'Python-Test fehlgeschlagen. Prüffassung gespeichert; Projektdateien unverändert.'
         changed=db.execute('''UPDATE tasks SET state=%s,result=%s,artifact_id=%s,lease_until=NULL,revision=revision+1,updated=now()
             WHERE id=%s AND actor_id=%s AND generation=%s AND state='running' AND lease_until>clock_timestamp()
+             AND tool_device_id IS NOT DISTINCT FROM %s
             AND lumen_code_account_active() AND EXISTS(SELECT 1 FROM code_project_runs r WHERE r.task_id=tasks.id AND r.created>clock_timestamp()-interval '10 minutes')
-            RETURNING id''',(report['state'],summary,identity,task_id,run['owner_id'],generation)).fetchone()
+             RETURNING id''',(report['state'],summary,identity,task_id,run['owner_id'],generation,origin[1])).fetchone()
         if not changed:conflict()
         event(db,task['workspace_id'],'task.'+report['state'],{'id':str(task_id)})
         return dict(artifact_id=str(identity),manifest=report)

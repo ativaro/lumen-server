@@ -229,3 +229,172 @@ def test_guard_rechecks_lease_after_real_task_row_wait(case):
 
 def test_guard_rechecks_run_deadline_after_real_task_row_wait(case):
     _guard_after_task_lock_expiry(case, 'run_deadline')
+
+
+def native_device(client, areas):
+    result = client.post('/api/devices', json={'name': 'Synthetic original coding device', 'capabilities': ['tasks', 'artifacts']})
+    assert result.status_code == 200, result.text
+    device = result.json()
+    grant_native(client, device['id'], areas)
+    return device
+
+
+def grant_native(client, identity, areas):
+    path = '/api/devices/' + str(identity) + '/data-access'
+    result = client.put(path, json={'areas': areas, 'revision': client.get(path).json()['revision']})
+    assert result.status_code == 200, result.text
+
+
+@pytest.fixture
+def native_run(case):
+    from server.devices import token_user
+
+    owner, user, other, foreign, entry, repo = case
+    device = native_device(owner, ['code', 'tasks', 'artifacts'])
+    original = token_user(device['token'])
+    assert 'device_kind' not in original and 'csrf' not in original
+    local = owner, original, other, foreign, entry, repo
+    run = start(local); running(run)
+    with connection() as db:
+        task = db.execute('SELECT * FROM tasks WHERE id=%s', (run['task_id'],)).fetchone()
+    assert str(task['tool_device_id']) == device['id'] and task['actor_id'] == user['id']
+    return local, device, run
+
+
+def wait_origin_lock(blocker, future):
+    import time
+
+    until = time.monotonic() + 4
+    while time.monotonic() < until:
+        with connection() as observer:
+            wait = observer.execute('SELECT pid,wait_event_type,pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone()
+        if wait:
+            assert wait['wait_event_type'] == 'Lock'
+            return wait
+        if future.done():
+            break
+        time.sleep(.01)
+    raise AssertionError('No actual originating-authority PostgreSQL wait observed')
+
+
+def test_native_original_without_copied_kind_guards_with_code_and_tasks(native_run):
+    local, device, run = native_run
+    grant_native(local[0], device['id'], ['code', 'tasks'])
+    with connection(local[1]['id']) as db:
+        assert runs.guard(db, run['task_id'], run['generation'])['id'] == run['id']
+
+
+@pytest.mark.parametrize('loss', ['code', 'tasks', 'revoked', 'foreign'])
+def test_native_original_missing_grant_revoked_or_foreign_never_becomes_browser(native_run, loss):
+    local, device, run = native_run
+    if loss in ('code', 'tasks'):
+        grant_native(local[0], device['id'], [area for area in ['code', 'tasks', 'artifacts'] if area != loss])
+    else:
+        with connection() as db:
+            if loss == 'revoked':
+                db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
+            else:
+                foreign_device = native_device(local[2], ['code', 'tasks', 'artifacts'])
+                db.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s', (foreign_device['id'], run['task_id']))
+    with pytest.raises(HTTPException) as denied:
+        with connection(local[1]['id']) as db:
+            runs.guard(db, run['task_id'], run['generation'])
+    assert denied.value.status_code == 403
+
+
+def test_native_missing_device_is_rejected_by_real_sql_and_task_fk(native_run):
+    from psycopg.errors import ForeignKeyViolation
+
+    local, device, run = native_run
+    missing = uuid4()
+    with pytest.raises(ForeignKeyViolation):
+        with connection() as db:
+            db.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s', (missing, run['task_id']))
+    # The FK prevents persisting this orphan; still check the guard's real SQL predicate.
+    with connection(local[1]['id']) as db:
+        task = db.execute('SELECT * FROM tasks WHERE id=%s', (run['task_id'],)).fetchone()
+    with pytest.raises(HTTPException) as denied:
+        with connection(local[1]['id']) as db:
+            runs.execution_origin(db, dict(task, tool_device_id=missing))
+    assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize('resource', ['device', 'user'])
+def test_native_original_authority_locks_survive_until_actor_commit(native_run, resource):
+    from concurrent.futures import ThreadPoolExecutor
+
+    local, device, run = native_run
+
+    def revoke():
+        with connection() as db:
+            if resource == 'device':
+                db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
+            else:
+                db.execute('UPDATE users SET active=false WHERE id=%s', (local[1]['id'],))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection(local[1]['id']) as db:
+            assert runs.guard(db, run['task_id'], run['generation'])['id'] == run['id']
+            change = pool.submit(revoke)
+            wait_origin_lock(db.info.backend_pid, change)
+            assert not change.done()
+        change.result(timeout=5)
+    with pytest.raises(HTTPException) as denied:
+        with connection(local[1]['id']) as db:
+            runs.guard(db, run['task_id'], run['generation'])
+    assert denied.value.status_code in (403, 404)
+
+
+@pytest.mark.parametrize('change', ['device', 'browser', 'generation'])
+def test_native_origin_tuple_is_rechecked_after_actual_task_wait(native_run, change):
+    from concurrent.futures import ThreadPoolExecutor
+
+    local, device, run = native_run
+    replacement = native_device(local[0], ['code', 'tasks', 'artifacts'])
+
+    def attempt():
+        try:
+            with connection(local[1]['id']) as db:
+                db.execute("SET LOCAL statement_timeout='6s'")
+                runs.guard(db, run['task_id'], run['generation'])
+            return 200
+        except HTTPException as error:
+            return error.status_code
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (run['task_id'],))
+            future = pool.submit(attempt)
+            wait_origin_lock(blocker.info.backend_pid, future)
+            if change == 'generation':
+                blocker.execute('UPDATE tasks SET generation=generation+1 WHERE id=%s', (run['task_id'],))
+            else:
+                blocker.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s',
+                                (replacement['id'] if change == 'device' else None, run['task_id']))
+        result = future.result(timeout=8)
+    assert result == 409
+
+
+def test_native_origin_denies_before_waiting_on_entry(native_run):
+    from concurrent.futures import ThreadPoolExecutor
+
+    local, device, run = native_run
+    grant_native(local[0], device['id'], ['tasks'])
+
+    def attempt():
+        try:
+            with connection(local[1]['id']) as db:
+                runs.guard(db, run['task_id'], run['generation'])
+            return 200
+        except HTTPException as error:
+            return error.status_code
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM code_library WHERE id=%s FOR UPDATE', (local[4]['id'],))
+            future = pool.submit(attempt)
+            try:
+                result = future.result(timeout=2)
+            finally:
+                blocker.rollback()
+    assert result == 403

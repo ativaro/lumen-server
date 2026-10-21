@@ -64,17 +64,39 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     return run
 
 
+def execution_origin(db, task, areas=('code', 'tasks')):
+    from psycopg.errors import InsufficientPrivilege, UndefinedFunction
+    from .mobile_devices import task_scope, lock
+
+    if not task or task['actor_id'] != db.execute('SELECT lumen_uid() AS id').fetchone()['id']:
+        raise HTTPException(403, 'Die Coding-Ausführung gehört nicht zu diesem Konto.')
+    try:
+        scopes = task_scope(dict(task))
+    except RuntimeError:
+        raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.') from None
+    if scopes is not None:
+        if not set(areas) <= scopes:
+            raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.')
+        user = dict(id=task['actor_id'], device_id=task['tool_device_id'], device_kind='mobile')
+        for area in areas:
+            lock(db, user, area)
+    elif task['tool_device_id'] is not None:
+        try:
+            for area in areas:
+                db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (task['tool_device_id'], area))
+        except InsufficientPrivilege:
+            raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.') from None
+        except UndefinedFunction:
+            raise HTTPException(503, 'Die Native-Coding-Voraussetzung ist nicht verfügbar.') from None
+    return task['actor_id'], task['tool_device_id'], task['generation']
+
+
 def guard(db, task_id, generation):
     ref = db.execute('SELECT entry_id FROM code_project_runs WHERE task_id=%s', (task_id,)).fetchone()
     if not ref:
         raise HTTPException(404, 'Coding-Auftrag nicht gefunden.')
-    from .mobile_devices import task_scope, lock
     task = db.execute('SELECT * FROM tasks WHERE id=%s', (task_id,)).fetchone()
-    scopes = task_scope(dict(task))
-    if scopes is not None:
-        if 'code' not in scopes: raise HTTPException(403, 'Die Coding-Gerätefreigabe wurde entzogen.')
-        device_user = dict(id=task['actor_id'], device_id=task['tool_device_id'], device_kind='mobile')
-        lock(db, device_user, 'code'); lock(db, device_user, 'tasks')
+    origin = execution_origin(db, task)
     item = entry(db, ref['entry_id'])
     # Keep the same Entry -> repository -> run lock order as start and completion.
     db.execute('SELECT entry_id FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (ref['entry_id'],)).fetchone()
@@ -87,7 +109,9 @@ def guard(db, task_id, generation):
     # WHERE may run before the last row-lock wait; check time after all locks are held.
     current = run and db.execute('''SELECT 1 FROM code_project_runs r JOIN tasks t ON t.id=r.task_id
         WHERE r.id=%s AND t.lease_until>clock_timestamp()
-        AND r.created>clock_timestamp()-interval '10 minutes' ''', (run['id'],)).fetchone()
+        AND r.created>clock_timestamp()-interval '10 minutes'
+        AND t.actor_id=%s AND t.tool_device_id IS NOT DISTINCT FROM %s AND t.generation=%s''',
+        (run['id'], *origin)).fetchone()
     if not current:
         raise HTTPException(409, 'Coding-Auftrag beendet, veraltet oder nicht mehr freigegeben.')
     return run

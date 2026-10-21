@@ -5,7 +5,7 @@ import pytest
 from fastapi import HTTPException
 from server.db import connection
 from server import code_project_storage as snapshots
-from test_code_project_runs import case, start, running
+from test_code_project_runs import case, start, running, native_run
 
 FILES={'main.py':'value=2\n'}
 
@@ -218,4 +218,98 @@ def test_native_device_without_code_grant_cannot_read_bound_manifest_but_can_rea
     assert file_record(ordinary['id'],limited)['id']==ordinary['id']
     with pytest.raises(HTTPException) as error:file_record(saved['artifact_id'],limited)
     assert error.value.status_code==403
+
+
+@pytest.mark.parametrize('loss', ['code', 'tasks', 'artifacts', 'revoked'])
+@pytest.mark.parametrize('replay', [False, True])
+def test_native_original_publication_and_exact_replay_keep_all_three_grants(native_run, loss, replay):
+    from test_code_project_runs import grant_native
+
+    local, device, run = native_run
+    if replay:
+        saved = finalize(local, run)
+        assert finalize(local, run) == saved
+    if loss == 'revoked':
+        with connection() as db:
+            db.execute('UPDATE devices SET revoked=true WHERE id=%s', (device['id'],))
+    else:
+        grant_native(local[0], device['id'], [area for area in ['code', 'tasks', 'artifacts'] if area != loss])
+    with pytest.raises(HTTPException) as denied:
+        finalize(local, run)
+    assert denied.value.status_code == 403
+
+
+def test_native_code_tasks_guard_is_not_artifact_publication_authority(native_run):
+    from server import code_project_runs as runs
+    from test_code_project_runs import grant_native
+
+    local, device, run = native_run
+    grant_native(local[0], device['id'], ['code', 'tasks'])
+    with connection(local[1]['id']) as db:
+        assert runs.guard(db, run['task_id'], run['generation'])['id'] == run['id']
+    with pytest.raises(HTTPException) as denied:
+        finalize(local, run)
+    assert denied.value.status_code == 403
+    grant_native(local[0], device['id'], ['code', 'tasks', 'artifacts'])
+    saved = finalize(local, run)
+    assert finalize(local, run) == saved
+
+
+@pytest.mark.parametrize('replay', [False, True])
+def test_native_publication_origin_tuple_cannot_change_during_task_wait(native_run, replay):
+    from concurrent.futures import ThreadPoolExecutor
+    from test_code_project_runs import wait_origin_lock
+
+    local, device, run = native_run
+    if replay:
+        finalize(local, run)
+
+    def attempt():
+        try:
+            finalize(local, run)
+            return 200
+        except HTTPException as error:
+            return error.status_code
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (run['task_id'],))
+            pending = pool.submit(attempt)
+            wait_origin_lock(blocker.info.backend_pid, pending)
+            blocker.execute('UPDATE tasks SET tool_device_id=NULL WHERE id=%s', (run['task_id'],))
+        assert pending.result(timeout=8) == 409
+
+
+def test_native_exact_replay_holds_publication_locks_and_current_reader_stays_separate(native_run):
+    from concurrent.futures import ThreadPoolExecutor
+    from server.code_project_results import finalize as save
+    from test_code_project_runs import grant_native, wait_origin_lock
+    from test_mobile_login import phone, start as mobile_start
+
+    local, device, run = native_run
+    saved = finalize(local, run)
+    diff, test = receipts(run)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection(local[1]['id']) as db:
+            assert save(db, run['task_id'], run['generation'], FILES, diff, test) == saved
+            removal = pool.submit(grant_native, local[0], device['id'], ['code', 'artifacts'])
+            wait_origin_lock(db.info.backend_pid, removal)
+            assert not removal.done()
+        removal.result(timeout=5)
+    with pytest.raises(HTTPException) as denied:
+        finalize(local, run)
+    assert denied.value.status_code == 403
+    owner = local[0]
+    ticket, login = mobile_start(owner)
+    mobile = phone()
+    mobile.post('/api/auth/mobile/claim', json=login).raise_for_status()
+    owner.post('/api/auth/mobile/' + ticket['id'] + '/approve', json={}).raise_for_status()
+    exchanged = mobile.post('/api/auth/mobile/exchange', json=login)
+    exchanged.raise_for_status()
+    mobile.headers['X-Lumen-CSRF'] = exchanged.json()['csrf']
+    current_device = mobile.get('/api/me').json()['user']['device_id']
+    grant_native(owner, current_device, ['code', 'artifacts'])
+    result = '/api/code-library/' + local[4]['id'] + '/coding-result?revision=1'
+    assert mobile.get(result).status_code == 200
+    assert mobile.get('/api/files/' + saved['artifact_id'] + '/content').status_code == 200
 
