@@ -195,7 +195,7 @@ export function Translate({
         <section className="panel translation-result" aria-live="polite">
           <div className="section-title">
             <h2>{tr("Ergebnis")}</h2>
-            {task?.result && (
+            {!desktop && task?.result && (
               <button
                 className={desktop ? "secondary" : "text-button"}
                 onClick={async () => {
@@ -223,7 +223,7 @@ export function Translate({
                 </p>
               )}
               {task.result && (desktop ? (
-                <div className="answer" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{task.result}</div>
+                <div className="answer">{task.result}</div>
               ) : <Answer key={task.id} text={task.result} />)}
               <div className="inline-actions">
                 {!desktop && openTask && <button className="secondary" onClick={() => openTask(task)}>
