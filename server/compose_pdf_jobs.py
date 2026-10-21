@@ -232,6 +232,24 @@ async def create_pdf(request: Request, mode: Literal['translate', 'rewrite', 'co
     return await run_in_threadpool(submit, bytes(raw), options.model_dump(), x_lumen_operation, user)
 
 
+@router.get('')
+def pdf_history(user=Depends(current_user)):
+    with connection(user['id']) as db:
+        _request_reader(db, user)
+        rows = db.execute("SELECT id FROM tasks WHERE actor_id=%s AND kind='compose_pdf' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 20",
+                          (user['id'],)).fetchall()
+    items = []
+    for row in rows:
+        try:
+            items.append(result(row['id'], user))
+        except HTTPException as error:
+            if error.status_code not in (403, 404):
+                raise
+    with connection(user['id']) as db:
+        _request_reader(db, user)
+    return items
+
+
 @router.get('/{identity}')
 def pdf_details(identity: UUID, user=Depends(current_user)):
     return result(identity, user)

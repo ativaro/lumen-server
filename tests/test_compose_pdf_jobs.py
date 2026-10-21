@@ -174,6 +174,7 @@ def test_real_http_upload_read_range_cancel_and_no_unrelated_scope(ready):
     identity = response.json()['id']
     url = '/api/translate/pdf/' + identity
     assert ready['client'].get(url).status_code == 200
+    assert [row['id'] for row in ready['client'].get('/api/translate/pdf').json()] == [identity]
     assert ready['client'].get(url + '/original').content == ready['raw']
     partial = ready['client'].get(url + '/original', headers={'Range': 'bytes=0-15'})
     assert partial.status_code == 206 and partial.content == ready['raw'][:16]
@@ -183,6 +184,7 @@ def test_real_http_upload_read_range_cancel_and_no_unrelated_scope(ready):
     assert ready['client'].post(url + '/cancel').json()['state'] == 'cancelled'
     from test_auth import account
     foreign, _ = account()
+    assert foreign.get('/api/translate/pdf').json() == []
     assert foreign.get(url).status_code == 404
     assert foreign.get(url + '/original').status_code == 403
 
@@ -192,6 +194,7 @@ def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(
     from test_desktop_app_scopes import app_client
     fresh = app_client(ready['native'], ready['user'], ready['device'], 'compose')
     assert fresh.get('/api/translate/pdf/' + str(task['id'])).status_code == 200
+    assert fresh.get('/api/translate/pdf').json()[0]['id'] == str(task['id'])
     assert fresh.get('/api/translate/pdf/' + str(task['id']) + '/original').content == ready['raw']
     with pytest.raises(HTTPException):
         create(ready, task['idempotency_key'])

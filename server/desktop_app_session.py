@@ -130,7 +130,7 @@ def authorize(request, user):
         return
     if app == 'compose' and (request.method, path) in {
         ('POST', '/api/translate'), ('GET', '/api/tasks/{identity}'),
-        ('POST', '/api/translate/pdf'), ('GET', '/api/translate/pdf/{identity}'),
+        ('POST', '/api/translate/pdf'), ('GET', '/api/translate/pdf'), ('GET', '/api/translate/pdf/{identity}'),
         ('GET', '/api/translate/pdf/{identity}/{part}'), ('POST', '/api/translate/pdf/{identity}/cancel'),
     }:
         return  # The producer and result reader retain their actor transaction.
