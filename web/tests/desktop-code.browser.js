@@ -62,7 +62,7 @@ async page => {
  await page.getByRole('button',{name:'Mit Lumen ausführen',exact:true}).click();
  await page.getByText('Lumen Werkzeug Ergebnis',{exact:true}).waitFor();
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('en');
- assert(await page.getByText('Uses your permitted Lumen features. You cannot select additional sources in this window yet.',{exact:true}).isVisible(),'Capability explanation was not translated');
+ assert(await page.getByRole('button',{name:'Attach context',exact:true}).isEnabled(),'Qualified context picker unavailable');
  assert(await page.getByRole('button',{name:'Run with Lumen',exact:true}).isEnabled(),'English direct run unavailable');
  await page.getByRole('combobox',{name:'Sprache / Language'}).selectOption('de');
  assert(entry.definition.tool_spec&&JSON.parse(entry.definition.tool_spec).rules[0]==='Prüfe die Zahlen und nenne offene Fragen.','Rule changes were not persisted');
@@ -85,8 +85,9 @@ async page => {
  await page.getByRole('button',{name:'Zu einem Zeitpunkt',exact:true}).click();
  const dialog=page.getByRole('dialog');await dialog.getByRole('combobox',{name:'Eingabequelle',exact:true}).waitFor();
  assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=clock]').evaluate(o=>!o.disabled),'Clock trigger disabled');
- for(const value of ['file','project','folder'])assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value='+value+']').evaluate(o=>o.disabled),'Unavailable trigger offered: '+value);
- assert(await dialog.getByText('Datei- und Projektquellen können in diesem Desktopfenster noch nicht neu ausgewählt werden. Bestehende Zuordnungen bleiben erhalten.',{exact:true}).isVisible(),'Missing source capability explanation');
+ assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value=file]').evaluate(o=>!o.disabled),'Qualified file trigger unavailable');
+ for(const value of ['project','folder'])assert(await dialog.getByRole('combobox',{name:'Auslöser',exact:true}).locator('option[value='+value+']').evaluate(o=>o.disabled),'Unavailable trigger offered: '+value);
+ assert(await dialog.getByText('Projekt- und Ordnerquellen sind hier noch nicht verfügbar. Bestehende Zuordnungen bleiben erhalten.',{exact:true}).isVisible(),'Missing source capability explanation');
  await dialog.getByText('Vorschau wird geladen …',{exact:true}).waitFor({state:'detached'});
  await page.screenshot({path:'output/playwright/desktop-code/source-capability.png',fullPage:true,animations:'disabled'});
  await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
