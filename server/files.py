@@ -684,9 +684,11 @@ def immutable_file(
     *,
     purpose="user",
     saved_from=None,
+    transaction=None,
+    encrypt=False,
 ):
-    """Bytes or a seekable stream; identical identity/content is a receipt replay."""
-    if purpose not in ("user", "context", "note_asset"):
+    """Verified immutable receipt; a borrowed active actor transaction remains caller-owned."""
+    if purpose not in ("user", "context", "note_asset", "task_result"):
         raise ValueError("Invalid file purpose")
     access(user, workspace, True)
     source = io.BytesIO(content) if isinstance(content, bytes) else content
@@ -695,36 +697,74 @@ def immutable_file(
     source.seek(0)
     digest = hashlib.file_digest(source, "sha256").hexdigest()
     source.seek(0)
-    with connection(user["id"]) as db:
-        check_quota(db, workspace, 0)
-        previous = db.execute(
-            "SELECT * FROM files WHERE id=%s AND workspace_id=%s", (identity, workspace)
-        ).fetchone()
-        if previous:
-            if previous["sha256"] != digest or previous["name"] != name:
-                raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
-            return previous
-        check_quota(db, workspace, size)
-        destination = storage_target(category="data" if purpose == "user" else "app_data")
-        Objects(destination).put(str(identity), source)
-        row = db.execute(
-            "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-            (
-                identity,
-                workspace,
-                user["id"],
-                name,
-                mime,
-                size,
-                digest,
-                identity,
-                destination["id"],
-                purpose,
-                saved_from,
-            ),
-        ).fetchone()
-        event(db, workspace, "file.created", {"id": str(identity)})
+    expected = dict(id=identity, workspace_id=workspace, author_id=user["id"], name=name, mime=mime,
+                    size=size, sha256=digest, family=identity, purpose=purpose, saved_from=saved_from)
+
+    def verified(row):
+        if row is None or any(str(row[key]) != str(value) for key, value in expected.items()):
+            raise HTTPException(409, "Diese Dateikennung wurde bereits anders verwendet.")
+        key = row["storage_key"] or str(row["id"])
+        with connection() as catalogue:
+            item = catalogue.execute("SELECT size,sha256,header FROM storage_objects WHERE target_id=%s AND key=%s",
+                                     (row["storage_target"], key)).fetchone()
+        if (not item or item["size"] != size or item["sha256"] != digest
+                or (encrypt and item["header"] is None)):
+            raise HTTPException(409, "Die gespeicherte Dateireservierung stimmt nicht überein.")
+        with Objects(storage_target(row["storage_target"])).open(key) as current:
+            current.seek(0, 2)
+            actual_size = current.tell()
+            current.seek(0)
+            if actual_size != size or hashlib.file_digest(current, "sha256").hexdigest() != digest:
+                raise HTTPException(409, "Die gespeicherte Datei wurde verändert.")
         return row
+
+    with (nullcontext(transaction) if transaction is not None else connection(user["id"])) as db:
+        if db.info.transaction_status != TransactionStatus.INTRANS:
+            raise RuntimeError("Eine aktive Veröffentlichungstransaktion ist erforderlich.")
+        with db.transaction():
+            caller = db.execute("SELECT current_role role,lumen_uid()::text actor").fetchone()
+            if caller["role"] != "lumen_app" or caller["actor"] != str(user["id"]):
+                raise HTTPException(403, "Die Dateitransaktion gehört nicht zu diesem Benutzer.")
+            # Membership/user locks need owner rights; the savepoint restores the actual caller on errors.
+            db.execute("RESET ROLE")
+            permission = db.execute("""SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id
+              WHERE m.workspace_id=%s AND m.user_id=%s AND u.active FOR SHARE OF m,u""",
+              (workspace, user["id"])).fetchone()
+            db.execute(sql.SQL("SET LOCAL ROLE {}").format(sql.Identifier(caller["role"])))
+            if not permission or permission["role"] not in ("manager", "editor"):
+                raise HTTPException(403, "Keine Schreibberechtigung für diesen Bereich.")
+            check_quota(db, workspace, 0)
+            previous = db.execute(
+                "SELECT * FROM files WHERE id=%s AND workspace_id=%s", (identity, workspace)
+            ).fetchone()
+            if previous:
+                return verified(previous)
+            check_quota(db, workspace, size)
+            destination = storage_target(category="data" if purpose == "user" else "app_data")
+            with _publication(db, destination, identity):
+                Objects(destination).put(str(identity), source, encrypt=encrypt)
+                row = db.execute(
+                    "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+                    (
+                        identity,
+                        workspace,
+                        user["id"],
+                        name,
+                        mime,
+                        size,
+                        digest,
+                        identity,
+                        destination["id"],
+                        purpose,
+                        saved_from,
+                    ),
+                ).fetchone()
+                if (row is None or row["storage_target"] != destination["id"]
+                        or (row["storage_key"] or str(row["id"])) != str(identity)):
+                    raise HTTPException(409, "Die Datei wurde nicht am bestätigten Ziel veröffentlicht.")
+                verified(row)
+                event(db, workspace, "file.created", {"id": str(identity)})
+            return row
 
 
 @router.post("/files/{identity}/save")
