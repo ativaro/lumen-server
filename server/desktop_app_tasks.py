@@ -158,6 +158,7 @@ def read_result(db, identity, user, *, area='tasks'):
         return audio_read(db, identity, user, area=area)
     from .code_project_runs import task_origin
     if task_origin(db, identity):
+        if user.get('desktop_app') not in (None,'code'):raise Denied()
         check_reader(db, user, area=area)
         # Coding artifacts use verified JSON transport, not the pure-text contract.
         return area != 'artifacts'
@@ -168,6 +169,7 @@ def read_result(db, identity, user, *, area='tasks'):
         return read_task(db,identity,user,area=area)
     audio = audio_guard(db, identity, original_authority=False)
     if audio is not None:
+        if user.get('desktop_app') not in (None,'audio'):raise Denied()
         check_reader(db, user, area=area)
         return audio['kind'] != 'speech'
     from .compose_pdf_jobs import read as pdf_read
