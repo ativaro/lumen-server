@@ -3,6 +3,11 @@ from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
 
+class Denied(HTTPException):
+    def __init__(self):
+        super().__init__(403, 'Die App-Sitzung oder Auftragsfreigabe wurde entzogen.')
+
+
 def _proof(user):
     if 'desktop_app' in user or (user.get('device_kind') == 'desktop' and 'csrf' in user):
         if (user.get('device_kind') != 'desktop' or user.get('desktop_app') != 'compose'
@@ -18,7 +23,7 @@ def _guard(db, identity, request_access, device=None, csrf=None):
         return db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
                           (identity, origin(), request_access, device, csrf)).fetchone()['bound']
     except InsufficientPrivilege:
-        raise HTTPException(403, 'Die App-Sitzung oder Auftragsfreigabe wurde entzogen.') from None
+        raise Denied() from None
 
 
 def access(db, identity, user):
@@ -29,7 +34,22 @@ def access(db, identity, user):
 
 def lock(db, identity):
     """Async execution/publication: recheck the stored session under connection(actor_id)."""
+    # Serialize SHARE-to-UPDATE upgrades before taking any session/task row locks.
+    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('desktop-task:' + str(identity),))
     return _guard(db, identity, False)
+
+
+def worker_lock(db, identity):
+    """Trusted queue/claim transaction; retain locks, restore its previous actor."""
+    previous = db.execute("SELECT current_setting('lumen.user_id',true) AS actor").fetchone()['actor']
+    with db.transaction():
+        row = db.execute('SELECT actor_id FROM tasks WHERE id=%s', (identity,)).fetchone()
+        if not row:
+            return False
+        db.execute("SELECT set_config('lumen.user_id',%s,true)", (str(row['actor_id']),))
+        guarded = lock(db, identity)
+        db.execute("SELECT set_config('lumen.user_id',%s,true)", (previous or '',))
+    return guarded
 
 
 def bind(db, identity, user):

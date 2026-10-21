@@ -12,23 +12,39 @@ from .content import event
 from .engine import respond
 from .jobs import check_private_sources
 from .service_tasks import WaitingForService
+from . import desktop_app_tasks
 
 queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
 # Dispatch owns a synchronous transaction even while the worker's async pool is open.
 _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
 
+def _app_denied(db, task_id, generation):
+    row = db.execute(
+        "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING workspace_id",
+        (task_id, generation),
+    ).fetchone()
+    if row:
+        event(db, row['workspace_id'], 'task.changed', {'id': str(task_id)})
+
+
 @queue.task(name="lumen.execute")
 def execute(task_id, generation=1):
-    with connection() as db:
-        task = db.execute(
-            "UPDATE tasks SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=%s AND state='queued' AND target='server' AND generation=%s RETURNING *",
-            (task_id, generation),
-        ).fetchone()
-        if task and task.get("routine_id"):
-            task["project_run"] = bool(
-                db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (task_id,)).fetchone()
-            )
+    try:
+        with connection() as db:
+            desktop_app_tasks.worker_lock(db, task_id)
+            task = db.execute(
+                "UPDATE tasks SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=%s AND state='queued' AND target='server' AND generation=%s RETURNING *",
+                (task_id, generation),
+            ).fetchone()
+            if task and task.get("routine_id"):
+                task["project_run"] = bool(
+                    db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (task_id,)).fetchone()
+                )
+    except desktop_app_tasks.Denied:
+        with connection() as db:
+            _app_denied(db, task_id, generation)
+        return
     if not task:
         return
     from . import native_tools
@@ -42,10 +58,12 @@ def execute(task_id, generation=1):
     def check():
         from .mobile_devices import task_sources
         with connection(task["actor_id"]) as scope_db:
+            desktop_app_tasks.lock(scope_db, task_id)
             task_sources(scope_db, task)
             from .code_block_runtime import check_child
             check_child(scope_db,task)
         with connection() as db:
+            desktop_app_tasks.worker_lock(db, task_id)
             valid = db.execute(
                 """UPDATE tasks t SET lease_until=now()+interval '60 seconds' FROM users u,memberships m
               WHERE u.id=t.actor_id AND m.user_id=t.actor_id AND m.workspace_id=t.workspace_id
@@ -57,12 +75,14 @@ def execute(task_id, generation=1):
         from .context import validate, sources
 
         with connection(task["actor_id"]) as db:
+            app_bound = desktop_app_tasks.lock(db, task_id)
             validate(db, task["attachments"], destination=task["workspace_id"])
             sources(db, task["context_ids"], destination=task["workspace_id"])
             from .assistant_tools import validate_reads
 
             project_chat.validate(db,task,task_ids=source_task_ids)
-            validate_reads(db, task, source_task_ids)
+            if not app_bound:
+                validate_reads(db, task, source_task_ids)
             from .memory_sources import validate as validate_context
             validate_context(db, source_task_ids, destination=task['workspace_id'])
             if task.get("watch_snapshot"):
@@ -79,15 +99,18 @@ def execute(task_id, generation=1):
     def progress(text):
         check()
         with connection(task["actor_id"]) as db:
+            desktop_app_tasks.lock(db, task_id)
             db.execute(
                 "UPDATE tasks SET result=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s",
                 (text[:200000], task_id, generation),
             )
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
+            desktop_app_tasks.lock(db, task_id)
 
     try:
         check()
         with connection(task["actor_id"]) as db:
+            desktop_app_tasks.lock(db, task_id)
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
         check_private_sources(task["kind"], task["workspace_id"], task["actor_id"])
         with connection(task["actor_id"]) as db:
@@ -247,6 +270,7 @@ def execute(task_id, generation=1):
                 result = evaluation.summary
         check()
         with connection(task["actor_id"]) as db:
+            desktop_app_tasks.lock(db, task_id)
             routine = None
             if task.get("routine_id"):
                 routine = db.execute(
@@ -321,6 +345,7 @@ def execute(task_id, generation=1):
                     db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:
                 event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
+                desktop_app_tasks.lock(db, task_id)
         if changed:
             from .proposals import finish as finish_proposals
             try:finish_proposals(task)
@@ -332,6 +357,9 @@ def execute(task_id, generation=1):
                 if not project_scope and (scopes is None or 'memory' in scopes):
                     learn(task)
             except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
+    except desktop_app_tasks.Denied:
+        with connection() as db:
+            _app_denied(db, task_id, generation)
     except WaitingForService:
         with connection(task["actor_id"]) as db:
             changed = db.execute(
@@ -451,6 +479,13 @@ def _queue_receipt(db, task_id, generation):
 
 def _enqueue(db, row):
     task_id, generation = str(row["task_id"]), row["generation"]
+    try:
+        desktop_app_tasks.worker_lock(db, task_id)
+    except desktop_app_tasks.Denied:
+        _app_denied(db, task_id, generation)
+        return
+    if not db.execute("SELECT 1 FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone():
+        return
     receipt = _queue_receipt(db, task_id, generation)
     if receipt is None:
         try:

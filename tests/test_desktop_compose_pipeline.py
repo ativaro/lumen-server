@@ -370,3 +370,33 @@ def test_old_native_text_task_stays_unbound_and_runs_its_legacy_path(pipeline, m
         row = db.execute('SELECT state,result FROM tasks WHERE id=%s', (task['id'],)).fetchone()
         assert row['state'] == 'completed' and row['result'] == 'Existing native result'
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
+
+
+@pytest.mark.parametrize('stage', ['progress', 'final'])
+def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatch, stage):
+    task = seeded(pipeline)
+    with connection() as db:
+        db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
+    original, waited = worker.event, []
+
+    def event(db, workspace, kind, payload):
+        original(db, workspace, kind, payload)
+        content = db.execute('SELECT result FROM tasks WHERE id=%s', (task['id'],)).fetchone()['result']
+        if content and (kind == 'task.completed' if stage == 'final' else kind == 'task.changed' and payload.get('state') == 'running'):
+            waited.append(True)
+            Event().wait(1.05)
+
+    def model(row, context, check, progress):
+        if stage == 'progress':
+            progress('EXPIRED-PROGRESS')
+        return 'EXPIRED-FINAL'
+
+    monkeypatch.setattr(worker, 'event', event)
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(str(task['id']))
+    assert waited == [True]
+    with connection() as db:
+        row = db.execute('SELECT state,result,artifact_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+        assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None
+        assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
+        assert not db.execute("SELECT id FROM events WHERE kind='task.completed'").fetchone()
