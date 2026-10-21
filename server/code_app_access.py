@@ -58,7 +58,8 @@ def effects(db, user, plan):
         refs=[source_ref(json.loads(node['config'])) for node in plan['nodes'] if node['kind']=='read_file']
     else:
         refs=references(plan)
-    areas = {{'note': 'memory', 'file': 'artifacts', 'conversation': 'tasks'}[ref['kind']] for ref in refs}
+    source_access(db,user,[],refs)
+    areas=set()
     for node in plan['nodes']:
         kind = node['kind']
         if kind in ('project_note', 'create_task') or kind == 'manual' and plan['version']==3 and config(node)['kind'] == 'project':
@@ -168,11 +169,33 @@ def source_access(db,user,identities,attachments):
     areas={{'note':'memory','memory':'memory','project':'projects'}[row['kind']] for row in db.execute(
         'SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()}
     areas|={{'note':'memory','file':'artifacts','conversation':'tasks'}[ref['kind']] for ref in attachments}
+    files=[ref['id'] for ref in attachments if ref['kind']=='file']
+    if files:
+        from .mobile_devices import file_area
+        areas|={file_area(row) for row in db.execute(
+            'SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])',
+            (files,)).fetchall()}
     try:
         for area in sorted(areas):
             db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],area))
     except InsufficientPrivilege:
         raise HTTPException(403,'Eine gewählte Quelle ist für dieses Code-Gerät nicht freigegeben.') from None
+
+
+def source_areas(db,user):
+    """Only classify picker candidates; never return the device's full capability set."""
+    if REVISION not in user:
+        return None
+    device(db,user,user[REVISION])
+    available={'tasks'}  # The Code request already holds both Code and Tasks.
+    for area in ('memory','artifacts','drive','photos'):
+        try:
+            with db.transaction():
+                db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],area))
+                available.add(area)
+        except InsufficientPrivilege:
+            pass
+    return available
 
 
 def tool_guard(db,identity,*,hold_task=True):

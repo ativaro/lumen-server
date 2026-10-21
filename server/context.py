@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
 from .files import open_content
+from .code_app_access import request as app_request,source_access,source_areas,REVISION
 
 router = APIRouter(prefix="/api")
 
@@ -199,15 +200,19 @@ def text(db, refs, *, destination=None):
 
 @router.post("/context/preview")
 def preview(body: ContextRef, user=Depends(current_user)):
-    with connection(user["id"]) as db:
+    with connection(user["id"]) as db,app_request(db,user) as user:
+        if REVISION in user:
+            source_access(db,user,[],[body.model_dump(mode='json')])
+            if body.kind=='file':source_metadata(db,body.model_dump(mode='json'),current_user_file=True)
         return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"))}
 
 
 @router.post('/context/capability')
 def source_capability(body: ContextRef,user=Depends(current_user)):
     ref=body.model_dump(mode='json')
-    with connection(user['id']) as db:
-        return source_metadata(db,ref)
+    with connection(user['id']) as db,app_request(db,user) as user:
+        if REVISION in user:source_access(db,user,[],[ref])
+        return source_metadata(db,ref,current_user_file=REVISION in user)
 
 
 def source_metadata(db,ref,*,current_user_file=False):
@@ -225,12 +230,17 @@ def source_metadata(db,ref,*,current_user_file=False):
 
 @router.get('/context/sources')
 def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
+        areas=source_areas(db,user)
+        notes=areas is None or 'memory' in areas
+        drive=areas is None or {'artifacts','drive'}<=areas
+        photos=areas is None or {'artifacts','photos'}<=areas
         rows=db.execute("""SELECT * FROM (
-          SELECT id,title,'note' AS kind,revision,updated FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted
+          SELECT id,title,'note' AS kind,revision,updated FROM documents WHERE %s AND kind='note' AND ai_allowed AND NOT deleted
           UNION ALL SELECT id,name,'file',version,updated FROM files WHERE purpose='user' AND current AND NOT trashed
+            AND CASE WHEN lumen_photo_contains(workspace_id,folder_id) THEN %s ELSE %s END
           UNION ALL SELECT id,title,'conversation',context_revision,updated FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed
-        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(offset,)).fetchall()
+        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,offset)).fetchall()
         items=[]
         for row in rows[:100]:
             ref=dict(id=str(row['id']),kind=row['kind'],revision=row['revision'],mode='reference')
