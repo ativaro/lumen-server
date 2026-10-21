@@ -136,11 +136,16 @@ def pause(identity: UUID, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["workspace_id"], True)
     with connection(user["id"]) as db:
+        from . import desktop_app_tasks
+        desktop_app_tasks.lock(db, identity)
+        desktop_app_tasks.access(db, identity, user)
         db.execute(
             "UPDATE tasks SET state=CASE WHEN state IN ('queued','waiting_device') THEN 'paused' ELSE 'pause_requested' END,revision=revision+1 WHERE id=%s AND state IN ('queued','running','device_running','waiting_device')",
             (identity,),
         )
         event(db, task["workspace_id"], "task.changed", {"id": str(identity)})
+        desktop_app_tasks.lock(db, identity)
+        desktop_app_tasks.access(db, identity, user)
     return public_task(get_task(identity, user))
 
 
