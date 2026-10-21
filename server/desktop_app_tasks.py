@@ -63,3 +63,42 @@ def bind(db, identity, user):
                           (identity, device, csrf, origin())).fetchone()['bound']
     except InsufficientPrivilege:
         raise HTTPException(403, 'Der Auftrag kann nicht an diese App-Sitzung gebunden werden.') from None
+
+
+def _reader(user):
+    device, csrf = user.get('device_id'), user.get('csrf')
+    kind = user.get('device_kind')
+    if 'desktop_app' in user:
+        if user['desktop_app'] == 'compose' and kind == 'desktop' and device and csrf:
+            return 'compose', device, csrf
+    elif 'csrf' in user:
+        if csrf and device and kind == 'mobile':
+            return 'mobile', device, csrf
+        if csrf and not device and 'device_kind' not in user and 'device_id' not in user:
+            return 'browser', None, csrf
+    elif device:
+        if 'device_kind' not in user or kind == 'desktop':
+            return 'native', device, None
+    elif 'device_kind' not in user and 'device_id' not in user:
+        return 'legacy', None, None
+    raise Denied()
+
+
+def check_reader(db, user, *, area='tasks'):
+    """Validate a list reader even when no task rows are visible."""
+    from .desktop_app_session import origin
+    try:
+        db.execute('SELECT lumen_lock_task_result_reader(%s,%s,%s,%s,%s)',
+                   (origin(), *_reader(user), area))
+    except InsufficientPrivilege:
+        raise Denied() from None
+
+
+def read_result(db, identity, user, *, area='tasks'):
+    """Current read rights; never binds, replays or authorizes task mutation."""
+    from .desktop_app_session import origin
+    try:
+        return db.execute('SELECT lumen_lock_desktop_task_result(%s,%s,%s,%s,%s,%s) AS bound',
+                          (identity, origin(), *_reader(user), area)).fetchone()['bound']
+    except InsufficientPrivilege:
+        raise Denied() from None
