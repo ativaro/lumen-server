@@ -112,7 +112,7 @@ def check_limits(db, user_id, workspace_id):
         )
 
 
-def submit(body, user, *, transaction=None, snapshots=None):
+def _request(body, user):
     body = resolve_task(body, user)
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
@@ -248,6 +248,24 @@ def submit(body, user, *, transaction=None, snapshots=None):
     if not request["attachments"]:
         request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
     request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    return body, request_hash
+
+
+def _replay(db, body, user, request_hash):
+    from . import desktop_app_tasks
+
+    replay = db.execute(
+        "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
+    ).fetchone()
+    if replay:
+        if replay["request_hash"] != request_hash:
+            raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
+        desktop_app_tasks.access(db, replay['id'], user)
+    return replay
+
+
+def submit(body, user, *, transaction=None, snapshots=None):
+    body, request_hash = _request(body, user)
     with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
         from . import project_chat, desktop_app_tasks
         parent_scope=project_chat.lookup(db,body.parent_id)
@@ -258,13 +276,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.workspace_id),)
         )
-        replay = db.execute(
-            "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
-        ).fetchone()
+        replay = _replay(db, body, user, request_hash)
         if replay:
-            if replay["request_hash"] != request_hash:
-                raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
-            desktop_app_tasks.access(db, replay['id'], user)
             return replay
         if body.photo_import_id:
             db.execute("SELECT id FROM photo_imports WHERE id=%s FOR UPDATE", (body.photo_import_id,))
@@ -285,14 +298,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
         persona_choice = body.persona_choice or ""
         if body.parent_id:
             parent = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (body.parent_id,)).fetchone()
-            replay = db.execute(
-                "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
-                (user["id"], body.idempotency_key),
-            ).fetchone()
+            replay = _replay(db, body, user, request_hash)
             if replay:
-                if replay["request_hash"] != request_hash:
-                    raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
-                desktop_app_tasks.access(db, replay['id'], user)
                 return replay
             if not parent or parent["workspace_id"] != body.workspace_id:
                 raise HTTPException(404, "Gespräch nicht gefunden.")
@@ -342,13 +349,9 @@ def submit(body, user, *, transaction=None, snapshots=None):
             ),
         ).fetchone()
         if not row:
-            row = db.execute(
-                "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
-                (user["id"], body.idempotency_key),
-            ).fetchone()
-            if not row or row["request_hash"] != request_hash:
+            row = _replay(db, body, user, request_hash)
+            if not row:
                 raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
-            desktop_app_tasks.access(db, row['id'], user)
             return row
         desktop_app_tasks.bind(db, row['id'], user)
         if body.target == "server":
