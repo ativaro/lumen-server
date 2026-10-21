@@ -17,6 +17,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from fastapi import HTTPException
+from psycopg.pq import TransactionStatus
+from psycopg.sql import Composable
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 from server import app, drive_uploads, files, note_sync, storage
@@ -183,17 +185,42 @@ class StageCapacity(unittest.TestCase):
 class UploadJournal(unittest.IsolatedAsyncioTestCase):
     async def upload(self, *, fail_write=False, fail_metadata=False, cancel_write=False):
         state = {'marker': False, 'file': None, 'reserved': False, 'journaled_at_put': False}
-        identity = uuid4()
         entered, released, finished = threading.Event(), threading.Event(), threading.Event()
 
         class DB:
-            def __init__(self):
+            def __init__(self, actor=None):
                 self.changes = []
                 self.locked = False
+                self.owner_role = 'fixture_owner'
+                self.role = 'lumen_app' if actor is not None else self.owner_role
+                self.actor = str(actor) if actor is not None else None
+                self.info = SimpleNamespace(transaction_status=TransactionStatus.INTRANS if actor is not None else TransactionStatus.IDLE)
+
+            @contextmanager
+            def transaction(self):
+                changes, locked, role, actor = len(self.changes), self.locked, self.role, self.actor
+                try:
+                    yield self
+                except BaseException:
+                    del self.changes[changes:]
+                    self.role, self.actor = role, actor
+                    if not locked and self.locked:
+                        self.locked = state['locked'] = False
+                        finished.set()
+                    raise
 
             def execute(self, sql, args=()):
+                if isinstance(sql, Composable):
+                    sql = sql.as_string()
+                self.info.transaction_status = TransactionStatus.INTRANS
                 value = None
-                if sql.startswith('INSERT INTO storage_gc'):
+                if sql == 'SELECT current_role AS role':
+                    value = {'role': self.role}
+                elif sql == 'RESET ROLE':
+                    self.role = self.owner_role
+                elif sql.startswith('SET LOCAL ROLE '):
+                    self.role = sql.removeprefix('SET LOCAL ROLE ').strip('"').replace('""', '"')
+                elif sql.startswith('INSERT INTO storage_gc'):
                     self.changes.append(('marker', True))
                 elif sql.startswith('DELETE FROM storage_gc'):
                     self.changes.append(('marker', False))
@@ -203,19 +230,26 @@ class UploadJournal(unittest.IsolatedAsyncioTestCase):
                 elif sql.startswith('INSERT INTO files'):
                     if fail_metadata:
                         raise HTTPException(409, 'synthetic metadata conflict')
-                    value = {'id': identity, 'family': identity}
+                    value = {'id': args[0], 'family': args[7], 'storage_target': args[10], 'storage_key': None}
                     self.changes.append(('file', value))
                 elif 'FROM files WHERE id=' in sql:
-                    value = state['file']
+                    value = dict(self.changes).get('file', state['file'])
+                    if value and 'AND storage_target=' in sql:
+                        if value['storage_target'] != args[1] or (value['storage_key'] or str(value['id'])) != args[2]:
+                            value = None
                 return SimpleNamespace(fetchone=lambda: value)
 
         @contextmanager
         def connection(*args):
-            db = DB()
+            db = DB(args[0] if args else None)
+            principal = db.role, db.actor
             try:
                 yield db
+                self.assertEqual((db.role, db.actor), principal)
                 state.update(db.changes)
             finally:
+                self.assertEqual((db.role, db.actor), principal)
+                db.info.transaction_status = TransactionStatus.IDLE
                 if db.locked:
                     state['locked'] = False
                     finished.set()
