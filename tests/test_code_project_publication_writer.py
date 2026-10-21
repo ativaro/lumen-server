@@ -141,7 +141,7 @@ def test_expired_completion_rolls_back_head_but_preserves_new_object_cleanup_mar
         setup.execute("UPDATE tasks SET lease_until=clock_timestamp()+interval '500 milliseconds' WHERE id=%s", (run['task_id'],))
     with pytest.raises(HTTPException) as error:
         with connection(source.user['id']) as db:
-            runs.complete(db, run['task_id'], run['generation'], {'late.py': 'Must not publish'})
+            runs.prepare(db, run['task_id'], run['generation'], {'late.py': 'Must not publish'})
     assert error.value.status_code == 409 and len(written) == 1
     with connection() as db:
         assert db.execute('SELECT snapshot FROM code_project_repos WHERE entry_id=%s', (source.entry['id'],)).fetchone()['snapshot'] == source.repo['snapshot']

@@ -144,7 +144,8 @@ def test_foreign_owner_stays_hidden_even_when_project_manager(source, channel):
 def test_actual_code_grant_withdrawal_and_closed_routes_stay_closed(source, channel):
     client, user, _ = credential(source.case, channel, ['code'])
     before = counts()
-    assert client.post(url(source, channel), json={'files': {'new.py': 'not allowed'}}).status_code == 405
+    assert client.post(url(source, channel).split('?')[0], json={
+        'entry_revision': source.entry['revision'], 'files': {'new.py': 'not allowed'}}).status_code == 403
     if channel != 'native':
         assert client.post('/api/code-library/' + source.entry['id'] + '/runs', json={
             'input': 'No new execution grant', 'idempotency_key': uuid4().hex}).status_code == 403
