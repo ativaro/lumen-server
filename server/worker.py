@@ -41,6 +41,8 @@ def execute(task_id, generation=1):
                 task["project_run"] = bool(
                     db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (task_id,)).fetchone()
                 )
+            if task:
+                desktop_app_tasks.worker_lock(db, task_id)
     except desktop_app_tasks.Denied:
         with connection() as db:
             _app_denied(db, task_id, generation)
@@ -72,6 +74,7 @@ def execute(task_id, generation=1):
               AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state""",
                 (task_id, generation),
             ).fetchone()
+            desktop_app_tasks.worker_lock(db, task_id)
         from .context import validate, sources
 
         with connection(task["actor_id"]) as db:
@@ -481,28 +484,29 @@ def _enqueue(db, row):
     task_id, generation = str(row["task_id"]), row["generation"]
     try:
         desktop_app_tasks.worker_lock(db, task_id)
+        with db.transaction():
+            if not db.execute("SELECT 1 FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone():
+                return
+            receipt = _queue_receipt(db, task_id, generation)
+            if receipt is None:
+                try:
+                    # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
+                    with db.transaction():
+                        _dispatch_queue.configure_task(
+                            "lumen.execute", connection=db, queueing_lock=f"{task_id}:{generation}"
+                        ).defer(task_id=task_id, generation=generation)
+                    receipt = True
+                except procrastinate.exceptions.AlreadyEnqueued:
+                    receipt = _queue_receipt(db, task_id, generation)
+            if receipt is not True:
+                logging.warning(
+                    "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation
+                )
+                return
+            db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
+            desktop_app_tasks.worker_lock(db, task_id)
     except desktop_app_tasks.Denied:
         _app_denied(db, task_id, generation)
-        return
-    if not db.execute("SELECT 1 FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone():
-        return
-    receipt = _queue_receipt(db, task_id, generation)
-    if receipt is None:
-        try:
-            # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
-            with db.transaction():
-                _dispatch_queue.configure_task(
-                    "lumen.execute", connection=db, queueing_lock=f"{task_id}:{generation}"
-                ).defer(task_id=task_id, generation=generation)
-            receipt = True
-        except procrastinate.exceptions.AlreadyEnqueued:
-            receipt = _queue_receipt(db, task_id, generation)
-    if receipt is not True:
-        logging.warning(
-            "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation
-        )
-        return
-    db.execute("UPDATE outbox SET queued=true WHERE task_id=%s", (row["task_id"],))
 
 
 async def dispatch():
