@@ -440,9 +440,9 @@ def test_bound_save_never_spools_and_borrows_exact_actor_tx(source, monkeypatch)
         return original_execute(db, "SELECT pg_backend_pid() pid,txid_current() tx,current_role role,"
                                 "lumen_uid()::text actor,current_setting('lumen.user_id',true) guc").fetchone()
 
-    def guarding(db, identity, user):
+    def guarding(db, identity, user, **kwargs):
         before = state(db)
-        result = original_guard(db, identity, user)
+        result = original_guard(db, identity, user, **kwargs)
         assert state(db) == before
         guards.append(before)
         return result

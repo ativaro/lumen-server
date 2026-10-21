@@ -518,7 +518,12 @@ def _artifact_tasks(db, identity):
         return list({row["id"]: row for row in tasks}.values())
 
 
-def _read_file(db, identity, user):
+def _coding_access(db, identity, user, expected=None):
+    from .code_project_results import file_access
+    return file_access(db, identity, user, expected=expected)
+
+
+def _read_file(db, identity, user, *, expected=None):
     from .desktop_app_tasks import read_result
 
     query = "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE id=%s"
@@ -529,7 +534,8 @@ def _read_file(db, identity, user):
             row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
-    tasks = _artifact_tasks(db, identity)
+    coding = _coding_access(db, identity, user, expected)
+    tasks = [{'id': task} for task in coding[0]]
     if len(tasks) > 1 or (not tasks and row["purpose"] == "task_result"):
         raise HTTPException(404, "Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.")
     bound = False
@@ -559,6 +565,8 @@ def _read_file(db, identity, user):
             if len(data) > 2 * 1024**2 or row["size"] != len(data) or row["sha256"] != hashlib.sha256(data).hexdigest():
                 raise HTTPException(409, "Die Ergebnisdatei stimmt nicht mit dem Auftrag überein.")
         read_result(db, task_id, user, area="artifacts")
+    if tasks:
+        _coding_access(db, identity, user, coding)
     return row, bound
 
 
@@ -567,15 +575,16 @@ def file_record(identity, user):
         return _read_file(db, identity, user)[0]
 
 
-def _consumer_file(db, identity, user):
+def _consumer_file(db, identity, user, *, expected=None):
     """Keep an artifact consumer's real reader and source ACL through its decision."""
     from .desktop_app_tasks import check_reader
 
     actor = db.execute("SELECT current_role role,lumen_uid()::text actor").fetchone()
     if actor["role"] != "lumen_app" or actor["actor"] != str(user["id"]):
         raise HTTPException(403, "Die Dateitransaktion gehört nicht zu diesem Benutzer.")
+    coding = _coding_access(db, identity, user, expected)
     check_reader(db, user, area="artifacts")
-    row, _ = _read_file(db, identity, user)
+    row, _ = _read_file(db, identity, user, expected=coding)
     scope = row["workspace_id"]
     # Ordinary files have no task reader to hold their source membership.
     with db.transaction():
@@ -589,27 +598,40 @@ def _consumer_file(db, identity, user):
             raise HTTPException(403, "Die Dateifreigabe wurde entzogen.")
     if not db.execute("SELECT id FROM files WHERE id=%s FOR SHARE", (identity,)).fetchone():
         raise HTTPException(404, "Datei nicht gefunden.")
-    row, _ = _read_file(db, identity, user)
+    row, _ = _read_file(db, identity, user, expected=coding)
     if row["workspace_id"] != scope:
         raise HTTPException(409, "Der Dateibereich wurde während des Lesens geändert.")
     check_reader(db, user, area="artifacts")
+    _coding_access(db, identity, user, coding)
     return row
 
 
 @router.get("/files/{identity}")
 def metadata(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return public_file(_read_file(db, identity, user)[0])
+        coding = _coding_access(db, identity, user)
+        result = public_file(_read_file(db, identity, user, expected=coding)[0])
+        _coding_access(db, identity, user, coding)
+        return result
 
 
 @router.get("/files/{identity}/access")
 def file_access(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row, bound = _read_file(db, identity, user)
-        result = db.execute("""SELECT u.id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
-            WHERE m.workspace_id=%s ORDER BY u.name,u.id""", (row["workspace_id"],)).fetchall()
-        if bound:
-            _read_file(db, identity, user)
+        coding = _coding_access(db, identity, user)
+        row, _ = _read_file(db, identity, user, expected=coding)
+        members = {member["user_id"]: member["role"] for member in db.execute(
+            "SELECT user_id,role FROM memberships WHERE workspace_id=%s", (row["workspace_id"],)).fetchall()}
+        result = []
+        if members:
+            # Names are resolved only for the actor-visible member IDs on this transaction.
+            with db.transaction(force_rollback=True):
+                db.execute("RESET ROLE")
+                db.execute("SELECT set_config('lumen.user_id','',true)")
+                result = [dict(member, role=members[member["id"]]) for member in db.execute(
+                    "SELECT id,name FROM users WHERE id=ANY(%s::uuid[]) ORDER BY name,id", (list(members),)).fetchall()]
+        _read_file(db, identity, user, expected=coding)
+        _coding_access(db, identity, user, coding)
         return result
 
 
@@ -621,7 +643,9 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user), 
 def _download(identity, preview, user, request, *, authorize=None):
     """Share the stream; an action reader returns only an authorized ordinary file."""
     with connection(user["id"]) as db:
-        row, bound = (authorize(db), False) if authorize else _read_file(db, identity, user)
+        coding = _coding_access(db, identity, user)
+        row, bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=coding)
+        _coding_access(db, identity, user, coding)
     safe = {
         "image/png",
         "image/jpeg",
@@ -640,9 +664,16 @@ def _download(identity, preview, user, request, *, authorize=None):
         "video/ogg",
     }
     inline = preview and row["mime"] in safe
-    if bound:
+    coded = bool(coding[1])
+    limit = 2 * 1024**2
+    if coded:
+        from .code_project_results import MAX_MANIFEST
+        limit = MAX_MANIFEST
+        if not 0 <= row['size'] <= MAX_MANIFEST:
+            raise HTTPException(413, 'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
+    if bound or coded:
         with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(row["id"])) as stored:
-            data = stored.read(2 * 1024**2 + 1)
+            data = stored.read(limit + 1)
         if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Ergebnisfassung überein.")
         source = io.BytesIO(data)
@@ -654,13 +685,15 @@ def _download(identity, preview, user, request, *, authorize=None):
               "current", "trashed", "size", "sha256", "storage_target", "storage_key")
     def validate():
         with connection(user["id"]) as db:
-            current, current_bound = (authorize(db), False) if authorize else _read_file(db, identity, user)
+            _coding_access(db, identity, user, coding)
+            current, current_bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=coding)
             if current_bound != bound or any(current[key] != row[key] for key in fields):
                 raise HTTPException(409, "Die Ergebnisdatei wurde während des Lesens geändert oder entzogen.")
+            _coding_access(db, identity, user, coding)
     from .file_ranges import response
-    return response(
+    result = response(
         source, row["size"], row["sha256"], request,
-        validate=validate if authorize or bound or row["purpose"] == "task_result" else None,
+        validate=validate if authorize or bound or coded or row["purpose"] == "task_result" else None,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
             "Content-Security-Policy": "default-src 'none'; sandbox",
@@ -669,6 +702,13 @@ def _download(identity, preview, user, request, *, authorize=None):
             + quote(row["name"]),
         },
     )
+    if coded:
+        try:
+            validate()
+        except BaseException:
+            source.close()
+            raise
+    return result
 
 
 def open_content(identity):
@@ -738,7 +778,8 @@ def result_artifact(db, task, result, audio=None):
 @router.get("/files/{identity}/activity")
 def activity(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row, bound = _read_file(db, identity, user)
+        coding = _coding_access(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=coding)
         result = db.execute(
             """SELECT kind,created FROM events WHERE workspace_id=%s
             AND kind LIKE 'file.%%' AND (payload->>'family'=%s OR payload->>'id' IN
@@ -746,23 +787,27 @@ def activity(identity: UUID, user=Depends(current_user)):
             ORDER BY id DESC LIMIT 50""",
             (row["workspace_id"], str(row["family"]), row["family"], row["workspace_id"]),
         ).fetchall()
-        if bound:
-            _read_file(db, identity, user)
+        if bound or coding[1]:
+            _read_file(db, identity, user, expected=coding)
+        _coding_access(db, identity, user, coding)
         return result
 
 
 @router.get("/files/{identity}/versions")
 def versions(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row, bound = _read_file(db, identity, user)
-        if bound:
-            return [public_file(row)]
-        rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
-            (row["family"], row["workspace_id"]),
-        ).fetchall()
-
-    return [public_file(row) for row in rows]
+        coding = _coding_access(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=coding)
+        if bound or coding[1]:
+            result = [public_file(row)]
+        else:
+            rows = db.execute(
+                "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE family=%s AND workspace_id=%s ORDER BY version DESC",
+                (row["family"], row["workspace_id"]),
+            ).fetchall()
+            result = [public_file(row) for row in rows]
+        _coding_access(db, identity, user, coding)
+        return result
 
 @router.post("/files/{identity}/restore")
 async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):
@@ -889,16 +934,24 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
     from uuid import uuid5, NAMESPACE_URL
 
     with connection(user["id"]) as db:
-        row, bound = _read_file(db, identity, user)
-        if bound:
+        coding = _coding_access(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=coding)
+        coded = bool(coding[1])
+        limit = 2 * 1024**2
+        if coded:
+            from .code_project_results import MAX_MANIFEST
+            limit = MAX_MANIFEST
+            if not 0 <= row['size'] <= limit:
+                raise HTTPException(413, 'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
+        if bound or coded:
             copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
             fields = ("id", "family", "version", "revision", "purpose", "author_id", "workspace_id", "name",
                       "mime", "current", "trashed", "size", "sha256", "storage_target", "storage_key")
 
             def validate(db):
-                current = _consumer_file(db, identity, user)
-                _, current_bound = _read_file(db, identity, user)
-                if not current_bound or any(current[key] != row[key] for key in fields):
+                current = _consumer_file(db, identity, user, expected=coding)
+                _, current_bound = _read_file(db, identity, user, expected=coding)
+                if current_bound != bound or any(current[key] != row[key] for key in fields):
                     raise HTTPException(409, "Die Ergebnisdatei wurde während des Speicherns geändert.")
 
             def receipt(db):
@@ -913,11 +966,12 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
 
             previous = receipt(db)
             if previous:
+                result = public_file(previous)
                 validate(db)
-                return public_file(previous)
-    if bound:
+                return result
+    if bound or coded:
         with Objects(storage_target(row["storage_target"])).open(row["storage_key"] or str(identity)) as stored:
-            data = stored.read(2 * 1024**2 + 1)
+            data = stored.read(limit + 1)
         if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
             raise HTTPException(409, "Die Quelldatei stimmt nicht mit ihrer gespeicherten Fassung überein.")
         destination = personal_storage(user)
@@ -932,8 +986,9 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
             check_quota(db, destination, 0)
             previous = receipt(db)
             if previous:
+                result = public_file(previous)
                 validate(db)
-                return public_file(previous)
+                return result
 
             def publish(name):
                 with db.transaction():
@@ -957,8 +1012,9 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
                     or saved["saved_from"] != identity or saved["size"] != row["size"]
                     or saved["sha256"] != row["sha256"]):
                 raise HTTPException(409, "Die gespeicherte Kopie stimmt nicht mit der Ergebnisdatei überein.")
+            result = public_file({**saved, "can_write": True})
             validate(db)
-            return public_file({**saved, "can_write": True})
+            return result
     if row["purpose"] == "user":
         return public_file(row)
     copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
