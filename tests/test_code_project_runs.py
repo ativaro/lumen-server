@@ -45,7 +45,7 @@ def test_registry_creates_one_outbox_task_and_rejects_changed_retry(case):
     assert error.value.status_code == 409
     with connection() as db:
         assert db.execute('SELECT count(*) n FROM outbox WHERE task_id=%s', (first['task_id'],)).fetchone()['n'] == 1
-        assert db.execute('SELECT tools_enabled FROM tasks WHERE id=%s', (first['task_id'],)).fetchone()['tools_enabled'] is False
+        assert db.execute('SELECT tools_enabled FROM tasks WHERE id=%s', (first['task_id'],)).fetchone()['tools_enabled'] is True
     with pytest.raises(HTTPException): start(case)
 
 

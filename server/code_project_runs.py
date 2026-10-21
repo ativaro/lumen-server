@@ -16,9 +16,25 @@ def entry(db, identity, user=None):
             or user is not None and str(item['owner_id']) != str(user['id'])):
         raise HTTPException(409, 'Das Code-Projekt ist nicht zur Bearbeitung verfügbar.')
     if item['project_id']:
-        from .project_collections import project
-        project(db, item['project_id'])
+        project_access(db, item['project_id'])
     return item
+
+
+def project_access(db, identity):
+    """Retain the visible project association through the actual Code transaction."""
+    from .project_collections import project
+    project(db, identity)
+    actor = db.execute('SELECT lumen_uid() AS id,current_role AS role').fetchone()
+    with db.transaction():
+        db.execute('RESET ROLE')
+        row = db.execute('SELECT owner_id FROM project_collections WHERE id=%s FOR SHARE', (identity,)).fetchone()
+        member = row and (row['owner_id'] == actor['id'] or db.execute(
+            'SELECT user_id FROM project_collection_members WHERE project_id=%s AND user_id=%s FOR SHARE',
+            (identity, actor['id'])).fetchone())
+        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(actor['role'])))
+        if not member:
+            raise HTTPException(404, 'Projekt nicht mehr freigegeben.')
+        project(db, identity)
 
 
 def initialize(db, identity, user, files, *, entry_revision):
@@ -45,6 +61,8 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
         from .code_app_access import device, REVISION
         revision = device(db, user)[REVISION]
     item = entry(db, identity, user)
+    if item['definition'].get('verification', 'text') not in ('text', 'python'):
+        raise HTTPException(422, 'Bitte eine verfügbare Code-Prüfung auswählen.')
     repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
     if not repo:
         raise HTTPException(409, 'Bitte zuerst Code-Projektdateien bereitstellen.')
@@ -69,7 +87,7 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     # generic queue producer; the private origin is bound in the same transaction.
     delegated = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
     task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
-    db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s', (task['id'],))
+    db.execute('UPDATE tasks SET tools_enabled=true WHERE id=%s', (task['id'],))
     run = db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']))).fetchone()
@@ -113,8 +131,12 @@ def task_origin(db, identity):
     except (UndefinedFunction, UndefinedTable):
         raise HTTPException(503, 'Die Coding-Freigabeverwaltung ist noch nicht verfügbar.') from None
     task = db.execute('SELECT * FROM tasks WHERE id=%s', (identity,)).fetchone()
+    ref = db.execute('SELECT entry_id FROM code_project_runs WHERE task_id=%s', (identity,)).fetchone()
+    if not ref:
+        raise HTTPException(403, 'Die ursprüngliche Code-Zuordnung fehlt.')
+    entry(db, ref['entry_id'])
     from .assistant_tools import validate_reads
-    validate_reads(db, task, [str(identity)])
+    validate_reads(db, {**task, '_coding_scope': True}, [str(identity)])
     return True
 
 
