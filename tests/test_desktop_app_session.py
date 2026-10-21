@@ -441,3 +441,62 @@ def test_sql_write_guard_rechecks_expiry_at_lock_time_and_tenant():
             db.execute('SELECT now()')
             sleep(0.3)
             db.execute('SELECT lumen_lock_desktop_session(%s,%s,%s,%s)', (device['id'], csrf, 'http://testserver', 'notes'))
+
+
+def test_notes_session_connections_keep_note_identity_kind_and_current_access_guards():
+    owner, _, device, _, client, _, _ = connect()
+    foreign, _ = account()
+    hidden = foreign.post('/api/documents', json={'title': 'Foreign', 'body': 'Hidden'}).json()
+    target = owner.post('/api/documents', json={'title': 'Linked', 'body': 'Visible'}).json()
+    note = owner.post('/api/documents', json={
+        'title': 'Source', 'body': '[own](/?document=' + target['id'] + ') [foreign](/?document=' + hidden['id'] + ')',
+    }).json()
+    path = '/api/documents/' + note['id'] + '/connections'
+    result = client.get(path)
+    assert result.status_code == 200, result.text
+    assert [row['id'] for row in result.json()] == [target['id']]
+    memory = owner.post('/api/documents', json={'kind': 'memory', 'title': 'Private memory', 'body': 'Retained'}).json()
+    deleted = owner.post('/api/documents', json={'title': 'Deleted', 'body': 'Retained'}).json()
+    assert owner.delete('/api/documents/' + deleted['id'], params={'revision': deleted['revision']}).status_code == 200
+    for identity in (hidden['id'], memory['id'], deleted['id'], str(uuid4()), 'invalid'):
+        assert client.get('/api/documents/' + identity + '/connections').status_code == 404, identity
+    assert client.post('/api/proposals/' + str(uuid4()) + '/approve', json={}).status_code == 403
+    assert owner.put('/api/devices/' + device['id'] + '/permissions', json={'capabilities': []}).status_code == 200
+    assert client.get(path).status_code in (401, 403)
+
+
+def test_notes_session_reads_current_collection_rules_without_changing_human_consent():
+    owner, _, _, _, client, _, _ = connect()
+    route = '/api/knowledge-permissions'
+    note = owner.post('/api/documents', json={'title': 'Own', 'collection': 'Own collection'}).json()
+    assert owner.put(route, json={'collection': 'Own collection', 'allowed': True, 'revision': 0}).status_code == 200
+    foreign, _ = account()
+    hidden = foreign.post('/api/documents', json={'title': 'Foreign', 'collection': 'Foreign collection'}).json()
+    assert foreign.put(route, json={'collection': 'Foreign collection', 'allowed': True, 'revision': 0}).status_code == 200
+    assert client.get(route).json() == owner.get(route).json()
+    result = client.get(route, params={'document_id': note['id']})
+    assert result.status_code == 200, result.text
+    assert [row['collection'] for row in result.json()] == ['Own collection']
+    memory = owner.post('/api/documents', json={'kind': 'memory', 'title': 'Memory'}).json()
+    for identity in (hidden['id'], memory['id'], str(uuid4())):
+        assert client.get(route, params={'document_id': identity}).status_code == 404
+    assert client.put(route, json={'collection': 'Own collection', 'allowed': False, 'revision': 1}).status_code == 403
+    assert owner.get(route).json()[0]['allowed'] is True
+
+
+@pytest.mark.parametrize('app_name,area', [('projects', 'projects'), ('code', 'code'), ('compose', 'translate')])
+def test_other_desktop_app_sessions_cannot_read_note_connections_or_collection_rules(app_name, area):
+    owner, user, device, native = paired()
+    note = owner.post('/api/documents', json={'title': 'Own note', 'body': 'Retained'}).json()
+    access = '/api/devices/' + device['id'] + '/data-access'
+    revision = owner.get(access).json()['revision']
+    assert owner.put(access, json={'areas': ['notes', area], 'revision': revision}).status_code == 200
+    verifier = secrets.token_urlsafe(32)
+    issued = native.post(ISSUE, json={'app': app_name, 'challenge': hashlib.sha256(verifier.encode()).hexdigest()})
+    assert issued.status_code == 200, issued.text
+    client = web()
+    result = client.post(EXCHANGE, json={'app': app_name, 'ticket': issued.json()['ticket'], 'verifier': verifier,
+                                         'user_id': str(user['id']), 'device_id': device['id']})
+    assert result.status_code == 200, result.text
+    assert client.get('/api/documents/' + note['id'] + '/connections').status_code == 403
+    assert client.get('/api/knowledge-permissions').status_code == 403
