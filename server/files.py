@@ -18,7 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from .auth import current_user
 from .content import access, event, personal_storage
 from .db import connection
-from .storage import Objects, target as storage_target
+from .storage import Objects, target as storage_target, _register_publication, _publication_lock
 
 router = APIRouter(prefix="/api")
 
@@ -348,25 +348,17 @@ def _publication(db, destination, identity):
     if db.info.transaction_status != TransactionStatus.INTRANS:
         raise RuntimeError("Eine aktive Veröffentlichungstransaktion ist erforderlich.")
     key = str(identity)
-    role = db.execute('SELECT current_role AS role').fetchone()['role']
     with connection() as marker:
         if marker.execute('SELECT 1 FROM files WHERE id=%s', (identity,)).fetchone():
             raise HTTPException(409, "Diese Dateikennung ist bereits belegt.")
-        marker.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING', (destination['id'], key))
-    # A borrowed savepoint restores role even on SQL errors, without committing the caller.
-    with db.transaction():
-        db.execute('RESET ROLE')
-        pending = db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE', (destination['id'], key)).fetchone()
-        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
-        if not pending:
-            raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
+        _register_publication(marker, destination['id'], key)
+    with _publication_lock(db, destination['id'], key):
         yield
         db.execute('RESET ROLE')
         if not db.execute('SELECT 1 FROM files WHERE id=%s AND storage_target=%s AND coalesce(storage_key,id::text)=%s',
                           (identity, destination['id'], key)).fetchone():
             raise RuntimeError("Die Ergebnisdatei wurde nicht veröffentlicht.")
         db.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s', (destination['id'], key))
-        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
 
 
 async def _accept_upload(file, workspace, replaces, user, folder=None, request_id=None,

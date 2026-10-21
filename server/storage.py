@@ -15,6 +15,9 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+from psycopg import sql
+from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+from psycopg.pq import TransactionStatus
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from .auth import admin_user
@@ -642,6 +645,62 @@ def encrypt_existing(identity: UUID, user=Depends(admin_user)):
     return {"ok": True}
 
 
+def _register_publication(db, target_id, key):
+    if db.info.transaction_status != TransactionStatus.INTRANS:
+        raise RuntimeError("Eine aktive Veröffentlichungstransaktion ist erforderlich.")
+    db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING',
+               (target_id, key))
+
+
+@contextmanager
+def _publication_lock(db, target_id, key):
+    """Borrow the actor transaction; never recreate a marker lost to collection."""
+    if db.info.transaction_status != TransactionStatus.INTRANS:
+        raise RuntimeError("Eine aktive Veröffentlichungstransaktion ist erforderlich.")
+    role = db.execute('SELECT current_role AS role').fetchone()['role']
+    with db.transaction():
+        db.execute('RESET ROLE')
+        pending = db.execute('SELECT 1 FROM storage_gc WHERE target_id=%s AND key=%s FOR UPDATE',
+                             (target_id, key)).fetchone()
+        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+        if not pending:
+            raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
+        yield
+        db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
+
+
+def _code_reference(db, target_id, key):
+    """True/False is conclusive only with complete visibility and known identities."""
+    try:
+        with db.transaction():
+            visible = db.execute("""SELECT count(*)=4 AND bool_and(
+                c.relkind IN ('r','p') AND has_table_privilege(c.oid,'SELECT') AND
+                (NOT c.relrowsecurity OR r.rolsuper OR r.rolbypassrls OR
+                 (c.relowner=r.oid AND NOT c.relforcerowsecurity))) AS ok
+                FROM pg_class c JOIN pg_roles r ON r.rolname=current_user
+                WHERE c.oid IN ('files'::regclass,'code_project_repos'::regclass,
+                               'code_project_runs'::regclass,'storage_targets'::regclass)""").fetchone()
+            if not visible['ok']:
+                return None
+            # shortcut: reference scans are unindexed, qualify schema/visibility/work before collector installation.
+            reference = db.execute("""WITH descriptors AS (
+                SELECT snapshot AS value FROM code_project_repos
+                UNION ALL SELECT base_snapshot FROM code_project_runs
+                UNION ALL SELECT result_snapshot FROM code_project_runs WHERE result_snapshot IS NOT NULL
+            ) SELECT coalesce(bool_or(value->>'storage_target'=%s AND value->>'object_key'=%s),false) AS live,
+                coalesce(bool_or(jsonb_typeof(value) IS DISTINCT FROM 'object'
+                  OR jsonb_typeof(value->'storage_target') IS DISTINCT FROM 'string'
+                  OR jsonb_typeof(value->'object_key') IS DISTINCT FROM 'string'
+                  OR t.id IS NULL OR t.id=''
+                  OR NOT coalesce(value->>'object_key' ~ '^[a-zA-Z0-9/_.-]{1,240}$'
+                                  AND position('..' in value->>'object_key')=0,false)),false) AS unknown
+                FROM descriptors LEFT JOIN storage_targets t ON t.id=value->>'storage_target'""",
+                (target_id, key)).fetchone()
+            return None if reference['unknown'] else reference['live']
+    except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
+        return None
+
+
 def collect_deleted():
     # Only objects explicitly deleted or replaced after verification; no guessed orphan cleanup.
     with connection() as db:
@@ -649,16 +708,25 @@ def collect_deleted():
             "SELECT target_id,key FROM storage_gc ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 10"
         ).fetchall():
             # A publication always wins over a stale cleanup marker.
-            if db.execute(
-                "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s",
-                (row['target_id'], row['key']),
-            ).fetchone():
-                db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row['target_id'], row['key']))
-                continue
+            db.execute('SAVEPOINT gc_file_reference')
             try:
-                Objects(target(row["target_id"])).delete(row["key"])
-            except HTTPException:
+                file = db.execute(
+                    "SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s",
+                    (row['target_id'], row['key']),
+                ).fetchone()
+            except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
+                db.execute('ROLLBACK TO SAVEPOINT gc_file_reference')
+                db.execute('RELEASE SAVEPOINT gc_file_reference')
                 continue
+            db.execute('RELEASE SAVEPOINT gc_file_reference')
+            referenced = True if file else _code_reference(db, row['target_id'], row['key'])
+            if referenced is None:
+                continue
+            if not referenced:
+                try:
+                    Objects(target(row["target_id"])).delete(row["key"])
+                except HTTPException:
+                    continue
             db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (row["target_id"], row["key"]))
 
 

@@ -106,6 +106,17 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     task = dict(id=uuid4(), workspace_id=user["workspace_id"], actor_id=user["id"])
     with connection(user["id"]) as db:
         result = result_artifact(db, task, "generated report")
+    assert client.get("/api/files/" + str(result)).status_code == 404
+    created = client.post("/api/tasks", json={
+        "prompt": "Storage placement fixture", "idempotency_key": str(uuid4()),
+    })
+    assert created.status_code == 200, created.text
+    # Bind a real API-created task and result atomically, without executing a worker or model.
+    with connection(user["id"]) as db:
+        task = db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s RETURNING *",
+                          ("generated report", created.json()["id"])).fetchone()
+        result = result_artifact(db, task, "generated report")
+        db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (result, task["id"]))
     assert client.get("/api/files/" + str(result)).json()["storage_target"] == identity
     with open_content(result) as stream:
         assert stream.read() == b"generated report"
