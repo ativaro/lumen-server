@@ -221,13 +221,16 @@ def test_real_file_row_wait_rechecks_before_payload(published, change):
 def test_real_current_reader_guard_wait_does_not_retain_revoked_grant(published):
     env, _, identity, _ = published
     actor=principal(env[4])
+    before=snapshot()
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE',(actor['device_id'],))
             attempt=pool.submit(files.metadata,identity,actor)
-            wait_blocked(blocker.info.backend_pid,attempt)
+            # No metadata is released while authority is Busy.
+            with pytest.raises(HTTPException) as busy: attempt.result(timeout=2)
+            assert busy.value.status_code==503 and snapshot()==before
             blocker.execute("UPDATE devices SET capabilities='{}',permissions_revision=permissions_revision+1 WHERE id=%s",(actor['device_id'],))
-        with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
+        with pytest.raises(HTTPException) as error: files.metadata(identity,actor)
     assert error.value.status_code==403
 
 

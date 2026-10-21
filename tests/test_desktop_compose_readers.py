@@ -384,14 +384,18 @@ def test_expiry_after_real_task_share_wait_is_denied(environment, result, reader
 def test_current_native_revocation_while_waiting_is_rechecked(environment, result):
     grant(environment, ['tasks'])
     actor = token_user(environment[2]['token'])
+    before = snapshot()
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE', (actor['device_id'],))
             attempt = pool.submit(jobs.get_task, result['id'], actor)
-            wait_blocked(blocker.info.backend_pid, attempt)
+            # Authority conflicts now fail Busy before the real revocation commits.
+            with pytest.raises(HTTPException) as busy:
+                attempt.result(timeout=2)
+            assert busy.value.status_code == 503 and snapshot() == before
             blocker.execute('UPDATE devices SET revoked=true WHERE id=%s', (actor['device_id'],))
         with pytest.raises(HTTPException) as error:
-            attempt.result(timeout=5)
+            jobs.get_task(result['id'], actor)
     assert error.value.status_code == 403
 
 
@@ -419,11 +423,15 @@ def test_initial_absence_cannot_become_legacy_after_concurrent_fresh_binding(env
             with connection(user['id']) as producer:
                 task = jobs.submit(jobs.TaskRequest(prompt='Fresh atomic binding', kind='text_transform', idempotency_key=str(uuid4())), original, transaction=producer)
                 attempt = pool.submit(read, task['id'], actor)
-                wait_blocked(blocker.info.backend_pid, attempt)
-        with pytest.raises(HTTPException) as error:
-            attempt.result(timeout=5)
-    assert error.value.status_code == 403
+                # NOWAIT no longer exercises the old authority-wait classification schedule.
+                with pytest.raises(HTTPException) as busy:
+                    attempt.result(timeout=2)
+                assert busy.value.status_code == 503
     assert read(task['id'], actor) is True
+    before = snapshot()
+    with pytest.raises(HTTPException) as error:
+        read(task['id'], {'id': user['id']})
+    assert error.value.status_code == 403 and snapshot() == before
 
 
 @pytest.mark.parametrize('foreign_editor', [False, True])
