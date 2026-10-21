@@ -25,9 +25,9 @@ def initialize(db, identity, user, files, *, entry_revision):
         raise HTTPException(409, 'Code-Projekt inzwischen geändert.')
     if db.execute('SELECT 1 FROM code_project_repos WHERE entry_id=%s', (identity,)).fetchone():
         raise HTTPException(409, 'Das Code-Projekt hat bereits eine gespeicherte Fassung.')
-    snapshot = snapshots.store(identity, files)
-    return db.execute('INSERT INTO code_project_repos(entry_id,owner_id,snapshot) VALUES(%s,%s,%s) RETURNING *',
-                      (identity, user['id'], Jsonb(snapshot))).fetchone()
+    with snapshots.store(db, identity, files) as snapshot:
+        return db.execute('INSERT INTO code_project_repos(entry_id,owner_id,snapshot) VALUES(%s,%s,%s) RETURNING *',
+                          (identity, user['id'], Jsonb(snapshot))).fetchone()
 
 
 def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key):
@@ -119,12 +119,12 @@ def guard(db, task_id, generation):
 
 def complete(db, task_id, generation, files):
     run = guard(db, task_id, generation)
-    snapshot = snapshots.store(run['entry_id'], files)
-    guard(db, task_id, generation)
-    changed = db.execute('''UPDATE code_project_repos SET snapshot=%s,revision=revision+1,updated=now()
-        WHERE entry_id=%s AND revision=%s RETURNING entry_id''',
-        (Jsonb(snapshot), run['entry_id'], run['repo_revision'])).fetchone()
-    if not changed:
-        raise HTTPException(409, 'Projektdateien inzwischen geändert; Ergebnis nicht übernommen.')
-    db.execute("UPDATE code_project_runs SET state='completed',result_snapshot=%s,updated=now() WHERE id=%s", (Jsonb(snapshot), run['id']))
-    return dict(id=run['id'], snapshot=snapshot, revision=run['repo_revision']+1)
+    with snapshots.store(db, run['entry_id'], files) as snapshot:
+        guard(db, task_id, generation)
+        changed = db.execute('''UPDATE code_project_repos SET snapshot=%s,revision=revision+1,updated=now()
+            WHERE entry_id=%s AND revision=%s RETURNING entry_id''',
+            (Jsonb(snapshot), run['entry_id'], run['repo_revision'])).fetchone()
+        if not changed:
+            raise HTTPException(409, 'Projektdateien inzwischen geändert; Ergebnis nicht übernommen.')
+        db.execute("UPDATE code_project_runs SET state='completed',result_snapshot=%s,updated=now() WHERE id=%s", (Jsonb(snapshot), run['id']))
+        return dict(id=run['id'], snapshot=snapshot, revision=run['repo_revision']+1)
