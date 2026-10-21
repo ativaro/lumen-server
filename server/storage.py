@@ -670,7 +670,18 @@ def _publication_lock(db, target_id, key):
 
 
 def _code_reference(db, target_id, key):
+    references = _code_references(db, [(target_id, key)])
+    return None if references is None else references[(target_id, key)]
+
+
+def _code_references(db, keys):
     """True/False is conclusive only with complete visibility and known identities."""
+    from psycopg.types.json import Jsonb
+
+    if len(keys) > 10:
+        raise ValueError("At most ten locked collection candidates are supported.")
+    if not keys:
+        return {}
     try:
         with db.transaction():
             visible = db.execute("""SELECT count(*)=4 AND bool_and(
@@ -682,21 +693,27 @@ def _code_reference(db, target_id, key):
                                'code_project_runs'::regclass,'storage_targets'::regclass)""").fetchone()
             if not visible['ok']:
                 return None
-            # shortcut: reference scans are unindexed, qualify schema/visibility/work before collector installation.
-            reference = db.execute("""WITH descriptors AS (
+            # Validate every descriptor once, while all candidate marker locks remain held.
+            references = db.execute("""WITH descriptors AS (
                 SELECT snapshot AS value FROM code_project_repos
                 UNION ALL SELECT base_snapshot FROM code_project_runs
                 UNION ALL SELECT result_snapshot FROM code_project_runs WHERE result_snapshot IS NOT NULL
-            ) SELECT coalesce(bool_or(value->>'storage_target'=%s AND value->>'object_key'=%s),false) AS live,
+            ) SELECT p.target_id,p.key,
                 coalesce(bool_or(jsonb_typeof(value) IS DISTINCT FROM 'object'
                   OR jsonb_typeof(value->'storage_target') IS DISTINCT FROM 'string'
                   OR jsonb_typeof(value->'object_key') IS DISTINCT FROM 'string'
                   OR t.id IS NULL OR t.id=''
                   OR NOT coalesce(value->>'object_key' ~ '^[a-zA-Z0-9/_.-]{1,240}$'
                                   AND position('..' in value->>'object_key')=0,false)),false) AS unknown
-                FROM descriptors LEFT JOIN storage_targets t ON t.id=value->>'storage_target'""",
-                (target_id, key)).fetchone()
-            return None if reference['unknown'] else reference['live']
+                FROM descriptors LEFT JOIN storage_targets t ON t.id=value->>'storage_target'
+                LEFT JOIN jsonb_to_recordset(%s) AS p(target_id text,key text)
+                  ON p.target_id=value->>'storage_target' AND p.key=value->>'object_key'
+                GROUP BY p.target_id,p.key""",
+                (Jsonb([dict(target_id=target_id, key=key) for target_id, key in keys]),)).fetchall()
+            if any(reference['unknown'] for reference in references):
+                return None
+            live = {(reference['target_id'], reference['key']) for reference in references}
+            return {pair: pair in live for pair in keys}
     except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
         return None
 
@@ -704,9 +721,12 @@ def _code_reference(db, target_id, key):
 def collect_deleted():
     # Only objects explicitly deleted or replaced after verification; no guessed orphan cleanup.
     with connection() as db:
-        for row in db.execute(
+        rows = db.execute(
             "SELECT target_id,key FROM storage_gc ORDER BY created FOR UPDATE SKIP LOCKED LIMIT 10"
-        ).fetchall():
+        ).fetchall()
+        references = {}
+        for row in rows:
+            pair = row['target_id'], row['key']
             # A publication always wins over a stale cleanup marker.
             db.execute('SAVEPOINT gc_file_reference')
             try:
@@ -717,9 +737,16 @@ def collect_deleted():
             except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
                 db.execute('ROLLBACK TO SAVEPOINT gc_file_reference')
                 db.execute('RELEASE SAVEPOINT gc_file_reference')
+                references[pair] = None
                 continue
             db.execute('RELEASE SAVEPOINT gc_file_reference')
-            referenced = True if file else _code_reference(db, row['target_id'], row['key'])
+            references[pair] = bool(file)
+        code = _code_references(db, [pair for pair, reference in references.items() if reference is False])
+        for row in rows:
+            pair = row['target_id'], row['key']
+            referenced = references[pair]
+            if referenced is False:
+                referenced = None if code is None else code[pair]
             if referenced is None:
                 continue
             if not referenced:
