@@ -464,18 +464,22 @@ def _control_access(db, identity, user):
 
 @router.post("/tasks/{identity}/cancel")
 def cancel_task(identity: UUID, user=Depends(current_user)):
+    from .desktop_app_tasks import check_reader
     row = get_task(identity, user)
     access(user, row["workspace_id"], True)
     with connection(user["id"]) as db:
         _control_access(db, identity, user)
+        check_reader(db, user)
         changed = db.execute(
             "UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=%s AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id",
             (identity,),
         ).fetchone()
         if changed:
             event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
+        response = public_task(get_task(identity, user, transaction=db))
+        check_reader(db, user)
         _control_access(db, identity, user)
-    return public_task(get_task(identity, user))
+    return response
 
 
 @router.post("/tasks/{identity}/dismiss")
