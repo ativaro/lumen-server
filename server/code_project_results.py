@@ -1,4 +1,5 @@
 """Internal result commit for a future dispatcher; never accepts model-selected identities."""
+import difflib
 import hashlib
 import json
 from uuid import UUID, uuid5
@@ -11,6 +12,7 @@ from .mobile_devices import lock
 
 MIME = 'application/vnd.lumen.coding-result+json'
 MAX_MANIFEST = 2 * 1024**2
+TEXT_PROFILE = 'coding-text-diff/1'
 RECEIPT_KEYS = {'operation','exit_code','output','output_sha256','before_sha256','after_sha256','duration_ms','profile'}
 
 
@@ -22,26 +24,76 @@ def artifact_id(run):
     return uuid5(UUID(str(run['id'])), 'coding-result:'+str(run['generation']))
 
 
+def text_receipts(run, files, *, reason):
+    """A bounded real text diff, expressly not an execution or test receipt."""
+    if reason not in ('isolation_unavailable', 'not_requested'):
+        raise HTTPException(422, 'Ungültiger Status für nicht ausgeführte Tests.')
+    digest = hashlib.sha256(snapshots.encode(files)).hexdigest()
+    before = snapshots.load(run['base_snapshot'])
+    chunks = []; size = 0; lines = 0
+    for name in sorted(set(before) | set(files)):
+        old, new = before.get(name), files.get(name)
+        if old == new:
+            continue
+        a = old.splitlines(keepends=True) if old is not None else []
+        b = new.splitlines(keepends=True) if new is not None else []
+        lines += len(a) + len(b)
+        if lines > 20000:
+            raise HTTPException(413, 'Der Text-Diff ist zu groß. Bitte kleinere Änderungen vorbereiten.')
+        for chunk in difflib.unified_diff(a, b, fromfile='a/'+name if old is not None else '/dev/null',
+                                         tofile='b/'+name if new is not None else '/dev/null'):
+            if not chunk.endswith('\n'):
+                chunk += '\n\\ No newline at end of file\n'
+            size += len(chunk.encode())
+            if size > MAX_OUTPUT:
+                raise HTTPException(413, 'Der Text-Diff überschreitet die Vorschaugrenze.')
+            chunks.append(chunk)
+    output = ''.join(chunks)
+    diff = dict(operation='diff', exit_code=int(digest != run['base_snapshot']['sha256']), output=output,
+                output_sha256=hashlib.sha256(output.encode()).hexdigest(), before_sha256=run['base_snapshot']['sha256'],
+                after_sha256=digest, duration_ms=0, profile=TEXT_PROFILE)
+    return diff, dict(operation='not_run', reason=reason, profile=TEXT_PROFILE)
+
+
 def manifest(run, files, diff, test):
     digest = hashlib.sha256(snapshots.encode(files)).hexdigest()
-    for operation, receipt in (('diff',diff), ('test_python',test)):
-        if (not isinstance(receipt,dict) or set(receipt)!=RECEIPT_KEYS
-                or receipt['operation']!=operation or receipt['profile']!=PROFILE
-                or type(receipt['exit_code']) is not int or not -128<=receipt['exit_code']<=255
-                or type(receipt['duration_ms']) is not int or not 0<=receipt['duration_ms']<=15000
-                or not isinstance(receipt['output'],str) or len(receipt['output'])>MAX_OUTPUT):
+    unverified = isinstance(test, dict) and test.get('operation') == 'not_run'
+    if unverified:
+        if set(test) != {'operation', 'reason', 'profile'}:
             conflict()
-        try: output=receipt['output'].encode('utf-8')
-        except UnicodeError: conflict()
-        if (len(output)>MAX_OUTPUT or hashlib.sha256(output).hexdigest()!=receipt['output_sha256']
-                or receipt['before_sha256']!=run['base_snapshot']['sha256'] or receipt['after_sha256']!=digest):
+        expected_diff, expected_test = text_receipts(run, files, reason=test['reason'])
+        if diff != expected_diff or test != expected_test:
             conflict()
-    if diff['exit_code']!=int(digest!=run['base_snapshot']['sha256']): conflict()
-    state='completed' if test['exit_code']==0 else 'failed'
-    return dict(version=2,profile='python-v1',run_id=str(run['id']),entry_id=str(run['entry_id']),task_id=str(run['task_id']),
-                generation=run['generation'],entry_revision=run['entry_revision'],base_repo_revision=run['repo_revision'],
-                proposed_repo_revision=run['repo_revision']+1,publication='prepared' if state=='completed' else 'rejected',state=state,source_sha256=digest,
-                files={name:hashlib.sha256(text.encode()).hexdigest() for name,text in files.items()},diff=diff,test=test)
+    else:
+        for operation, receipt in (('diff', diff), ('test_python', test)):
+            if (not isinstance(receipt, dict) or set(receipt) != RECEIPT_KEYS
+                    or receipt['operation'] != operation or receipt['profile'] != PROFILE
+                    or type(receipt['exit_code']) is not int or not -128 <= receipt['exit_code'] <= 255
+                    or type(receipt['duration_ms']) is not int or not 0 <= receipt['duration_ms'] <= 15000
+                    or not isinstance(receipt['output'], str) or len(receipt['output']) > MAX_OUTPUT):
+                conflict()
+            try:
+                output = receipt['output'].encode('utf-8')
+            except UnicodeError:
+                conflict()
+            if (len(output) > MAX_OUTPUT or hashlib.sha256(output).hexdigest() != receipt['output_sha256']
+                    or receipt['before_sha256'] != run['base_snapshot']['sha256'] or receipt['after_sha256'] != digest):
+                conflict()
+        if diff['exit_code'] != int(digest != run['base_snapshot']['sha256']):
+            conflict()
+    state = 'completed' if unverified or test['exit_code'] == 0 else 'failed'
+    publication = 'prepared_unverified' if unverified else 'prepared' if state == 'completed' else 'rejected'
+    return dict(version=2, profile='text-v1' if unverified else 'python-v1', run_id=str(run['id']),
+                entry_id=str(run['entry_id']), task_id=str(run['task_id']), generation=run['generation'],
+                entry_revision=run['entry_revision'], base_repo_revision=run['repo_revision'],
+                proposed_repo_revision=run['repo_revision']+1, publication=publication, state=state, source_sha256=digest,
+                files={name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()}, diff=diff, test=test)
+
+
+def finalize_text(db, task_id, generation, files, *, reason):
+    run = runs.guard(db, task_id, generation)
+    diff, test = text_receipts(run, files, reason=reason)
+    return finalize(db, task_id, generation, files, diff, test)
 
 
 def file_access(db, identity, user, *, expected=None):
@@ -147,7 +199,9 @@ def finalize(db, task_id, generation, files, diff, test):
         with connection() as objects:
             encrypted=objects.execute('SELECT header FROM storage_objects WHERE target_id=%s AND key=%s',(row['storage_target'],str(identity))).fetchone()
         if not encrypted or encrypted['header'] is None:conflict()
-        summary='Python-Test bestanden. Prüffassung bereit; Projektdateien bleiben bis zum Übernehmen unverändert.' if report['state']=='completed' else 'Python-Test fehlgeschlagen. Prüffassung gespeichert; Projektdateien unverändert.'
+        summary=('Prüffassung bereit. Tests nicht ausgeführt; Projektdateien bis zum Übernehmen unverändert.'
+                 if report['profile']=='text-v1' else 'Python-Test bestanden. Prüffassung bereit; Projektdateien bleiben bis zum Übernehmen unverändert.'
+                 if report['state']=='completed' else 'Python-Test fehlgeschlagen. Prüffassung gespeichert; Projektdateien unverändert.')
         changed=db.execute('''UPDATE tasks SET state=%s,result=%s,artifact_id=%s,lease_until=NULL,revision=revision+1,updated=now()
             WHERE id=%s AND actor_id=%s AND generation=%s AND state='running' AND lease_until>clock_timestamp()
              AND tool_device_id IS NOT DISTINCT FROM %s
@@ -270,13 +324,16 @@ def candidate(db, identity, run_id, revision, user):
                 applied_revision=run['applied_revision'])
 
 
-def apply(db, identity, run_id, user, *, entry_revision, repo_revision, sha256):
+def apply(db, identity, run_id, user, *, entry_revision, repo_revision, sha256, confirm_unverified=False):
     """Apply exactly the reviewed candidate, never an automatic worker publication."""
     from .content import event
     run, task = selected(db, identity, run_id, entry_revision, user)
     repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
     value = read(db, run, task)
-    if (value['manifest']['state'] != 'completed' or value['manifest']['test']['exit_code'] != 0
+    unverified = value['manifest']['test']['operation'] == 'not_run'
+    if unverified and confirm_unverified is not True:
+        raise HTTPException(409, 'Tests wurden nicht ausgeführt. Bestätige im Review ausdrücklich das Übernehmen dieser ungeprüften Dateien.')
+    if (value['manifest']['state'] != 'completed' or not unverified and value['manifest']['test']['exit_code'] != 0
             or value['manifest']['source_sha256'] != sha256 or run['repo_revision'] != repo_revision
             or not repo or run['generation'] != task['generation']):
         conflict()
