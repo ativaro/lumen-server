@@ -153,3 +153,55 @@ def test_scratch_is_explicit_and_cannot_fall_back_to_system_volume(ready, monkey
     monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH', os.environ['LUMEN_DATA'])
     with pytest.raises(RuntimeError, match='System-Datenpartition'):
         pdf.scratch()
+
+
+def upload(ready, **kwargs):
+    return ready['client'].post('/api/translate/pdf?mode=correct', content=ready['raw'],
+                                headers={'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex}, **kwargs)
+
+
+def test_real_http_upload_read_range_cancel_and_no_unrelated_scope(ready):
+    response = upload(ready)
+    assert response.status_code == 200, response.text
+    identity = response.json()['id']
+    url = '/api/translate/pdf/' + identity
+    assert ready['client'].get(url).status_code == 200
+    assert ready['client'].get(url + '/original').content == ready['raw']
+    partial = ready['client'].get(url + '/original', headers={'Range': 'bytes=0-15'})
+    assert partial.status_code == 206 and partial.content == ready['raw'][:16]
+    assert ready['client'].get(url + '/result').status_code == 409
+    assert ready['client'].get('/api/files').status_code == 403
+    assert ready['client'].post(url + '/cancel').json()['state'] == 'cancelled'
+    assert ready['client'].post(url + '/cancel').json()['state'] == 'cancelled'
+    from test_auth import account
+    foreign, _ = account()
+    assert foreign.get(url).status_code == 404
+    assert foreign.get(url + '/original').status_code == 403
+
+
+def test_new_cookie_reads_pdf_without_replaying_or_borrowing_producer_authority(ready):
+    task = create(ready)
+    from test_desktop_app_scopes import app_client
+    fresh = app_client(ready['native'], ready['user'], ready['device'], 'compose')
+    assert fresh.get('/api/translate/pdf/' + str(task['id'])).status_code == 200
+    assert fresh.get('/api/translate/pdf/' + str(task['id']) + '/original').content == ready['raw']
+    with pytest.raises(HTTPException):
+        create(ready, task['idempotency_key'])
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 1
+
+
+@pytest.mark.parametrize('mode', ['bad_csrf', 'bad_origin', 'wrong_type', 'missing_key', 'missing_language'])
+def test_pdf_http_request_boundaries_fail_before_publication(ready, mode):
+    headers = {'Content-Type': 'application/pdf', 'X-Lumen-Operation': uuid4().hex}
+    path = '/api/translate/pdf?mode=correct'
+    if mode == 'bad_csrf': headers['X-Lumen-CSRF'] = 'wrong'
+    elif mode == 'bad_origin': headers['Origin'] = 'https://wrong.invalid'
+    elif mode == 'wrong_type': headers['Content-Type'] = 'text/plain'
+    elif mode == 'missing_key': headers.pop('X-Lumen-Operation')
+    else: path = '/api/translate/pdf'
+    result = ready['client'].post(path, headers=headers, content=ready['raw'])
+    assert result.status_code in (403, 415, 422), result.text
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 0

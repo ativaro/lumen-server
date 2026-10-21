@@ -1,5 +1,6 @@
 """Typed Compose PDF jobs; the queue owns execution and each phase rechecks its actor."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -7,16 +8,19 @@ import tempfile
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
-from fastapi import HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from starlette.concurrency import run_in_threadpool
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .db import connection
 from .desktop_app_session import origin
+from .auth import current_user
 
 MAX_INPUT = 50 * 1024**2
 MAX_OUTPUT = 64 * 1024**2
+router = APIRouter(prefix='/api/translate/pdf')
 
 
 class Options(BaseModel):
@@ -40,6 +44,23 @@ def lock(db, identity, user=None):
     except InsufficientPrivilege:
         from .desktop_app_tasks import Denied
         raise Denied() from None
+
+
+def read(db, identity, user, *, area='tasks'):
+    from .desktop_app_tasks import _reader, Denied
+    try:
+        return db.execute('SELECT lumen_read_compose_pdf_task(%s,%s,%s,%s,%s,%s) AS proof',
+                          (identity, origin(), *_reader(user), area)).fetchone()['proof']
+    except InsufficientPrivilege:
+        raise Denied() from None
+
+
+def file_access(db, identity, user):
+    task = db.execute('SELECT lumen_compose_pdf_file_task(%s) AS id', (identity,)).fetchone()['id']
+    if task is None:
+        return None
+    proof = read(db, task, user, area='artifacts')
+    return proof['source'] if str(identity) == proof['input_id'] else proof['output']
 
 
 def _request_reader(db, user):
@@ -182,9 +203,78 @@ def result(identity, user):
         task = db.execute("SELECT * FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone()
         if not task:
             raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
-        proof = lock(db, identity, user)
+        proof = read(db, identity, user)
         response = {**public_task(task), 'layout': proof['report'],
             'original_url': '/api/translate/pdf/' + str(identity) + '/original',
             'result_url': '/api/translate/pdf/' + str(identity) + '/result' if proof['output_id'] else None}
-        lock(db, identity, user)
+        read(db, identity, user)
         return response
+
+
+@router.post('')
+async def create_pdf(request: Request, mode: Literal['translate', 'rewrite', 'correct'] = Query('translate'),
+                     language: str = Query('', max_length=100), style: str = Query('', max_length=100),
+                     x_lumen_operation: str = Header(min_length=1, max_length=128), user=Depends(current_user)):
+    # Raw streaming avoids UploadFile's unbounded accumulation of system-disk spool files.
+    if request.headers.get('Content-Type', '').split(';')[0] != 'application/pdf':
+        raise HTTPException(415, 'Bitte eine PDF-Datei senden.')
+    try:
+        options = Options(mode=mode, language=language, style=style)
+    except ValueError:
+        raise HTTPException(422, 'Bitte eine gültige Zielsprache und Bearbeitung angeben.') from None
+    with connection(user['id']) as db:
+        _request_reader(db, user)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_INPUT:
+            raise HTTPException(413, 'PDF-Dateien dürfen höchstens 50 MiB groß sein.')
+        raw.extend(chunk)
+    return await run_in_threadpool(submit, bytes(raw), options.model_dump(), x_lumen_operation, user)
+
+
+@router.get('/{identity}')
+def pdf_details(identity: UUID, user=Depends(current_user)):
+    return result(identity, user)
+
+
+@router.get('/{identity}/{part}')
+def pdf_content(identity: UUID, part: Literal['original', 'result'], request: Request, user=Depends(current_user)):
+    from .file_ranges import response
+    from .storage import Objects, dedicated, target
+    with connection(user['id']) as db:
+        _request_reader(db, user)
+        proof = read(db, identity, user, area='artifacts')
+        if proof is None:
+            raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
+        row = proof['source' if part == 'original' else 'output']
+        if row is None:
+            raise HTTPException(409, 'Das PDF-Ergebnis ist noch nicht bereit.')
+        with Objects(dedicated(target(row['storage_target']))).open(row['storage_key'] or row['id']) as stored:
+            raw = stored.read((MAX_INPUT if part == 'original' else MAX_OUTPUT) + 1)
+        if len(raw) != row['size'] or hashlib.sha256(raw).hexdigest() != row['sha256']:
+            raise HTTPException(409, 'Die PDF-Datei stimmt nicht mit ihrer bestätigten Fassung überein.')
+        read(db, identity, user, area='artifacts')
+
+    def validate():
+        with connection(user['id']) as db:
+            current = read(db, identity, user, area='artifacts')
+            if not current or current['source' if part == 'original' else 'output'] != row:
+                raise HTTPException(409, 'Die PDF-Dateifreigabe wurde geändert.')
+    return response(io.BytesIO(raw), len(raw), row['sha256'], request, media_type='application/pdf',
+                    validate=validate, headers={'Content-Security-Policy': "default-src 'none'; sandbox",
+                     'Content-Disposition': 'inline; filename="Lumen-Compose-' + part + '.pdf"'})
+
+
+@router.post('/{identity}/cancel')
+def cancel_pdf(identity: UUID, user=Depends(current_user)):
+    from .content import event
+    with connection(user['id']) as db:
+        _request_reader(db, user)
+        if read(db, identity, user) is None:
+            raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
+        changed = db.execute("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now(),lease_until=NULL WHERE id=%s AND kind='compose_pdf' AND state IN ('queued','running') RETURNING workspace_id",
+                             (identity,)).fetchone()
+        if changed:
+            event(db, changed['workspace_id'], 'task.changed', {'id': str(identity), 'state': 'cancelled'})
+        read(db, identity, user)
+    return result(identity, user)

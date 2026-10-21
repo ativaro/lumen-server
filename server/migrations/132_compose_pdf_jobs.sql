@@ -11,10 +11,12 @@ CREATE TABLE compose_pdf_jobs (
  origin text NOT NULL,
  contract_hash bytea NOT NULL CHECK(octet_length(contract_hash)=32),
  output_id uuid REFERENCES files(id),
+ output jsonb,
  report jsonb,
  CHECK((device_id IS NULL AND permissions_revision IS NULL) OR
        (device_id IS NOT NULL AND permissions_revision>0)),
- CHECK((output_id IS NULL)=(report IS NULL))
+ CHECK((output_id IS NULL)=(report IS NULL)),
+ CHECK((output_id IS NULL)=(output IS NULL))
 );
 REVOKE ALL ON compose_pdf_jobs FROM PUBLIC,lumen_app;
 
@@ -153,7 +155,8 @@ BEGIN
  OR jsonb_typeof(report_value)<>'object' OR octet_length(report_value::text)>1048576 THEN
   RAISE EXCEPTION 'PDF result not current' USING ERRCODE='42501';
  END IF;
- UPDATE compose_pdf_jobs SET output_id=output_value,report=report_value WHERE task_id=identity AND output_id IS NULL;
+ UPDATE compose_pdf_jobs SET output_id=output_value,output=to_jsonb(result_file),report=report_value
+ WHERE task_id=identity AND output_id IS NULL;
  IF NOT FOUND THEN RAISE EXCEPTION 'PDF result already published' USING ERRCODE='42501'; END IF;
  UPDATE tasks SET state='completed',result='PDF fertig.',revision=revision+1,updated=now(),lease_until=NULL
  WHERE id=identity;
@@ -162,3 +165,53 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION lumen_finish_compose_pdf_task(uuid,text,integer,uuid,jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lumen_finish_compose_pdf_task(uuid,text,integer,uuid,jsonb) TO lumen_app;
+
+CREATE FUNCTION lumen_read_compose_pdf_task(identity uuid, expected_origin text,
+ reader_kind text, reader_device uuid, reader_csrf text, reader_area text) RETURNS jsonb
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
+DECLARE proof compose_pdf_jobs; job tasks; source_file files; output_file files;
+BEGIN
+ SELECT * INTO proof FROM compose_pdf_jobs WHERE task_id=identity;
+ IF NOT FOUND THEN
+  IF EXISTS(SELECT 1 FROM tasks WHERE id=identity AND kind='compose_pdf') THEN
+   RAISE EXCEPTION 'PDF job not bound' USING ERRCODE='42501';
+  END IF;
+  RETURN NULL;
+ END IF;
+ IF reader_kind='legacy' OR proof.user_id IS DISTINCT FROM lumen_uid() OR
+ proof.origin IS DISTINCT FROM expected_origin THEN
+  RAISE EXCEPTION 'PDF result outside actor' USING ERRCODE='42501';
+ END IF;
+ PERFORM lumen_lock_task_result_reader(expected_origin,reader_kind,reader_device,reader_csrf,reader_area);
+ SELECT * INTO job FROM tasks WHERE id=identity AND actor_id=lumen_uid() FOR SHARE;
+ SELECT * INTO source_file FROM files WHERE id=proof.input_id FOR SHARE;
+ IF job.id IS NULL OR source_file.id IS NULL OR job.tool_device_id IS DISTINCT FROM proof.device_id
+ OR to_jsonb(source_file) IS DISTINCT FROM proof.source
+ OR lumen_compose_pdf_contract(job,source_file,proof.options) IS DISTINCT FROM proof.contract_hash THEN
+  RAISE EXCEPTION 'PDF source or contract changed' USING ERRCODE='42501';
+ END IF;
+ PERFORM 1 FROM workspaces w JOIN memberships m ON m.workspace_id=w.id
+ WHERE w.id=job.workspace_id AND w.owner_id=lumen_uid() AND w.private AND m.user_id=lumen_uid()
+ FOR SHARE OF w,m;
+ IF NOT FOUND THEN RAISE EXCEPTION 'PDF destination revoked' USING ERRCODE='42501'; END IF;
+ PERFORM 1 FROM compose_pdf_jobs WHERE task_id=identity AND contract_hash=proof.contract_hash FOR SHARE;
+ IF NOT FOUND THEN RAISE EXCEPTION 'PDF binding changed' USING ERRCODE='42501'; END IF;
+ IF proof.output_id IS NOT NULL THEN
+  SELECT * INTO output_file FROM files WHERE id=proof.output_id FOR SHARE;
+  IF output_file.id IS NULL OR to_jsonb(output_file) IS DISTINCT FROM proof.output OR job.state<>'completed' THEN
+   RAISE EXCEPTION 'PDF output changed' USING ERRCODE='42501';
+  END IF;
+ END IF;
+ PERFORM lumen_lock_task_result_reader(expected_origin,reader_kind,reader_device,reader_csrf,reader_area);
+ RETURN jsonb_build_object('input_id',proof.input_id,'source',proof.source,'options',proof.options,
+                          'output_id',proof.output_id,'output',proof.output,'report',proof.report);
+END $$;
+REVOKE ALL ON FUNCTION lumen_read_compose_pdf_task(uuid,text,text,uuid,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION lumen_read_compose_pdf_task(uuid,text,text,uuid,text,text) TO lumen_app;
+
+CREATE FUNCTION lumen_compose_pdf_file_task(identity uuid) RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
+ SELECT task_id FROM compose_pdf_jobs WHERE user_id=lumen_uid() AND (input_id=identity OR output_id=identity)
+$$;
+REVOKE ALL ON FUNCTION lumen_compose_pdf_file_task(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION lumen_compose_pdf_file_task(uuid) TO lumen_app;

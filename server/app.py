@@ -70,6 +70,7 @@ from .project_material import router as project_material_router
 from .project_watch import router as project_watch_router
 from .project_sync import router as project_sync_router
 from .translate import router as translate_router
+from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
 from .service_access import router as services_router
 from .inbox import router as inbox_router
@@ -102,7 +103,7 @@ app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url
 RAW_UPLOAD = re.compile(
     r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
     r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
-    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+)/?"
+    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf)/?"
 )
 
 
@@ -225,6 +226,7 @@ app.include_router(project_material_router)
 app.include_router(projects_router)
 app.include_router(project_watch_router)
 app.include_router(translate_router)
+app.include_router(compose_pdf_router)
 
 
 app.include_router(reader_router)
