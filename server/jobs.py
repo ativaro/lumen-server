@@ -442,7 +442,17 @@ def _task_result(db, identity, user, selection):
     if not db.execute('SELECT id FROM tasks WHERE id=%s', (identity,)).fetchone():
         raise HTTPException(404, "Auftrag nicht gefunden.")
     bound = read_result(db, identity, user)
-    row = db.execute(selection + 'WHERE t.id=%s', (identity,)).fetchone()
+    root_join = 'LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id'
+    contributor = db.execute(
+        'SELECT root.id FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id WHERE t.id=%s',
+        (identity,),
+    ).fetchone()
+    root_id = contributor['id'] if contributor else None
+    if root_id is not None and root_id != identity:
+        read_result(db, root_id, user)
+    # A newly appearing root must not contribute metadata after an absent lookup.
+    row = db.execute(selection.replace(root_join, root_join + ' AND root.id=%s', 1) + 'WHERE t.id=%s',
+                     (root_id, identity)).fetchone()
     row['can_control'] = not bound and row['can_write']
     read_result(db, identity, user)
     return row
