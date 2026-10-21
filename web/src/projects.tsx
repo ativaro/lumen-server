@@ -26,6 +26,7 @@ import { ProjectWatch, ProjectSuggestions } from "./project-watch";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import "./projects.css";
+import {isDesktopPresentation} from "./app-routes";
 
 type Kind = "project" | "initiative" | "manual" | "research" | "analysis" | "automation";
 export type Item = {
@@ -85,6 +86,7 @@ export function Projects({
   initialId?: string;
   taskOnlyClose?: () => void;
 }) {
+  const embedded=isDesktopPresentation();
   const [data, setData] = useState<Overview | null>(null);
   const [draft, setDraft] = useState<Item | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -108,7 +110,7 @@ export function Projects({
   const dialog = useRef<HTMLDialogElement>(null);
   const startKey = useRef<string | null>(null);
   async function openLinkedTask(task:Task, conversation=false) {
-    if (!leave() || busy) return;
+    if (embedded || !leave() || busy) return;
     setBusy(true);setError("");
     try {
       const full=await api<Task>("/tasks/"+task.id);
@@ -298,7 +300,7 @@ export function Projects({
     }
   }
   async function configureAutomation(enabled: boolean) {
-    if (!draft) return;
+    if (!draft || embedded) return;
     setBusy(true);
     setError("");
     try {
@@ -326,7 +328,7 @@ export function Projects({
     }
   }
   async function start() {
-    if (!draft) return;
+    if (!draft || embedded) return;
     setBusy(true);
     setError("");
     startKey.current ||= crypto.randomUUID();
@@ -384,7 +386,7 @@ export function Projects({
         </select></label>
         <button disabled={readOnly || busy || !data || !!data.project.archived} onClick={() => newItem("initiative")}><Plus size={17}/>{tr("Neues Vorhaben")}</button>
         <button disabled={!data} onClick={() => { if (data) choose(initiative || data.project, "edit"); }}>{tr(initiative ? "Vorhaben bearbeiten" : "Projekt bearbeiten")}</button>
-        <button disabled={!data} onClick={() => { if (data) choose(data.project, "watch"); }}>{tr("Mitdenken")}</button>
+        <button disabled={!data||embedded} title={embedded?tr("Mitdenken ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={() => { if (data) choose(data.project, "watch"); }}>{tr("Mitdenken")}</button>
       </div>
       <div className="lp-overview">
         <section aria-label={tr("Material")}>
@@ -408,11 +410,11 @@ export function Projects({
             </button>)}
             {!shownTasks.length && <p>{tr(data ? "Noch keine passenden Aufgaben." : "Wird geladen …")}</p>}
           </div>
-          <footer><button disabled={!data} onClick={() => { if (data) choose(initiative || data.project, "results"); }}>{tr("Ergebnisse ansehen")}</button></footer>
+          <footer><button disabled={!data||embedded} title={embedded?tr("Die Auftragsansicht ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={() => { if (data) choose(initiative || data.project, "results"); }}>{tr("Ergebnisse ansehen")}</button></footer>
         </section>
         <section aria-label={tr("Projektgespräche")}>
-          <header className="lp-column-heading"><h2>{tr("Gespräche")}</h2><button onClick={() => { if (leave()) openConversation(null); }}><Plus size={17}/>{tr("Neues Gespräch")}</button></header>
-          <div className="lp-scroll">{data?.tasks.filter(task => task.conversation_id).map(task => <button key={task.id} disabled={busy} onClick={() => void openLinkedTask(task,true)}>{task.title}</button>)}</div>
+          <header className="lp-column-heading"><h2>{tr("Gespräche")}</h2><button disabled={embedded} onClick={() => { if (leave()) openConversation(null); }}><Plus size={17}/>{tr("Neues Gespräch")}</button></header>
+          <div className="lp-scroll">{data?.tasks.filter(task => task.conversation_id).map(task => <button key={task.id} disabled={busy||embedded} onClick={() => void openLinkedTask(task,true)}>{task.title}</button>)}</div>
         </section>
       </div>
       </>}
@@ -458,7 +460,7 @@ export function Projects({
               </header>
               <div className="lp-detail-body">
                 {error && <p role="alert" className="error">{error}</p>}
-                {editor === "watch" && data && <>
+                {editor === "watch" && data && !embedded && <>
                   <ProjectWatch projectId={project.id} projectRevision={data.project.revision}
                     goal={data.project.goal} notes={data.notes} disabled={locked || busy || dirty}
                     onDirty={setWatchDirty} />
@@ -518,17 +520,17 @@ export function Projects({
                     </p>
                     <p>{tr("Angeheftete Fotos dienen nur als Projektmaterial. Sie werden nicht an ein KI-Modell gesendet.")}</p>
                     <div className="lp-fields">
-                      <fieldset disabled={locked || busy} className="lp-material-add lp-fields">
+                      {embedded?<p className="muted">{tr("Neue Datei- und Fotoquellen können in diesem Desktopfenster noch nicht ausgewählt werden. Vorhandenes Material bleibt erhalten.")}</p>:<fieldset disabled={locked || busy} className="lp-material-add lp-fields">
                         <ContextPicker
                           value={draft.attachments.filter((ref): ref is Attachment => ref.kind !== "photo")}
                           change={(attachments) => change({ attachments: [...attachments, ...draft.attachments.filter(ref => ref.kind === "photo")] })}
                         />
                         <span>{tr("Textkontext hinzufügen")}</span>
                         <PhotoPicker disabled={draft.attachments.length >= 20} add={ref => change({ attachments: [...draft.attachments.filter(old => old.kind !== "photo" || old.id !== ref.id), ref] })}/>
-                      </fieldset>
+                      </fieldset>}
                       {draft.attachments.map((ref, index) => (
                         <div className="lp-resource" key={ref.id + index}>
-                          {ref.kind === "photo" ? <PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={17} />
+                          {ref.kind === "photo" ? embedded?<span>{ref.title} · v{ref.revision}</span>:<PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={17} />
                           <span>
                             <strong>{ref.title}</strong>
                             <small>
@@ -554,7 +556,7 @@ export function Projects({
                           (level) =>
                             level?.attachments.map((ref) => (
                               <div className="lp-resource" key={level.id + ref.id}>
-                                {ref.kind === "photo" ? <PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={16} />
+                                {ref.kind === "photo" ? embedded?<span>{ref.title} · v{ref.revision}</span>:<PhotoMaterial value={ref} open={id => { if (leave()) openPhoto(id); }}/> : <><FileText size={16} />
                                 <span>
                                   <strong>{ref.title}</strong>
                                   <small>
@@ -567,11 +569,11 @@ export function Projects({
                       </div>
                     )}
                     <div className="lp-resource-links">
-                      <button className="text-button" onClick={() => go("note")}>
+                      <button className="text-button" disabled={embedded} onClick={() => go("note")}>
                         {tr("Lumen Notes öffnen")}
                         <ArrowUpRight size={15} />
                       </button>
-                      <button className="text-button" onClick={() => go("files")}>
+                      <button className="text-button" disabled={embedded} onClick={() => go("files")}>
                         {tr("Lumen Drive öffnen")}
                         <ArrowUpRight size={15} />
                       </button>
@@ -584,7 +586,7 @@ export function Projects({
                     )}
                   </div>
                 )}
-                {editor === "edit" && isTask && (
+                {embedded&&isTask&&<p className="muted">{tr("Auftragsausführung und Ergebnisansicht sind in diesem Desktopfenster noch nicht verfügbar. Deine Aufgaben kannst du weiterhin bearbeiten und speichern.")}</p>}{editor === "edit" && isTask && (
                   <div className="lp-task-settings">
                     <fieldset className="lp-fields" disabled={locked || busy}>
                       <label>
@@ -641,7 +643,7 @@ export function Projects({
                         interval={draft.interval_minutes || 1440}
                         schedule={saved?.automation || null}
                         locked={locked}
-                        readOnly={readOnly}
+                        readOnly={readOnly||embedded}
                         busy={busy}
                         dirty={dirty}
                         hasGoal={!!draft.goal.trim()}
@@ -667,7 +669,7 @@ export function Projects({
                       <>
                         <button
                           className="primary"
-                          disabled={locked || busy || dirty || !draft.goal.trim()}
+                          disabled={embedded || locked || busy || dirty || !draft.goal.trim()}
                           onClick={start}
                         >
                           <Play size={16} />
@@ -683,7 +685,7 @@ export function Projects({
                   </div>
                 )}
                 {editor === "results" &&
-                  (isTask ? (
+                  (embedded?<p className="muted">{tr("Auftragsausführung und Ergebnisansicht sind in diesem Desktopfenster noch nicht verfügbar.")}</p>:isTask ? (
                     <ProjectResults
                       key={draft.id}
                       projectId={project.id}
@@ -728,7 +730,7 @@ export function Projects({
               {isTask && <nav className="lp-editor-actions" aria-label={tr("Aufgabenaktionen")}>
                 <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("edit"); } }}>{tr("Aufgabe bearbeiten")}</button>
                 <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("material"); } }}>{tr("Material bearbeiten")}</button>
-                <button onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("results"); } }}>{tr("Ergebnisse")}</button>
+                <button disabled={embedded} onClick={() => { if (leave()) { setDirty(false); setDraft(saved || draft); setEditor("results"); } }}>{tr("Ergebnisse")}</button>
               </nav>}
               <footer className="lp-save">
                 <span role="status">
