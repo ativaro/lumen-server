@@ -108,6 +108,8 @@ def device_grants(user,plan):
 
 
 def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=None):
+    from .code_app_access import effects
+    effects(db,user,plan)
     device_grants(user,plan)
     source=config(plan['nodes'][0]);folder=folder_binding(db,source)
     if folder:folder_file(db,folder,source['ref'])

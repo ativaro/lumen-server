@@ -20,8 +20,17 @@ def _proof(user):
 def _guard(db, identity, request_access, device=None, csrf=None):
     from .desktop_app_session import origin
     try:
-        return db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
+        bound = db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
                           (identity, origin(), request_access, device, csrf)).fetchone()['bound']
+        if not bound:
+            from .code_app_access import task_guard
+            try:
+                bound=task_guard(db,identity)
+            except HTTPException as error:
+                if error.status_code==403:
+                    raise Denied() from None
+                raise
+        return bound
     except InsufficientPrivilege:
         raise Denied() from None
 
@@ -86,6 +95,9 @@ def _reader(user):
 
 def check_reader(db, user, *, area='tasks'):
     """Validate a list reader even when no task rows are visible."""
+    if user.get('desktop_app')=='code':
+        from .code_app_access import reader
+        return reader(db,user,area=area)
     from .desktop_app_session import origin
     try:
         with db.transaction():
@@ -100,6 +112,9 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    if user.get('desktop_app')=='code':
+        from .code_app_access import read_task
+        return read_task(db,identity,user,area=area)
     from .desktop_app_session import origin
     try:
         with db.transaction():
