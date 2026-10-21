@@ -7,6 +7,21 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 
+class _Response(StreamingResponse):
+    def __init__(self, *args, source, lifetime, **kwargs):
+        self.source, self.lifetime = source, lifetime
+        super().__init__(*args, **kwargs)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            async with asyncio.timeout(self.lifetime):
+                await super().__call__(scope, receive, send)
+        except TimeoutError:
+            pass
+        finally:
+            self.source.close()
+
+
 def response(source, size, checksum, request, *, headers, media_type, validate=None, lifetime=None):
     if validate:
         try:
@@ -57,18 +72,10 @@ def response(source, size, checksum, request, *, headers, media_type, validate=N
         finally:
             source.close()
 
-    class Response(StreamingResponse):
-        async def __call__(self, scope, receive, send):
-            try:
-                async with asyncio.timeout(lifetime):
-                    await super().__call__(scope, receive, send)
-            except TimeoutError:
-                pass
-            finally:
-                source.close()
-
-    return Response(
+    return _Response(
         chunks(),
+        source=source,
+        lifetime=lifetime,
         status_code=status,
         headers=headers,
         media_type=media_type,

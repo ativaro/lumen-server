@@ -296,3 +296,20 @@ def test_pdf_slow_stream_lifetime_releases_snapshot_slot(ready, monkeypatch):
     with connection() as db:
         assert db.execute('SELECT pg_try_advisory_xact_lock(86249067) AS ok').fetchone()['ok']
         assert db.execute('SELECT pg_try_advisory_xact_lock(86249068) AS ok').fetchone()['ok']
+
+
+def test_abandoned_pdf_response_releases_slots_without_waiting_for_gc(ready):
+    import gc
+    import weakref
+    task = create(ready)
+    gc.disable()
+    try:
+        response = pdf.pdf_content(task['id'], 'original', SimpleNamespace(headers={}), ready['actor'])
+        source = weakref.ref(response.background.func.__self__)
+        del response
+        assert source() is None
+        with connection() as db:
+            assert db.execute('SELECT pg_try_advisory_xact_lock(86249067) AS ok').fetchone()['ok']
+            assert db.execute('SELECT pg_try_advisory_xact_lock(86249068) AS ok').fetchone()['ok']
+    finally:
+        gc.enable()
