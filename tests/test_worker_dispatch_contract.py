@@ -29,6 +29,9 @@ class Rows:
     def fetchall(self):
         return self.rows
 
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
 
 class State:
     def __init__(self, generation=1):
@@ -55,6 +58,8 @@ class DB:
             self.state.queued |= self.pending_ack
 
     def execute(self, sql, args=()):
+        if "SELECT 1 FROM tasks WHERE id=" in sql:
+            return Rows([{'found': 1}] if args[1] == self.state.generation else [])
         if "FROM outbox o" in sql:
             return Rows([] if self.state.queued else [{"task_id": "A", "generation": self.state.generation}])
         if "FROM procrastinate_jobs" in sql:
@@ -154,6 +159,8 @@ def dispatch_once(state):
         connection=lambda: DB(state),
         execute=Task(state),
         _dispatch_queue=Task(state),
+        # This offline fixture covers legacy jobs; real app fences use the PG suite.
+        desktop_app_tasks=types.SimpleNamespace(worker_lock=lambda db, identity: False, Denied=type('Denied', (Exception,), {})),
         recover_expired=lambda db: None,
         logging=logging,
         procrastinate=types.SimpleNamespace(
