@@ -1,0 +1,155 @@
+"""Typed PDF jobs use real isolated PostgreSQL, file reservations and queue execution."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from psycopg.errors import InsufficientPrivilege
+
+from server import compose_pdf_jobs as pdf
+from server import storage, worker
+from server.db import connection
+from server.engine import cipher
+from test_compose_pdf_core import document
+from test_desktop_app_tasks import environment
+
+
+@pytest.fixture
+def ready(environment, monkeypatch, tmp_path):
+    owner, user, device, native, client, actor = environment
+    volume = tmp_path / 'volume'
+    volume.mkdir(mode=0o700)
+    (volume / '.lumen-storage').write_text('pdf-fixture')
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir(mode=0o700)
+    local = Path('/tmp') / ('lumen-pdf-local-' + uuid4().hex)
+    monkeypatch.setenv('LUMEN_DATA', str(local))
+    monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps(dict(pdf=dict(path=str(volume), marker='pdf-fixture'))))
+    monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH', str(scratch))
+    target_id = uuid4().hex
+    with connection() as db:
+        db.execute("INSERT INTO storage_targets(id,name,kind,config_cipher,checked_at,reserve_bytes,reserve_percent) VALUES(%s,'PDF fixture','filesystem',%s,now(),0,0)",
+                   (target_id, cipher().encrypt(json.dumps(dict(root='pdf')).encode()).decode()))
+        db.execute("INSERT INTO storage_classes(name,target_id) VALUES('app_data',%s) ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id", (target_id,))
+    assert storage.dedicated(storage.target(target_id))['id'] == target_id
+    assert pdf.scratch() == scratch
+    source = tmp_path / 'original.pdf'
+    document(source)
+    raw = source.read_bytes()
+    monkeypatch.setattr(sys, 'executable', '/usr/bin/python3')
+    yield dict(user=user, device=device, client=client, actor=actor, raw=raw, original=source, target=target_id,
+               scratch=scratch, native=native, owner=owner)
+    assert source.read_bytes() == raw
+    assert list(scratch.iterdir()) == []
+    if local.exists():
+        shutil.rmtree(local)
+
+
+def create(ready, key=None):
+    return pdf.submit(ready['raw'], dict(mode='correct'), key or uuid4().hex, ready['actor'])
+
+
+def test_pdf_submission_replays_and_never_uses_text_or_audio_proofs(ready):
+    key = uuid4().hex
+    task = create(ready, key)
+    assert task['kind'] == 'compose_pdf' and not task['tools_enabled']
+    assert create(ready, key)['id'] == task['id']
+    with pytest.raises(HTTPException) as conflict:
+        pdf.submit(ready['raw'], dict(mode='rewrite'), key, ready['actor'])
+    assert conflict.value.status_code == 409
+    with connection() as db:
+        proof = db.execute('SELECT * FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()
+        assert proof['user_id'] == ready['user']['id'] and str(proof['device_id']) == ready['device']['id']
+        assert proof['source']['sha256'] == hashlib.sha256(ready['raw']).hexdigest()
+        assert proof['source']['storage_target'] == ready['target']
+        assert db.execute('SELECT count(*) n FROM desktop_app_tasks').fetchone()['n'] == 0
+        assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 1
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
+    with pytest.raises(InsufficientPrivilege), connection(ready['user']['id']) as db:
+        db.execute('SELECT * FROM compose_pdf_jobs')
+
+
+def test_actual_queue_worker_publishes_layout_pdf_and_keeps_original(ready, monkeypatch):
+    task = create(ready)
+    calls = []
+
+    def model(item, context, check):
+        check()
+        assert item['kind'] == 'compose_pdf' and not item['tools_enabled'] and item['_ephemeral']
+        assert item['_structured_schema']['additionalProperties'] is False and context == ''
+        source = json.loads(item['prompt'].split('<source_data>\n', 1)[1].split('\n</source_data>')[0])
+        calls.append(source)
+        return json.dumps(dict(segments=[dict(id=row['id'], parts=['Hallo'] * len(row['parts'])) for row in source]))
+
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(task['id'])
+    response = pdf.result(task['id'], ready['actor'])
+    assert response['state'] == 'completed', response['error']
+    assert response['artifact_id'] is None and response['result_url'].endswith('/result')
+    assert response['layout']['reduced'] == [] and calls
+    with connection() as db:
+        proof = db.execute('SELECT * FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()
+        row = db.execute('SELECT * FROM files WHERE id=%s', (proof['output_id'],)).fetchone()
+        assert row['mime'] == 'application/pdf' and row['saved_from'] == proof['input_id']
+        assert row['storage_target'] == ready['target']
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 2
+        assert db.execute('SELECT count(*) n FROM storage_gc').fetchone()['n'] == 0
+    with storage.Objects(storage.target(ready['target'])).open(str(row['id'])) as stored:
+        output = stored.read()
+    import subprocess
+    result = subprocess.run(['/usr/bin/pdftotext', '-', '-'], input=output, capture_output=True, check=True)
+    assert result.stdout.decode().count('Hallo') == 2
+    worker.execute(task['id'])
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('change', ['session', 'grant', 'source', 'task', 'account'])
+def test_worker_and_result_fail_closed_on_changed_origin_authority(ready, monkeypatch, change):
+    task = create(ready)
+    with connection() as db:
+        if change == 'session':
+            db.execute('DELETE FROM sessions WHERE csrf=%s', (ready['actor']['csrf'],))
+        elif change == 'grant':
+            db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (ready['device']['id'],))
+        elif change == 'source':
+            db.execute('UPDATE files SET sha256=%s', ('0' * 64,))
+        elif change == 'task':
+            db.execute("UPDATE tasks SET tools_enabled=true WHERE id=%s", (task['id'],))
+        else:
+            db.execute('UPDATE users SET active=false WHERE id=%s', (ready['user']['id'],))
+    model = []
+    monkeypatch.setattr(worker, 'respond', lambda *args: model.append(True))
+    worker.execute(task['id'])
+    with connection() as db:
+        assert db.execute('SELECT state FROM tasks WHERE id=%s', (task['id'],)).fetchone()['state'] == 'cancelled'
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
+    assert not model
+    with pytest.raises(HTTPException):
+        pdf.result(task['id'], ready['actor'])
+
+
+def test_cancel_during_model_never_publishes_output(ready, monkeypatch):
+    task = create(ready)
+    def model(*args):
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task['id'],))
+        return '{}'
+    monkeypatch.setattr(worker, 'respond', model)
+    worker.execute(task['id'])
+    with connection() as db:
+        assert db.execute('SELECT output_id FROM compose_pdf_jobs WHERE task_id=%s', (task['id'],)).fetchone()['output_id'] is None
+        assert db.execute('SELECT count(*) n FROM files').fetchone()['n'] == 1
+
+
+def test_scratch_is_explicit_and_cannot_fall_back_to_system_volume(ready, monkeypatch):
+    monkeypatch.delenv('LUMEN_COMPOSE_SCRATCH')
+    with pytest.raises(RuntimeError, match='separates'):
+        pdf.scratch()
+    monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH', os.environ['LUMEN_DATA'])
+    with pytest.raises(RuntimeError, match='System-Datenpartition'):
+        pdf.scratch()

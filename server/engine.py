@@ -464,7 +464,7 @@ def respond(task, context, check, progress=None):
             response.raise_for_status()
             if skill_name not in {skill.get("name") for skill in response.json()}:
                 raise RuntimeError("Die Engine hat den Lumen-Gedächtnis-Skill nicht erkannt.")
-        if task.get("_service_protocol") or (task.get("routine_id") and not task.get("project_run")):
+        if task.get("_service_protocol") or task.get('_structured_schema') or (task.get("routine_id") and not task.get("project_run")):
             # This built-in only returns validated data; it performs no external action.
             permissions.append({"permission": "StructuredOutput", "pattern": "*", "action": "allow"})
         response = client.post(
@@ -519,6 +519,8 @@ def respond(task, context, check, progress=None):
                 "type": "json_schema",
                 "schema": task.get("_service_schema") or Decision.model_json_schema(),
             }
+        elif task.get('_structured_schema'):
+            payload['format'] = {'type': 'json_schema', 'schema': task['_structured_schema']}
         elif task.get("routine_id") and not task.get("project_run"):
             if task.get("watch_snapshot"):
                 from .project_watch import Evaluation, instruction

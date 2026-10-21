@@ -116,6 +116,10 @@ def execute(task_id, generation=1):
             desktop_app_tasks.lock(db, task_id)
             event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
         check_private_sources(task["kind"], task["workspace_id"], task["actor_id"])
+        if task['kind'] == 'compose_pdf':
+            from .compose_pdf_jobs import process
+            process(task, check, progress, respond)
+            return
         with connection(task["actor_id"]) as db:
             from .context import sources
 

@@ -20,6 +20,9 @@ def _proof(user):
 def _guard(db, identity, request_access, device=None, csrf=None):
     from .desktop_app_session import origin
     try:
+        from .compose_pdf_jobs import lock as pdf_lock
+        if pdf_lock(db, identity, {'csrf': csrf} if request_access else None) is not None:
+            return True
         bound = db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
                           (identity, origin(), request_access, device, csrf)).fetchone()['bound']
         if not bound:
@@ -116,6 +119,10 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    from .compose_pdf_jobs import lock as pdf_lock
+    if pdf_lock(db, identity, user) is not None:
+        check_reader(db, user, area=area)
+        return True
     if user.get('desktop_app')=='code':
         from .code_app_access import read_task
         return read_task(db,identity,user,area=area)

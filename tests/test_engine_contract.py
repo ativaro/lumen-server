@@ -58,7 +58,9 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
     monkeypatch.setattr(engine, "connection", MagicMock())
     client_type = httpx.Client
     async_client_type = httpx.AsyncClient
-    for task_extra in ({"routine_id": "routine"}, {"_service_protocol": "Test service decision"}):
+    pure_schema = {"type": "object", "additionalProperties": False, "properties": {"findings": {"type": "array"}}}
+    for task_extra in ({"routine_id": "routine"}, {"_service_protocol": "Test service decision"},
+                       {"_structured_schema": pure_schema}):
         for valid in (True, False):
             calls = []
 
@@ -79,6 +81,9 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
                     assert payload["agent"] == "lumen-tools"
                     assert "server executes authorized calls separately" in payload["system"]
                     assert "keine schreibenden Werkzeuge" not in payload["system"]
+                if '_structured_schema' in task_extra:
+                    assert 'agent' not in payload and payload['format']['schema'] == pure_schema
+                    assert 'keine schreibenden Werkzeuge' in payload['system']
                 schema = payload["format"]["schema"]
                 assert schema["additionalProperties"] is False
                 assert ("action" if "_service_protocol" in task_extra else "findings") in schema["properties"]
