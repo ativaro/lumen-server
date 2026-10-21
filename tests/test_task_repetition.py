@@ -1,11 +1,11 @@
 import pytest
 from test_auth import account
-from test_projects import create, save
+from test_projects import collection, create, save
 from test_project_automation import schedule, due
 
 @pytest.mark.parametrize('kind', ['analysis', 'research'])
 def test_repeat_existing_task_preserves_kind_and_pauses_on_edit(isolated_database, kind):
-    client, user = account(); space = str(user['workspace_id'])
+    client, user = account(); space = collection(client)['id']
     initiative = create(client, space, space, 'Initiative')
     item = create(client, space, initiative['id'], 'Existing task', kind)
     item = save(client, space, item, goal='Use the selected material.', interval_minutes=60).json()

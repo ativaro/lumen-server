@@ -7,20 +7,19 @@ from server.db import connection
 def test_conversations_pagination_context_and_continuation_races():
     a, user = account()
     b, foreign = account()
-    workspace = str(user["workspace_id"])
-
     def create(**extra):
         return a.post(
             "/api/tasks",
-            json=dict(workspace_id=workspace, prompt="Hello 世界", idempotency_key=str(uuid4()), **extra),
+            json=dict(prompt="Hello 世界", idempotency_key=str(uuid4()), **extra),
         )
 
     roots = [create().json() for _ in range(7)]
-    first = a.get("/api/conversations", params={"workspace": workspace}).json()
+    first = a.get("/api/conversations").json()
     assert len(first["items"]) == 5 and first["next"]
-    second = a.get("/api/conversations", params={"workspace": workspace, "before": first["next"]}).json()
+    second = a.get("/api/conversations", params={"before": first["next"]}).json()
     assert len(second["items"]) == 2 and second["next"] is None
-    assert b.get("/api/conversations", params={"workspace": workspace}).status_code == 403
+    foreign_list = b.get("/api/conversations")
+    assert foreign_list.status_code == 200 and foreign_list.json() == {"items": [], "next": None}
     parent = roots[0]["id"]
     assert create(parent_id=parent).status_code == 409
     with connection() as db:
@@ -38,7 +37,6 @@ def test_conversations_pagination_context_and_continuation_races():
         b.post(
             "/api/tasks",
             json=dict(
-                workspace_id=str(foreign["workspace_id"]),
                 prompt="foreign",
                 parent_id=parent,
                 idempotency_key=str(uuid4()),
@@ -49,7 +47,6 @@ def test_conversations_pagination_context_and_continuation_races():
     replay = a.post(
         "/api/tasks",
         json=dict(
-            workspace_id=workspace,
             prompt=child["prompt"],
             parent_id=parent,
             idempotency_key=child["idempotency_key"],
@@ -72,11 +69,9 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
     monkeypatch.setattr("server.worker.respond", respond)
     client, user = account()
     outsider, _ = account()
-    workspace = str(user["workspace_id"])
-
     def send(prompt, parent=None):
         response = client.post("/api/tasks", json={
-            "workspace_id": workspace, "prompt": prompt,
+            "prompt": prompt,
             "idempotency_key": str(uuid4()), **({"parent_id": parent} if parent else {}),
         })
         assert response.status_code == 200
@@ -99,7 +94,7 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
         history = client.get("/api/tasks/" + latest["id"] + "/history").json()
         assert [turn["prompt"] for turn in history] == [root["prompt"], reply["prompt"]]
         assert outsider.get("/api/conversations/" + root["conversation_id"]).status_code == 404
-    listed = client.get("/api/conversations", params={"workspace": workspace}).json()["items"]
+    listed = client.get("/api/conversations").json()["items"]
     assert {row["conversation_id"]: row["title"] for row in listed} == {a["id"]: "Topic A", b["id"]: "Topic B"}
     assert len(listed) == 2
     assert "Topic A" in contexts["Continue A"] and "Topic B" not in contexts["Continue A"]
