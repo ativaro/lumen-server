@@ -6,6 +6,7 @@ from server.db import connection
 from test_desktop_code_delegation import environment
 from test_desktop_code_http import create
 from test_code_block_v3 import node,plan
+import pytest
 
 
 def test_goal_recommendation_has_real_worker_result_and_explicit_review(monkeypatch):
@@ -73,3 +74,18 @@ def test_code_can_neither_cancel_an_unrelated_task_nor_skip_its_tasks_grant():
     owner,user,device,native,code,actor=environment(('code','notes'))
     response=code.post('/api/code-library/creation-plan',json={'goal':'No implicit tasks grant','idempotency_key':str(uuid4())})
     assert response.status_code==403,response.text
+
+
+@pytest.mark.parametrize('field,value',[('tools_enabled',True),('kind','assistant')])
+def test_invalid_bound_plan_never_falls_back_to_ordinary_entry_task_reads(field,value):
+    from psycopg import sql
+    owner,user,device,native,code,actor=environment()
+    item=create(code,plan({'kind':'text','text':'Lumen'},node('notify')))
+    response=code.post('/api/code-library/'+item['id']+'/block-proposal',json={
+        'request':'Lumen Entwurf','idempotency_key':str(uuid4())})
+    assert response.status_code==200,response.text
+    task=response.json()
+    with connection(user['id']) as db:
+        db.execute(sql.SQL('UPDATE tasks SET {}=%s WHERE id=%s').format(sql.Identifier(field)),(value,UUID(task['id'])))
+    result=code.get('/api/tasks/'+task['id'])
+    assert result.status_code==403,result.text

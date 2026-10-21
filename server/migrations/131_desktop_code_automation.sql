@@ -87,8 +87,8 @@ BEGIN
  SELECT * INTO proof FROM code_plan_tasks WHERE task_id=identity FOR SHARE;
  IF NOT FOUND THEN RETURN NULL; END IF;
  SELECT * INTO job FROM tasks WHERE id=identity AND actor_id=lumen_uid() FOR SHARE;
- RETURN FOUND AND proof.user_id=lumen_uid() AND job.tool_device_id=proof.device_id
- AND lumen_desktop_text_contract(job)=proof.contract_hash;
+ RETURN coalesce(FOUND AND proof.user_id=lumen_uid() AND job.tool_device_id=proof.device_id
+ AND lumen_desktop_text_contract(job)=proof.contract_hash,false);
 END $$;
 REVOKE ALL ON FUNCTION lumen_code_plan_task_readable(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lumen_code_plan_task_readable(uuid) TO lumen_app;
