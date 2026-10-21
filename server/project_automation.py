@@ -26,6 +26,10 @@ class _CollectionBusy(Exception):
     pass
 
 
+class _ProjectAdvisoryBusy(Exception):
+    pass
+
+
 def pause_related(db, project_id, identity):
     db.execute(
         """UPDATE routines SET enabled=false,revision=revision+1
@@ -91,10 +95,7 @@ def dispatch(db, routine, now):
         ("project:" + str(routine["project_id"]),),
     ).fetchone()["ok"]
     if not acquired:
-        db.execute(
-            "UPDATE routines SET next_run=%s WHERE id=%s", (now + timedelta(seconds=15), routine["id"])
-        )
-        return
+        raise _ProjectAdvisoryBusy
     try:
         with db.transaction():
             db.execute("SET LOCAL ROLE lumen_app")

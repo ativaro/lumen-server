@@ -252,7 +252,7 @@ def tick(now=None):
             WHERE r.enabled AND u.active AND m.role IN ('manager','editor') AND r.next_run<=%s ORDER BY r.next_run FOR UPDATE OF r SKIP LOCKED LIMIT 20""",
             (now,),
         ).fetchall()
-        from .project_automation import _CollectionBusy
+        from .project_automation import _CollectionBusy, _ProjectAdvisoryBusy
 
         for r in rows:
             entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
@@ -323,6 +323,10 @@ def tick(now=None):
                         if r.get('code_plan'):
                             db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
                         db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))
+            except _ProjectAdvisoryBusy:
+                db.execute(
+                    "UPDATE routines SET next_run=%s WHERE id=%s", (now + timedelta(seconds=15), r["id"])
+                )
             except _CollectionBusy:
                 continue
 
