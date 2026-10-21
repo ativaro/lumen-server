@@ -155,6 +155,7 @@ async page => {
   await page.getByRole('searchbox',{name:'Audio-Bibliothek durchsuchen',exact:true}).fill('KeineAufnahmeMitDiesemTitel');
   await page.getByText('Keine Treffer.',{exact:true}).waitFor();
   await page.getByRole('searchbox',{name:'Audio-Bibliothek durchsuchen',exact:true}).fill('');
+  await page.waitForFunction(()=>document.querySelector('.audio-refresh')?.disabled===false);
   assert(await page.evaluate(fileId=>window.__lumenImportAudio({mode:'meeting',text:'[00:00] Erster Abschnitt.\n\n[00:01] Zweiter Abschnitt.',attachments:[],recording:fileId}),fileId)===true,'Timestamp recording import failed');
   await page.getByRole('button',{name:'Zur Aufnahme springen 00:01',exact:true}).click();
   await page.waitForFunction(()=>Math.abs(document.querySelector('audio.audio-native').currentTime-1)<.1);
