@@ -20,6 +20,11 @@ def _proof(user):
 def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
     from .desktop_app_session import origin
     try:
+        from .code_project_runs import task_origin
+        if task_origin(db, identity):
+            if request_access:
+                check_reader(db, user)
+            return True
         from .compose_pdf_jobs import lock as pdf_lock
         if pdf_lock(db, identity, user if request_access else None) is not None:
             return True
@@ -119,6 +124,12 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    from .code_project_runs import task_origin
+    if task_origin(db, identity):
+        check_reader(db, user, area=area)
+        # Coding artifacts retain their verified JSON/byte contract. This bool
+        # selects the pure-text transport contract; it is not the access check.
+        return area != 'artifacts'
     if user.get('desktop_app')=='code':
         if db.execute("SELECT 1 FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone():
             raise Denied()

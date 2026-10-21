@@ -27,7 +27,9 @@ def case(isolated_database, monkeypatch, tmp_path):
 
 
 def start(case, key=None, prompt='Set value to 2.'):
-    _, user, _, _, entry, repo = case
+    client, user, _, _, entry, repo = case
+    if not user.get('device_id'):
+        user = {**user, 'csrf': client.headers['X-Lumen-CSRF']}
     with connection(user['id']) as db:
         return runs.start(db, entry['id'], user, prompt=prompt, entry_revision=entry['revision'], repo_revision=repo['revision'], idempotency_key=key or uuid4().hex)
 
@@ -280,8 +282,11 @@ def wait_origin_lock(blocker, future):
 def test_native_original_without_copied_kind_guards_with_code_and_tasks(native_run):
     local, device, run = native_run
     grant_native(local[0], device['id'], ['code', 'tasks'])
-    with connection(local[1]['id']) as db:
-        assert runs.guard(db, run['task_id'], run['generation'])['id'] == run['id']
+    # Any change advances the original permission revision, even when Code remains.
+    with pytest.raises(HTTPException) as denied:
+        with connection(local[1]['id']) as db:
+            runs.guard(db, run['task_id'], run['generation'])
+    assert denied.value.status_code == 403
 
 
 @pytest.mark.parametrize('loss', ['code', 'tasks', 'revoked', 'foreign'])
@@ -372,7 +377,7 @@ def test_native_origin_tuple_is_rechecked_after_actual_task_wait(native_run, cha
                 blocker.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s',
                                 (replacement['id'] if change == 'device' else None, run['task_id']))
         result = future.result(timeout=8)
-    assert result == 409
+    assert result == 403  # A replaced original authority is forbidden, not a resumable revision conflict.
 
 
 def test_native_origin_denies_before_waiting_on_entry(native_run):

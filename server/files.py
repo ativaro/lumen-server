@@ -534,11 +534,17 @@ def _read_file(db, identity, user, *, expected=None):
     bound = False
     if tasks:
         task_id = tasks[0]["id"]
-        bound = read_result(db, task_id, user, area="artifacts")
+        try:
+            with db.transaction():
+                bound = read_result(db, task_id, user, area="artifacts")
+        except HTTPException:
+            _coding_access(db, identity, user, coding)
+            raise
         # Reader authority precedes file locks; expiry is checked again after a row wait.
         row = db.execute(query + " FOR SHARE", (identity,)).fetchone()
         if not row:
             raise HTTPException(404, "Datei nicht gefunden.")
+        _coding_access(db, identity, user, coding)
         linked = db.execute("""SELECT 1 FROM tasks t WHERE t.id=%s AND
             (t.artifact_id=%s OR EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.artifact_id=%s)
              OR EXISTS(SELECT 1 FROM files f WHERE f.id=%s AND lumen_compose_pdf_file_task(f.id)=t.id))""",

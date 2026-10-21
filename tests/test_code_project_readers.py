@@ -443,7 +443,7 @@ def test_successful_reader_retains_real_logout_or_grant_withdrawal(saved, channe
     assert denied.value.status_code == 403
 
 
-def test_current_native_reader_remains_separate_from_original_publication(case):
+def test_current_native_reader_cannot_restore_revoked_original_publication(case):
     from server.devices import token_user
     device = native_device(case[0], ['code', 'tasks', 'artifacts'])
     original = token_user(device['token'])
@@ -452,7 +452,10 @@ def test_current_native_reader_remains_separate_from_original_publication(case):
     grant_native(case[0], device['id'], ['code', 'artifacts'])
     current = token_user(device['token'])
     assert 'tasks' not in current['capabilities']
-    assert latest(value, current)['files'] == value[3]
+    # A current read grant does not restore the run's original permission revision.
+    with pytest.raises(HTTPException) as denied:
+        latest(value, current)
+    assert denied.value.status_code == 403
     with connection(current['id']) as db:
         with pytest.raises(HTTPException) as denied:
             results.finalize(db, value[1]['task_id'], value[1]['generation'], value[3], value[4], value[5])
