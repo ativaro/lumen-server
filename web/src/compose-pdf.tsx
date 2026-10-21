@@ -24,7 +24,10 @@ export function ComposePdf({ canCreate, mode, language, style, setLanguage, setS
   useEffect(() => { if (job) setHistory(rows => rows.some(row => row.id === job.id) ? rows.map(row => row.id === job.id ? job : row) : [job, ...rows].slice(0, 20)); }, [job]);
   useEffect(() => {
     alive.current = true;
-    api<PdfTask[]>('/translate/pdf').then(rows => { if (alive.current) { setHistory(rows); setJob(rows[0] ?? null); } }).catch(e => alive.current && fail(e));
+    api<PdfTask[]>('/translate/pdf').then(rows => { if (alive.current) {
+      setHistory(current => [...current, ...rows.filter(row => !current.some(saved => saved.id === row.id))].slice(0, 20));
+      setJob(current => current ?? rows[0] ?? null);
+    } }).catch(e => alive.current && fail(e));
     return () => { alive.current = false; };
   }, []);
   useEffect(() => {
