@@ -34,19 +34,25 @@ class Edit(BaseModel):
 @router.post("/{identity}/variants")
 def create(identity: UUID, body: Edit, user=Depends(current_user)):
     from .jobs import NewTask, submit, get_task, public_task
+    from .desktop_app_tasks import check_reader, read_result
 
-    photo = original(identity, user)
-    return public_task(get_task(submit(
-        NewTask(
-            workspace_id=photo["workspace_id"],
-            kind="photo_edit",
-            media_file=identity,
-            photo_recipe=body.recipe,
-            prompt="Bildvariante erstellen: " + photo["name"],
-            idempotency_key="photo-edit:" + str(body.request_id),
-        ),
-        user,
-    )["id"], user))
+    with connection(user['id']) as db:
+        check_reader(db, user)
+        photo = original(identity, user)
+        task = submit(
+            NewTask(
+                workspace_id=photo["workspace_id"],
+                kind="photo_edit",
+                media_file=identity,
+                photo_recipe=body.recipe,
+                prompt="Bildvariante erstellen: " + photo["name"],
+                idempotency_key="photo-edit:" + str(body.request_id),
+            ),
+            user, transaction=db,
+        )
+        result = public_task(get_task(task['id'], user, transaction=db))
+        read_result(db, task['id'], user)
+        return result
 
 
 @router.get("/{identity}/variants")

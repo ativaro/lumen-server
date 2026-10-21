@@ -340,8 +340,10 @@ def prepare(identity: UUID, body: Prepare, user=Depends(current_user)):
 @router.post("/{identity}/process")
 def start(identity: UUID, body: Process, user=Depends(current_user)):
     from .jobs import NewTask, submit, get_task, public_task
+    from .desktop_app_tasks import check_reader, read_result
 
     with connection(user["id"]) as db:
+        check_reader(db, user)
         photo = processing_original(db, identity, user)
         replay = db.execute(
             "SELECT 1 FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
@@ -360,7 +362,9 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
                 user,
                 transaction=db,
             )
-    return public_task(get_task(task["id"], user))
+        result = public_task(get_task(task['id'], user, transaction=db))
+        read_result(db, task['id'], user)
+        return result
 
 
 @router.get("/{identity}/{kind}")

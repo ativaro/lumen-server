@@ -5,20 +5,38 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from server import jobs
+from server.app import app
 from server.db import connection
 from test_auth import account
+from test_desktop_app_session import paired
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_pause import principal, wait_blocked
+from test_mobile_login import phone, start
+from test_photos import upload
 
 
-@pytest.fixture(params=['task'])
+@pytest.fixture(params=['task', 'analyze', 'edit', 'ocr', 'process'])
 def creation(request, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setattr('server.photos.ready', lambda: True)
+    monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
+    monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
     client, user = account()
-    return client, principal(client), '/api/tasks', {
-        'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
-    }
+    if request.param == 'task':
+        return client, principal(client), '/api/tasks', {
+            'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
+        }
+    photo = upload(client, user['workspace_id'])
+    routes = {'analyze': '/api/photos/discover/analyze/' + photo['id'],
+              'edit': '/api/photos/' + photo['id'] + '/variants',
+              'ocr': '/api/photos/' + photo['id'] + '/text',
+              'process': '/api/photos/' + photo['id'] + '/process'}
+    body = {'request_id': str(uuid4())}
+    if request.param == 'edit':
+        body['recipe'] = {'rotation': 1}
+    return client, principal(client), routes[request.param], body
 
 
 def snapshot():
@@ -100,6 +118,23 @@ def test_replay_denial_preserves_existing_task_and_receipt(creation, monkeypatch
     assert snapshot() == before
 
 
+def test_revoke_wins_before_source_or_task_locks(creation):
+    client, actor, path, body = creation
+    before = snapshot()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as blocker:
+            blocker.execute('SELECT csrf FROM sessions WHERE csrf=%s FOR UPDATE', (actor['csrf'],))
+            attempt = pool.submit(client.post, path, json=body)
+            wait_blocked(blocker.info.backend_pid, attempt)
+            observed = snapshot()
+            unlocked = blocker.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok',
+                                       ('task-user:' + str(actor['id']),)).fetchone()['ok']
+            blocker.execute('DELETE FROM sessions WHERE csrf=%s', (actor['csrf'],))
+        response = attempt.result(timeout=8)
+    assert response.status_code == 403, response.text
+    assert unlocked and observed == before and snapshot() == before
+
+
 def test_current_reader_holds_logout_until_creation_commit(creation, monkeypatch):
     client, actor, path, body = creation
     ready, release = Event(), Event()
@@ -160,3 +195,72 @@ def test_task_request_conflict_remains_409():
     before = snapshot()
     assert client.post('/api/tasks', json={**body, 'prompt': 'Different'}).status_code == 409
     assert snapshot() == before
+
+
+@pytest.mark.parametrize('kind', ['photo_process', 'photo_analyze', 'photo_ocr'])
+@pytest.mark.parametrize('expire', [False, True])
+def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, tmp_path, kind, expire):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setattr('server.photos.ready', lambda: True)
+    monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
+    monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
+    client, user = account()
+    photo = upload(client, user['workspace_id'])
+    task = jobs.submit(jobs.NewTask(workspace_id=user['workspace_id'], kind=kind,
+                       media_file=photo['id'], prompt='Existing preview', idempotency_key=str(uuid4())), principal(client))
+    before = snapshot()
+    if expire:
+        inserted, built = expires_during_response(monkeypatch, client, 'payload')
+    response = client.post('/api/photos/' + photo['id'] + '/process', json={'request_id': str(uuid4())})
+    if expire:
+        assert response.status_code == 403 and not inserted and built, response.text
+    else:
+        assert response.status_code == 200 and response.json()['id'] == str(task['id']), response.text
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
+def test_mobile_photo_grants_do_not_open_processing_posts(creation, areas):
+    owner, actor, path, payload = creation
+    ticket, body = start(owner)
+    mobile = phone()
+    mobile.post('/api/auth/mobile/claim', json=body).raise_for_status()
+    owner.post('/api/auth/mobile/' + ticket['id'] + '/approve', json={}).raise_for_status()
+    response = mobile.post('/api/auth/mobile/exchange', json=body)
+    response.raise_for_status()
+    mobile.headers['X-Lumen-CSRF'] = response.json()['csrf']
+    device = mobile.get('/api/me').json()['user']['device_id']
+    grant = '/api/devices/' + device + '/data-access'
+    owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
+    before = snapshot()
+    assert mobile.post(path, json=payload).status_code == 403
+    assert snapshot() == before
+
+
+def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
+    owner, actor, path, body = creation
+    response = owner.post('/api/devices', json={'name': 'Synthetic Photos device', 'capabilities': ['photos']})
+    response.raise_for_status()
+    native = TestClient(app, headers={'Origin': 'http://testserver', 'Authorization': 'Bearer ' + response.json()['token']})
+    before = snapshot()
+    assert native.post(path, json=body).status_code == 401
+    assert snapshot() == before
+
+
+def test_native_photo_submission_keeps_its_explicit_tasks_gate(monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setattr('server.photos.ready', lambda: True)
+    owner, user, device, native = paired()
+    photo = upload(owner, user['workspace_id'])
+    grant = '/api/devices/' + device['id'] + '/data-access'
+    body = {'kind': 'photo_process', 'media_file': photo['id'], 'prompt': 'Native photo', 'idempotency_key': str(uuid4())}
+    for areas in [['photos'], ['photos', 'tasks']]:
+        owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
+        before = snapshot()
+        response = native.post('/bridge/tasks', json=body)
+        if 'tasks' not in areas:
+            assert response.status_code == 403 and snapshot() == before, response.text
+        else:
+            assert response.status_code == 200, response.text
+            assert response.json()['kind'] == 'photo_process'
+            assert native.get('/bridge/tasks/' + response.json()['id']).status_code == 200
