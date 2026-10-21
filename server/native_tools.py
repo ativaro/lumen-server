@@ -20,7 +20,7 @@ from . import assistant_tools
 
 # First qualified slice. Add other app tools only with their native execution proof.
 NAMES = {
-    "lumen_media_list",
+    "lumen_media_list", "lumen_media_script", "lumen_media_transcribe", "lumen_media_speak",
     "lumen_drive_search",
     "lumen_files_search",
     "lumen_files_read",

@@ -9,7 +9,16 @@ from pydantic import BaseModel, Field
 from .auth import current_user
 from .db import connection
 from .files import open_content
-from .code_app_access import request as app_request,source_access,source_areas,REVISION
+from .code_app_access import request as code_request,source_access,source_areas,REVISION
+from . import audio_app_access
+
+
+def app_request(db, user):
+    return audio_app_access.request(db, user) if user.get("desktop_app") == "audio" else code_request(db, user)
+
+
+def restricted(user):
+    return REVISION in user or audio_app_access.REVISION in user
 
 router = APIRouter(prefix="/api")
 
@@ -201,7 +210,7 @@ def text(db, refs, *, destination=None):
 @router.post("/context/preview")
 def preview(body: ContextRef, user=Depends(current_user)):
     with connection(user["id"]) as db,app_request(db,user) as user:
-        if REVISION in user:
+        if restricted(user):
             source_access(db,user,[],[body.model_dump(mode='json')])
             if body.kind=='file':source_metadata(db,body.model_dump(mode='json'),current_user_file=True)
         return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"))}
@@ -211,8 +220,8 @@ def preview(body: ContextRef, user=Depends(current_user)):
 def source_capability(body: ContextRef,user=Depends(current_user)):
     ref=body.model_dump(mode='json')
     with connection(user['id']) as db,app_request(db,user) as user:
-        if REVISION in user:source_access(db,user,[],[ref])
-        return source_metadata(db,ref,current_user_file=REVISION in user)
+        if restricted(user):source_access(db,user,[],[ref])
+        return source_metadata(db,ref,current_user_file=restricted(user))
 
 
 def source_metadata(db,ref,*,current_user_file=False):
@@ -231,7 +240,7 @@ def source_metadata(db,ref,*,current_user_file=False):
 @router.get('/context/sources')
 def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
     with connection(user['id']) as db,app_request(db,user) as user:
-        areas=source_areas(db,user)
+        areas=audio_app_access.source_areas(db,user) if audio_app_access.REVISION in user else source_areas(db,user)
         notes=areas is None or 'memory' in areas
         drive=areas is None or {'artifacts','drive'}<=areas
         photos=areas is None or {'artifacts','photos'}<=areas

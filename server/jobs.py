@@ -269,6 +269,9 @@ def submit(body, user, *, transaction=None, snapshots=None):
         from .project_app_access import followup
         with nullcontext(transaction) if transaction is not None else connection(user['id']) as db:
             return followup(db,body,user)
+    if user.get('desktop_app') == 'audio':
+        from .audio_app_access import submit as audio_submit
+        return audio_submit(body, user)
     body, request_hash = _request(body, user)
     with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
         from . import project_chat, desktop_app_tasks

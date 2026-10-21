@@ -698,12 +698,43 @@ def lumen_calendar_accounts(task, user, call_id):
     return accounts(user=user)
 
 
-@tool("artifacts")
+@tool("media")
 def lumen_media_list(task, user, call_id):
     """List uploaded recordings across accessible content. Does not activate a microphone, play audio or submit media to a model."""
     from .media import list_library
 
     return list_library(user=user, destination=task["workspace_id"])
+
+
+@tool("media", private=True, writes=True)
+def lumen_media_script(task, user, call_id, mode: Literal["meeting", "radio"],
+                       text: Annotated[str, Field(max_length=18000)] = "",
+                       attachments: Annotated[list[dict], Field(max_length=20)] = [],
+                       language: Annotated[str, Field(max_length=100)] = "",
+                       minutes: Annotated[int, Field(ge=1, le=20)] = 5):
+    """Start an explicitly requested meeting summary or radio script in Lumen Audio Studio. Use the selected text or current ContextRefs {id,kind,revision,mode}; never invented IDs or local paths. All sources retain account/device grants and revision checks. Returns a queued task; finish your reply instead of polling for another model job. Does not play, record or broadcast audio."""
+    from .media import Script, script
+    value = script(Script(mode=mode, text=text, attachments=attachments, language=language,
+                          minutes=minutes, idempotency_key=str(call_id)), user)
+    return {key: value[key] for key in ('id', 'title', 'state', 'kind')} | {'open_url': '/?app=media'}
+
+
+@tool("media", private=True, writes=True)
+def lumen_media_transcribe(task, user, call_id, file_id: UUID,
+                           language: Annotated[str, Field(pattern=r"^(auto|[a-z]{2,3})$")] = "auto"):
+    """Transcribe one explicitly selected server WAV recording (maximum 32 MiB) in Lumen Audio Studio. Discover the real ID with lumen_media_list; source access is rechecked. Requires configured server recognition, never downloads a model, opens a microphone or sends audio to the cloud. Returns a queued job; do not poll while this model turn is running."""
+    from .media import Transcription, transcribe
+    value = transcribe(Transcription(file_id=file_id, language=language, idempotency_key=str(call_id)), user)
+    return {key: value[key] for key in ('id', 'title', 'state', 'kind')} | {'open_url': '/?app=media'}
+
+
+@tool("media", private=True, writes=True)
+def lumen_media_speak(task, user, call_id, text: Annotated[str, Field(min_length=1, max_length=18000)],
+                      language: Literal["de", "en", "fr", "it", "es", "pt", "ru", "zh", "ja", "ko"]):
+    """Render the explicitly selected text with the configured local server voice in Lumen Audio Studio. Does not download a voice, imitate a person, play or broadcast audio. Returns the queued speech task; report its ID and finish your reply so the worker can process it."""
+    from .media import Voice, speak
+    value = speak(Voice(text=text, language=language, idempotency_key=str(call_id)), user)
+    return {key: value[key] for key in ('id', 'title', 'state', 'kind')} | {'open_url': '/?app=media'}
 
 
 @router.get("/assistant/tools")

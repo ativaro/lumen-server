@@ -1,11 +1,13 @@
 import { useEffect, useState, useRef } from "react";
 import { Headphones, Upload, RefreshCw } from "lucide-react";
-import { api, states, type Task } from "./api";
+import { api, csrf, states, type Task } from "./api";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { monoWav } from "./audio";
 import { Recorder } from "./recorder";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
+import { CodeTaskDetails } from "./code-task-details";
+import { audioImport } from "./media-import";
 
 type Recording = { id: string; name: string; mime: string; size: number };
 export function Media({
@@ -13,11 +15,13 @@ export function Media({
   admin,
   onDirty,
   openTask,
+  embedded = false,
 }: {
   canCreate: boolean;
   admin: boolean;
   onDirty: (dirty: boolean) => void;
   openTask: (task: Task) => void;
+  embedded?: boolean;
 }) {
   const [tab, setTab] = useState("meeting"),
     [files, setFiles] = useState<Recording[]>([]),
@@ -38,6 +42,36 @@ export function Media({
     ),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const uploadAttempt = useRef<{blob: Blob; name: string; key: string} | null>(null);
+  const contentPath = (id: string) => embedded ? "/api/media/recordings/" + id + "/content" : "/api/files/" + id + "/content";
+  function showTask(task: Task) { if (embedded) setSelectedTask(task); else openTask(task); }
+  async function uploadRecording(blob: Blob, name: string) {
+    if (!embedded) { const form = new FormData(); form.set("file", blob, name); return api("/files", form); }
+    if (blob.size > 64 * 1024 ** 2) throw Error(tr("Maximal 64 MB pro Datei."));
+    if (uploadAttempt.current?.blob !== blob || uploadAttempt.current.name !== name)
+      uploadAttempt.current = {blob, name, key: crypto.randomUUID()};
+    const response = await fetch("/api/media/recordings?" + new URLSearchParams({name, request_id: uploadAttempt.current.key}), {
+      method: "POST", headers: {"Content-Type": blob.type || "application/octet-stream", "X-Lumen-CSRF": csrf}, body: blob,
+    });
+    const result = await response.json();
+    if (!response.ok) throw Error(tr(typeof result.detail === "string" ? result.detail : "Bitte prüfe deine Eingaben."));
+    return result;
+  }
+  useEffect(() => {
+    if (!embedded || !selectedTask || ["completed", "failed", "cancelled", "interrupted"].includes(selectedTask.state)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const value = await api<Task>("/tasks/" + selectedTask.id, undefined, undefined, controller.signal);
+        if (!controller.signal.aborted) setSelectedTask(current => current?.id === value.id && value.revision >= current.revision ? value : current);
+      } catch (error) { if (!controller.signal.aborted) setError((error as Error).message); }
+      if (!controller.signal.aborted) timer = setTimeout(poll, 1200);
+    };
+    timer = setTimeout(poll, 1200);
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [embedded, selectedTask?.id, selectedTask?.state]);
   const attempt = useRef({ payload: "", key: "" });
   async function submit(path: string, payload: Record<string, unknown>) {
     const signature = path + JSON.stringify(payload);
@@ -67,6 +101,47 @@ export function Media({
     },
     [audio],
   );
+  const draft = useRef("");
+  draft.current = JSON.stringify([text, attachments, recordingDirty]);
+  useEffect(() => {
+    if (!embedded) return;
+    let active = true;
+    let pending: AbortController | undefined;
+    const chooseMode = (mode: unknown) => {
+      if (recordingDirty || typeof mode !== "string" || !["meeting", "radio"].includes(mode)) return false;
+      setTab(mode as string); return true;
+    };
+    const importDraft = async (value: unknown) => {
+      const payload = audioImport(value);
+      if (!payload || busy || recordingDirty) return false;
+      if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
+      pending?.abort();
+      const controller = new AbortController(); pending = controller;
+      const previousDraft = draft.current;
+      let recording: Recording | null = null, blob: Blob | null = null;
+      try {
+        if (payload.recording) {
+          recording = await api<Recording>("/media/recordings/" + payload.recording, undefined, undefined, controller.signal);
+          const response = await fetch(contentPath(payload.recording), {signal: controller.signal});
+          if (!response.ok) throw Error(tr("Die Aufnahme konnte nicht geladen werden."));
+          blob = await response.blob();
+        }
+        if (!active || controller.signal.aborted || draft.current !== previousDraft) return false;
+        setTab(payload.mode); setText(payload.text); setAttachments(payload.attachments);
+        if (recording && blob) { setFile(recording); setAudio(URL.createObjectURL(new Blob([blob], {type: recording.mime}))); }
+        else { setFile(null); setAudio(""); }
+        return true;
+      } catch (error) {
+        if (active && !controller.signal.aborted) setError((error as Error).message);
+        return false;
+      }
+    };
+    window.__lumenImportAudio = importDraft; window.__lumenAudioMode = chooseMode;
+    return () => { active = false; pending?.abort();
+      if (window.__lumenImportAudio === importDraft) delete window.__lumenImportAudio;
+      if (window.__lumenAudioMode === chooseMode) delete window.__lumenAudioMode;
+    };
+  }, [embedded, busy, dirty, recordingDirty]);
   async function refresh() {
     const [f, t, s, v] = await Promise.all([
       api("/media/library"),
@@ -76,6 +151,7 @@ export function Media({
     ]);
     setFiles(f);
     setJobs(t);
+    setSelectedTask(current => { const next = t.find((task: Task) => task.id === current?.id); return next && (!current || next.revision >= current.revision) ? next : current; });
     setReady(s.ready);
     setVoice(v);
   }
@@ -95,7 +171,7 @@ export function Media({
     void run(refresh);
   }, []);
   async function preview(value: Recording) {
-    const response = await fetch("/api/files/" + value.id + "/content");
+    const response = await fetch(contentPath(value.id));
     if (!response.ok)
       throw new Error(tr("Die Aufnahme konnte nicht geladen werden."));
     const blob = await response.blob();
@@ -106,7 +182,7 @@ export function Media({
     <>
       <PageTitle
         eyebrow={tr("AUFNEHMEN, VERSTEHEN, WEITERVERWENDEN")}
-        title={tr("Audio Studio")}
+        title={tr("Lumen Audio Studio")}
       />
       <div className="inbox-toolbar">
         <div className="segmented" aria-label={tr("Medien-Ansichten")}>
@@ -140,10 +216,7 @@ export function Media({
           disabled={busy || !canCreate}
           onDirty={setRecordingDirty}
           save={async (blob, name) => {
-            const data = new FormData();
-
-            data.set("file", blob, name);
-            const saved = await api("/files", data);
+            const saved = await uploadRecording(blob, name);
             // Upload is committed: a failed refresh must not make a retry duplicate it.
             void run(async () => {
               await refresh();
@@ -173,10 +246,7 @@ export function Media({
                     void run(async () => {
                       if (recording.size > 64 * 1024 ** 2)
                         throw Error(tr("Maximal 64 MB pro Datei."));
-                      const data = new FormData();
-
-                      data.set("file", recording);
-                      await api("/files", data);
+                      await uploadRecording(recording, recording.name);
                       await refresh();
                     });
                   }}
@@ -225,7 +295,7 @@ export function Media({
                   onClick={() =>
                     run(async () => {
                       const response = await fetch(
-                        "/api/files/" + file.id + "/content",
+                        contentPath(file.id),
                       );
                       if (!response.ok)
                         throw Error(
@@ -253,7 +323,7 @@ export function Media({
                         .map((v) => v.toString(16).padStart(2, "0"))
                         .join("");
                       const existing = await api(
-                        "/files?name=" +
+                        (embedded ? "/media/library?name=" : "/files?name=") +
                           encodeURIComponent(name),
                       );
                       let input = existing[0];
@@ -264,17 +334,14 @@ export function Media({
                           ),
                         );
                       if (!input) {
-                        const form = new FormData();
-
-                        form.set("file", converted, name);
-                        input = await api("/files", form);
+                        input = await uploadRecording(converted, name);
                       }
                       const task = await submit("/media/transcribe", {
 
                         file_id: input.id,
                       });
                       await refresh();
-                      if (!dirty) openTask(task);
+                      if (!dirty) showTask(task);
                     })
                   }
                 >
@@ -349,7 +416,7 @@ export function Media({
               });
               setText("");
               setAttachments([]);
-              openTask(task);
+              showTask(task);
             });
           }}
         >
@@ -504,7 +571,7 @@ export function Media({
                       language: voiceLanguage,
                     });
                     setText("");
-                    openTask(task);
+                    showTask(task);
                   })
                 }
               >
@@ -534,7 +601,7 @@ export function Media({
             <div className="inline-actions">
               {t.kind === "speech" &&
                 t.state === "completed" &&
-                t.artifact_id && <SpokenAudio file={t.artifact_id} />}
+                t.artifact_id && <SpokenAudio file={t.artifact_id} embedded={embedded} />}
               {t.kind !== "speech" && t.state === "completed" && t.result && (
                 <button
                   disabled={busy || dirty || t.result.length > 18000}
@@ -543,18 +610,24 @@ export function Media({
                   {tr("Text übernehmen")}
                 </button>
               )}
-              <button onClick={() => openTask(t)} disabled={busy || dirty}>
+              <button onClick={() => showTask(t)} disabled={busy || dirty}>
                 {tr("Ansehen")}
               </button>
             </div>
           </div>
         ))}
       </section>
+      {embedded && selectedTask && <CodeTaskDetails task={selectedTask}
+        close={() => { setSelectedTask(null); void run(refresh); }}
+        changed={value => setSelectedTask(current => current?.id === value.id && value.revision >= current.revision ? value : current)}>
+        {selectedTask.kind === "speech" && selectedTask.state === "completed" && selectedTask.artifact_id &&
+          <SpokenAudio file={selectedTask.artifact_id} embedded />}
+      </CodeTaskDetails>}
     </>
   );
 }
 
-export function SpokenAudio({ file }: { file: string }) {
+export function SpokenAudio({ file, embedded = false }: { file: string; embedded?: boolean }) {
   return (
     <audio
       controls
@@ -562,7 +635,7 @@ export function SpokenAudio({ file }: { file: string }) {
       className="media-player"
       aria-label={tr("Vertonung anhören")}
     >
-      <source src={"/api/files/" + file + "/content"} type="audio/wav" />
+      <source src={(embedded ? "/api/media/recordings/" : "/api/files/") + file + "/content"} type="audio/wav" />
     </audio>
   );
 }

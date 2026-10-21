@@ -28,6 +28,9 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
         from .compose_pdf_jobs import lock as pdf_lock
         if pdf_lock(db, identity, user if request_access else None) is not None:
             return True
+        from .audio_app_access import task_guard as audio_guard
+        if audio_guard(db, identity) is not None:
+            return True
         bound = db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
                           (identity, origin(), request_access, device, csrf)).fetchone()['bound']
         if not bound:
@@ -59,6 +62,13 @@ def access(db, identity, user):
         from .code_app_access import read_task
         read_task(db,identity,user)
         return _guard(db,identity,False)
+    if user.get('desktop_app') == 'audio':
+        from .audio_app_access import read_task, task_guard
+        read_task(db, identity, user)
+        task = task_guard(db, identity)
+        if task is not None and task['tool_device_id'] != user['device_id']:
+            raise Denied()
+        return task is not None
     device, csrf = _proof(user)
     return _guard(db, identity, True, device, csrf, user=user)
 
@@ -120,6 +130,9 @@ def check_reader(db, user, *, area='tasks'):
     if user.get('desktop_app')=='projects':
         from .project_app_access import reader
         return reader(db,user,area=area)
+    if user.get('desktop_app') == 'audio':
+        from .audio_app_access import reader
+        return reader(db, user, area=area)
     if user.get('desktop_app')=='code':
         from .code_app_access import reader
         return reader(db,user,area=area)
@@ -140,6 +153,9 @@ def read_result(db, identity, user, *, area='tasks'):
     if user.get('desktop_app')=='projects':
         from .project_app_access import read_task
         return read_task(db,identity,user,area=area)
+    from .audio_app_access import read_task as audio_read, task_guard as audio_guard
+    if user.get('desktop_app') == 'audio':
+        return audio_read(db, identity, user, area=area)
     from .code_project_runs import task_origin
     if task_origin(db, identity):
         check_reader(db, user, area=area)
@@ -150,6 +166,10 @@ def read_result(db, identity, user, *, area='tasks'):
             raise Denied()
         from .code_app_access import read_task
         return read_task(db,identity,user,area=area)
+    audio = audio_guard(db, identity, original_authority=False)
+    if audio is not None:
+        check_reader(db, user, area=area)
+        return audio['kind'] != 'speech'
     from .compose_pdf_jobs import read as pdf_read
     if pdf_read(db, identity, user, area=area) is not None:
         check_reader(db, user, area=area)

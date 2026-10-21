@@ -13,8 +13,8 @@ from .identity import digest, new_session
 
 bridge = APIRouter(prefix='/bridge/apps')
 router = APIRouter(prefix='/api/auth/desktop')
-App = Literal['notes', 'projects', 'code', 'compose']
-APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate'}
+App = Literal['notes', 'projects', 'code', 'compose', 'audio']
+APP_AREAS = {'notes': 'notes', 'projects': 'projects', 'code': 'code', 'compose': 'translate', 'audio': 'media'}
 
 
 class Ticket(BaseModel):
@@ -95,7 +95,7 @@ def exchange(body: Exchange, request: Request, response: Response):
         db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
                    (digest(token), digest(body.ticket)))
         result = {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-                  'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects', 'code') else 'read', 'expires': session['expires']}
+                  'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects', 'code', 'audio') else 'read', 'expires': session['expires']}
         response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
                             secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
         response.headers['Cache-Control'] = 'no-store'
@@ -114,7 +114,7 @@ def authorize(request, user):
             WHERE a.session_hash=%s AND a.user_id=%s AND a.device_id=%s AND a.consumed
             AND a.origin=%s AND a.permissions_revision=d.permissions_revision
             AND d.user_id=a.user_id AND d.kind='desktop' AND NOT d.revoked AND u.active
-            AND CASE a.app WHEN 'compose' THEN 'translate' ELSE a.app END=ANY(d.capabilities)
+            AND CASE a.app WHEN 'compose' THEN 'translate' WHEN 'audio' THEN 'media' ELSE a.app END=ANY(d.capabilities)
             AND s.user_id=a.user_id AND s.device_id=d.id AND s.expires>now()""",
             (digest(request.cookies.get('lumen_session', '')), user['id'], user['device_id'], origin()),
         ).fetchone()
@@ -128,6 +128,18 @@ def authorize(request, user):
         return
     if (request.method, path) == ('GET', '/api/me'):
         return
+    if app == 'audio' and (request.method, path) in {
+        ('GET', '/api/media/library'), ('GET', '/api/media/tasks'),
+        ('POST', '/api/media/transcribe'), ('POST', '/api/media/script'), ('POST', '/api/media/speak'),
+        ('POST', '/api/media/recordings'), ('GET', '/api/media/recordings/{identity}'),
+        ('GET', '/api/media/recordings/{identity}/content'),
+        ('GET', '/api/speech/status'), ('GET', '/api/voice/status'),
+        ('GET', '/api/context/sources'), ('POST', '/api/context/preview'), ('POST', '/api/context/capability'),
+        ('GET', '/api/tasks/{identity}'), ('GET', '/api/tasks/{identity}/events'),
+        ('GET', '/api/tasks/{identity}/tools'), ('GET', '/api/tasks/{identity}/sources'),
+        ('GET', '/api/tasks/{identity}/history'), ('POST', '/api/tasks/{identity}/cancel'),
+    }:
+        return  # Every media producer/result reader retains its actual actor transaction.
     if app == 'compose' and (request.method, path) in {
         ('POST', '/api/translate'), ('GET', '/api/tasks/{identity}'),
         ('POST', '/api/translate/pdf'), ('GET', '/api/translate/pdf'), ('GET', '/api/translate/pdf/{identity}'),
@@ -200,7 +212,7 @@ def authorize(request, user):
                      '/api/code-library/{identity}/coding-runs',
                      '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
                      '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
-            'compose': set(),
+            'compose': set(), 'audio': set(),
         }
         if request.method == 'GET' and path in reads[app]:
             return

@@ -103,7 +103,7 @@ app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url
 RAW_UPLOAD = re.compile(
     r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"
     r"|bridge/vault/[^/]+|api/vault/personal/versions/[^/]+"
-    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf)/?"
+    r"|api/vault/shared/[^/]+/versions/[^/]+|api/photos/locked/assets/[^/]+|api/translate/pdf|api/media/recordings)/?"
 )
 
 

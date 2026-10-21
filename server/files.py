@@ -324,22 +324,22 @@ async def upload(
 
 
 async def accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
-                        expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False):
+                        expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False, authorize=None):
     if user.get('device_kind') == 'mobile' and isinstance(request_id, UUID):
         with connection() as slot:
             key = f'mobile-upload:{user["id"]}:{workspace}:{request_id}'
             if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok', (key,)).fetchone()['ok']:
                 await file.close()
                 raise HTTPException(503, 'Diese Übertragung läuft bereits. Bitte erneut versuchen.')
-            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
+            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize)
     if isinstance(request_id, UUID):
         identity = uuid5(user.get('device_id',user['id']),str(workspace)+':'+str(request_id))
         with connection() as slot:
             if not slot.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) ok',('file-upload:'+str(identity),)).fetchone()['ok']:
                 await file.close()
                 raise HTTPException(409, 'Diese Dateiübertragung wird gerade verarbeitet. Erneut versuchen.')
-            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
-    return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root)
+            return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize)
+    return await _accept_upload(file, workspace, replaces, user, folder, request_id, expected_revision, sha256, photos, staged=staged, legacy_root=legacy_root, authorize=authorize)
 
 
 @contextmanager
@@ -362,7 +362,7 @@ def _publication(db, destination, identity):
 
 
 async def _accept_upload(file, workspace, replaces, user, folder=None, request_id=None,
-                         expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False):
+                         expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False, authorize=None):
     folder = folder if isinstance(folder, UUID) else None
     photos = photos is True
     access(user, workspace, True)
@@ -416,6 +416,8 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                 with source, connection(user["id"]) as db:
                     from .mobile_devices import lock as lock_mobile
                     lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                    if authorize:
+                        authorize(db)
                     if photos:
                         photo_destination(db, workspace, folder)
                     from .drive_binding_migration import validate_upload
@@ -433,6 +435,8 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                         store.put(str(identity), source)
                         from .mobile_devices import lock as lock_mobile
                         lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                        if authorize:
+                            authorize(db)
                         if photos:
                             photo_destination(db, workspace, folder)
                         check_quota(db, workspace, count)
@@ -472,6 +476,8 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                             ),
                         ).fetchone()
                         event(db, workspace, "file.created", {"id": str(identity), "family": str(row["family"])})
+                        if authorize:
+                            authorize(db)
                 return row
 
             # The worker owns its descriptor and GC lock even if the HTTP task is cancelled.

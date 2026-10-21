@@ -955,6 +955,7 @@ function App() {
           {page === "media" && (
             <Media
               key={profile.user.id}
+              embedded={desktop}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}

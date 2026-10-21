@@ -8,6 +8,7 @@ from .identity import digest
 AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media')
 TOOL_AREAS = {
     'lumen_media_list': ('media',),
+    'lumen_media_script': ('media',), 'lumen_media_transcribe': ('media', 'drive'), 'lumen_media_speak': ('media',),
     'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
     'lumen_project_source_read': ('projects',), 'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
     'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),

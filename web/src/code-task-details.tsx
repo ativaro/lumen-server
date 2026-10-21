@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type ReactNode} from 'react';
 import {Square,X} from 'lucide-react';
 import {api,states,type Task} from './api';
 import {tr,locale} from './i18n';
@@ -7,7 +7,7 @@ import {ToolActivity} from './tool-activity';
 import {MemorySources} from './memory-sources';
 import {TaskChanges} from './proposals';
 
-export function CodeTaskDetails({task,changed,close}:{task:Task;changed:(task:Task)=>void;close:()=>void}) {
+export function CodeTaskDetails({task,changed,close,children}:{task:Task;changed:(task:Task)=>void;close:()=>void;children?:ReactNode}) {
   const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),opener=useRef(document.activeElement);
   const [events,setEvents]=useState<{id:number;kind:string;created:string;payload:{state?:string}}[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -38,6 +38,7 @@ export function CodeTaskDetails({task,changed,close}:{task:Task;changed:(task:Ta
       <ConversationHistory task={task}/><p className="proposal-text">{task.prompt}</p>
       {task.attachments?.map((source,index)=><p key={index} className="muted">{source.title} · {tr('Version')} {source.revision}</p>)}
     </details>
+    {children}
     {task.result&&<section><h3>{tr(active?'Bisheriges Ergebnis':'Ergebnis')}</h3><Answer text={task.result}/></section>}
     {task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true} navigation={false}/>}
     <details><summary>{tr('Verlauf dieses Durchlaufs')}</summary><ol className="lc-task-events">

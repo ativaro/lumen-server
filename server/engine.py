@@ -127,16 +127,19 @@ def engine(user_id, *, candidate=None, native=None):
                 (skills / "SKILL.md").write_text(SKILL)
             else:
                 shutil.copyfile(Path(__file__).with_name("skills") / "lumen-memory" / "SKILL.md", skills / "SKILL.md")
+                audio_skill = skills.parent / "lumen-audio"
+                audio_skill.mkdir(parents=True, exist_ok=True, mode=0o700)
+                shutil.copyfile(Path(__file__).with_name("skills") / "lumen-audio" / "SKILL.md", audio_skill / "SKILL.md")
             engine_config["permission"] = {
                 "*": "deny",
-                "skill": {"*": "deny", skill_name: "allow"},
+                "skill": {"*": "deny", skill_name: "allow", **({"lumen-audio": "allow"} if not native.get("learning") else {})},
                 "lumen_*": "allow",
             }
             engine_config["agent"] = {
                 "lumen-native": {
                     "mode": "primary",
                     "description": "Lumen native memory assistant",
-                    "prompt": "You are Lumen. Call skill with name " + skill_name + " and follow it. Use the available Lumen tools. Never invent tool results.",
+                    "prompt": "You are Lumen. Call skill with name " + skill_name + " and follow it. Use the available Lumen tools. Never invent tool results." + (" For Audio Studio requests, use the available lumen-audio skill." if not native.get("learning") else ""),
                 }
             }
             engine_config["mcp"] = {
