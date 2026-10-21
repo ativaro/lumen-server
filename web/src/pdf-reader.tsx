@@ -28,9 +28,11 @@ type Mark = { id: string; page: number; quote: string; note: string };
 export default function Reader({
   initialId,
   embedded = false,
+  source,
 }: {
   initialId?: string;
   embedded?: boolean;
+  source?: { id: string; title: string; url: string };
 }) {
   const [files, setFiles] = useState<FileRow[]>([]),
     [selected, setSelected] = useState(initialId ?? ""),
@@ -49,6 +51,7 @@ export default function Reader({
     transcript = useRef<HTMLParagraphElement>(null);
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
   useEffect(() => {
+    if (source) return;
     let alive = true;
     api<FileRow[]>("/files")
       .then((rows) => {
@@ -60,7 +63,7 @@ export default function Reader({
     return () => {
       alive = false;
     };
-  }, [initialId]);
+  }, [initialId, source?.url]);
   useEffect(() => {
     setDoc(null);
     setChosen(null);
@@ -77,12 +80,21 @@ export default function Reader({
     setLoading(true);
     (async () => {
       try {
-        const metadata = await api<FileRow>("/files/" + selected, undefined, undefined, controller.signal);
+        if (source && !/^\/api\/translate\/pdf\/[a-f0-9-]{36}\/(original|result)$/.test(source.url))
+          throw Error(tr("Ungültige PDF-Quelle."));
+        const metadata: FileRow = source ? { id: selected, name: source.title, mime: 'application/pdf', version: 1, size: 0, can_write: false }
+          : await api<FileRow>("/files/" + selected, undefined, undefined, controller.signal);
         if (!alive) return;
         setChosen(metadata);
-        const response = await fetch("/api/files/" + selected + "/content", {
+        let response = await fetch(source?.url ?? "/api/files/" + selected + "/content", {
           signal: controller.signal,
         });
+        for (let attempt = 0; source && response.status === 503 && attempt < 2; attempt++) {
+          await response.body?.cancel();
+          await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 500));
+          if (!alive) return;
+          response = await fetch(source.url, { signal: controller.signal });
+        }
         if (!response.ok) throw Error(tr("PDF konnte nicht geladen werden."));
         const bytes = new Uint8Array(await response.arrayBuffer());
         if (
@@ -107,8 +119,10 @@ export default function Reader({
         if (pdf.numPages > 2000)
           throw Error(tr("Maximal 2.000 Seiten pro PDF."));
         if (alive) setDoc(pdf);
-        const saved = await api<Mark[]>("/files/" + selected + "/marks");
-        if (alive) setMarks(saved);
+        if (!source) {
+          const saved = await api<Mark[]>("/files/" + selected + "/marks");
+          if (alive) setMarks(saved);
+        }
       } catch (e: any) {
         if (alive)
           setError(
@@ -127,7 +141,7 @@ export default function Reader({
       controller.abort();
       if (loadingTask) void loadingTask.destroy().catch(() => {});
     };
-  }, [selected]);
+  }, [selected, source?.url]);
   useEffect(() => {
     if (!doc || !canvas.current) return;
     let alive = true;
@@ -282,7 +296,7 @@ export default function Reader({
           )}
         />
       ) : (
-        <div className="reader-layout">
+        <div className={source ? "reader-layout reader-preview" : "reader-layout"}>
           <section className="panel reader-document">
             <canvas
               ref={canvas}
@@ -294,7 +308,7 @@ export default function Reader({
             />
             {doc && (
               <details>
-                <summary>{tr("Seitentext lesen und markieren")}</summary>
+                <summary>{tr(source ? "Seitentext lesen" : "Seitentext lesen und markieren")}</summary>
                 <p
                   ref={transcript}
                   className="preserve-lines reader-transcript"
@@ -320,7 +334,7 @@ export default function Reader({
               </details>
             )}
           </section>
-          <aside className="panel reader-notes">
+          {!source && <aside className="panel reader-notes">
             <h2>
               <Bookmark size={20} /> {tr("Markierungen")}
             </h2>
@@ -391,7 +405,7 @@ export default function Reader({
                 )}
               </article>
             ))}
-          </aside>
+          </aside>}
         </div>
       )}
     </>

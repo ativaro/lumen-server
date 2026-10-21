@@ -2435,6 +2435,39 @@ option {
   flex-wrap: wrap;
   margin-bottom: 24px;
 }
+.compose-formats { display:flex; gap:24px; border-bottom:1px solid var(--line); margin-bottom:24px; }
+.compose-formats button { border:0; border-radius:0; padding:12px 0; background:transparent; }
+.compose-formats .active { color:var(--accent); box-shadow:0 2px 0 var(--accent); }
+.translate-columns[hidden] { display:none; }
+.compose-pdf { display:grid; gap:24px; }
+.compose-pdf-controls { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1fr) auto; gap:16px; padding:24px; align-items:center; }
+.compose-pdf-intro { display:flex; gap:12px; align-items:center; grid-column:1/-1; }
+.compose-pdf-intro h2,.compose-pdf-intro p { margin:0; }
+.compose-pdf-controls label { display:grid; gap:8px; min-width:0; }
+.compose-pdf-controls input { min-width:0; max-width:100%; }
+.compose-pdf-upload span { display:flex; gap:8px; align-items:center; }
+.compose-pdf-upload .secondary { min-height:44px; justify-content:center; cursor:pointer; color:var(--text); background:var(--surface); border-color:var(--line); border-radius:calc(var(--radius) * .7); }
+.compose-pdf-upload:focus-within .secondary { outline:2px solid var(--accent); outline-offset:3px; }
+.compose-pdf-upload:has(input:disabled) .secondary { opacity:.55; cursor:default; }
+.compose-pdf-upload small { overflow-wrap:anywhere; }
+.compose-pdf-controls > .primary { grid-column:-2/-1; }
+.compose-pdf input::placeholder { color:var(--muted); }
+.compose-pdf-controls > small { grid-column:1/-1; }
+.compose-pdf-work { min-width:0; padding:24px; }
+.compose-pdf-history { min-width:0; max-width:100%; }
+.compose-pdf-history select { max-width:100%; }
+.compose-pdf-status { display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-block:16px; }
+.compose-pdf-status > span { flex:1; min-width:min(100%,180px); }
+.compose-pdf-report { color:var(--muted); font-size:12px; margin-block:16px; }
+.compose-pdf-pages { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:24px; }
+.compose-pdf-pages > section { min-width:0; }
+.compose-pdf-pages h3 { margin-bottom:12px; }
+.reader-layout.reader-preview { grid-template-columns:minmax(0,1fr); }
+.compose-pdf-work .reader-toolbar { padding:12px; gap:8px; margin-bottom:12px; }
+.compose-pdf-work .reader-toolbar label { font-size:12px; gap:4px; }
+.compose-pdf-work .reader-toolbar input,.compose-pdf-work .reader-toolbar select { min-height:36px; }
+.reader-preview .reader-document { padding:12px; }
+@media(max-width:900px) { .compose-pdf-controls { grid-template-columns:minmax(0,1fr); } .compose-pdf-pages { grid-template-columns:minmax(0,1fr); } }
 .translate-modes button {
   padding: 12px 20px;
   border-radius: 9px;

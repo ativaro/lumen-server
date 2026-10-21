@@ -5,6 +5,7 @@ import { api, states, type Task } from "./api";
 import { Answer } from "./conversations";
 import { PageTitle, Empty } from "./ui";
 import { isDesktopPresentation } from "./app-routes";
+import { ComposePdf } from './compose-pdf';
 
 export function Translate({
   canCreate,
@@ -18,6 +19,7 @@ export function Translate({
   onDirty?: (dirty: boolean) => void;
 }) {
   const [desktop] = useState(isDesktopPresentation);
+  const [format, setFormat] = useState('text'), [pdfDirty, setPdfDirty] = useState(false);
   const [mode, setMode] = useState("translate"),
     [text, setText] = useState(initialText),
     [language, setLanguage] = useState("English"),
@@ -33,9 +35,9 @@ export function Translate({
     return () => { alive.current = false; };
   }, []);
   useEffect(() => {
-    onDirty?.(Boolean(initialText.trim()));
-    return () => onDirty?.(false);
-  }, [onDirty]);
+    onDirty?.(Boolean(text.trim()) || pdfDirty);
+  }, [onDirty, text, pdfDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
   const attempt = useRef({ payload: "", key: "" });
   useEffect(() => {
     if (
@@ -103,6 +105,10 @@ export function Translate({
   return (
     <>
       <PageTitle eyebrow={tr("DEINE WORTE. DEIN STIL.")} title="Lumen Compose" />
+      <div className="compose-formats" role="group" aria-label={tr('Inhalt auswählen')}>
+        {[['text', tr('Text')], ['pdf', tr('PDF-Dokument')]].map(([id, label]) => <button key={id} className={format === id ? 'active' : ''}
+          aria-pressed={format === id} onClick={() => setFormat(id)}>{label}</button>)}
+      </div>
       <div
         className="translate-modes"
         role="group"
@@ -123,12 +129,14 @@ export function Translate({
           </button>
         ))}
       </div>
-      {error && (
+      {format === 'text' && error && (
         <p role="alert" className="error">
           {error}
         </p>
       )}
-      <div className="translate-columns">
+      <div hidden={format !== 'pdf'}><ComposePdf canCreate={canCreate} mode={mode} language={language} style={style}
+        setLanguage={setLanguage} setStyle={setStyle} onDirty={setPdfDirty}/></div>
+      <div className="translate-columns" hidden={format !== 'text'}>
         <form className="panel" onSubmit={submit}>
           <h2>{tr("Dein Text")}</h2>
           <label className="sr-only" htmlFor="translation-text">
@@ -137,7 +145,7 @@ export function Translate({
           <textarea
             id="translation-text"
             value={text}
-            onChange={(e) => { setText(e.target.value); onDirty?.(Boolean(e.target.value.trim())); }}
+            onChange={(e) => { setText(e.target.value); }}
             required
             maxLength={18000}
             placeholder={tr("Text einfügen …")}
