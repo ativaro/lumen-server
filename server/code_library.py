@@ -329,9 +329,18 @@ class Run(BaseModel):
 
 @router.post('/{identity}/runs')
 def run(identity: UUID, body: Run, user=Depends(current_user)):
-    with connection(user['id']) as db:
+    from .code_app_access import request as app_request, REVISION, source_access, bind_tool
+    with connection(user['id']) as db, app_request(db,user) as user:
         item = record(db, identity, True)
         if item['archived']: raise HTTPException(409, 'Archivierte Einträge können nicht ausgeführt werden.')
+        if REVISION in user:
+            if item['kind']!='tool':
+                raise HTTPException(403,'Diese Code-Ausführung ist noch nicht für die Desktop-App freigegeben.')
+            if body.target!='server' or body.parent_id or body.service_ids:
+                raise HTTPException(403,'Werkzeuge verwenden hier Serveraufträge und einzeln freigegebene Lumen-Fähigkeiten.')
+            if body.revision!=item['revision']:
+                raise HTTPException(409,'Das gespeicherte Werkzeug wurde inzwischen geändert. Bitte neu laden.')
+            source_access(db,user,body.context_ids,[ref.model_dump(mode='json') for ref in body.attachments])
         if item['project_id']: project(db, item['project_id'])
         replay=db.execute('SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],'code:'+str(identity)+':'+body.idempotency_key)).fetchone()
         if not replay and body.parent_id and (item['kind']!='code' or item['last_task']!=body.parent_id or body.target!='server'):raise HTTPException(409,'Bitte den letzten Beitrag dieses Code-Projekts fortsetzen.')
@@ -352,6 +361,8 @@ def run(identity: UUID, body: Run, user=Depends(current_user)):
         if len(prompt)>20000: raise HTTPException(422, 'Auftrag und Eingabe dürfen zusammen höchstens 20.000 Zeichen enthalten.')
         task = submit(TaskRequest(prompt=prompt, kind=kind, parent_id=body.parent_id,target=body.target, service_ids=services, context_ids=sources, attachments=body.attachments,
                                   idempotency_key='code:'+str(identity)+':'+body.idempotency_key), user, transaction=db)
+        if REVISION in user:
+            task=bind_tool(db,task,user,item)
         if replay and item['kind']=='code':return public_task(task)
         if item['kind'] == 'automation' and task['routine_id'] is not None and (task['routine_id'] != r['id'] or task['routine_revision'] != r['revision']):
             raise HTTPException(409, 'Routine inzwischen geändert. Starte einen neuen Durchlauf.')

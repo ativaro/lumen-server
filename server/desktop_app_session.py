@@ -142,6 +142,7 @@ def authorize(request, user):
         ('PATCH', '/api/code-library/{identity}/block-trigger'),
         ('POST', '/api/code-library/creation-plan'),
         ('POST', '/api/code-library/{identity}/tool-test'),
+        ('POST', '/api/code-library/{identity}/runs'),
         ('POST', '/api/code-library/block-proposal'),
         ('POST', '/api/code-library/{identity}/block-proposal'),
         ('POST', '/api/code-library/{identity}/block-preview'),

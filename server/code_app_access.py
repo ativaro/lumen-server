@@ -85,6 +85,8 @@ def task_guard(db, identity):
             bound=task_guard(db,identity)
             db.execute('RESET ROLE')
             return bound
+    if tool_guard(db,identity):
+        return True
     if db.execute('SELECT lumen_lock_code_plan_task(%s) AS bound',(identity,)).fetchone()['bound']:
         return True
     task = db.execute('SELECT actor_id,tool_device_id,idempotency_key,rerun_of FROM tasks WHERE id=%s', (identity,)).fetchone()
@@ -139,12 +141,13 @@ def reader(db, user, *, area='tasks'):
 
 def read_task(db, identity, user, *, area='tasks'):
     reader(db,user,area=area)
+    tool_bound=tool_guard(db,identity)
     from .code_library import task_entries
     task=db.execute('SELECT actor_id FROM tasks WHERE id=%s', (identity,)).fetchone()
     plan=db.execute('SELECT lumen_code_plan_task_readable(%s) AS valid',(identity,)).fetchone()['valid']
     if plan is False:
         raise HTTPException(403, 'Die gespeicherte Code-Vorschlagsbindung wurde geändert.')
-    if not task or task['actor_id']!=user['id'] or plan is None and not task_entries(db,identity):
+    if not task or task['actor_id']!=user['id'] or not tool_bound and plan is None and not task_entries(db,identity):
         raise HTTPException(404, 'Dieser Auftrag gehört nicht zur Code-Sammlung.')
     reader(db,user,area=area)
     return True
@@ -158,3 +161,63 @@ def bind_plan(db, task, user):
     except InsufficientPrivilege:
         raise HTTPException(403,'Der Code-Vorschlag kann nicht an diese Gerätefreigabe gebunden werden.') from None
     return task
+
+
+def source_access(db,user,identities,attachments):
+    """Lock concrete source capabilities before reading or snapshotting any content."""
+    areas={{'note':'memory','memory':'memory','project':'projects'}[row['kind']] for row in db.execute(
+        'SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()}
+    areas|={{'note':'memory','file':'artifacts','conversation':'tasks'}[ref['kind']] for ref in attachments}
+    try:
+        for area in sorted(areas):
+            db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],area))
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Eine gewählte Quelle ist für dieses Code-Gerät nicht freigegeben.') from None
+
+
+def tool_guard(db,identity,*,hold_task=True):
+    try:
+        if not db.execute('SELECT lumen_lock_code_tool_task(%s,%s) AS bound',(identity,hold_task)).fetchone()['bound']:
+            return False
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Die ursprüngliche Werkzeug- oder Gerätefreigabe ist nicht mehr gültig.') from None
+    task=db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
+    source_access(db,{'device_id':task['tool_device_id']},task['context_ids'],task['attachments'])
+    from .context import sources,validate
+    sources(db,task['context_ids'],destination=task['workspace_id'])
+    validate(db,task['attachments'],destination=task['workspace_id'])
+    # A bound assistant uses normal live tools. It must not inherit the pure-plan
+    # worker shortcut which has no dynamic reads to validate.
+    from .assistant_tools import validate_reads
+    validate_reads(db,task,[str(identity)])
+    return True
+
+
+def bind_tool(db,task,user,item):
+    try:
+        db.execute('SELECT lumen_bind_code_tool_task(%s,%s,%s,%s,%s)',
+                   (task['id'],user['device_id'],user[REVISION],item['id'],item['revision']))
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Dieses Werkzeug kann nicht an die ursprüngliche Gerätefreigabe gebunden werden.') from None
+    tool_guard(db,task['id'])
+    return task
+
+
+@contextmanager
+def invocation(task):
+    """Retain original device/entry authority through the unchanged target tool."""
+    if not task.get('id'):
+        # The existing read-only MCP catalogue can invoke without a queued task.
+        yield {}
+        return
+    from .db import connection
+    with connection(task['actor_id']) as db:
+        # Target tools may change their own task (e.g. to wait for approval), so
+        # this boundary holds device/entry rights, not a cross-connection task lock.
+        bound=tool_guard(db,task['id'],hold_task=False)
+        # Existing Code tools can create durable automations. Carry the same
+        # revision into those typed producers while its device row stays locked.
+        delegated=device(db,{'id':task['actor_id'],'device_id':task['tool_device_id']}) if bound else {}
+        yield delegated
+        if bound:
+            tool_guard(db,task['id'],hold_task=False)

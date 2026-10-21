@@ -142,10 +142,17 @@ def catalogue(task):
 
 
 def invoke(task, name, arguments, call_id):
+    from .code_app_access import invocation
+    with invocation(task) as delegated:
+        return _invoke(task,name,arguments,call_id,delegated)
+
+
+def _invoke(task, name, arguments, call_id,delegated):
     spec = TOOLS.get(name)
     if not spec:
         raise HTTPException(400, "Unbekanntes Serverwerkzeug.")
     user = principal(task)
+    user.update(delegated)
     permitted(task, spec, user)
     args = spec["model"].model_validate(arguments)
     result = jsonable_encoder(spec["fn"](task, user, call_id, **args.model_dump()))
@@ -189,7 +196,7 @@ def lumen_notification_remind(task, user, call_id, title: Title, due: str):
     from .notifications import Reminder, remind
     from uuid import uuid5
 
-    return remind(Reminder(title=title, due=due, idempotency_key=uuid5(task["id"], call_id)), user)
+    return remind(Reminder(title=title, due=due, idempotency_key=uuid5(task["id"], str(call_id))), user)
 
 
 @tool()
