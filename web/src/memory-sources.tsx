@@ -4,7 +4,7 @@ import { api, type Task } from "./api";
 import { tr } from "./i18n";
 
 type Source = { id: string; title: string; kind: string; state: string };
-export function MemorySources({ task }: { task: Task }) {
+export function MemorySources({ task, navigation = true }: { task: Task; navigation?: boolean }) {
   const [value, setValue] = useState<{ items: Source[]; unavailable: number } | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -23,7 +23,8 @@ export function MemorySources({ task }: { task: Task }) {
     <ol>{value.items.map(source => <li key={source.id}><BookOpen size={16} aria-hidden="true" /><div>
       <strong>{source.title}</strong>
       <small>{tr(source.state === "changed" ? "Inzwischen geändert" : source.kind === "memory" ? "Lumen-Gedächtnis" : "Freigegebene Notiz")}</small>
-      <a href={"?app=note&document="+encodeURIComponent(source.id)}>{tr("Öffnen / korrigieren")}</a>
+      {navigation ? <a href={"?app=note&document="+encodeURIComponent(source.id)}>{tr("Öffnen / korrigieren")}</a>
+        : source.kind !== "memory" && <small>{tr("Öffne die Notiz zum Korrigieren in Lumen Notes.")}</small>}
       {source.kind === "memory" && <small>{tr("Vergessen ist im Lumen-Gedächtnis möglich.")}</small>}
     </div></li>)}</ol>
     {value.unavailable > 0 && <p className="muted">{tr("{0} Quellen nicht mehr freigegeben oder verfügbar.").replace("{0}", String(value.unavailable))}</p>}

@@ -20,9 +20,11 @@ type Change = {
 export function TaskChanges({
   taskId,
   writable,
+  navigation = true,
 }: {
   taskId: string;
   writable: boolean;
+  navigation?: boolean;
 }) {
   const [rows, setRows] = useState<Change[]>([]),
     [error, setError] = useState(""),
@@ -99,7 +101,7 @@ export function TaskChanges({
           </div>
           {row.before.review?.audience_expanded && row.state === "pending" && <p role="note">
             {tr("Diese Änderung wird für weitere Personen sichtbar. Prüfe den Inhalt vor der Übernahme.")}{" "}
-            <a href={"/?document=" + row.document_id}>{row.before.title}</a>
+            {navigation ? <a href={"/?document=" + row.document_id}>{row.before.title}</a> : <span>{row.before.title}</span>}
           </p>}
           <div className="proposal-comparison" aria-label={tr("Was würde passieren?")}>
             <section><span className="proposal-eyebrow">{tr("Bisher")}</span>
@@ -113,9 +115,10 @@ export function TaskChanges({
             <p>{tr("Erstellt")}: {new Date(row.created).toLocaleString(locale())}</p>
             {row.before.decision && <p>{tr("Letzte Entscheidung")}: {new Date(row.before.decision.at).toLocaleString(locale())}</p>}
             <p>{tr("Ausgangsfassung")}: {row.before.revision ?? "—"}</p>
-            <a href={"/?task=" + row.task_id}>{tr("Ursprünglichen Auftrag öffnen")}</a>
+            {navigation ? <a href={"/?task=" + row.task_id}>{tr("Ursprünglichen Auftrag öffnen")}</a> : <p>{tr("Ursprung: dieser Durchlauf")}</p>}
             {!!row.before.review?.targets.length && <><h4>{tr("Das gehört zusammen")}</h4>
-              {row.before.review.targets.map(target => <p key={target.id}><a href={"/?document=" + target.id}>{target.title}</a> · {tr("Fassung")} {target.revision}</p>)}
+              {row.before.review.targets.map(target => <p key={target.id}>{navigation ? <a href={"/?document=" + target.id}>{target.title}</a> : <span>{target.title}</span>} · {tr("Fassung")} {target.revision}</p>)}
+              {!navigation && <p className="muted">{tr("Verknüpfte Notizen kannst du in Lumen Notes öffnen.")}</p>}
               <p className="muted">{tr("Verknüpfungen, keine Kopien. Die Freigaben der Originale bleiben unverändert.")}</p></>}
           </details>
           {row.state === "applied" && row.before.kind === "note" && writable && <button disabled={!!busy}

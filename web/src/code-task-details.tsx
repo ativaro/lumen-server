@@ -8,10 +8,10 @@ import {MemorySources} from './memory-sources';
 import {TaskChanges} from './proposals';
 
 export function CodeTaskDetails({task,changed,close}:{task:Task;changed:(task:Task)=>void;close:()=>void}) {
-  const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false);
+  const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),opener=useRef(document.activeElement);
   const [events,setEvents]=useState<{id:number;kind:string;created:string;payload:{state?:string}}[]>([]);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
-  useEffect(()=>{const opener=document.activeElement;dialog.current?.showModal();return()=>{if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[]);
+  useEffect(()=>{const current=dialog.current;current?.showModal();return()=>{current?.close();if(opener.current instanceof HTMLElement&&opener.current.isConnected)opener.current.focus();};},[]);
   useEffect(()=>{
     const controller=new AbortController();
     void api<typeof events>('/tasks/'+task.id+'/events',undefined,undefined,controller.signal)
@@ -33,13 +33,13 @@ export function CodeTaskDetails({task,changed,close}:{task:Task;changed:(task:Ta
       catch(e){setError((e as Error).message);}
       finally{pending.current=false;setBusy(false);}
     }}><Square size={16}/>{tr('Durchlauf stoppen')}</button>}
-    <ToolActivity task={task}/><MemorySources task={task}/>
+    <ToolActivity task={task}/><MemorySources task={task} navigation={false}/>
     <details className="task-input"><summary>{tr('Auftrag und verwendeter Kontext')}</summary>
       <ConversationHistory task={task}/><p className="proposal-text">{task.prompt}</p>
       {task.attachments?.map((source,index)=><p key={index} className="muted">{source.title} · {tr('Version')} {source.revision}</p>)}
     </details>
     {task.result&&<section><h3>{tr(active?'Bisheriges Ergebnis':'Ergebnis')}</h3><Answer text={task.result}/></section>}
-    {task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true}/>}
+    {task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true} navigation={false}/>}
     <details><summary>{tr('Verlauf dieses Durchlaufs')}</summary><ol className="lc-task-events">
       {[...events].reverse().map(event=><li key={event.id}><time dateTime={event.created}>{new Date(event.created).toLocaleString(locale())}</time>
         <span>{tr(event.payload.state?states[event.payload.state]||event.payload.state:event.kind==='task.created'?'Auftrag angelegt':'Status aktualisiert')}</span></li>)}
