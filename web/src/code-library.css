@@ -130,3 +130,6 @@
 .lc-page .context-dialog{border-radius:var(--radius)}
 .lc-page .context-dialog::backdrop{background:rgb(0 0 0 / .45)}
 .lc-page .context-excerpt{background:var(--soft)}
+
+.lc-page dialog.lc-task-review{max-width:960px;overflow-wrap:anywhere}.lc-task-review>section,.lc-task-review>details{margin-block:20px}.lc-task-review .proposal-text{white-space:pre-wrap}.lc-task-events{padding-left:24px}.lc-task-events li{display:flex;flex-wrap:wrap;gap:8px 20px;padding-block:8px}.lc-task-events time{color:var(--muted)}
+.lc-task-review>.section-title{position:sticky;top:0;z-index:2;background:var(--surface);padding-block:8px}.lc-task-review .proposals .section-title{align-items:flex-start;flex-wrap:wrap}.lc-task-review .proposals .section-title h3{display:flex;align-items:center;gap:8px;flex:1 1 220px;min-width:0;overflow-wrap:normal}.lc-task-review .proposals .section-title h3 svg{flex:none}

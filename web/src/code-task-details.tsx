@@ -1,0 +1,48 @@
+import {useEffect,useRef,useState} from 'react';
+import {Square,X} from 'lucide-react';
+import {api,states,type Task} from './api';
+import {tr,locale} from './i18n';
+import {Answer,ConversationHistory} from './conversations';
+import {ToolActivity} from './tool-activity';
+import {MemorySources} from './memory-sources';
+import {TaskChanges} from './proposals';
+
+export function CodeTaskDetails({task,changed,close}:{task:Task;changed:(task:Task)=>void;close:()=>void}) {
+  const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false);
+  const [events,setEvents]=useState<{id:number;kind:string;created:string;payload:{state?:string}}[]>([]);
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  useEffect(()=>{const opener=document.activeElement;dialog.current?.showModal();return()=>{if(opener instanceof HTMLElement&&opener.isConnected)opener.focus();};},[]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    void api<typeof events>('/tasks/'+task.id+'/events',undefined,undefined,controller.signal)
+      .then(rows=>{if(!controller.signal.aborted)setEvents(rows);})
+      .catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    return()=>controller.abort();
+  },[task.id,task.revision]);
+  const active=!['completed','failed','cancelled','interrupted'].includes(task.state);
+  return <dialog ref={dialog} className="lc-dialog lc-code-trash lc-task-review" aria-labelledby="code-task-title"
+    onCancel={e=>{e.preventDefault();if(!pending.current)close();}}>
+    <div className="section-title"><span className="eyebrow">{tr(states[task.state]||task.state)}</span>
+      <button type="button" aria-label={tr('Details schließen')} disabled={busy} onClick={close}><X size={18}/></button></div>
+    <h2 id="code-task-title">{task.title}</h2>
+    {error&&<p role="alert" className="error">{error}</p>}
+    {task.error&&<p role="alert" className="error">{tr(task.error)}</p>}
+    {active&&task.can_write&&<button className="secondary" disabled={busy} onClick={async()=>{
+      if(pending.current)return;pending.current=true;setBusy(true);setError('');
+      try{changed(await api<Task>('/tasks/'+task.id+'/cancel',{}));}
+      catch(e){setError((e as Error).message);}
+      finally{pending.current=false;setBusy(false);}
+    }}><Square size={16}/>{tr('Durchlauf stoppen')}</button>}
+    <ToolActivity task={task}/><MemorySources task={task}/>
+    <details className="task-input"><summary>{tr('Auftrag und verwendeter Kontext')}</summary>
+      <ConversationHistory task={task}/><p className="proposal-text">{task.prompt}</p>
+      {task.attachments?.map((source,index)=><p key={index} className="muted">{source.title} · {tr('Version')} {source.revision}</p>)}
+    </details>
+    {task.result&&<section><h3>{tr(active?'Bisheriges Ergebnis':'Ergebnis')}</h3><Answer text={task.result}/></section>}
+    {task.kind==='assistant'&&<TaskChanges taskId={task.id} writable={task.can_write===true}/>}
+    <details><summary>{tr('Verlauf dieses Durchlaufs')}</summary><ol className="lc-task-events">
+      {[...events].reverse().map(event=><li key={event.id}><time dateTime={event.created}>{new Date(event.created).toLocaleString(locale())}</time>
+        <span>{tr(event.payload.state?states[event.payload.state]||event.payload.state:event.kind==='task.created'?'Auftrag angelegt':'Status aktualisiert')}</span></li>)}
+    </ol></details>
+  </dialog>;
+}
