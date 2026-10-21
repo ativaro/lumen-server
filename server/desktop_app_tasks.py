@@ -37,6 +37,10 @@ def _guard(db, identity, request_access, device=None, csrf=None):
 
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
+    if user.get('desktop_app')=='code':
+        from .code_app_access import read_task
+        read_task(db,identity,user)
+        return _guard(db,identity,False)
     device, csrf = _proof(user)
     return _guard(db, identity, True, device, csrf)
 

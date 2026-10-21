@@ -83,6 +83,8 @@ def task_guard(db, identity):
             bound=task_guard(db,identity)
             db.execute('RESET ROLE')
             return bound
+    if db.execute('SELECT lumen_lock_code_plan_task(%s) AS bound',(identity,)).fetchone()['bound']:
+        return True
     task = db.execute('SELECT actor_id,tool_device_id,idempotency_key,rerun_of FROM tasks WHERE id=%s', (identity,)).fetchone()
     if not task or not (task['rerun_of'] or task['idempotency_key'].startswith('block:')):
         return False
@@ -137,7 +139,20 @@ def read_task(db, identity, user, *, area='tasks'):
     reader(db,user,area=area)
     from .code_library import task_entries
     task=db.execute('SELECT actor_id FROM tasks WHERE id=%s', (identity,)).fetchone()
-    if not task or task['actor_id']!=user['id'] or not task_entries(db,identity):
+    plan=db.execute('SELECT lumen_code_plan_task_readable(%s) AS valid',(identity,)).fetchone()['valid']
+    if plan is False:
+        raise HTTPException(403, 'Die gespeicherte Code-Vorschlagsbindung wurde geändert.')
+    if not task or task['actor_id']!=user['id'] or plan is None and not task_entries(db,identity):
         raise HTTPException(404, 'Dieser Auftrag gehört nicht zur Code-Sammlung.')
     reader(db,user,area=area)
     return True
+
+
+def bind_plan(db, task, user):
+    if REVISION not in user:
+        return task
+    try:
+        db.execute('SELECT lumen_bind_code_plan_task(%s,%s,%s)',(task['id'],user['device_id'],user[REVISION]))
+    except InsufficientPrivilege:
+        raise HTTPException(403,'Der Code-Vorschlag kann nicht an diese Gerätefreigabe gebunden werden.') from None
+    return task
