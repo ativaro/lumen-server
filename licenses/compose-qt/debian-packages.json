@@ -1,0 +1,392 @@
+{
+  "libc6": {
+    "version": "2.36-9+deb12u14",
+    "sha256": "40c7e1f2118531f038ca22999bd976901254e1bc5cd1b0f0211bdd064c599987",
+    "source_package": "glibc",
+    "source_version": "2.36-9+deb12u14"
+  },
+  "libegl1": {
+    "version": "1.6.0-1",
+    "sha256": "cf246da9d8979f9be80e5b9c3ce0010c09786f11a55637ff3d09f1a36d269b25",
+    "source_package": "libglvnd",
+    "source_version": "1.6.0-1"
+  },
+  "libgl1": {
+    "version": "1.6.0-1",
+    "sha256": "cf246da9d8979f9be80e5b9c3ce0010c09786f11a55637ff3d09f1a36d269b25",
+    "source_package": "libglvnd",
+    "source_version": "1.6.0-1"
+  },
+  "libglx0": {
+    "version": "1.6.0-1",
+    "sha256": "cf246da9d8979f9be80e5b9c3ce0010c09786f11a55637ff3d09f1a36d269b25",
+    "source_package": "libglvnd",
+    "source_version": "1.6.0-1"
+  },
+  "libglvnd0": {
+    "version": "1.6.0-1",
+    "sha256": "cf246da9d8979f9be80e5b9c3ce0010c09786f11a55637ff3d09f1a36d269b25",
+    "source_package": "libglvnd",
+    "source_version": "1.6.0-1"
+  },
+  "libx11-6": {
+    "version": "2:1.8.4-2+deb12u2",
+    "sha256": "0b380a7fd5b2228f26e9585e56f14812efd3350f3df307507d2bc055dfd8de3e",
+    "source_package": "libx11",
+    "source_version": "2:1.8.4-2+deb12u2"
+  },
+  "libxau6": {
+    "version": "1:1.0.9-1",
+    "sha256": "118dd263a7b91c8f21c489f949bf13281dff9e766deea92b829dac4dce66601a",
+    "source_package": "libxau",
+    "source_version": "1:1.0.9-1"
+  },
+  "libxdmcp6": {
+    "version": "1:1.1.2-3",
+    "sha256": "1bcbb50f8603fe8b86d330bfa460b772ea04fbd3c70e4499f0768b5340b9fd6e",
+    "source_package": "libxdmcp",
+    "source_version": "1:1.1.2-3"
+  },
+  "libbrotli1": {
+    "version": "1.0.9-2+b6",
+    "sha256": "24a64e5bb83d0960d1835696a1e23c0896ad6055b0ca47c66ab0eb9a766324b1",
+    "source_package": "brotli",
+    "source_version": "1.0.9-2"
+  },
+  "libbsd0": {
+    "version": "0.11.7-2",
+    "sha256": "00fd7be5d907a6bcc409a80f2d565f508673db4761d54623691f89ae3aa20fc7",
+    "source_package": "libbsd",
+    "source_version": "0.11.7-2"
+  },
+  "libcap2": {
+    "version": "1:2.66-4+deb12u3+b1",
+    "sha256": "e60a5642e12e340060e4e519a65b2eb0330be2917854841c644e36268f607d54",
+    "source_package": "libcap2",
+    "source_version": "1:2.66-4+deb12u3"
+  },
+  "libdbus-1-3": {
+    "version": "1.14.10-1~deb12u1",
+    "sha256": "4cfc9f33368f3b95429992704c96fa598818ec796046426a9979ce4d9b8b1900",
+    "source_package": "dbus",
+    "source_version": "1.14.10-1~deb12u1"
+  },
+  "libexpat1": {
+    "version": "2.5.0-1+deb12u4",
+    "sha256": "60919fe1a156395ff14511bb6ff79756c50ade2fff59ac60c9bae1d8a7fe6292",
+    "source_package": "expat",
+    "source_version": "2.5.0-1+deb12u4"
+  },
+  "libfontconfig1": {
+    "version": "2.14.1-4",
+    "sha256": "b215a61cdd3e62b5b17cc28b1852c78acb3dd38be0fb30706f7efc050dba91db",
+    "source_package": "fontconfig",
+    "source_version": "2.14.1-4"
+  },
+  "libfreetype6": {
+    "version": "2.12.1+dfsg-5+deb12u4",
+    "sha256": "70a7a0a06e6440777417f6875476cb712b03943010abed1c32297798c8cc8ed8",
+    "source_package": "freetype",
+    "source_version": "2.12.1+dfsg-5+deb12u4"
+  },
+  "libgcc-s1": {
+    "version": "12.2.0-14+deb12u1",
+    "sha256": "da8191658b3452ce9caf31638ba61dab31a38c619fa39df119812e050f592fd3",
+    "source_package": "gcc-12",
+    "source_version": "12.2.0-14+deb12u1"
+  },
+  "libgcrypt20": {
+    "version": "1.10.1-3+deb12u1",
+    "sha256": "95db2f9da663f2bfe2aabe9c72fce9d6c9ae767b912f397d7823f50bd55a1a7d",
+    "source_package": "libgcrypt20",
+    "source_version": "1.10.1-3+deb12u1"
+  },
+  "libglib2.0-0": {
+    "version": "2.74.6-2+deb12u9",
+    "sha256": "03cbcd6142c92bb14c997af557b8c73b1534710c34fe7f69788f8e8fc5fd941d",
+    "source_package": "glib2.0",
+    "source_version": "2.74.6-2+deb12u9"
+  },
+  "libgpg-error0": {
+    "version": "1.46-1",
+    "sha256": "8760fd36efa1d7186f8769d4e76a3e678045b94d54465bf6f2db5eb871c7c27f",
+    "source_package": "libgpg-error",
+    "source_version": "1.46-1"
+  },
+  "liblz4-1": {
+    "version": "1.9.4-1",
+    "sha256": "d3be0f43fe14da244f97c451bbae789c0acf868612598a69f5f22a289abeca40",
+    "source_package": "lz4",
+    "source_version": "1.9.4-1"
+  },
+  "liblzma5": {
+    "version": "5.4.1-1+deb12u2",
+    "sha256": "a2dc8fac0f496e1c58aff67018cf0c6b88336316afa5642f9335b71642e28aa8",
+    "source_package": "xz-utils",
+    "source_version": "5.4.1-1+deb12u2"
+  },
+  "libmd0": {
+    "version": "1.0.4-2",
+    "sha256": "4365ef6255ad553fce69dd4bc0e093472c5d0e41b8ea493a545cc926ce171aa6",
+    "source_package": "libmd",
+    "source_version": "1.0.4-2"
+  },
+  "libpcre2-8-0": {
+    "version": "10.42-1+deb12u1",
+    "sha256": "030511beb4d9d620ad09914c369c36ec0528dcf301d1923cc643c948ee7c6a38",
+    "source_package": "pcre2",
+    "source_version": "10.42-1+deb12u1"
+  },
+  "libpng16-16": {
+    "version": "1.6.39-2+deb12u6",
+    "sha256": "68bd3997355bc44ccb97ff5e2bb146360e762c7d9c721945a4fabf77d1349e4a",
+    "source_package": "libpng1.6",
+    "source_version": "1.6.39-2+deb12u6"
+  },
+  "libstdc++6": {
+    "version": "12.2.0-14+deb12u1",
+    "sha256": "da8191658b3452ce9caf31638ba61dab31a38c619fa39df119812e050f592fd3",
+    "source_package": "gcc-12",
+    "source_version": "12.2.0-14+deb12u1"
+  },
+  "libsystemd0": {
+    "version": "252.39-1~deb12u2",
+    "sha256": "a7d06854714a1ca99f6dbd1a1641dde5bcf28635be149f6554449618f8f427f3",
+    "source_package": "systemd",
+    "source_version": "252.39-1~deb12u2"
+  },
+  "libxcb1": {
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80",
+    "source_package": "libxcb",
+    "source_version": "1.15-1"
+  },
+  "libxkbcommon0": {
+    "version": "1.5.0-1",
+    "sha256": "5eeaeb1b6e029a0274e1573765bb0bae2926ef96a3679203faa4fd00fdaeaa88",
+    "source_package": "libxkbcommon",
+    "source_version": "1.5.0-1"
+  },
+  "zlib1g": {
+    "version": "1:1.2.13.dfsg-1",
+    "sha256": "9e5b96d63773a5d177ba264254390f792be07e41748ebd94730981c6cac31cc6",
+    "source_package": "zlib",
+    "source_version": "1:1.2.13.dfsg-1"
+  },
+  "libzstd1": {
+    "version": "1.5.4+dfsg2-5",
+    "sha256": "35e85e8e9bbb71492c5f5dddf39ed65b68775a02ad8d710c25d097b497f06c49",
+    "source_package": "libzstd",
+    "source_version": "1.5.4+dfsg2-5"
+  },
+  "fonts-liberation2": {
+    "version": "2.1.5-1",
+    "sha256": "e4593eea6be55531c930388446f950ce97b5c730f5bc5dfd0167489402e91de4",
+    "source_package": "fonts-liberation2",
+    "source_version": "2.1.5-1"
+  },
+  "fonts-noto-core": {
+    "version": "20201225-1",
+    "sha256": "075f91382875da1c4b491f1facf2586f55448705133264d98ce15cab6211b125",
+    "source_package": "fonts-noto",
+    "source_version": "20201225-1"
+  },
+  "fonts-dejavu-core": {
+    "version": "2.37-6",
+    "sha256": "63d3ba759d12804c5b31a9d5940d855c1820d1f5999e6b0872eb1c7ff045fbc9",
+    "source_package": "fonts-dejavu",
+    "source_version": "2.37-6"
+  },
+  "libdrm-amdgpu1": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1+b1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libdrm-common": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libdrm-intel1": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1+b1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libdrm-nouveau2": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1+b1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libdrm-radeon1": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1+b1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libdrm2": {
+    "source_package": "libdrm",
+    "source_version": "2.4.114-1",
+    "version": "2.4.114-1+b1",
+    "sha256": "512c9a57fd8b449aa157351da9df07bf8e19f767e496a72205a4020268ddb2e0"
+  },
+  "libedit2": {
+    "source_package": "libedit",
+    "source_version": "3.1-20221030-2",
+    "version": "3.1-20221030-2",
+    "sha256": "2b53671050f6319be6fcdcafa434e8ccb8af629359b4afc83185867204f3927d"
+  },
+  "libegl-mesa0": {
+    "source_package": "mesa",
+    "source_version": "22.3.6-1+deb12u2",
+    "version": "22.3.6-1+deb12u2",
+    "sha256": "30c36421275bf40e318d5d3e8662db6e332f97f047fa963bdb44e28ef9112232"
+  },
+  "libelf1": {
+    "source_package": "elfutils",
+    "source_version": "0.188-2.1",
+    "version": "0.188-2.1",
+    "sha256": "d754a0edec1a510561aa643040456266536e3ec26bdb22e69a11c3f7b5de2339"
+  },
+  "libgbm1": {
+    "source_package": "mesa",
+    "source_version": "22.3.6-1+deb12u2",
+    "version": "22.3.6-1+deb12u2",
+    "sha256": "30c36421275bf40e318d5d3e8662db6e332f97f047fa963bdb44e28ef9112232"
+  },
+  "libgl1-mesa-dri": {
+    "source_package": "mesa",
+    "source_version": "22.3.6-1+deb12u2",
+    "version": "22.3.6-1+deb12u2",
+    "sha256": "30c36421275bf40e318d5d3e8662db6e332f97f047fa963bdb44e28ef9112232"
+  },
+  "libglapi-mesa": {
+    "source_package": "mesa",
+    "source_version": "22.3.6-1+deb12u2",
+    "version": "22.3.6-1+deb12u2",
+    "sha256": "30c36421275bf40e318d5d3e8662db6e332f97f047fa963bdb44e28ef9112232"
+  },
+  "libglx-mesa0": {
+    "source_package": "mesa",
+    "source_version": "22.3.6-1+deb12u2",
+    "version": "22.3.6-1+deb12u2",
+    "sha256": "30c36421275bf40e318d5d3e8662db6e332f97f047fa963bdb44e28ef9112232"
+  },
+  "libllvm15": {
+    "source_package": "llvm-toolchain-15",
+    "source_version": "1:15.0.6-4",
+    "version": "1:15.0.6-4+b1",
+    "sha256": "dc2a171c75ca72818f7f4312602f27cb0e4bf6d010a86e7073a3797cb228ddff"
+  },
+  "libpciaccess0": {
+    "source_package": "libpciaccess",
+    "source_version": "0.17-2",
+    "version": "0.17-2",
+    "sha256": "59f90c1ad1face5bd0a516feb8a71e005075d532c522b64ff06b2bfeebde8fe8"
+  },
+  "libsensors-config": {
+    "source_package": "lm-sensors",
+    "source_version": "1:3.6.0-7.1",
+    "version": "1:3.6.0-7.1",
+    "sha256": "36df1f6d732ef306eba85489352b2afe329f7b54c6850c3e2094f7c5df1bc46b"
+  },
+  "libsensors5": {
+    "source_package": "lm-sensors",
+    "source_version": "1:3.6.0-7.1",
+    "version": "1:3.6.0-7.1",
+    "sha256": "36df1f6d732ef306eba85489352b2afe329f7b54c6850c3e2094f7c5df1bc46b"
+  },
+  "libwayland-client0": {
+    "source_package": "wayland",
+    "source_version": "1.21.0-1",
+    "version": "1.21.0-1",
+    "sha256": "736bf54141fa9808939ffff2691b817888ea53197484c2099e8d03b954b83e3b"
+  },
+  "libwayland-server0": {
+    "source_package": "wayland",
+    "source_version": "1.21.0-1",
+    "version": "1.21.0-1",
+    "sha256": "736bf54141fa9808939ffff2691b817888ea53197484c2099e8d03b954b83e3b"
+  },
+  "libx11-xcb1": {
+    "source_package": "libx11",
+    "source_version": "2:1.8.4-2+deb12u2",
+    "version": "2:1.8.4-2+deb12u2",
+    "sha256": "0b380a7fd5b2228f26e9585e56f14812efd3350f3df307507d2bc055dfd8de3e"
+  },
+  "libxcb-dri2-0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-dri3-0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-glx0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-present0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-randr0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-sync1": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxcb-xfixes0": {
+    "source_package": "libxcb",
+    "source_version": "1.15-1",
+    "version": "1.15-1",
+    "sha256": "4f7cb9db6bf6542f5417e3d674c780d3a5fd12291a54d63054fb576ee0cfae80"
+  },
+  "libxfixes3": {
+    "source_package": "libxfixes",
+    "source_version": "1:6.0.0-2",
+    "version": "1:6.0.0-2",
+    "sha256": "051ffe073ab38244c504bb379903b4ecda6081fb3d97d0d3dce44bc11712eef2"
+  },
+  "libxshmfence1": {
+    "source_package": "libxshmfence",
+    "source_version": "1.3-1",
+    "version": "1.3-1",
+    "sha256": "6a76b32c9174c0cb9e3d94c323a14d33d6a42bd2a61579b189cbc5addeb94abe"
+  },
+  "libxxf86vm1": {
+    "source_package": "libxxf86vm",
+    "source_version": "1:1.1.4-1",
+    "version": "1:1.1.4-1+b2",
+    "sha256": "8a18884e1be08a37bf1b8fc9a14eba800e65a98d6ea19bb5d8b0ccf35f9bbcc4"
+  },
+  "libz3-4": {
+    "source_package": "z3",
+    "source_version": "4.8.12-3.1",
+    "version": "4.8.12-3.1",
+    "sha256": "807f874c81a0dbce7d4e32b1a4e1ef1e094b9a3fe8579f34e60fda4f2077289c"
+  },
+  "xkb-data": {
+    "source_package": "xkeyboard-config",
+    "source_version": "2.35.1-1",
+    "version": "2.35.1-1",
+    "sha256": "648621d1a2180678818eb393565849bbc8b332cc521c21e009d948ea5541b3c3"
+  }
+}

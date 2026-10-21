@@ -8,6 +8,23 @@ Docker services: PostgreSQL 18.3 (PostgreSQL License), Caddy 2.11.2 (Apache-2.0)
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
+## Compose PDF: dynamically linked Qt runtime
+
+Lumen Compose uses **Qt / Qt for Python 6.12.0** under their applicable LGPLv3
+terms. The Python bindings and libraries remain replaceable; they are not
+relicensed by the Lumen EULA. See [license texts, source versions and replacement
+instructions](licenses/compose-qt/README.md), including the corresponding-source
+release requirement. The [build selector](deploy/compose_qt_runtime.py) retains
+only QtCore, QtGui, QtWidgets, their measured library dependencies, the offscreen
+platform plugin and JPEG image plugin. QtPdf, QML, Designer and their tools are
+not included. No AGPL PDF engine is added.
+
+The image supplies static Liberation 2.1.5, DejaVu 2.37 and Noto Core 20201225
+fonts. Their exact Debian copyright/license notices and those for required
+system libraries are in `licenses/compose-qt/debian/`. Generated PDFs embed the
+selected permitted TrueType fonts; the Lumen EULA does not restrict those font
+licenses or rights in your own document outputs.
+
 ## Python runtime
 
 | Package | Version | License |
@@ -49,6 +66,8 @@ whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during 
 | psycopg-pool | 3.3.3 | LGPL-3.0-only |
 | pycparser | 3.0 | BSD-3-Clause |
 | pypdf | 6.19.0 | BSD-3-Clause |
+| pyside6-essentials | 6.12.0 | LGPL-3.0-only (selected runtime) |
+| shiboken6 | 6.12.0 | LGPL-3.0-only |
 | pydantic | 2.13.5 | MIT |
 | pydantic-core | 2.46.5 | MIT |
 | pyjwt | 2.15.1 | MIT |

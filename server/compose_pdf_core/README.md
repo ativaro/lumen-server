@@ -40,16 +40,22 @@ counts, with at most 12 segments / normally 6,000 source characters per batch;
 an indivisible segment may contain up to 12,000 characters, matching the existing
 native contract.
 
-## Runtime dependencies still to integrate
+## Container runtime
 
-The Server image currently does not supply PySide6/QtCore, QtGui, QtWidgets,
-offscreen Qt platform dependencies, or a qualified static TrueType font set.
-No dependencies are installed by this patch. The host check used Python 3.14
-and PySide6 6.12.0 with existing system fonts. Qt supplies general font, color,
-image and painting primitives; no QtPdf or PyMuPDF is used. Qt/PySide LGPL terms,
-replacement/debugging rights, license/source notices, and font embedding terms
-must be included/qualified before container distribution. Native third-party
-notices remain applicable; no AGPL dependency is introduced by this extraction.
+The image build pins PySide6 Essentials and shiboken6 6.12.0. Its build-only
+`deploy/compose_qt_runtime.py` retains the measured QtCore/Gui/Widgets ELF closure,
+offscreen platform and JPEG plugin in the same installation layer. It does not
+ship QtPdf, QML, Designer or GUI tools. `/app/compose-qt-runtime.json` records
+retained file hashes and system-library paths; these are inventory data, not a
+runtime signature check that prevents library replacement.
+
+Bookworm packages provide static Liberation, DejaVu and Noto Core fonts. The
+bounded Linux amd64 qualification uses the actual isolated PDF child at UID10001
+in a network-disabled, read-only, capability-free 512MiB container. German,
+Greek, Cyrillic, mathematical symbols, bold/italic and JPEG are covered; RTL and
+characters without complete font coverage remain explicit errors. This is not
+a claim that all scripts, documents or platforms are supported. See
+`licenses/compose-qt/README.md` for exact notices, sources and replacement rights.
 
 ## Durable typed PDF jobs and UI
 
@@ -95,44 +101,27 @@ fallback is selected. PDFs are limited to one simultaneous processing worker.
 
 Source-level PG/HTTP/worker tests and an isolated real-browser run have exercised
 this path with a synthetic account and PDFs; only the external model answer was
-stubbed. This is not a Stage/Prod deployment or container qualification. The
-shipped image still lacks the dependencies below. The actual OpenCode provider,
+stubbed. This is not a Stage/Prod deployment or container qualification. The image source now supplies the qualified dependency subset below; a running
+installation changes only after its separate deployment. The actual OpenCode provider,
 container sandbox, native Desktop upload/download boundary and non-Latin font
 coverage remain release gates.
 
-### Exact runtime qualification work still required
+### Deployment and release gates
 
-- `requirements.lock`, `requirements-hashed.txt`, `deploy/Dockerfile`: pin compatible
-  PySide6 Essentials and shiboken6 (host verification used 6.12.0 on Python 3.14),
-  resolve every ELF dependency of QtCore/Gui/Widgets and the offscreen platform
-  and required image-format plugins against the actual pinned image. Do not add
-  PySide Addons/QtPdf or copy a developer site-packages tree. Verify operation as
-  UID 10001 with the existing sandbox and actual container CPU/RAM limits; the
-  child currently caps address space at 1.5 GiB and CPU at 90 seconds.
+- Keep the exact pinned wheel hashes and reviewed ELF closure in the image.
+  Container qualification is Linux amd64 / Python3.14.7 / Qt6.12.0; other
+  architectures or dependency changes need their own qualification.
 - Mount/allowlist a dedicated app-data store and a separate bounded processing
   volume, configure `LUMEN_COMPOSE_SCRATCH`, and prove missing/full/read-only
-  volumes fail without local fallback. Retain the existing publication marker,
-  reservation, immutable object and GC qualification gates.
-- Supply qualified static, embeddable TrueType families selected by
-  `lumen_pdf_text.py`: Liberation Sans, DejaVu Sans, Noto Sans, Noto Sans Math.
-  Test the supported script/style combinations and supply the exact selected
-  font files' licenses (Liberation OFL, DejaVu/Bitstream, and the exact chosen
-  Noto package's OFL/Apache notices as applicable; do not infer a license from
-  the family name). Variable/CFF/embedding-restricted/incomplete fonts and RTL output
-  still fail explicitly. The UI's bundled DM Sans is not the PDF font runtime.
-- `THIRD_PARTY_NOTICES.md`, `licenses/`, image packaging and replacement/rebuild
-  instructions: preserve the exact PySide/shiboken/Qt upstream license and
-  third-party notices, LGPL/GPL base texts, corresponding-source access/offer
-  where required, and compatible library replacement/debugging rights. Existing
-  native guidance is at `THIRD_PARTY_NOTICES.md` and
-  `native/vault-ui/LICENSES.md` in the Desktop source. Its statement that Qt is
-  separately installed does not cover a future container that bundles Qt.
-  Preserve existing pdfjs/font notices. No AGPL PDF engine is added by this code,
-  but this source-only extraction is not license clearance for a binary image.
-- Run real-provider multi-batch PDFs, original/output independent text/render
-  checks, cancellation/revocation and read admission in the actual image, then
-  Stage Panorama screenshots and the native Compose host boundary. Personal
-  production devices and accounts are not test fixtures.
+  volumes fail without local fallback. The publication marker, reservation,
+  immutable-object and GC gates remain independent requirements.
+- Supply the license/source bundle and permit compatible library replacement.
+  Before conveying an image, make its corresponding-source archives available
+  alongside it or provide a compliant written offer. Merely mentioning the
+  LGPL or linking to an upstream website does not discharge every obligation.
+- Run real-provider multi-batch PDFs, cancellation/revocation and read admission
+  against the deployed image, then Stage Panorama and the native Compose host
+  boundary. Personal production devices and accounts are not test fixtures.
 
 ## Focused host verification
 
