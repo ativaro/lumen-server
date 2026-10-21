@@ -65,14 +65,14 @@ def test_scope_is_rls_private_and_fenced_by_generation_revision_and_cancel(case)
     assert start(case)['id'] != run['id']
 
 
-def test_complete_persists_real_files_and_rejects_stale_completion(case):
+def test_prepare_persists_real_candidate_without_changing_head_and_rejects_stale_completion(case):
     _, user, _, _, entry, _ = case; run = start(case); running(run)
     with connection(user['id']) as db:
-        result = runs.complete(db, run['task_id'], run['generation'], {'main.py': 'value=2\n', 'tests/test_value.py': 'assert 2 == 2\n'})
+        result = runs.prepare(db, run['task_id'], run['generation'], {'main.py': 'value=2\n', 'tests/test_value.py': 'assert 2 == 2\n'})
     assert snapshots.load(result['snapshot'])['main.py'] == 'value=2\n'
     with connection(user['id']) as db:
-        assert db.execute('SELECT revision FROM code_project_repos WHERE entry_id=%s', (entry['id'],)).fetchone()['revision'] == 2
-        with pytest.raises(HTTPException): runs.complete(db, run['task_id'], run['generation'], {'main.py': 'stale'})
+        assert db.execute('SELECT revision FROM code_project_repos WHERE entry_id=%s', (entry['id'],)).fetchone()['revision'] == 1
+        with pytest.raises(HTTPException): runs.prepare(db, run['task_id'], run['generation'], {'main.py': 'stale'})
     with connection() as db:
         row = db.execute('SELECT header FROM storage_objects WHERE key=%s', (result['snapshot']['object_key'],)).fetchone()
         assert row['header'] is not None
@@ -82,7 +82,7 @@ def test_entry_change_or_revoked_owner_prevents_writes(case):
     _, user, _, _, entry, _ = case; run = start(case); running(run)
     with connection() as db: db.execute('UPDATE code_library SET revision=revision+1 WHERE id=%s', (entry['id'],))
     with connection(user['id']) as db:
-        with pytest.raises(HTTPException): runs.complete(db, run['task_id'], run['generation'], {'main.py': 'not published'})
+        with pytest.raises(HTTPException): runs.prepare(db, run['task_id'], run['generation'], {'main.py': 'not published'})
     with connection() as db: db.execute('UPDATE users SET active=false WHERE id=%s', (user['id'],))
     with connection(user['id']) as db:
         assert db.execute('SELECT * FROM code_project_runs').fetchall() == []
@@ -93,7 +93,7 @@ def test_expired_or_replaced_worker_cannot_publish(case, change):
     _, user, _, _, _, _ = case; run = start(case); running(run)
     with connection() as db: db.execute('UPDATE tasks SET '+change+' WHERE id=%s', (run['task_id'],))
     with connection(user['id']) as db:
-        with pytest.raises(HTTPException): runs.complete(db, run['task_id'], run['generation'], {'main.py': 'not published'})
+        with pytest.raises(HTTPException): runs.prepare(db, run['task_id'], run['generation'], {'main.py': 'not published'})
 
 
 def test_rls_and_column_grants_reject_forged_binding(case):

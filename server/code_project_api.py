@@ -1,10 +1,10 @@
-"""Current private source heads; no initialization, execution or result publication."""
+"""Private source heads and explicit candidate publication; execution remains gated."""
 import json
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from psycopg.errors import UndefinedFunction, UndefinedTable
 from .auth import current_user
 from .code_library import record
@@ -119,3 +119,88 @@ def sources(identity: UUID, request: Request, entry_revision: int = Query(ge=1),
 @bridge.get('/{identity}/sources')
 def paired_sources(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(device_user)):
     return _sources(identity, entry_revision, user, request)
+
+
+class InitialSources(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    entry_revision: int = Field(ge=1)
+    files: dict[str, str]
+
+
+class ApplyCandidate(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    entry_revision: int = Field(ge=1)
+    repo_revision: int = Field(ge=1)
+    sha256: str = Field(pattern='^[a-f0-9]{64}$')
+
+
+def _initialize(identity, body, user, request):
+    from .code_app_access import request as app_request
+    from .code_project_runs import initialize
+    if request.query_params:
+        raise HTTPException(422, 'Unbekannte Quellenauswahl.')
+    with connection(user['id']) as db:
+        with app_request(db, user):
+            current_reader(db, user, result=True)
+            _entry(db, identity, body.entry_revision, user)
+            repo = initialize(db, identity, user, body.files, entry_revision=body.entry_revision)
+            current_reader(db, user, result=True)
+            response = JSONResponse(Sources(entry_id=identity, entry_revision=body.entry_revision,
+                repo_revision=repo['revision'], sha256=repo['snapshot']['sha256'], files=body.files).model_dump(mode='json'),
+                headers={'Cache-Control': 'no-store'})
+            current_reader(db, user, result=True)
+            return response
+
+
+def _candidate(identity, run_id, revision, user, request):
+    from .code_project_results import candidate
+    if set(request.query_params) - {'entry_revision'}:
+        raise HTTPException(422, 'Unbekannte Prüffassung.')
+    with connection(user['id']) as db:
+        value = candidate(db, identity, run_id, revision, user)
+        response = JSONResponse(value, headers={'Cache-Control': 'no-store'})
+        current_reader(db, user, result=True)
+        return response
+
+
+def _apply(identity, run_id, body, user, request):
+    from .code_app_access import request as app_request
+    from .code_project_results import apply
+    if request.query_params:
+        raise HTTPException(422, 'Unbekannte Prüffassung.')
+    with connection(user['id']) as db:
+        with app_request(db, user):
+            value = apply(db, identity, run_id, user, **body.model_dump())
+            response = JSONResponse(value, headers={'Cache-Control': 'no-store'})
+            current_reader(db, user, result=True)
+            return response
+
+
+@router.post('/{identity}/sources')
+def initialize_sources(identity: UUID, body: InitialSources, request: Request, user=Depends(current_user)):
+    return _initialize(identity, body, user, request)
+
+
+@bridge.post('/{identity}/sources')
+def paired_initialize_sources(identity: UUID, body: InitialSources, request: Request, user=Depends(device_user)):
+    return _initialize(identity, body, user, request)
+
+
+@router.get('/{identity}/coding-runs/{run_id}')
+def coding_candidate(identity: UUID, run_id: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(current_user)):
+    return _candidate(identity, run_id, entry_revision, user, request)
+
+
+@bridge.get('/{identity}/coding-runs/{run_id}')
+def paired_coding_candidate(identity: UUID, run_id: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(device_user)):
+    return _candidate(identity, run_id, entry_revision, user, request)
+
+
+@router.post('/{identity}/coding-runs/{run_id}/apply')
+def apply_candidate(identity: UUID, run_id: UUID, body: ApplyCandidate, request: Request, user=Depends(current_user)):
+    return _apply(identity, run_id, body, user, request)
+
+
+@bridge.post('/{identity}/coding-runs/{run_id}/apply')
+def paired_apply_candidate(identity: UUID, run_id: UUID, body: ApplyCandidate, request: Request, user=Depends(device_user)):
+    return _apply(identity, run_id, body, user, request)

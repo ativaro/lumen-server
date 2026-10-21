@@ -38,9 +38,9 @@ def manifest(run, files, diff, test):
             conflict()
     if diff['exit_code']!=int(digest!=run['base_snapshot']['sha256']): conflict()
     state='completed' if test['exit_code']==0 else 'failed'
-    return dict(version=1,profile='python-v1',run_id=str(run['id']),entry_id=str(run['entry_id']),task_id=str(run['task_id']),
+    return dict(version=2,profile='python-v1',run_id=str(run['id']),entry_id=str(run['entry_id']),task_id=str(run['task_id']),
                 generation=run['generation'],entry_revision=run['entry_revision'],base_repo_revision=run['repo_revision'],
-                result_repo_revision=run['repo_revision']+int(state=='completed'),state=state,source_sha256=digest,
+                proposed_repo_revision=run['repo_revision']+1,publication='prepared' if state=='completed' else 'rejected',state=state,source_sha256=digest,
                 files={name:hashlib.sha256(text.encode()).hexdigest() for name,text in files.items()},diff=diff,test=test)
 
 
@@ -113,7 +113,7 @@ def read(db, run, task):
 
 
 def finalize(db, task_id, generation, files, diff, test):
-    """Own transaction/savepoint: a missing mandatory manifest rolls back head and task metadata."""
+    """Own transaction/savepoint: a missing mandatory manifest rolls back candidate and task metadata."""
     from .files import immutable_file
     from .content import event, personal_storage
     with db.transaction():
@@ -138,12 +138,7 @@ def finalize(db, task_id, generation, files, diff, test):
         if (task['actor_id'],task['tool_device_id'],task['generation'])!=origin:conflict()
         identity=artifact_id(run)
         if task['artifact_id'] or db.execute('SELECT 1 FROM files WHERE id=%s',(identity,)).fetchone():conflict()
-        if report['state']=='completed':
-            runs.complete(db,task_id,generation,files)
-        else:
-            with snapshots.store(db,run['entry_id'],files) as snapshot:
-                runs.guard(db,task_id,generation)
-                db.execute("UPDATE code_project_runs SET state='failed',result_snapshot=%s,updated=now() WHERE id=%s",(Jsonb(snapshot),run['id']))
+        runs.prepare(db,task_id,generation,files,state=report['state'])
         raw=json.dumps(report,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
         if len(raw)>MAX_MANIFEST:raise HTTPException(413,'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
         user={'id':run['owner_id']}
@@ -152,7 +147,7 @@ def finalize(db, task_id, generation, files, diff, test):
         with connection() as objects:
             encrypted=objects.execute('SELECT header FROM storage_objects WHERE target_id=%s AND key=%s',(row['storage_target'],str(identity))).fetchone()
         if not encrypted or encrypted['header'] is None:conflict()
-        summary='Python-Test bestanden. Code-Ergebnis gespeichert.' if report['state']=='completed' else 'Python-Test fehlgeschlagen. Prüffassung gespeichert; Projektdateien unverändert.'
+        summary='Python-Test bestanden. Prüffassung bereit; Projektdateien bleiben bis zum Übernehmen unverändert.' if report['state']=='completed' else 'Python-Test fehlgeschlagen. Prüffassung gespeichert; Projektdateien unverändert.'
         changed=db.execute('''UPDATE tasks SET state=%s,result=%s,artifact_id=%s,lease_until=NULL,revision=revision+1,updated=now()
             WHERE id=%s AND actor_id=%s AND generation=%s AND state='running' AND lease_until>clock_timestamp()
              AND tool_device_id IS NOT DISTINCT FROM %s
@@ -244,3 +239,63 @@ def latest(db, identity, revision, user):
     value=read(db,run,task)
     current_reader(db,user,result=True)
     return value
+
+
+def selected(db, identity, run_id, revision, user):
+    """The selected run keeps its original authority and its current request."""
+    current_reader(db, user, result=True)
+    from .desktop_app_tasks import check_reader
+    check_reader(db, user)
+    item = runs.entry(db, identity, user)
+    if item['revision'] != revision:
+        raise HTTPException(409, 'Code-Eintrag inzwischen geändert. Bitte neu laden.')
+    run = db.execute('SELECT * FROM code_project_runs WHERE id=%s AND entry_id=%s', (run_id, identity)).fetchone()
+    if not run:
+        raise HTTPException(404, 'Coding-Auftrag nicht gefunden.')
+    runs.origin(db, run_id)
+    # Entry -> repository -> run matches the producer and worker lock order.
+    db.execute('SELECT entry_id FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
+    run = db.execute('SELECT * FROM code_project_runs WHERE id=%s AND entry_id=%s FOR UPDATE', (run_id, identity)).fetchone()
+    if not run:
+        conflict()
+    task = db.execute('SELECT * FROM tasks WHERE id=%s', (run['task_id'],)).fetchone()
+    return run, task
+
+
+def candidate(db, identity, run_id, revision, user):
+    run, task = selected(db, identity, run_id, revision, user)
+    value = read(db, run, task)
+    current_reader(db, user, result=True)
+    return dict(**value, run_id=str(run_id), publication='applied' if run['applied_revision'] else value['manifest']['publication'],
+                applied_revision=run['applied_revision'])
+
+
+def apply(db, identity, run_id, user, *, entry_revision, repo_revision, sha256):
+    """Apply exactly the reviewed candidate, never an automatic worker publication."""
+    from .content import event
+    run, task = selected(db, identity, run_id, entry_revision, user)
+    repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
+    value = read(db, run, task)
+    if (value['manifest']['state'] != 'completed' or value['manifest']['test']['exit_code'] != 0
+            or value['manifest']['source_sha256'] != sha256 or run['repo_revision'] != repo_revision
+            or not repo or run['generation'] != task['generation']):
+        conflict()
+    if run['applied_revision'] is not None:
+        if repo['revision'] != run['applied_revision'] or repo['snapshot'] != run['result_snapshot']:
+            conflict()
+    else:
+        if repo['revision'] != repo_revision or repo['snapshot'] != run['base_snapshot']:
+            raise HTTPException(409, 'Projektdateien inzwischen geändert; Prüffassung nicht übernommen.')
+        changed = db.execute('''UPDATE code_project_repos SET snapshot=%s,revision=revision+1,updated=now()
+            WHERE entry_id=%s AND revision=%s RETURNING revision''',
+            (Jsonb(run['result_snapshot']), identity, repo_revision)).fetchone()
+        if not changed:
+            conflict()
+        run = db.execute('''UPDATE code_project_runs SET applied_revision=%s,applied_at=now(),updated=now()
+            WHERE id=%s AND applied_revision IS NULL RETURNING *''', (changed['revision'], run_id)).fetchone()
+        if not run:
+            conflict()
+        event(db, task['workspace_id'], 'code.applied', {'id': str(identity), 'run_id': str(run_id)})
+    runs.origin(db, run_id)
+    current_reader(db, user, result=True)
+    return dict(run_id=str(run_id), publication='applied', applied_revision=run['applied_revision'], sha256=sha256)

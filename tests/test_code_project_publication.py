@@ -60,7 +60,7 @@ def referenced(source, position):
     files = {'main.py': 'value = 2\n'}
     if position == 'base':
         with connection(source.user['id']) as db:
-            runs.complete(db, run['task_id'], run['generation'], files)
+            runs.prepare(db, run['task_id'], run['generation'], files)
         return run['base_snapshot'], run
     digest = hashlib.sha256(snapshots.encode(files)).hexdigest()
 

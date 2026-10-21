@@ -157,14 +157,13 @@ def guard(db, task_id, generation):
     return run
 
 
-def complete(db, task_id, generation, files):
+def prepare(db, task_id, generation, files, *, state='completed'):
+    """Persist a candidate only; the project head changes solely on explicit Apply."""
+    if state not in ('completed', 'failed'):
+        raise HTTPException(422, 'Ungültiger Coding-Prüfstatus.')
     run = guard(db, task_id, generation)
     with snapshots.store(db, run['entry_id'], files) as snapshot:
         guard(db, task_id, generation)
-        changed = db.execute('''UPDATE code_project_repos SET snapshot=%s,revision=revision+1,updated=now()
-            WHERE entry_id=%s AND revision=%s RETURNING entry_id''',
-            (Jsonb(snapshot), run['entry_id'], run['repo_revision'])).fetchone()
-        if not changed:
-            raise HTTPException(409, 'Projektdateien inzwischen geändert; Ergebnis nicht übernommen.')
-        db.execute("UPDATE code_project_runs SET state='completed',result_snapshot=%s,updated=now() WHERE id=%s", (Jsonb(snapshot), run['id']))
-        return dict(id=run['id'], snapshot=snapshot, revision=run['repo_revision']+1)
+        db.execute('UPDATE code_project_runs SET state=%s,result_snapshot=%s,updated=now() WHERE id=%s',
+                   (state, Jsonb(snapshot), run['id']))
+        return dict(id=run['id'], snapshot=snapshot, revision=run['repo_revision'])
