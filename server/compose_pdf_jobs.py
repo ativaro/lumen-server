@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from contextlib import nullcontext
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
@@ -196,9 +197,9 @@ def process(task, check, progress, respond):
             lock(db, task['id'])
 
 
-def result(identity, user):
+def result(identity, user, *, transaction=None):
     from .jobs import public_task
-    with connection(user['id']) as db:
+    with nullcontext(transaction) if transaction is not None else connection(user['id']) as db:
         _request_reader(db, user)
         task = db.execute("SELECT * FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone()
         if not task:
@@ -238,16 +239,16 @@ def pdf_history(user=Depends(current_user)):
         _request_reader(db, user)
         rows = db.execute("SELECT id FROM tasks WHERE actor_id=%s AND kind='compose_pdf' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 20",
                           (user['id'],)).fetchall()
-    items = []
-    for row in rows:
-        try:
-            items.append(result(row['id'], user))
-        except HTTPException as error:
-            if error.status_code not in (403, 404):
-                raise
-    with connection(user['id']) as db:
+        items = []
+        for row in rows:
+            try:
+                with db.transaction():
+                    items.append(result(row['id'], user, transaction=db))
+            except HTTPException as error:
+                if error.status_code not in (403, 404):
+                    raise
         _request_reader(db, user)
-    return items
+        return items
 
 
 @router.get('/{identity}')
