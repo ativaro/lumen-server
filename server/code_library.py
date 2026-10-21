@@ -11,6 +11,7 @@ from .code_library_contract import definition, export_template, import_template,
 from .context import ContextRef
 from .jobs import TaskRequest, submit, get_task, public_task
 from .project_collections import project
+from .mobile_devices import lock
 
 router = APIRouter(prefix='/api/code-library')
 
@@ -186,9 +187,12 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
 @router.post('')
 def create(body: Entry, user=Depends(current_user), operation_id: UUID | None = None):
     with connection(user['id']) as db:
+        lock(db,user,'code')
         if operation_id is not None:bindings(db,body,user)
         row=insert_entry(db,body,user,uuid5(user['id'],'code-create:'+str(operation_id)) if operation_id is not None else None)
-    return public(row)
+        result=public(row)
+        lock(db,user,'code')
+        return result
 
 
 def insert_entry(db,body,user,identity=None,*,legacy_import=False):
@@ -218,8 +222,12 @@ def import_entry(body: dict, user=Depends(current_user)):
     entry=Entry(**item)
     if entry.kind=='app':
         # Explicit template import preserves legacy data recovery, not normal app creation.
-        with connection(user['id']) as db:row=insert_entry(db,entry,user,legacy_import=True)
-        return public(row)
+        with connection(user['id']) as db:
+            lock(db,user,'code')
+            row=insert_entry(db,entry,user,legacy_import=True)
+            result=public(row)
+            lock(db,user,'code')
+            return result
     return create(entry, user)
 
 
@@ -254,6 +262,7 @@ def details(identity: UUID, user=Depends(current_user)):
 @router.put('/{identity}')
 def edit(identity: UUID, body: Edit, user=Depends(current_user)):
     with connection(user['id']) as db:
+        lock(db,user,'code')
         entries=lock_entries(db,[identity,*[a.id for a in body.adopt]],[body.definition['routine_id']] if body.definition.get('routine_id') else [])
         old=next((row for row in entries if row['id']==identity),None)
         if old is None:raise HTTPException(404,'Sammlungseintrag nicht gefunden.')
@@ -296,7 +305,9 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')==3:
             from .code_block_triggers import configure
             configure(db,record(db,identity))
-        return public(record(db, identity))
+        result=public(record(db, identity))
+        lock(db,user,'code')
+        return result
 
 
 @router.get('/{identity}/template')

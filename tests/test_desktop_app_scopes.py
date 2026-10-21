@@ -34,7 +34,7 @@ def app_client(native, user, device, app):
     response = client.post(EXCHANGE, json=app_ticket(native, user, device, app))
     assert response.status_code == 200, response.text
     assert response.json()['app'] == app
-    assert response.json()['access'] == ('read_write' if app in ('notes', 'projects') else 'read')
+    assert response.json()['access'] == ('read_write' if app in ('notes', 'projects', 'code') else 'read')
     client.headers['X-Lumen-CSRF'] = response.json()['csrf']
     return client
 
@@ -111,7 +111,9 @@ def test_project_and_code_reads_keep_existing_object_rls_and_deny_other_app_rout
     created = projects.post('/api/project-collections', json={'id': str(uuid4()), 'title': 'App project'})
     assert created.status_code == 200, created.text
     assert projects.get('/api/project-collections/' + created.json()['id']).json()['project']['title'] == 'App project'
-    assert code.post('/api/code-library', json={'kind': 'tool', 'title': 'Not enabled'}).status_code == 403
+    saved = code.post('/api/code-library', json={'kind': 'tool', 'title': 'Lumen draft'})
+    assert saved.status_code == 200, saved.text
+    assert code.post('/api/code-library/' + saved.json()['id'] + '/runs', json={}).status_code == 403
 
 
 @pytest.mark.parametrize('app,area', APPS.items())

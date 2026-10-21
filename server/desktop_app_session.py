@@ -95,7 +95,7 @@ def exchange(body: Exchange, request: Request, response: Response):
         db.execute('UPDATE desktop_app_logins SET consumed=true,session_hash=%s WHERE token_hash=%s',
                    (digest(token), digest(body.ticket)))
         result = {'csrf': csrf, 'user_id': body.user_id, 'device_id': body.device_id,
-                  'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects') else 'read', 'expires': session['expires']}
+                  'app': body.app, 'access': 'read_write' if body.app in ('notes', 'projects', 'code') else 'read', 'expires': session['expires']}
         response.set_cookie('lumen_session', token, httponly=True, samesite='strict',
                             secure=os.getenv('LUMEN_COOKIE_SECURE', 'true') == 'true', max_age=900, path='/')
         response.headers['Cache-Control'] = 'no-store'
@@ -132,6 +132,11 @@ def authorize(request, user):
         ('POST', '/api/translate'), ('GET', '/api/tasks/{identity}'),
     }:
         return  # The producer and result reader retain their actor transaction.
+    if app == 'code' and (request.method, path) in {
+        ('POST', '/api/code-library'), ('POST', '/api/code-library/import'), ('PUT', '/api/code-library/{identity}'),
+        ('POST', '/api/code-library/clock-preview'),
+    }:
+        return  # Catalogue writers retain their current app publication lock.
     if app == 'projects' and (request.method, path) in {
         ('POST', '/api/project-collections/{project_id}/source-preview'),
         ('POST', '/api/project-collections'),
@@ -153,7 +158,8 @@ def authorize(request, user):
                          '/api/project-collections/resources/search',
                          '/api/project-collections/resources/project-task/{identity}',
                          '/api/project-collections/{identity}/question-sources'},
-            'code': {'/api/code-library', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
+            'code': {'/api/code-library', '/api/code-library/capabilities', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
+                     '/api/code-library/{identity}/block-trigger',
                      '/api/code-library/{identity}/sources',
                      '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
                      '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
