@@ -9,7 +9,7 @@ from .auth import current_user
 from .content import access, event
 from .context import ContextRef, validate
 from .db import connection
-from .jobs import NewTask, get_task, history, submit, public_task
+from .jobs import NewTask, get_task, history, submit, public_task, _control_access
 
 router = APIRouter(prefix="/api/tasks")
 TERMINAL = ("completed", "failed", "cancelled", "interrupted")
@@ -26,6 +26,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     access(user, old["workspace_id"], True)
     key = f"rerun:{identity}:{body.request_id}"
     with connection(user["id"]) as db:
+        _control_access(db, identity, user)
         from . import project_chat
         project_scope=project_chat.lookup(db,identity)
         if project_scope:project_chat.lock(db,project_scope)
@@ -53,7 +54,11 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             (user["id"], identity, key, "project:" + str(body.request_id)),
         ).fetchone()
         if replay:
-            return public_task(get_task(replay['id'], user))
+            from .desktop_app_tasks import access as replay_access
+            replay_access(db, replay['id'], user)
+            result = public_task(get_task(replay['id'], user))
+            _control_access(db, identity, user)
+            return result
         current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         allowed = current["state"] in TERMINAL or (
             current["state"] == "paused" and not current["routine_id"] and not old["project_item_id"]
@@ -149,6 +154,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
         if project_scope:project_chat.inherit(db,result,project_scope,user)
         db.execute("UPDATE tasks SET rerun_of=%s WHERE id=%s", (identity, result["id"]))
         event(db, old["workspace_id"], "task.rerun", {"id": str(result["id"]), "previous": str(identity)})
+        _control_access(db, identity, user)
     return public_task(get_task(result["id"], user))
 
 
@@ -161,6 +167,7 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
     task = get_task(identity, user)
     access(user, task["workspace_id"], True)
     with connection(user["id"]) as db:
+        _control_access(db, identity, user)
         row = db.execute("SELECT * FROM routines WHERE id=%s FOR UPDATE", (task["routine_id"],)).fetchone()
         if not row:
             raise HTTPException(404, "Automation nicht gefunden.")
@@ -176,6 +183,7 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
         for item in stopped:
             event(db, task["workspace_id"], "task.changed", {"id": str(item["id"]), "state": "cancelled"})
         event(db, task["workspace_id"], "routine.changed", {"id": str(row["id"])})
+        _control_access(db, identity, user)
     return public_task(get_task(identity, user))
 
 

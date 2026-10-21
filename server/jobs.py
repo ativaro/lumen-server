@@ -417,17 +417,26 @@ def get_task(identity: UUID, user=Depends(current_user)):
     return row
 
 
+def _control_access(db, identity, user):
+    from . import desktop_app_tasks
+    bound = desktop_app_tasks.lock(db, identity)
+    desktop_app_tasks.access(db, identity, user)
+    return bound
+
+
 @router.post("/tasks/{identity}/cancel")
 def cancel_task(identity: UUID, user=Depends(current_user)):
     row = get_task(identity, user)
     access(user, row["workspace_id"], True)
     with connection(user["id"]) as db:
+        _control_access(db, identity, user)
         changed = db.execute(
             "UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=%s AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id",
             (identity,),
         ).fetchone()
         if changed:
             event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
+        _control_access(db, identity, user)
     return public_task(get_task(identity, user))
 
 
@@ -438,7 +447,9 @@ def dismiss_task(identity: UUID, user=Depends(current_user)):
     if row["state"] not in ("completed", "cancelled", "failed", "interrupted"):
         raise HTTPException(409, "Auftrag ist noch aktiv.")
     with connection(user["id"]) as db:
+        _control_access(db, identity, user)
         db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (identity,))
+        _control_access(db, identity, user)
     return {"ok": True}
 
 
