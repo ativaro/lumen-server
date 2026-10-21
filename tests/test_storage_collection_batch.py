@@ -15,8 +15,14 @@ from test_code_project_publication import marker, state
 
 
 def candidates(source, count):
-    return [snapshots.store(source.entry['id'], {'own-orphan.txt': 'Own candidate ' + str(i)})
-            for i in range(count)]
+    result = []
+    for i in range(count):
+        with pytest.raises(RuntimeError, match='Own orphan fixture'), connection(source.user['id']) as db:
+            db.execute('SELECT 1')
+            with snapshots.store(db, source.entry['id'], {'own-orphan.txt': 'Own candidate ' + str(i)}) as snapshot:
+                result.append(snapshot)
+                raise RuntimeError('Own orphan fixture')
+    return result
 
 
 def test_code_reference_helper_keeps_single_pair_contract_and_bounded_input(source):
