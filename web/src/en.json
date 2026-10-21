@@ -4087,5 +4087,11 @@
   "Projekt- und Ordnerquellen sind hier noch nicht verfügbar. Bestehende Zuordnungen bleiben erhalten.": "Project and folder sources are not available here yet. Existing links are preserved.",
   "Öffne die Notiz zum Korrigieren in Lumen Notes.": "Open the note in Lumen Notes to correct it.",
   "Ursprung: dieser Durchlauf": "Origin: this run",
-  "Verknüpfte Notizen kannst du in Lumen Notes öffnen.": "You can open linked notes in Lumen Notes."
+  "Verknüpfte Notizen kannst du in Lumen Notes öffnen.": "You can open linked notes in Lumen Notes.",
+  "Die ursprüngliche Projekt-Gerätefreigabe ist nicht mehr gültig.": "The original project device permission is no longer valid.",
+  "Das Projektgespräch kann nicht an diese Gerätefreigabe gebunden werden.": "This project conversation cannot be bound to this device permission.",
+  "Projektgespräche geben keine Dateien anderer Apps frei.": "Project conversations do not grant access to files from other apps.",
+  "Dieses Gespräch gehört nicht zum Projekt.": "This conversation does not belong to the project.",
+  "Bitte eine Frage im Projekt oder ein bestehendes Projektgespräch öffnen.": "Please ask a question in the project or open an existing project conversation.",
+  "Bitte ein projektgebundenes Gespräch starten.": "Please start a project conversation."
 }

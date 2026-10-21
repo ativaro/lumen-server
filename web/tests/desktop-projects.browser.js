@@ -23,8 +23,7 @@ async page=>{
  });
  await page.goto(origin+'/tests/desktop-projects.html?app=projects&presentation=desktop');
  await page.getByRole('button',{name:'Lumen Gartenplanung',exact:true}).click();
- assert(await page.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).isDisabled(),'Unavailable project conversation offered');
- assert(await page.getByText('Projektgespräche sind in diesem Desktopfenster noch nicht verfügbar. Quellen und Aufgaben bleiben bearbeitbar.',{exact:true}).isVisible(),'Missing project chat capability explanation');
+ assert(await page.getByRole('textbox',{name:'Frage zum Projekt',exact:true}).isEnabled(),'Qualified project conversation is unavailable');
  assert(await page.getByRole('button',{name:'Lumen Gartenideen',exact:false}).first().isDisabled(),'Cross-app note opener offered');
  await page.getByRole('button',{name:'Bearbeiten',exact:true}).click();const editor=page.getByRole('dialog',{name:'Projekt bearbeiten',exact:true});
  await editor.getByRole('textbox',{name:'Name',exact:true}).fill('Lumen Gartenplanung neu');await editor.getByRole('button',{name:'Speichern',exact:true}).click();await editor.waitFor({state:'hidden'});assert(project.title==='Lumen Gartenplanung neu','Project write did not persist');

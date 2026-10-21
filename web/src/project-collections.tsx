@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, FolderOpen, Plus, Search, X } from "lucide-react";
 import { api, type Task } from "./api";
 import { tr, locale } from "./i18n";
@@ -8,6 +8,7 @@ import "./project-collections.css";
 import { ProjectJournal, assignable, resultKinds, type JournalView } from "./project-journal";
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
+import {ProjectConversation} from "./project-conversation";
 import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
@@ -26,6 +27,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
+  const [chat,setChat]=useState<Task|null>(null),[chatDirty,setChatDirty]=useState(false);
+  const updateChat=useCallback((next:Task)=>setChat(current=>current?.id===next.id&&current.revision>next.revision?current:next),[]);
   const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
@@ -49,8 +52,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   const editable = writable && !data?.project.archived;
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, question, membersDirty, picking, kind, webLink, onDirty]);
-  useEffect(() => { setQuestion(""); setView("journal"); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected]);
+  useEffect(() => { onDirty(Boolean(draft || chatDirty || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, chatDirty, question, membersDirty, picking, kind, webLink, onDirty]);
+  useEffect(() => { setQuestion(""); setChat(null); setView("journal"); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected]);
   useEffect(()=>{
     if(!folder){folderDialog.current?.close();return;}
     folderDialog.current?.showModal();setFolderFiles([]);setFolderNext(null);
@@ -109,7 +112,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
   }
   async function sendQuestion() {
-    if(embedded||!data||busy||!question.trim()||!beforeQuestion())return;
+    if(!data||busy||!question.trim()||!beforeQuestion())return;
     const request=detailRequest.current, project=data.project, text=question.trim();
     let submission=questionRequest.current;
     if(!submission||submission.project!==project.id||submission.question!==text) {
@@ -119,7 +122,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     try {
       const result=await api<{task:Task}>(`/project-collections/${project.id}/questions`,{request_id:submission.id,revision:project.revision,question:text,project_chat:true,sources:[]});
       if(request!==detailRequest.current||request?.signal.aborted)return;
-      setQuestion("");questionRequest.current=null;openQuestion(result.task);
+      setQuestion("");questionRequest.current=null;if(embedded)setChat(result.task);else openQuestion(result.task);
     }catch(error){if(request===detailRequest.current&&!request?.signal.aborted)setError((error as Error).message);}
     finally{setBusy(false);}
   }
@@ -152,8 +155,9 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     setPicking(false); setRefresh(x => x + 1);
   }
   function openReference(ref: ProjectReference) {
-    if (!ref.available || !ref.resource || embedded&&ref.kind!=="project_task") return;
-    if (ref.kind === "folder") setFolder(ref.resource);
+    if (!ref.available || !ref.resource || embedded&&!["project_task","conversation"].includes(ref.kind)) return;
+    if(embedded&&ref.kind==="conversation") { void action(async()=>setChat(await api<Task>("/conversations/"+ref.resource_id))); }
+    else if (ref.kind === "folder") setFolder(ref.resource);
     else if (ref.kind !== "url") {
       const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;
       void action(() => openResource(ref.kind, id));
@@ -175,7 +179,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   function closeEditor() { if (!busy && confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setDraft(null); }
 
   function selectProject(id: string) {
-    if (question.trim() && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    if ((question.trim()||chatDirty) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setSelected(id); onSelect(id); setError("");
   }
   const visible = projects.filter(p => p.archived === archived);
@@ -216,14 +220,14 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
           <button onClick={() => openPlanning(data.project)}>{tr("Planung und Projektmaterial")}</button>
           {data.project.role === "manager" && <button onClick={() => setMembers(true)}>{tr("Projektmitglieder")}</button>}
-          <ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
+          {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
             busy={busy} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={setView}
             ask={() => void sendQuestion()}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
             open={openReference}
-            unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>
+            unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>}
 
         </>}
       </article>

@@ -38,6 +38,13 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
                 if error.status_code==403:
                     raise Denied() from None
                 raise
+        if not bound:
+            from .project_app_access import task_guard as project_guard
+            try:
+                bound=project_guard(db,identity)
+            except HTTPException as error:
+                if error.status_code==403:raise Denied() from None
+                raise
         return bound
     except InsufficientPrivilege:
         raise Denied() from None
@@ -45,6 +52,9 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
 
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
+    if user.get('desktop_app')=='projects':
+        from .project_app_access import read_task
+        return read_task(db,identity,user)
     if user.get('desktop_app')=='code':
         from .code_app_access import read_task
         read_task(db,identity,user)
@@ -107,6 +117,9 @@ def _reader(user):
 
 def check_reader(db, user, *, area='tasks'):
     """Validate a list reader even when no task rows are visible."""
+    if user.get('desktop_app')=='projects':
+        from .project_app_access import reader
+        return reader(db,user,area=area)
     if user.get('desktop_app')=='code':
         from .code_app_access import reader
         return reader(db,user,area=area)
@@ -124,11 +137,13 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    if user.get('desktop_app')=='projects':
+        from .project_app_access import read_task
+        return read_task(db,identity,user,area=area)
     from .code_project_runs import task_origin
     if task_origin(db, identity):
         check_reader(db, user, area=area)
-        # Coding artifacts retain their verified JSON/byte contract. This bool
-        # selects the pure-text transport contract; it is not the access check.
+        # Coding artifacts use verified JSON transport, not the pure-text contract.
         return area != 'artifacts'
     if user.get('desktop_app')=='code':
         if db.execute("SELECT 1 FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone():

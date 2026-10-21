@@ -503,6 +503,8 @@ def question_source_belongs(db,project_id,ref,*,historical=False):
 def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
     from .context import ContextRef
     from .jobs import TaskRequest, submit, public_task
+    if user.get('desktop_app')=='projects' and not body.project_chat:
+        raise HTTPException(403,'Bitte ein projektgebundenes Gespräch starten.')
     if not body.question.strip():
         raise HTTPException(400, "Bitte eine Frage eingeben.")
     if len({(ref.kind, ref.id) for ref in body.sources}) != len(body.sources):
@@ -521,7 +523,8 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
               "Starte oder ändere keine weiteren Aufgaben.\n" + "\n".join(citations))
     if body.project_chat:
         prompt = body.question.strip()
-    with connection(user["id"]) as db:
+    from .project_app_access import request as app_request,bind as app_bind
+    with connection(user["id"]) as db,app_request(db,user) as actor:
         # One lock order for project mutations; task/link creation commits atomically.
         current = project(db, identity)
         writable = current["role"] in ("manager", "editor") and not current["archived"]
@@ -532,14 +535,14 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
         if not replay and current["revision"] != body.revision:
             raise HTTPException(409, "Projekt inzwischen geändert. Bitte Quellen neu laden.")
         for ref in body.sources:
-            grant(user, ref.kind)
+            grant(actor, ref.kind)
             if ref.kind=='file':
                 source=resource(db,'file',ref.id)
                 if not source or source['revision']!=ref.revision:
                     raise HTTPException(409,'Die gewählte Dateiversion ist nicht mehr aktuell.')
             if not question_source_belongs(db,identity,ref):
                 raise HTTPException(409, "Eine gewählte Quelle gehört nicht mehr zu diesem Projekt.")
-        task = submit(TaskRequest(prompt=prompt, attachments=[ContextRef(**ref.model_dump()) for ref in body.sources], idempotency_key=key), user, transaction=db)
+        task = submit(TaskRequest(prompt=prompt, attachments=[ContextRef(**ref.model_dump()) for ref in body.sources], idempotency_key=key), actor, transaction=db)
         for ref in body.sources:
             if ref.kind=='file':
                 source=resource(db,'file',ref.id)
@@ -550,7 +553,8 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
         chat_scope = None
         if body.project_chat:
             from .project_chat import bind
-            chat_scope=bind(db,task,user,identity,[ref.model_dump(mode='json') for ref in body.sources] or None)
+            chat_scope=bind(db,task,actor,identity,[ref.model_dump(mode='json') for ref in body.sources] or None)
+        app_bind(db,task,actor)
         linked = False
         if writable:
             linked = db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'conversation',%s) ON CONFLICT DO NOTHING RETURNING resource_id", (identity, task["conversation_id"])).fetchone() is not None

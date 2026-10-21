@@ -265,6 +265,10 @@ def _replay(db, body, user, request_hash):
 
 
 def submit(body, user, *, transaction=None, snapshots=None):
+    if user.get('desktop_app')=='projects':
+        from .project_app_access import followup
+        with nullcontext(transaction) if transaction is not None else connection(user['id']) as db:
+            return followup(db,body,user)
     body, request_hash = _request(body, user)
     with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
         from . import project_chat, desktop_app_tasks

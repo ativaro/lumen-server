@@ -22,6 +22,8 @@ def bound(task):
 
 def current(db, scope):
     from .project_collections import project
+    from .project_app_access import task_guard
+    task_guard(db,scope['task_id'])
     # Adding another conversation must not invalidate existing immutable source snapshots.
     return project(db,scope['project_id'])
 
