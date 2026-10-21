@@ -30,11 +30,12 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 libgl1=1.6.0-1 libegl1=1.6.0-1 libdbus-1-3=1.14.10-1~deb12u1 libxkbcommon0=1.5.0-1 fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock requirements-hashed.txt ./
-RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt
+COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py
 COPY deploy/fetch_engine.py /tmp/fetch_engine.py
 RUN python /tmp/fetch_engine.py && rm /tmp/fetch_engine.py
-RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
