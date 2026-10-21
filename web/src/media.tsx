@@ -47,6 +47,7 @@ export function Media({
     [error, setError] = useState("");
   const [records, setRecords] = useState<AudioRecord[]>([]), [record, setRecord] = useState<AudioRecord | null>(null);
   const [recordTitle, setRecordTitle] = useState(""), [trash, setTrash] = useState(false);
+  const visibleRecords = record && record.archived === trash && !records.some(row => row.id === record.id && row.revision >= record.revision) ? [record, ...records.filter(row => row.id !== record.id)] : records;
   const newId = useRef(crypto.randomUUID()), savedDraft = useRef("");
   const recordRequest = useRef<AbortController | null>(null), requestedRecord = useRef<string | undefined>(undefined);
   useEffect(() => () => { recordRequest.current?.abort(); requestedRecord.current = undefined; }, []);
@@ -260,8 +261,8 @@ export function Media({
             <button disabled={busy || recordingDirty} aria-pressed={trash} onClick={() => setTrash(!trash)}><Trash2 size={16}/>{tr(trash ? "Zurück" : "Papierkorb")}</button>
             <button disabled={busy || recordingDirty} onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) clearRecord(); }}><Plus size={16}/>{tr("Neuer Inhalt")}</button>
           </div></div>
-        {!records.length && <p className="muted">{tr(trash ? "Der Papierkorb ist leer." : "Speichere eine Agenda oder die Quellen für dein nächstes Hörstück.")}</p>}
-        {records.map(value => <div className="list-row" key={value.id}>
+        {!visibleRecords.length && <p className="muted">{tr(trash ? "Der Papierkorb ist leer." : "Speichere eine Agenda oder die Quellen für dein nächstes Hörstück.")}</p>}
+        {visibleRecords.map(value => <div className="list-row" key={value.id}>
           <button disabled={busy || recordingDirty} onClick={() => run(() => loadRecord(value.id))}>{value.title}</button>
           <button disabled={busy || recordingDirty} aria-label={tr(value.archived ? "Wiederherstellen" : "In Papierkorb verschieben") + ": " + value.title}
             onClick={() => run(async () => {

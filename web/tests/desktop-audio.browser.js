@@ -111,6 +111,16 @@ async page => {
     assert(await page.locator('main').evaluate(node=>node.scrollWidth<=node.clientWidth),'Audio contents clip at '+theme+'/'+width);
     const path='output/playwright/audio-studio/'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:'disabled'});images.push(path);
   }
+  const late={id:'70000000-0000-4000-8000-000000000001',title:'Lumen Neu übernommen',mode:'radio',revision:1,archived:false,text:'Eigener neuer Inhalt',attachments:[],recording:null};
+  records.push(late);
+  await page.route('**/api/media/records?archived=false',route=>route.fulfill({json:[]}));
+  await page.goto(origin+'/?app=media&record='+late.id+'&presentation=desktop');
+  await page.waitForFunction(title=>document.querySelector('[aria-label="Audio-Titel"]')?.value===title,late.title);
+  assert(await page.getByRole('button',{name:'In Papierkorb verschieben: '+late.title,exact:true}).count()===1,'Native record missing from contents after direct capture');
+  await page.getByRole('button',{name:'Neuer Inhalt',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('[aria-label="Audio-Titel"]')?.value);
+  assert(await page.evaluate(id=>window.__lumenOpenReference({app:'media',id}),late.id)===true,'Same-ID native reference rejected');
+  await page.waitForFunction(title=>document.querySelector('[aria-label="Audio-Titel"]')?.value===title,late.title);
   assert(uploads===2&&transcriptions===1&&details>=1,'Missing or repeated upload/transcription/poll');
   assert(!blocked.length,JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));
   return {passed:true,apiMocked:true,rawUploads:uploads,transcriptions,resultWithinAudio:true,draftHooksWithoutAutosubmit:true,preservedLateDraft:true,persistedReopen:true,trashRestore:true,images,calls};

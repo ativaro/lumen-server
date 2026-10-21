@@ -301,6 +301,7 @@ function App() {
       { id: string; title: string; kind: string }[]
     >([]),
     [jump, setJump] = useState<{ id: string; kind: string } | null>(readAppRoute().jump);
+  const [referenceRevision, setReferenceRevision] = useState(0);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useEffect(() => {
     if (page === "reader") setReaderVisited(true);
@@ -315,7 +316,7 @@ function App() {
     if (page === "note" && document.querySelector('[data-lumen-notes-busy="true"]')) return null;
     if (note?.dataset.documentId === next.jump?.id) return true;
     if (unsaved && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
-    setJump(next.jump); return true;
+    setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
   useAccountPreferences(desktop ? undefined : profile?.user.id);
   useEffect(() => {
@@ -954,7 +955,7 @@ function App() {
           </div>}
           {page === "media" && (
             <Media
-              key={profile.user.id}
+              key={profile.user.id + ":" + referenceRevision}
               embedded={desktop}
               initialRecord={jump?.kind === "record" ? jump.id : undefined}
               canCreate={canCreate}
@@ -1003,7 +1004,7 @@ function App() {
             />
           </div>}
           {page === "projects" && <>
-            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections initialId={jump?.kind === "project" ? jump.id : undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
+            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               openPlanning={project => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask({project}); }}
               beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
               openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
@@ -1043,7 +1044,7 @@ function App() {
               action={action}
             />
           )}
-          {page === "code" && <CodeLibrary initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
+          {page === "code" && <CodeLibrary key={referenceRevision} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
               openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}
