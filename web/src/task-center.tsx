@@ -188,6 +188,7 @@ export function TaskCenter({
   const activeCount = tasks.filter((t) => !terminal.has(t.state)).length;
   const canRerun =
     selected &&
+    selected.kind !== "compose_pdf" &&
     writable &&
     (selected.actor_id === userId || !!selected.project_item_id) &&
     (terminal.has(selected.state) ||
@@ -333,6 +334,7 @@ export function TaskCenter({
               {tr(statusDetail(selected))}
             </p>
             <div className="task-primary-actions">
+              {selected.kind === "compose_pdf" && <button onClick={() => openSource("translate")}>{tr("Lumen Compose öffnen")}</button>}
               {selected.kind === "assistant" && !selected.routine_id && !selected.project_item_id && !selected.watch_snapshot && (
                 <button onClick={() => openConversation(selected)}>{tr("Zum Gespräch")}</button>
               )}

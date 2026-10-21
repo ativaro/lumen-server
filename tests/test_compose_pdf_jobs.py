@@ -56,6 +56,22 @@ def create(ready, key=None):
     return pdf.submit(ready['raw'], dict(mode='correct'), key or uuid4().hex, ready['actor'])
 
 
+def test_generic_pdf_rerun_returns_guidance_instead_of_untyped_task(ready):
+    reply=ready['owner'].post('/api/translate/pdf?mode=correct',content=ready['raw'],
+        headers={'Content-Type':'application/pdf','X-Lumen-Operation':uuid4().hex})
+    assert reply.status_code==200,reply.text
+    task=reply.json()
+    with connection() as db:
+        task=db.execute("UPDATE tasks SET state='failed',revision=revision+1 WHERE id=%s RETURNING *",
+                        (task['id'],)).fetchone()
+        before=db.execute('SELECT count(*) n FROM tasks').fetchone()['n']
+    response=ready['owner'].post('/api/tasks/'+str(task['id'])+'/rerun',
+        json={'revision':task['revision'],'request_id':str(uuid4())})
+    assert response.status_code==409,response.text
+    assert 'Lumen Compose' in response.json()['detail']
+    with connection() as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==before
+
+
 def test_pdf_submission_replays_and_never_uses_text_or_audio_proofs(ready):
     key = uuid4().hex
     task = create(ready, key)

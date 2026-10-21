@@ -38,6 +38,8 @@ def _check_rerun(db, current, body, project_item_id):
 @router.post("/{identity}/rerun")
 def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     old = get_task(identity, user)
+    if old['kind']=='compose_pdf':
+        raise HTTPException(409,'PDF-Aufträge in Lumen Compose mit der gewünschten Bearbeitung erneut anlegen.')
     access(user, old["workspace_id"], True)
     key = f"rerun:{identity}:{body.request_id}"
     with connection(user["id"]) as db:
