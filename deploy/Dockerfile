@@ -47,6 +47,10 @@ COPY --from=voice-build /build/voice/bin/llama-tts /usr/local/bin/llama-tts
 COPY --chown=lumen:lumen server ./server
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY licenses ./licenses
+COPY deploy/Dockerfile deploy/compose_qt_runtime.py requirements.lock requirements-hashed.txt /app/licenses/qt/build/
+ADD --checksum=sha256:a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307 --chmod=0644 https://download.qt.io/official_releases/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/qtbase-everywhere-src-6.12.0.tar.xz
+ADD --checksum=sha256:099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751 --chmod=0644 https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz /app/licenses/qt/sources/pyside-setup-everywhere-src-6.12.0.tar.xz
+RUN chmod 755 /app/licenses/qt /app/licenses/qt/sources /app/licenses/qt/build
 USER 10001:10001
 EXPOSE 8000
 CMD ["uvicorn","server.app:app","--host","0.0.0.0","--port","8000","--no-access-log"]

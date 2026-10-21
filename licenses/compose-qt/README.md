@@ -28,7 +28,7 @@ redistribution, relinking or debugging rights required by those licenses.
 The presence of GPL texts in this notice set is not a claim that a GPL-only Qt
 module is linked into Lumen. Lumen's own code is not relicensed by this document.
 
-## Corresponding source and redistribution gate
+## Included corresponding source
 
 `SOURCES.json` identifies the exact upstream source archives, HTTPS locations and
 SHA256 values. These two archives cover Qt Base6.12.0 and PySide/Shiboken6.12.0;
@@ -36,14 +36,18 @@ they include upstream build instructions. The ICU source tag is recorded too.
 The deployment repository contains the Lumen build selection script and pinned
 requirements needed to reproduce its packaging changes.
 
-**Before conveying a matching binary image, the distributor must make the
-corresponding source available alongside it, or provide a compliant written
-source offer and fulfil it.** Preserve the source archives, this notice set and
-the exact packaging scripts for that release. A generic upstream link, this
-README alone, or an inaccessible private build directory is not a substitute.
-These files prepare that release requirement; they do not claim that a public
-source-distribution endpoint or a written offer has already been established.
-No blanket legal certification of a future distribution is made here.
+The matching image includes both complete archives at
+`/app/licenses/qt/sources/`, readable by the same UID10001 as the application.
+The Dockerfile retrieves them using fixed SHA256 checksums. This makes source
+access independent of an external service, a separate account or a later
+request to the distributor. The build selector, Dockerfile and Python dependency
+pins are included at `/app/licenses/qt/build/`; upstream retained file contents
+are unmodified. The notice and source-pin files remain under
+`/app/licenses/compose-qt/`.
+
+Keep these sources, recipes and notices with any matching redistributed image.
+This supplies the recorded source set; it is not a blanket legal certification
+of unrelated dependencies, downstream changes or future distributions.
 
 The archives recorded for this release are:
 
@@ -52,8 +56,9 @@ The archives recorded for this release are:
 | qtbase-everywhere-src-6.12.0.tar.xz | a951bd163c7b80fc6b8c88d7668fb56abf91c152373e13c10666763238131307 |
 | pyside-setup-everywhere-src-6.12.0.tar.xz | 099c1a597cf33c1b000e11cf68a0b82d216fb802bf81726efc720394f10c7751 |
 
-Official URLs are in `SOURCES.json`. Verify downloads against these hashes. Do not
-substitute another Qt release while retaining this manifest or its notices.
+Official URLs are in `SOURCES.json`. The same files are already included in the
+image; verify them against these hashes after extraction. Do not substitute
+another Qt release while retaining this manifest or its notices.
 
 ## Replacing or rebuilding the libraries
 

@@ -13,8 +13,8 @@ whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during 
 Lumen Compose uses **Qt / Qt for Python 6.12.0** under their applicable LGPLv3
 terms. The Python bindings and libraries remain replaceable; they are not
 relicensed by the Lumen EULA. See [license texts, source versions and replacement
-instructions](licenses/compose-qt/README.md), including the corresponding-source
-release requirement. The [build selector](deploy/compose_qt_runtime.py) retains
+instructions](licenses/compose-qt/README.md). Complete pinned Qt/PySide source
+archives and the build recipe are included under `/app/licenses/qt/`. The [build selector](deploy/compose_qt_runtime.py) retains
 only QtCore, QtGui, QtWidgets, their measured library dependencies, the offscreen
 platform plugin and JPEG image plugin. QtPdf, QML, Designer and their tools are
 not included. No AGPL PDF engine is added.

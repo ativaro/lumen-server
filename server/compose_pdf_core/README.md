@@ -116,9 +116,10 @@ coverage remain release gates.
   volumes fail without local fallback. The publication marker, reservation,
   immutable-object and GC gates remain independent requirements.
 - Supply the license/source bundle and permit compatible library replacement.
-  Before conveying an image, make its corresponding-source archives available
-  alongside it or provide a compliant written offer. Merely mentioning the
-  LGPL or linking to an upstream website does not discharge every obligation.
+  The image carries complete pinned Qt/PySide sources at
+  `/app/licenses/qt/sources/` and its build recipe at `/app/licenses/qt/build/`;
+  preserve those files and notices with redistributed images. This is not a
+  blanket certification of unrelated dependencies or downstream changes.
 - Run real-provider multi-batch PDFs, cancellation/revocation and read admission
   against the deployed image, then Stage Panorama and the native Compose host
   boundary. Personal production devices and accounts are not test fixtures.

@@ -20,5 +20,5 @@
     "license": "https://raw.githubusercontent.com/unicode-org/icu/release-73-2/icu4c/LICENSE"
   },
   "packaging": "deploy/compose_qt_runtime.py keeps the measured ELF closure; upstream retained file contents are not edited.",
-  "publication": "Supply these exact source archives alongside any conveyed image or a compliant written source offer. A link in this file is not a source-distribution service."
+  "publication": "The image contains the two complete archives at /app/licenses/qt/sources and the build recipe at /app/licenses/qt/build, readable by the application UID. Preserve them with redistributed images."
 }
