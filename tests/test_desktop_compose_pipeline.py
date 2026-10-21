@@ -1,8 +1,9 @@
 """Internal Compose pipeline on real PG/queue; model output is a deterministic fixture."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from threading import Event
 from time import monotonic
-from uuid import uuid4
+from uuid import uuid4, uuid5, NAMESPACE_URL
 
 import pytest
 from fastapi import HTTPException
@@ -373,18 +374,57 @@ def test_old_native_text_task_stays_unbound_and_runs_its_legacy_path(pipeline, m
 
 
 @pytest.mark.parametrize('stage', ['progress', 'final'])
-def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatch, stage):
+@pytest.mark.parametrize('encrypted', [False, True])
+def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatch, stage, encrypted):
+    from server import storage
+    from server.auth import digest
+    from server.storage_crypto import encoded_size
+
     task = seeded(pipeline)
+    receipt = binding(task['id'])
+    identity = uuid5(NAMESPACE_URL, 'lumen-result:' + str(task['id']))
+    key, content = str(identity), b'EXPIRED-FINAL'
+    destination = storage.target(category='app_data')
+    budget_before = storage.capacity(destination)['used']
+    assert pipeline[-2].get('/api/me').status_code == 200
+    assert receipt['session_hash'] == digest(pipeline[-2].cookies['lumen_session'])
     with connection() as db:
+        db.execute('UPDATE storage_targets SET encryption_enabled=%s WHERE id=%s', (encrypted, destination['id']))
+        assert db.execute('SELECT token_hash FROM sessions WHERE csrf=%s',
+                          (pipeline[-1]['csrf'],)).fetchone()['token_hash'] == receipt['session_hash']
         db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (pipeline[-1]['csrf'],))
     original, waited = worker.event, []
+    observed, pending_events = [], []
+
+    def publication():
+        with connection() as observer:
+            marker = observer.execute('SELECT target_id,key FROM storage_gc WHERE target_id=%s AND key=%s',
+                                      (destination['id'], key)).fetchone()
+            item = observer.execute('SELECT target_id,key,size,sha256,header FROM storage_objects WHERE target_id=%s AND key=%s',
+                                    (destination['id'], key)).fetchone()
+        return marker, item
 
     def event(db, workspace, kind, payload):
         original(db, workspace, kind, payload)
         content = db.execute('SELECT result FROM tasks WHERE id=%s', (task['id'],)).fetchone()['result']
         if content and (kind == 'task.completed' if stage == 'final' else kind == 'task.changed' and payload.get('state') == 'running'):
+            assert db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone() == dict(role='lumen_app', actor=str(task['actor_id']))
+            assert bool(db.execute('SELECT id FROM files WHERE id=%s', (identity,)).fetchone()) == (stage == 'final')
+            pending_events.append(db.execute("SELECT id FROM events WHERE kind=%s AND payload->>'id'=%s ORDER BY id DESC LIMIT 1",
+                                             (kind, str(task['id']))).fetchone()['id'])
+            marker, item = publication()
+            physical = None
+            if stage == 'final':
+                with storage.RawObjects(destination).open(key) as source:
+                    physical = source.read()
+                with storage.Objects(destination).open(key) as source:
+                    assert source.read() == content.encode()
+            observed.append((marker, item, physical, storage.capacity(destination)['used']))
             waited.append(True)
             Event().wait(1.05)
+            with connection() as observer:
+                assert observer.execute('SELECT expires<clock_timestamp() expired FROM sessions WHERE token_hash=%s',
+                                        (receipt['session_hash'],)).fetchone()['expired']
 
     def model(row, context, check, progress):
         if stage == 'progress':
@@ -400,6 +440,35 @@ def test_expiry_during_event_publication_rolls_back_content(pipeline, monkeypatc
         assert row['state'] == 'cancelled' and row['result'] == '' and row['artifact_id'] is None
         assert not db.execute("SELECT id FROM files WHERE purpose='task_result'").fetchone()
         assert not db.execute("SELECT id FROM events WHERE kind='task.completed'").fetchone()
+        assert db.execute('SELECT actor_id FROM tasks WHERE id=%s', (task['id'],)).fetchone()['actor_id'] == task['actor_id']
+        assert len(pending_events) == 1
+        assert not db.execute('SELECT id FROM events WHERE id=%s', (pending_events[0],)).fetchone()
+    assert pipeline[-2].get('/api/me').status_code == 401
+    assert binding(task['id']) == receipt
+    marker, item = publication()
+    if stage == 'progress':
+        assert observed == [(None, None, None, budget_before)]
+        assert marker is None and item is None
+        assert storage.capacity(destination)['used'] == budget_before
+    else:
+        assert marker == dict(target_id=destination['id'], key=key), 'Expired final Put must retain its exact committed cleanup journal'
+        assert observed[0][0] == marker and observed[0][1] == item
+        assert item['size'] == len(content) and item['sha256'] == hashlib.sha256(content).hexdigest()
+        assert (item['header'] is not None) == encrypted
+        with storage.RawObjects(destination).open(key) as source:
+            physical = source.read()
+        assert physical == observed[0][2]
+        assert len(physical) == (encoded_size(len(content)) if encrypted else len(content))
+        assert (physical == content) == (not encrypted)
+        assert storage.capacity(destination)['used'] == observed[0][3] == budget_before + len(physical)
+        with storage.Objects(destination).open(key) as source:
+            assert source.read() == content
+    storage.collect_deleted()
+    assert publication() == (None, None)
+    assert storage.capacity(destination)['used'] == budget_before
+    with pytest.raises(HTTPException) as error:
+        storage.RawObjects(destination).open(key)
+    assert error.value.status_code == 404
 
 
 @pytest.mark.parametrize('wait_on', ['existing_receipt', 'fresh_ack'])
