@@ -105,13 +105,13 @@ def bind_project(source, role):
 
 
 @pytest.mark.parametrize('channel', ['browser', 'code', 'mobile', 'native'])
-@pytest.mark.parametrize('role', ['owner', 'reader'])
+@pytest.mark.parametrize('role', ['owner', 'manager', 'editor', 'reader'])
 def test_project_owner_without_member_and_actual_reader_keep_source_read_policy(source, channel, role):
     _, identity = bind_project(source, role)
     with connection() as db:
         member = db.execute('SELECT role FROM project_collection_members WHERE project_id=%s AND user_id=%s',
                             (identity, source.user['id'])).fetchone()
-        assert member is None if role == 'owner' else member['role'] == 'reader'
+        assert member is None if role == 'owner' else member['role'] == role
     client, user, _ = credential(source.case, channel, ['code'])
     response = client.get(url(source, channel))
     assert response.status_code == 200, response.text
