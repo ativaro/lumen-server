@@ -2,9 +2,13 @@
 import hashlib
 import io
 import json
+from contextlib import contextmanager
 from pathlib import PurePosixPath
 from uuid import UUID, uuid5
 from fastapi import HTTPException
+from psycopg import sql
+from psycopg.pq import TransactionStatus
+from psycopg.types.json import Jsonb
 
 MAX_FILE = 512 * 1024
 MAX_FILES = 256
@@ -59,14 +63,33 @@ def decode(raw):
     return files
 
 
-def store(entry_id, files):
-    from .storage import Objects, dedicated, target
+@contextmanager
+def store(db, entry_id, files):
+    """Borrow the metadata transaction; rollback leaves a collectable marker."""
+    from . import storage
+    from .db import connection
+    if db.info.transaction_status != TransactionStatus.INTRANS:
+        raise RuntimeError('Eine aktive Code-Veröffentlichungstransaktion ist erforderlich.')
     raw = encode(files)
     digest = hashlib.sha256(raw).hexdigest()
-    destination = dedicated(target(category='app_data'))
+    destination = storage.dedicated(storage.target(category='app_data'))
     key = str(uuid5(UUID(str(entry_id)), 'coding:' + digest))
-    Objects(destination).put(key, io.BytesIO(raw), encrypt=True)
-    return dict(storage_target=destination['id'], object_key=key, size=len(raw), sha256=digest)
+    snapshot = dict(storage_target=destination['id'], object_key=key, size=len(raw), sha256=digest)
+    with connection() as marker:
+        marker.execute('SELECT 1')
+        storage._register_publication(marker, destination['id'], key)
+    with storage._publication_lock(db, destination['id'], key):
+        storage.Objects(destination).put(key, io.BytesIO(raw), encrypt=True)
+        yield snapshot
+        if not db.execute('''SELECT 1 FROM code_project_repos WHERE entry_id=%s AND snapshot=%s
+            UNION ALL SELECT 1 FROM code_project_runs WHERE entry_id=%s AND result_snapshot=%s LIMIT 1''',
+            (entry_id, Jsonb(snapshot), entry_id, Jsonb(snapshot))).fetchone():
+            raise RuntimeError('Die Code-Fassung wurde nicht veröffentlicht.')
+        role = db.execute('SELECT current_role AS role').fetchone()['role']
+        with db.transaction():
+            db.execute('RESET ROLE')
+            db.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s', (destination['id'], key))
+            db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
 
 
 def load(snapshot):

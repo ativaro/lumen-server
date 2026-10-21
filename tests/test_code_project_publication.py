@@ -1,4 +1,4 @@
-"""Explicit private fixture markers, not productive Code-marker generation or Init acceptance."""
+"""Code references and the shared collector retain published and malformed data safely."""
 from contextlib import contextmanager
 import hashlib
 import io
@@ -25,7 +25,7 @@ from test_code_project_runs import start, running
 def marker(snapshot):
     # Only this disposable fixture schedules the real Code object for collection.
     with connection() as db:
-        db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s)',
+        db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING',
                    (snapshot['storage_target'], snapshot['object_key']))
 
 
@@ -43,7 +43,13 @@ def state(snapshot):
 
 
 def orphan(source):
-    return snapshots.store(source.entry['id'], {'orphan.txt': 'Only this private fixture writes these bytes.\n'})
+    item = source.owner.post('/api/code-library', json={'kind': 'code', 'title': 'Private rollback fixture'}).json()
+    with connection(source.user['id']) as db:
+        repo = runs.initialize(db, item['id'], source.user,
+                               {'orphan.txt': 'Only this private fixture writes these bytes.\n'},
+                               entry_revision=item['revision'])
+        db.rollback()
+    return repo['snapshot']
 
 
 def referenced(source, position):
@@ -243,6 +249,9 @@ def test_marker_sql_failure_restores_role_uid_xid_and_releases_partial_pin(sourc
 def test_missing_marker_does_not_recreate_or_commit_the_borrower(source):
     from fastapi import HTTPException
     snapshot = orphan(source)
+    with connection() as registration:
+        registration.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s',
+                             (snapshot['storage_target'], snapshot['object_key']))
     with connection(source.user['id']) as db:
         before = actor(db)
         with pytest.raises(HTTPException) as error:

@@ -125,9 +125,9 @@ def finalize(db, task_id, generation, files, diff, test):
         if report['state']=='completed':
             runs.complete(db,task_id,generation,files)
         else:
-            snapshot=snapshots.store(run['entry_id'],files)
-            runs.guard(db,task_id,generation)
-            db.execute("UPDATE code_project_runs SET state='failed',result_snapshot=%s,updated=now() WHERE id=%s",(Jsonb(snapshot),run['id']))
+            with snapshots.store(db,run['entry_id'],files) as snapshot:
+                runs.guard(db,task_id,generation)
+                db.execute("UPDATE code_project_runs SET state='failed',result_snapshot=%s,updated=now() WHERE id=%s",(Jsonb(snapshot),run['id']))
         raw=json.dumps(report,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
         if len(raw)>MAX_MANIFEST:raise HTTPException(413,'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
         user={'id':run['owner_id']}

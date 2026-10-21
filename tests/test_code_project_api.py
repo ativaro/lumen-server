@@ -310,9 +310,10 @@ def test_original_repo_head_changes_after_real_io_deny_without_adopting_new_head
             if change == 'revision':
                 db.execute('UPDATE code_project_repos SET revision=revision+1 WHERE entry_id=%s', (source.entry['id'],))
             else:
-                different = snapshots.store(source.entry['id'], {'different.py': 'Different actual bytes\n'})
-                db.execute('UPDATE code_project_repos SET snapshot=%s WHERE entry_id=%s',
-                           (Jsonb(different), source.entry['id']))
+                db.execute('SELECT 1')
+                with snapshots.store(db, source.entry['id'], {'different.py': 'Different actual bytes\n'}) as different:
+                    db.execute('UPDATE code_project_repos SET snapshot=%s WHERE entry_id=%s',
+                               (Jsonb(different), source.entry['id']))
         return value
     monkeypatch.setattr(api, 'load', changed)
     response = source.owner.get(url(source))
