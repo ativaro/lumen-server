@@ -10,7 +10,7 @@ from .db import connection
 from .code_library import record
 from .code_blocks import parse
 from .jobs import submit,TaskRequest,cancel_task
-from .code_app_access import request as app_request,run_actor,effects,REVISION
+from .code_app_access import request as app_request,run_actor,effects,bind_plan,REVISION
 
 router=APIRouter(prefix='/api/code-library')
 TERMINAL=('completed','cancelled')
@@ -236,14 +236,14 @@ def typed_proposal_task(db,prompt,key,description,user):
             raise HTTPException(409,'Auftrags-ID wurde bereits anders verwendet.')
         # Replay pre-envelope tasks through submit's original hash guard, even after catalogue changes.
         if len(prompt)<=20000:
-            try:return submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
+            try:return bind_plan(db,submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db),user)
             except HTTPException as error:
                 if error.status_code!=409:raise
     envelope='Lumen Ablaufvorschlag '+hashlib.sha256(prompt.encode()).hexdigest()
     task=submit(TaskRequest(kind='text_transform',prompt=envelope,idempotency_key=key),user,transaction=db)
     if not previous:
         task=db.execute('UPDATE tasks SET prompt=%s,title=%s,tools_enabled=false WHERE id=%s RETURNING *',(prompt,description.strip()[:100] or 'Lumen Ablaufvorschlag',task['id'])).fetchone()
-    return task
+    return bind_plan(db,task,user)
 
 
 def proposal_plan(task):
@@ -258,7 +258,8 @@ def first_proposal(body:Proposal,user=Depends(current_user)):
     from .code_block_proposals import prompt
     from .jobs import public_task
     key='block-proposal:new:'+hashlib.sha256(body.idempotency_key.encode()).hexdigest()
-    with connection(user['id']) as db:return public_task(typed_proposal_task(db,prompt(body.request),key,body.request,user))
+    with connection(user['id']) as db,app_request(db,user) as user:
+        return public_task(typed_proposal_task(db,prompt(body.request),key,body.request,user))
 
 
 @router.get('/block-proposal/{task_id}')
@@ -274,7 +275,7 @@ def first_proposal_draft(task_id:UUID,user=Depends(current_user)):
 def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
     from .code_blocks import CATALOG,LEGACY_KINDS
     from .jobs import public_task
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity,True)
         if item['kind']!='automation' or item['archived']:raise HTTPException(409,'Automation nicht verfügbar.')
         if json.loads(item['definition'].get('flow','{}')).get('version')==3:
@@ -292,7 +293,7 @@ def proposal(identity:UUID,body:Proposal,user=Depends(current_user)):
                 prompt=previous['prompt']
             task=submit(TaskRequest(kind='text_transform',prompt=prompt,idempotency_key=key),user,transaction=db)
         db.execute('UPDATE code_library SET last_task=%s,last_used=now() WHERE id=%s',(task['id'],identity))
-        return public_task(task)
+        return public_task(bind_plan(db,task,user))
 
 
 @router.get('/{identity}/block-proposal/{task_id}')
@@ -315,7 +316,7 @@ class PreviewPlan(BaseModel):
 
 @router.post('/{identity}/block-preview')
 def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity)
         if item['kind']!='automation' or item['archived'] or item['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
         if json.loads(item['definition'].get('flow','{}')).get('version')==3:

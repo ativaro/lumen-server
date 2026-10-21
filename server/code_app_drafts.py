@@ -10,6 +10,7 @@ from .db import connection
 from .code_library import record, public
 from .code_library_contract import definition
 from .jobs import TaskRequest, submit, public_task
+from .code_app_access import request as app_request,bind_plan
 
 router=APIRouter(prefix='/api/code-library')
 
@@ -25,10 +26,10 @@ def creation_plan(body:Goal,user=Depends(current_user)):
     from .code_goal import proposal
     try:prompt=proposal(body.goal)
     except ValueError as error:raise HTTPException(422,str(error))
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         task=submit(TaskRequest(prompt=prompt,kind='text_transform',idempotency_key='code-plan:'+body.idempotency_key),user,transaction=db)
         task=db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s RETURNING *',(task['id'],)).fetchone()
-        return public_task(task)
+        return public_task(bind_plan(db,task,user))
 
 
 @router.get('/creation-plan/{identity}')

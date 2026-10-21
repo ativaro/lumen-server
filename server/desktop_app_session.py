@@ -138,6 +138,11 @@ def authorize(request, user):
         ('POST', '/api/code-library/{identity}/block-runs'),
         ('POST', '/api/code-library/{identity}/block-runs/{run_id}'),
         ('PATCH', '/api/code-library/{identity}/block-trigger'),
+        ('POST', '/api/code-library/creation-plan'),
+        ('POST', '/api/code-library/block-proposal'),
+        ('POST', '/api/code-library/{identity}/block-proposal'),
+        ('POST', '/api/code-library/{identity}/block-preview'),
+        ('POST', '/api/tasks/{identity}/cancel'),
     }:
         return  # Catalogue writers retain their current app publication lock.
     if app == 'projects' and (request.method, path) in {
@@ -164,6 +169,9 @@ def authorize(request, user):
             'code': {'/api/code-library', '/api/code-library/capabilities', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
                      '/api/code-library/{identity}/block-trigger',
                      '/api/tasks/{identity}',
+                     '/api/code-library/creation-plan/{identity}',
+                     '/api/code-library/block-proposal/{task_id}',
+                     '/api/code-library/{identity}/block-proposal/{task_id}',
                      '/api/code-library/{identity}/sources',
                      '/api/code-library/{identity}/app-versions', '/api/code-library/{identity}/app-versions/{revision}',
                      '/api/code-library/{identity}/app-tests', '/api/code-library/{identity}/block-runs'},
