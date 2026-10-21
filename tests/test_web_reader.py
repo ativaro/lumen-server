@@ -152,14 +152,15 @@ def test_worker_and_mcp_share_public_reader(monkeypatch):
         return {"url": url, "text": "Unseen article fact 4781", "next_offset": None, "untrusted": True}
 
     monkeypatch.setattr(web, "read", read)
-    task = client.post(
+    response = client.post(
         "/api/tasks",
         json={
-            "workspace_id": str(user["workspace_id"]),
             "prompt": "Summarize https://example.test/article",
             "idempotency_key": str(uuid4()),
         },
-    ).json()
+    )
+    assert response.status_code == 200, response.text
+    task = response.json()
     rounds = []
 
     def respond(task, context, check, progress):
