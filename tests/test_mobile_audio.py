@@ -155,7 +155,7 @@ def after_audio_projection(monkeypatch, callback):
                         return rows
                     return SimpleNamespace(fetchall=fetchall)
                 return cursor
-            yield SimpleNamespace(execute=execute, info=db.info)
+            yield SimpleNamespace(execute=execute, info=db.info, transaction=db.transaction)
 
     monkeypatch.setattr(media, 'connection', instrumented)
 
