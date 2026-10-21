@@ -567,6 +567,35 @@ def file_record(identity, user):
         return _read_file(db, identity, user)[0]
 
 
+def _consumer_file(db, identity, user):
+    """Keep an artifact consumer's real reader and source ACL through its decision."""
+    from .desktop_app_tasks import check_reader
+
+    actor = db.execute("SELECT current_role role,lumen_uid()::text actor").fetchone()
+    if actor["role"] != "lumen_app" or actor["actor"] != str(user["id"]):
+        raise HTTPException(403, "Die Dateitransaktion gehört nicht zu diesem Benutzer.")
+    check_reader(db, user, area="artifacts")
+    row, _ = _read_file(db, identity, user)
+    scope = row["workspace_id"]
+    # Ordinary files have no task reader to hold their source membership.
+    with db.transaction():
+        db.execute("RESET ROLE")
+        membership = db.execute(
+            "SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s FOR SHARE",
+            (row["workspace_id"], user["id"]),
+        ).fetchone()
+        db.execute("SET LOCAL ROLE lumen_app")
+        if not membership:
+            raise HTTPException(403, "Die Dateifreigabe wurde entzogen.")
+    if not db.execute("SELECT id FROM files WHERE id=%s FOR SHARE", (identity,)).fetchone():
+        raise HTTPException(404, "Datei nicht gefunden.")
+    row, _ = _read_file(db, identity, user)
+    if row["workspace_id"] != scope:
+        raise HTTPException(409, "Der Dateibereich wurde während des Lesens geändert.")
+    check_reader(db, user, area="artifacts")
+    return row
+
+
 @router.get("/files/{identity}")
 def metadata(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:

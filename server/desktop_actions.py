@@ -1,6 +1,7 @@
 """Outbound-only, one-file desktop requests. No local paths or executable commands."""
 
 from typing import Literal
+from contextlib import contextmanager
 from datetime import datetime
 from ipaddress import IPv4Address
 from uuid import UUID, uuid4
@@ -10,7 +11,7 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .devices import device_user, require
-from .files import file_record
+from .files import file_record, _consumer_file
 
 router = APIRouter()
 SAFE_TYPES = {
@@ -33,27 +34,41 @@ def send(identity: UUID, body: OpenArtifact, user=Depends(current_user)):
     file = file_record(body.file_id, user)
     if file["mime"] not in SAFE_TYPES or file["size"] > 64 * 1024**2:
         raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
-    with connection() as db:
-        target = db.execute(
-            """SELECT d.id FROM devices d JOIN workspaces w ON w.owner_id=d.user_id AND w.private
-            WHERE d.id=%s AND d.user_id=%s AND w.id=%s AND NOT d.revoked
-            AND ARRAY['desktop','artifacts']::text[] <@ d.capabilities FOR UPDATE OF d""",
-            (identity, user["id"], file["workspace_id"]),
-        ).fetchone()
+    with connection(user["id"]) as db:
+        # Self-send must take UPDATE before its native reader takes SHARE on this device.
+        with db.transaction():
+            db.execute("RESET ROLE")
+            active = db.execute("SELECT 1 FROM users WHERE id=%s AND active FOR SHARE", (user["id"],)).fetchone()
+            target = db.execute(
+                """SELECT d.id FROM devices d JOIN workspaces w ON w.owner_id=d.user_id AND w.private
+                WHERE d.id=%s AND d.user_id=%s AND w.id=%s AND NOT d.revoked
+                AND ARRAY['desktop','artifacts']::text[] <@ d.capabilities FOR UPDATE OF d""",
+                (identity, user["id"], file["workspace_id"]),
+            ).fetchone()
+            db.execute("SET LOCAL ROLE lumen_app")
+        if not active:
+            raise HTTPException(403, "Das Benutzerkonto ist nicht mehr freigegeben.")
         if not target:
             raise HTTPException(403, "Gerät oder Dateibereich ist nicht freigegeben.")
-        if (
-            db.execute(
+        current = _consumer_file(db, body.file_id, user)
+        if current["workspace_id"] != file["workspace_id"]:
+            raise HTTPException(409, "Der Dateibereich wurde während der Anfrage geändert.")
+        if current["mime"] not in SAFE_TYPES or current["size"] > 64 * 1024**2:
+            raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
+        with db.transaction():
+            db.execute("RESET ROLE")
+            if db.execute(
                 "SELECT count(*) AS n FROM desktop_actions WHERE device_id=%s AND state='pending' AND expires>now()",
                 (identity,),
-            ).fetchone()["n"]
-            >= 5
-        ):
-            raise HTTPException(429, "Dieses Gerät hat bereits fünf offene Anfragen.")
-        return db.execute(
-            "INSERT INTO desktop_actions(id,user_id,device_id,file_id) VALUES(%s,%s,%s,%s) RETURNING *",
-            (uuid4(), user["id"], identity, body.file_id),
-        ).fetchone()
+            ).fetchone()["n"] >= 5:
+                raise HTTPException(429, "Dieses Gerät hat bereits fünf offene Anfragen.")
+            action = db.execute(
+                "INSERT INTO desktop_actions(id,user_id,device_id,file_id) VALUES(%s,%s,%s,%s) RETURNING *",
+                (uuid4(), user["id"], identity, body.file_id),
+            ).fetchone()
+            db.execute("SET LOCAL ROLE lumen_app")
+        _consumer_file(db, body.file_id, user)
+        return action
 
 
 @router.get("/api/desktop-actions")
@@ -104,8 +119,8 @@ def pending(user=Depends(device_user)):
 def record(db, identity, user):
     require(user, "desktop")
     row = db.execute(
-        """SELECT a.*,f.name,f.mime,f.size,f.sha256,a.expires>now() AS valid
-        FROM desktop_actions a LEFT JOIN files f ON f.id=a.file_id WHERE a.id=%s AND a.device_id=%s AND a.user_id=%s FOR UPDATE OF a""",
+        """SELECT a.*,a.expires>now() AS valid
+        FROM desktop_actions a WHERE a.id=%s AND a.device_id=%s AND a.user_id=%s FOR UPDATE OF a""",
         (identity, user["device_id"], user["id"]),
     ).fetchone()
     if not row:
@@ -128,13 +143,50 @@ def record(db, identity, user):
         require(user, "artifacts")
     if not row["valid"]:
         raise HTTPException(410, "Die Desktop-Anfrage ist abgelaufen.")
-    return row
+    return {**row, "name": None, "mime": None, "size": None, "sha256": None}
+
+
+def _file_action_live(db, row):
+    if not db.execute("SELECT %s::timestamptz>clock_timestamp() AS valid", (row["expires"],)).fetchone()["valid"]:
+        raise HTTPException(410, "Die Desktop-Anfrage ist abgelaufen.")
+
+
+@contextmanager
+def _action_record(identity, user):
+    require(user, "desktop")
+    with connection() as lookup:
+        candidate = lookup.execute(
+            "SELECT file_id,app FROM desktop_actions WHERE id=%s AND device_id=%s AND user_id=%s",
+            (identity, user["device_id"], user["id"]),
+        ).fetchone()
+    if not candidate:
+        raise HTTPException(404, "Anfrage nicht gefunden.")
+    if candidate["file_id"] is None:
+        with connection() as db:
+            row = record(db, identity, user)
+            if row["file_id"] is not None or row["app"] != candidate["app"]:
+                raise HTTPException(404, "Die Anfrage wurde geändert.")
+            yield db, row
+        return
+    with connection(user["id"]) as db:
+        _consumer_file(db, candidate["file_id"], user)
+        with db.transaction():
+            db.execute("RESET ROLE")
+            row = record(db, identity, user)
+            db.execute("SET LOCAL ROLE lumen_app")
+        if row["file_id"] != candidate["file_id"] or row["app"] is not None:
+            raise HTTPException(404, "Die Anfrage wurde geändert.")
+        file = _consumer_file(db, row["file_id"], user)
+        _file_action_live(db, row)
+        yield db, {**row, **{key: file[key] for key in ("name", "mime", "size", "sha256")}}
+        _consumer_file(db, row["file_id"], user)
+        _file_action_live(db, row)
 
 
 @router.get("/bridge/actions/{identity}")
 def preview(identity: UUID, user=Depends(device_user)):
-    with connection() as db:
-        return record(db, identity, user)
+    with _action_record(identity, user) as (_, row):
+        return row
 
 
 class SystemSnapshot(BaseModel):
@@ -192,8 +244,7 @@ def service_progress(identity: UUID, body: ServiceProgress, user=Depends(device_
         SERVICE_ORDER[count] if count < len(SERVICE_ORDER) else None
     ):
         raise HTTPException(422, "Ungültiger Prüffortschritt.")
-    with connection() as db:
-        row = record(db, identity, user)
+    with _action_record(identity, user) as (db, row):
         if row["app"] != "management" or row["management"]["operation"] != "services":
             raise HTTPException(400, "Diese Aktion unterstützt keinen Prüffortschritt.")
         if row["state"] != "claimed" or row["revision"] != body.revision:
@@ -210,8 +261,7 @@ def service_progress(identity: UUID, body: ServiceProgress, user=Depends(device_
 
 @router.post("/bridge/actions/{identity}")
 def decision(identity: UUID, body: Decision, user=Depends(device_user)):
-    with connection() as db:
-        row = record(db, identity, user)
+    with _action_record(identity, user) as (db, row):
         result = body.result.model_dump(mode="json") if body.result else None
         expected = row["app"] in ("system_snapshot", "management") and body.state == "completed"
         if result and (row["app"] == "management") != isinstance(body.result, ManagementResult):
@@ -238,10 +288,16 @@ def decision(identity: UUID, body: Decision, user=Depends(device_user)):
         previous = "pending" if body.state in ("claimed", "declined") else "claimed"
         if row["state"] != previous or row["revision"] != body.revision:
             raise HTTPException(409, "Diese Anfrage ist bereits bearbeitet.")
-        return db.execute(
-            "UPDATE desktop_actions SET state=%s,result=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",
-            (body.state, Jsonb(result) if result is not None else None, identity),
-        ).fetchone()
+        with db.transaction():
+            if row["file_id"] is not None:
+                db.execute("RESET ROLE")
+            updated = db.execute(
+                "UPDATE desktop_actions SET state=%s,result=%s,revision=revision+1,updated=now() WHERE id=%s AND user_id=%s AND device_id=%s RETURNING *",
+                (body.state, Jsonb(result) if result is not None else None, identity, user["id"], user["device_id"]),
+            ).fetchone()
+            if row["file_id"] is not None:
+                db.execute("SET LOCAL ROLE lumen_app")
+        return updated
 
 
 class Launch(BaseModel):
