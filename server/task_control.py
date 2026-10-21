@@ -45,6 +45,9 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     with connection(user["id"]) as db:
         _control_access(db, identity, user)
         check_reader(db, user)
+        from .code_project_runs import task_origin
+        if task_origin(db,identity):
+            raise HTTPException(409,'Coding-Aufträge in Lumen Code mit dem aktuellen Dateistand erneut starten.')
         from . import project_chat
         project_scope=project_chat.lookup(db,identity)
         if project_scope:project_chat.lock(db,project_scope)

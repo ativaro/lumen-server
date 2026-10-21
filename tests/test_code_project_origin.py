@@ -113,3 +113,14 @@ def test_code_without_tasks_cannot_create_a_run_or_queue_side_effect(case):
     with connection(user['id']) as db:
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == before
         assert not db.execute('SELECT 1 FROM code_project_runs WHERE entry_id=%s', (entry['id'],)).fetchone()
+
+
+def test_generic_rerun_cannot_leave_the_coding_file_contract(case):
+    from uuid import uuid4
+    run=start(case)
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='failed',error='Synthetic retry' WHERE id=%s",(run['task_id'],))
+        before=db.execute('SELECT count(*) n FROM tasks').fetchone()['n']
+    response=case[0].post('/api/tasks/'+str(run['task_id'])+'/rerun',json={'request_id':str(uuid4()),'revision':1})
+    assert response.status_code==409 and 'Lumen Code' in response.text,response.text
+    with connection() as db:assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n']==before
