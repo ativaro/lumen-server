@@ -2,6 +2,25 @@ import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "spaces", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string } | null };
+const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code" };
+export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
+  if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
+  const ref = value as Record<string, unknown>;
+  if (Object.keys(ref).sort().join(",") !== "app,id" || ref.app !== referenceApps[app] ||
+      typeof ref.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref.id)) return null;
+  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : "code" } };
+}
+
+declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null } }
+export function useDesktopReferenceNavigation(app: string | undefined, enabled: boolean, choose: (route: AppRoute) => boolean | null) {
+  const current = useRef(choose); current.current = choose;
+  useEffect(() => {
+    if (!enabled) return;
+    const open = (value: unknown) => { const route = desktopReferenceRoute(value, app); return route ? current.current(route) : false; };
+    window.__lumenOpenReference = open;
+    return () => { if (window.__lumenOpenReference === open) delete window.__lumenOpenReference; };
+  }, [app, enabled]);
+}
 // Presentation only: the server session still authorizes every API request.
 export function isDesktopPresentation(url = new URL(location.href)) {
   return url.searchParams.get("presentation") === "desktop";

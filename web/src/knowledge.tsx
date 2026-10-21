@@ -165,7 +165,7 @@ export function Documents({
     return () => {
       active = false;
     };
-  }, [kind]);
+  }, [kind, initial]);
   function choose(next: Doc | null) {
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setDoc(next);
@@ -215,7 +215,7 @@ export function Documents({
           {kind === "note" && collection && canEditCollection && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
             documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty}
             changed={() => { setDoc(null); load(); }} />}
-      <div className="knowledge-workspace">
+      <div className="knowledge-workspace" data-lumen-notes-busy={kind === "note" && busy}>
         <nav
           className={"knowledge-navigation" + (collectionsOpen ? " is-open" : "")}
           aria-label={tr("Bereiche und Sammlungen")}
@@ -474,6 +474,8 @@ export function Documents({
         {doc ? (
           <section
             className="editor knowledge-editor"
+            data-document-id={doc.id}
+            aria-busy={busy}
             aria-label={
               kind === "note"
                 ? tr("Geöffnete Notiz")
