@@ -9,7 +9,7 @@ from .auth import current_user
 from .content import access, event, personal_storage
 from .context import ensure_audience
 from .db import connection
-from .jobs import get_task
+from .jobs import get_task, _control_access
 from .memory_sync import Metadata
 
 router = APIRouter(prefix="/api")
@@ -55,6 +55,16 @@ def mobile_access(db, user, proposal, *, writing=False):
             mobile_lock(db, user, name)
 
 
+def _task_write(db, identity, user, generation=None):
+    if generation is None:
+        bound = _control_access(db, identity, user)
+    else:
+        from .desktop_app_tasks import lock
+        bound = lock(db, identity)
+    if bound:
+        raise HTTPException(403, 'Dieser Textauftrag erlaubt keine taskgebundenen Vorschlagsänderungen.')
+
+
 @router.get("/tasks/{identity}/proposals")
 def proposals(identity: UUID, user=Depends(current_user)):
     get_task(identity, user)
@@ -76,6 +86,7 @@ def propose(identity: UUID, body: Proposal, user=Depends(current_user)):
     task = get_task(identity, user)
     access(user, task["workspace_id"], True)
     with connection(user["id"]) as db:
+        _task_write(db, task['id'], user)
         from .memory_lifecycle import lock
 
         storage = write_destination(db, user, body.document_id)
@@ -175,9 +186,10 @@ def apply(identity, user, generation=None):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT workspace_id,document_id,state,before FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT task_id,workspace_id,document_id,state,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
+        _task_write(db, visible['task_id'], user, generation)
         mobile_access(db, user, visible, writing=True)
         if visible["state"] != "pending":
             raise HTTPException(409, "Vorschlag ist bereits abgeschlossen.")
@@ -189,6 +201,8 @@ def apply(identity, user, generation=None):
         ).fetchone()
         if not proposal:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
+        if proposal['task_id'] != visible['task_id']:
+            raise HTTPException(409, 'Vorschlag inzwischen geändert. Bitte neu laden.')
         access(user, proposal["workspace_id"], True)
         if proposal["state"] != "pending" or not proposal["valid"]:
             raise HTTPException(409, "Vorschlag ist abgelaufen oder bereits abgeschlossen.")
@@ -325,13 +339,14 @@ def apply(identity, user, generation=None):
 @router.delete("/proposals/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        visible = db.execute("SELECT before FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT task_id,before FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
+        _task_write(db, visible['task_id'], user)
         mobile_access(db, user, visible, writing=True)
         row = db.execute(
-            "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND state='pending' RETURNING workspace_id",
-            (identity,),
+            "UPDATE proposals SET before=jsonb_set(before,'{decision}',jsonb_build_object('action','revoked','at',now())),state='revoked' WHERE id=%s AND task_id=%s AND state='pending' RETURNING workspace_id",
+            (identity, visible['task_id']),
         ).fetchone()
         if not row:
             raise HTTPException(409, "Vorschlag bereits abgeschlossen oder nicht freigegeben.")
@@ -344,14 +359,17 @@ def undo(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         from .memory_lifecycle import lock
 
-        visible = db.execute("SELECT workspace_id,document_id FROM proposals WHERE id=%s", (identity,)).fetchone()
+        visible = db.execute("SELECT task_id,workspace_id,document_id FROM proposals WHERE id=%s", (identity,)).fetchone()
         if not visible:
             raise HTTPException(404, "Vorschlag nicht gefunden.")
+        _task_write(db, visible['task_id'], user)
         storage = write_destination(db, user, visible["document_id"])
         for boundary in sorted({str(storage), str(visible["workspace_id"])}):
             lock(db, boundary)
         access(user, visible["workspace_id"], True)
         proposal = db.execute("SELECT * FROM proposals WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if not proposal or proposal['task_id'] != visible['task_id']:
+            raise HTTPException(409, 'Vorschlag inzwischen geändert. Bitte neu laden.')
         if proposal["state"] != "applied" or proposal["before"].get("kind") != "note":
             raise HTTPException(409, "Nur übernommene Notizänderungen können hier rückgängig gemacht werden.")
         row = db.execute(
