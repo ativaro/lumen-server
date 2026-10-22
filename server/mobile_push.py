@@ -33,6 +33,7 @@ logging.getLogger('httpx').addFilter(lambda record: not any(host in record.getMe
 class Registration(BaseModel):
     model_config = ConfigDict(extra='forbid')
     token: str = Field(pattern=r'^(?:[A-Fa-f0-9]{2}){32,100}$')
+    revision: int = Field(ge=0, strict=True)
 
 
 def config():
@@ -69,41 +70,56 @@ def principal(db, request):
     return proof, who
 
 
-def enabled(db, proof, who):
-    return bool(db.execute(
-        'SELECT 1 FROM mobile_push_tokens WHERE device_id=%s AND session_hash=%s AND permissions_revision=%s',
-        (who['device_id'], proof, who['permissions_revision']),
-    ).fetchone())
+def setting(db, proof, who):
+    return db.execute(
+        """SELECT revision,token_cipher IS NOT NULL AND session_hash=%s AND permissions_revision=%s AS enabled
+        FROM mobile_push_tokens WHERE device_id=%s""",
+        (proof, who['permissions_revision'], who['device_id']),
+    ).fetchone() or {'enabled': False, 'revision': 0}
+
+
+def lock_setting(db, device_id):
+    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('mobile-push:' + str(device_id),))
 
 
 @router.get('')
 def status(request: Request, user=Depends(current_user)):
     with connection(user['id']) as db:
         proof, who = principal(db, request)
-        return {'available': config() is not None, 'enabled': enabled(db, proof, who)}
+        return {'available': config() is not None, **setting(db, proof, who)}
 
 
 @router.put('')
 def register(body: Registration, request: Request, user=Depends(current_user)):
     with connection(user['id']) as db:
         proof, who = principal(db, request)
+        lock_setting(db, who['device_id'])
+        if body.revision != setting(db, proof, who)['revision']:
+            raise HTTPException(409, 'Die Push-Einstellung hat sich geändert. Bitte erneut prüfen.')
         if config() is None:
             raise HTTPException(409, 'Push ist auf diesem Server noch nicht eingerichtet.')
-        db.execute(
-            """INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher)
-            VALUES(%s,%s,%s,%s,%s) ON CONFLICT(device_id) DO UPDATE SET session_hash=excluded.session_hash,
-            permissions_revision=excluded.permissions_revision,token_cipher=excluded.token_cipher,updated=clock_timestamp()""",
+        row = db.execute(
+            """INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,revision)
+            VALUES(%s,%s,%s,%s,%s,1) ON CONFLICT(device_id) DO UPDATE SET session_hash=excluded.session_hash,
+            permissions_revision=excluded.permissions_revision,token_cipher=excluded.token_cipher,
+            revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision""",
             (who['device_id'], user['id'], proof, who['permissions_revision'], cipher().encrypt(body.token.lower().encode()).decode()),
-        )
-    return {'available': True, 'enabled': True}
+        ).fetchone()
+    return {'available': True, 'enabled': True, 'revision': row['revision']}
 
 
 @router.delete('')
 def unregister(request: Request, user=Depends(current_user)):
     with connection(user['id']) as db:
-        _, who = principal(db, request)
-        db.execute('DELETE FROM mobile_push_tokens WHERE device_id=%s', (who['device_id'],))
-    return {'available': config() is not None, 'enabled': False}
+        proof, who = principal(db, request)
+        lock_setting(db, who['device_id'])
+        row = db.execute(
+            """INSERT INTO mobile_push_tokens(device_id,user_id,session_hash,permissions_revision,token_cipher,revision)
+            VALUES(%s,%s,%s,%s,NULL,1) ON CONFLICT(device_id) DO UPDATE SET token_cipher=NULL,
+            revision=mobile_push_tokens.revision+1,updated=clock_timestamp() RETURNING revision""",
+            (who['device_id'], user['id'], proof, who['permissions_revision']),
+        ).fetchone()
+    return {'available': config() is not None, 'enabled': False, 'revision': row['revision']}
 
 
 def provider_token(pem, team, key_id):
@@ -146,7 +162,8 @@ def notify(user_id, identity):
                 )
                 if response.status_code == 410 or (response.status_code == 400 and response.json().get('reason') == 'BadDeviceToken'):
                     with connection(user_id) as db:
-                        db.execute('DELETE FROM mobile_push_tokens WHERE device_id=%s AND token_cipher=%s', (recipient['device_id'], recipient['token_cipher']))
+                        lock_setting(db, recipient['device_id'])
+                        db.execute('UPDATE mobile_push_tokens SET token_cipher=NULL,revision=revision+1,updated=clock_timestamp() WHERE device_id=%s AND token_cipher=%s', (recipient['device_id'], recipient['token_cipher']))
                 elif response.status_code != 200:
                     logging.getLogger('lumen.mobile').warning('apns.delivery.failed')
     except HTTPException:
