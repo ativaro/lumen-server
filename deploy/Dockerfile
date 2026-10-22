@@ -1,5 +1,5 @@
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS engine-build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates unzip && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY deploy/engine /engine-inputs
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
 
