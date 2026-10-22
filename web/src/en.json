@@ -4278,5 +4278,16 @@
   "Freigabe beendet – Verbindung bleibt gespeichert": "Approval ended – the connection remains saved",
   "Status nicht verfügbar": "Status unavailable",
   "Benötigt einen Bearer-Token. Token-ID/Secret-Paare werden für MCP noch nicht unterstützt.": "Requires a Bearer token. Token ID/secret pairs are not yet supported for MCP.",
-  "MCP-Freigabe nicht möglich. Prüfe Token-Eintrag, Bearer-Authentifizierung und HTTPS-Adresse.": "MCP approval is unavailable. Check the token entry, Bearer authentication and HTTPS address."
+  "MCP-Freigabe nicht möglich. Prüfe Token-Eintrag, Bearer-Authentifizierung und HTTPS-Adresse.": "MCP approval is unavailable. Check the token entry, Bearer authentication and HTTPS address.",
+  "Dienstwerkzeug": "Service tool",
+  "Anleitung verwenden": "Use a skill",
+  "Werkzeugaufruf wird vorbereitet": "Preparing tool call",
+  "Wird vorbereitet": "Preparing",
+  "Wartezeit ausführen": "Wait",
+  "Dienstverbindung anfragen": "Request service connection",
+  "Dienstfreigabe prüfen": "Check service approval",
+  "Antwort wird vorbereitet …": "Preparing your answer …",
+  "Antwort kopieren": "Copy answer",
+  "Die Antwort konnte nicht in die Zwischenablage kopiert werden.": "The answer could not be copied to the clipboard.",
+  "Weitere Antwortaktionen": "More answer actions"
 }

@@ -1,11 +1,43 @@
 import { tr, locale } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, Copy } from "lucide-react";
+import { LumenHalo } from "./lumen-halo";
 import { api, states, Task } from "./api";
 
 export { Answer } from "./answer";
 import { Answer } from "./answer";
 
-export function ConversationHistory({ task }: { task: Task }) {
+export function ConversationMessages({ task, children }: { task: Task; children?: ReactNode }) {
+  const [copied, setCopied] = useState(false), [error, setError] = useState("");
+  useEffect(() => { setCopied(false); setError(""); }, [task.id, task.result]);
+  const active = !["completed", "failed", "cancelled", "interrupted"].includes(task.state);
+  const date = task.created && new Date(task.created);
+  const time = date && !Number.isNaN(date.getTime()) ? <time dateTime={task.created} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</time> : null;
+  return <>
+    <div className="conversation-message-row conversation-message-row--user">
+      <div className="conversation-message conversation-message--user user-message">{task.prompt}</div>
+      {time}
+    </div>
+    <div className="conversation-message-row conversation-message-row--assistant">
+      <div className="conversation-speaker"><LumenHalo active={active}/><strong>Lumen</strong>{time}</div>
+      <div className="conversation-message conversation-message--assistant">
+        {task.result ? <Answer text={task.result}/> : <p className="muted" role="status">{tr(active ? "Antwort wird vorbereitet …" : states[task.state] ?? task.state)}</p>}
+        {task.error && <p className="error" role="alert">{tr(task.error)}</p>}
+      </div>
+      {task.result && task.state !== "completed" && <small className="conversation-response-state" role="status">{tr(states[task.state] ?? task.state)}</small>}
+      {(task.result || children) && <div className="conversation-actions">
+        {task.result && <button aria-label={tr(copied ? "Kopiert" : "Antwort kopieren")} title={tr(copied ? "Kopiert" : "Antwort kopieren")} onClick={async () => {
+          try { await navigator.clipboard.writeText(task.result!); setCopied(true); setError(""); }
+          catch { setError(tr("Die Antwort konnte nicht in die Zwischenablage kopiert werden.")); }
+        }}>{copied ? <Check size={15}/> : <Copy size={15}/>}</button>}
+        {children}
+      </div>}
+      {error && <p className="error" role="alert">{error}</p>}
+    </div>
+  </>;
+}
+
+export function ConversationHistory({ task, dialog = false }: { task: Task; dialog?: boolean }) {
   const [rows, setRows] = useState<Task[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -29,8 +61,7 @@ export function ConversationHistory({ task }: { task: Task }) {
       {error && <p role="alert">{error}</p>}
       {rows.map((row) => (
         <div className="conversation-turn" key={row.id}>
-          <div className="user-message">{row.prompt}</div>
-          <Answer text={row.result || ""} />
+          {dialog ? <ConversationMessages task={row}/> : <><div className="user-message">{row.prompt}</div><Answer text={row.result || ""}/></>}
         </div>
       ))}
     </>

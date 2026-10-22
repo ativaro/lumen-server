@@ -1,11 +1,12 @@
 async page => {
+ const origin=new URL(page.url()).origin;if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  const assert=(ok,message)=>{if(!ok)throw Error(message)};
  const paragraph='Langer Absatz zum Lesen.\n\n'.repeat(60);
  await page.route('**/api/**',route=>{
    const path=new URL(route.request().url()).pathname;
    route.fulfill({json:path.endsWith('/history')?[{id:'old',prompt:'Frühere Frage',result:paragraph,state:'completed'}]:(path.endsWith("/proposals")||path.endsWith("/tools"))?[]:{items:[],changes:[],sources:[],events:[]}});
  });
- await page.goto('http://127.0.0.1:45935/tests/chat-scroll.html');
+ await page.goto(origin+'/tests/chat-scroll.html');
  await page.locator('.conversation-current-turn').waitFor();
  const geometry=()=>page.evaluate(()=>{
    const v=document.querySelector('.conversation-transcript'),t=document.querySelector('.conversation-current-turn');

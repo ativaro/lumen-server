@@ -823,16 +823,20 @@ def available(user=Depends(current_user)):
 
 @router.get("/tasks/{identity}/tools")
 def activity(identity: UUID, user=Depends(current_user)):
+    """Receipt array plus latest128 safe engine lifecycle rows; no tool bodies or reasoning."""
     from .jobs import get_task
+    from .engine import activity_rows
 
     with connection(user["id"]) as db:
-        get_task(identity, user, transaction=db)
+        task = get_task(identity, user, transaction=db)
         rows = db.execute(
             "SELECT id,name,state,created,finished,error FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
             (identity,),
         ).fetchall()
         get_task(identity, user, transaction=db)
-        return rows
+        # Existing receipt array stays compatible; engine rows contain lifecycle only.
+        trace = task.get("engine_trace")
+        return rows + activity_rows(trace.get("activity") if isinstance(trace, dict) else None)
 
 
 def checked_sources(db, row, destination, *, user=None):

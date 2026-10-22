@@ -313,7 +313,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
             if (
                 body.kind != "assistant"
                 or parent["kind"] != "assistant"
-                or parent["state"] != "completed"
+                or parent["state"] not in ("completed", "failed", "cancelled", "interrupted")
                 or body.target != "server"
             ):
                 raise HTTPException(409, "Dieses Gespräch kann noch nicht fortgesetzt werden.")

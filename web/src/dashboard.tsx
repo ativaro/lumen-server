@@ -7,7 +7,6 @@ import {
   ArrowRight,
   BookOpen,
   ChevronRight,
-  Clock,
   Cpu,
   Database,
   Folder,
@@ -28,10 +27,11 @@ const appIcons: Record<string, string> = {
   code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
-  reader: "reader", "desktop-system": "system", routines: "backups", backups: "backups",
+  reader: "reader", "desktop-system": "system", devices: "node", backups: "backups",
 };
 
 const apps = [
+  { id:"devices", name:"Geräte", icon:Monitor, text:"Verbundene Geräte und ihre Freigaben." },
   { id:"code", name:"Code & Automation", icon:Cpu, text:"Eigene Apps, Werkzeuge und Abläufe in einer Sammlung." },
   { id: "photos", name: "Photos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
   {
@@ -95,12 +95,6 @@ export function AppCatalog({
                 name: tr("System"),
                 icon: Cpu,
                 text: tr("System, Sound und Arbeitsmodi am Desktop."),
-              },
-              {
-                id: "routines",
-                name: tr("Routinen"),
-                icon: Clock,
-                text: tr("Zeitpläne und proaktive Aufträge."),
               },
             ]
           : []),

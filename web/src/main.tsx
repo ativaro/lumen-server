@@ -9,6 +9,7 @@ import { CodeLibrary } from "./code-library";
 import { Backups } from "./backups";
 import { NotificationBell, Notifications } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
+import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
 import { Dictation } from "./dictation";
 import { tr, useLanguage, LanguageSwitch } from "./i18n";
@@ -32,7 +33,6 @@ import {
   House,
   MessageCircle,
   ShieldCheck,
-  Monitor,
   Settings,
   LogOut,
   ArrowUpRight,
@@ -42,7 +42,8 @@ import {
   Layers,
   Search,
   Grid2X2,
-  Send,
+  ArrowUp,
+  Square,
 } from "lucide-react";
 import { api, setCsrf, Profile, Task } from "./api";
 import { PersonaChoice } from "./persona";
@@ -57,11 +58,11 @@ const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
   ["conversations", "Gespräche", "search"],
+  ["devices", "Geräte", "node"],
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
   ["code", "Code & Automation", "code"],
   ["media", "Audio Studio", "meetings"],
-  ["routines", "Routinen", "backups"],
   ["files", "Drive", "drive"],
   ["photos", "Photos", "photos"],
   ["vault", "Vault", "vault"],
@@ -319,6 +320,17 @@ function App() {
     setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
   useAccountPreferences(desktop ? undefined : profile?.user.id);
+  useEffect(() => {
+    if (loading) return;
+    const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
+    const current = navigation?.querySelector<HTMLElement>("[aria-current]");
+    if (!navigation || !current) return;
+    const reveal = () => current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(navigation);
+    return () => observer.disconnect();
+  }, [page, profile?.user.id, loading]);
   useEffect(() => {
     let active = true;
     if (!profile || selected?.project_context || prompt.trim().length < 2) {
@@ -614,6 +626,16 @@ function App() {
           <Logo />
           <span>Lumen</span>
         </a>
+      <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
+            {nav.map(([id, name, icon]) => {
+              const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
+                || id === "projects" && page === "household" || id === "code" && page === "routines";
+              return <button key={id} aria-current={active ? "page" : undefined} onClick={() => {
+                if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); setNavigationOpen(false); }
+                else go(id);
+              }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
+            })}
+          </nav>
         <div className="nav-tools">
           <LanguageSwitch />
           <NotificationBell open={()=>go("notifications")}/>
@@ -671,17 +693,7 @@ function App() {
             </div>
           </details>
         </div>
-      </header>
-      <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
-            {nav.map(([id, name, icon]) => {
-              const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
-                || id === "projects" && page === "household";
-              return <button key={id} aria-current={active ? "page" : undefined} onClick={() => {
-                if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); setNavigationOpen(false); }
-                else go(id);
-              }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
-            })}
-          </nav></>}
+</header></>}
       <div className="main">
         {!desktop && <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
 
@@ -692,7 +704,6 @@ function App() {
           <nav className="panorama-overflow" aria-label={tr("Alle Apps")}>{nav.map(([id, name, icon]) => <button key={id} onClick={() => go(id)}><AppIcon name={icon} size={24}/>{tr(name)}</button>)}</nav>
           <footer className="panorama-rail-footer">
             <button onClick={() => go("apps")} aria-current={page === "apps" ? "page" : undefined}><Grid2X2 size={17}/>{tr("Alle Apps")}</button>
-            <button onClick={() => go("devices")} aria-current={page === "devices" ? "page" : undefined}><Monitor size={17}/>{tr("Geräte")}</button>
             <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Alle Tasks · Diagnose")}</button>
           </footer>
         </aside>}
@@ -756,13 +767,14 @@ function App() {
               key={profile.user.id}
 
               selected={selected}
-              select={openConversation}
+              select={task => task?.id === selected?.id ? setSelected(current => current?.id === task?.id ? task : current) : openConversation(task)}
               diagnose={(task) => { go("tasks"); setSelected(task); }}
               writable={selected ? selected.can_write === true : canCreate}
               canCreate={canCreate}
               refresh={refresh}
               savedTool={id=>{if(go("code"))setJump({id,kind:"code"});}}
             >
+              {({ active, stopping, stop }) => <>
               <Composer
                 key={conversationVersion}
 
@@ -774,6 +786,9 @@ function App() {
                 prompt={prompt}
                 setPrompt={setPrompt}
                 busy={busy}
+                active={active}
+                stopping={stopping}
+                stop={stop}
                 label={tr("Nachricht senden")}
                 submit={(choice) => submit("assistant", selected?.id, choice)}
               />
@@ -806,6 +821,7 @@ function App() {
                   ))}
                 </div>
               )}
+              </>}
             </ConversationPage>
           </div>}
           {page === "tasks" && (
@@ -1046,6 +1062,10 @@ function App() {
               action={action}
             />
           )}
+          {!desktop && ["code", "routines"].includes(page) && <nav className="panorama-local" aria-label={tr("Code & Automation")}>
+            <button aria-current={page === "code" ? "page" : undefined} onClick={() => go("code")}>{tr("Sammlung")}</button>
+            <button aria-current={page === "routines" ? "page" : undefined} onClick={() => go("routines")}>{tr("Routinen")}</button>
+          </nav>}
           {page === "code" && <CodeLibrary key={referenceRevision} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
@@ -1093,6 +1113,9 @@ function Composer({
   prompt,
   setPrompt,
   busy,
+  active = false,
+  stopping = false,
+  stop,
   submit,
 }: {
   label?: string;
@@ -1104,10 +1127,20 @@ function Composer({
   prompt: string;
   setPrompt: (v: string) => void;
   busy: boolean;
+  active?: boolean;
+  stopping?: boolean;
+  stop?: () => Promise<void>;
   submit: (choice: string) => void;
 }) {
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [personaChoice, setPersonaChoice] = useState(initialPersona);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const field = input.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = Math.min(field.scrollHeight, 160) + "px";
+  }, [prompt]);
   useEffect(() => {
     setPersonaChoice(initialPersona);
   }, [parent, initialPersona]);
@@ -1118,11 +1151,12 @@ function Composer({
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!busy && !voiceBusy) submit(personaChoice);
+          if (!busy && !voiceBusy && !active && prompt.trim()) submit(personaChoice);
         }}
       >
-        <Sparkles size={24} />
+        <LumenHalo active={active}/>
         <textarea
+          ref={input}
           aria-label={tr("Nachricht an Lumen")}
           placeholder={tr("Suchen oder Lumen fragen …")}
           rows={1}
@@ -1136,7 +1170,7 @@ function Composer({
               !e.nativeEvent.isComposing
             ) {
               e.preventDefault();
-              if (!busy && !voiceBusy) submit(personaChoice);
+              if (!busy && !voiceBusy && !active && prompt.trim()) submit(personaChoice);
             }
           }}
         />
@@ -1149,7 +1183,7 @@ function Composer({
         <Dictation
           attachments={projectContext?[]:attachments}
           parent={parent}
-          disabled={busy}
+          disabled={busy || active}
           onBusy={setVoiceBusy}
           onText={(text) => {
             setPrompt((prompt ? prompt + "\n" : "") + text);
@@ -1162,21 +1196,23 @@ function Composer({
         />
         <button
           className="send"
-          disabled={busy || voiceBusy || !prompt.trim()}
-          aria-label={label || tr("Nachricht senden")}
+          type={active ? "button" : "submit"}
+          onClick={active ? () => void stop?.() : undefined}
+          disabled={active ? stopping : busy || voiceBusy || !prompt.trim()}
+          aria-label={active ? tr("Antwort stoppen") : label || tr("Nachricht senden")}
         >
-          {busy ? (
+          {active ? <Square size={18}/> : busy ? (
             <LoaderCircle className="spin" size={22} />
           ) : (
-            <Send size={21} />
+            <ArrowUp size={21} />
           )}
-          {label && <span className="composer-send-label">{label}</span>}
+          {label && <span className="composer-send-label">{active ? tr("Antwort stoppen") : label}</span>}
         </button>
       </form>
       <PersonaChoice
         value={personaChoice}
         change={setPersonaChoice}
-        disabled={busy || voiceBusy}
+        disabled={busy || voiceBusy || active}
       />
     </>
   );

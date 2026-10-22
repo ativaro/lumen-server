@@ -67,6 +67,7 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
         return json.dumps({"action": "answer", "text": "Answer to " + task["prompt"]})
 
     monkeypatch.setattr("server.worker.respond", respond)
+    monkeypatch.setattr("server.native_tools.run", lambda *args: json.loads(respond(*args))["text"])
     client, user = account()
     outsider, _ = account()
     def send(prompt, parent=None):

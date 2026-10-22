@@ -1,4 +1,5 @@
 async page => {
+ const origin=new URL(page.url()).origin;if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  const assert=(value,message)=>{if(!value)throw Error(message)};page.setDefaultTimeout(8000);await page.unrouteAll({behavior:'wait'});
  await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
  const id='40000000-0000-4000-8000-000000000001',first='40000000-0000-4000-8000-000000000002',second='40000000-0000-4000-8000-000000000003';
@@ -31,7 +32,7 @@ async page => {
   }
   await route.fulfill({json:data});
  });
- await page.setViewportSize({width:1440,height:960});await page.goto('http://127.0.0.1:18892/?app=projects&project='+id);
+ await page.setViewportSize({width:1440,height:960});await page.goto(origin+'/?app=projects&project='+id);
  const content=page.getByRole('article',{name:'Projektinhalt',exact:true}),question=content.getByRole('textbox',{name:'Frage zum Projekt',exact:true});
  await question.waitFor();assert(await content.getByRole('button',{name:'Frage senden',exact:true}).isDisabled(),'Empty question can be sent');
  await question.press('Enter');assert(!writes.length,'Empty Enter created task');

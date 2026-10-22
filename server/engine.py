@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -656,6 +657,47 @@ def respond(task, context, check, progress=None):
                 if learning or task.get("_ephemeral"):client.delete("/session/" + session)
 
 
+def activity_rows(value):
+    """Public lifecycle metadata only; never project tool input, output or model text."""
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for row in value[-128:]:
+        if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
+                or not re.fullmatch(r"skill|m_[a-f0-9]{12}_[A-Za-z0-9_-]{1,160}", row["name"])
+                or row.get("state") not in ("queued", "started", "completed", "failed")
+                or not isinstance(row.get("id"), str)
+                or not re.fullmatch(r"engine:[a-f0-9]{24}", row["id"])):
+            continue
+        rows.append(dict(id=row["id"], name=row["name"], state=row["state"], error=None,
+                         source="engine", created=None, finished=None))
+    return rows
+
+
+def native_activity(messages):
+    """Keep real remote/skill calls; local tools already have durable receipts."""
+    rows = {}
+    for i, message in enumerate(messages if isinstance(messages, list) else []):
+        if not isinstance(message, dict) or not isinstance(message.get("info"), dict):
+            continue
+        info = message["info"]
+        if info.get("role") != "assistant" or not isinstance(message.get("parts"), list):
+            continue
+        for j, part in enumerate(message["parts"]):
+            if not isinstance(part, dict) or part.get("type") != "tool" or not isinstance(part.get("state"), dict):
+                continue
+            status = part["state"].get("status")
+            state = {"pending": "queued", "running": "started", "completed": "completed", "error": "failed"}.get(status) if isinstance(status, str) else None
+            identity = json.dumps([info.get("id", i), part.get("id", part.get("callID", j))])
+            key = "engine:" + hashlib.sha256(identity.encode()).hexdigest()[:24]
+            projected = activity_rows([dict(id=key, name=part.get("tool"), state=state)])
+            if projected:
+                rows[key] = projected[0]
+                if len(rows) > 128:
+                    del rows[next(iter(rows))]
+    return list(rows.values())
+
+
 def record_native_trace(task, messages, model):
     """Only engine-reported usage and tool names; no duplicate source text or credentials."""
     from psycopg.types.json import Jsonb
@@ -673,12 +715,19 @@ def record_native_trace(task, messages, model):
                 trace["tools"].append({"name": part.get("tool"), "state": state.get("status")})
                 if part.get("tool") == "skill" and state.get("status") == "completed":
                     trace["skills"].append(state.get("input", {}).get("name"))
+    learning = task.get("_memory_learning")
+    if not learning:
+        trace["activity"] = native_activity(messages)
     with connection(task["actor_id"]) as db:
-        db.execute(
+        written = db.execute(
             ("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{learning}',%s) WHERE id=%s AND generation=%s"
-             if task.get("_memory_learning") else "UPDATE tasks SET engine_trace=%s WHERE id=%s AND generation=%s"),
+             if learning else "UPDATE tasks SET engine_trace=%s WHERE id=%s AND generation=%s AND state='running'"),
             (Jsonb(trace), task["id"], task["generation"]),
         )
+        if not learning and written.rowcount == 1 and task.get("_activity", []) != trace["activity"]:
+            from .content import event
+            event(db, task["workspace_id"], "task.changed", {"id": str(task["id"])})
+            task["_activity"] = trace["activity"]
 
 
 def setup_models(cfg, user_id):

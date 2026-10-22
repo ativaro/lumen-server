@@ -23,14 +23,23 @@ const names: Record<string, string> = {
   lumen_inbox_accounts: "Mailkonten prüfen", lumen_calendar_accounts: "Kalenderkonten prüfen",
   lumen_media_list: "Aufnahmen suchen", lumen_inbox_draft: "Mailentwurf vorbereiten",
   lumen_calendars_list: "Kalender suchen", lumen_calendar_propose: "Termin vorschlagen",
+  lumen_vault_entries: "Tresoreinträge prüfen", lumen_vault_mcp_propose: "Dienstverbindung anfragen",
+  lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
+  skill: "Anleitung verwenden",
 };
-type Step = { id: string; name: string; state: string; error: string | null };
-export function ToolActivity({ task }: { task: Task }) {
+type Step = { id: string; name: string; state: string; error: string | null; source?: string };
+function label(name: string) {
+  if (names[name]) return tr(names[name]);
+  const remote = /^m_[a-f0-9]{12}_([A-Za-z0-9_-]{1,160})$/.exec(name);
+  return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
+}
+export function ToolActivity({ task, expanded = false }: { task: Task; expanded?: boolean }) {
   const [rows, setRows] = useState<Step[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     let fetching = false;
+    setRows([]);
     setError("");
     const load = async () => {
       if (fetching) return;
@@ -54,28 +63,30 @@ export function ToolActivity({ task }: { task: Task }) {
     group.push(row);
     groups.set(row.name, group);
   }
-  const current = active ? [...rows].reverse().find(row => row.state === "started") : undefined;
+  const current = active ? [...rows].reverse().find(row => row.state === "started" || row.state === "queued") : undefined;
   const failed = rows.filter(row => row.state === "failed").length;
-  return <details className="tool-activity">
+  return <details className="tool-activity" open={expanded || undefined}>
     <summary><Wrench size={15} aria-hidden="true" />{tr("Werkzeuge")} · {rows.length}
-      <span>{current ? tr(names[current.name] || "Serverwerkzeug") : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
+      <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : label(current.name) : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
         {failed > 0 && <> · {tr("Fehler prüfen")}: {failed}</>}</span>
     </summary>
     <ol aria-label={tr("Werkzeugverlauf")}>
       {[...groups].map(([name, steps]) => {
         const completed = steps.filter(row => row.state === "completed").length;
         const failures = steps.filter(row => row.state === "failed").length;
+        const queued = steps.filter(row => row.state === "queued").length;
         const pending = steps.length - completed - failures;
         const working = active && pending > 0;
         const Icon = working ? LoaderCircle : failures || pending ? CircleAlert : Check;
         const statuses = [
           completed ? `${tr("Ausgeführt")}: ${completed}` : "",
           failures ? `${tr("Fehlgeschlagen")}: ${failures}` : "",
-          pending ? `${tr(working ? "Lumen arbeitet" : "Ergebnis prüfen")}: ${pending}` : "",
+          working && queued ? `${tr("Wird vorbereitet")}: ${queued}` : "",
+          pending - (working ? queued : 0) ? `${tr(working ? "Lumen arbeitet" : "Ergebnis prüfen")}: ${pending - (working ? queued : 0)}` : "",
         ].filter(Boolean).join(" · ");
         const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
         return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
-          <div><strong>{tr(names[name] || "Serverwerkzeug")} <span>×{steps.length}</span></strong><small>{statuses}</small>
+          <div><strong>{label(name)} <span>×{steps.length}</span></strong><small>{statuses}</small>
             {errors.map(error => <p key={error} role="status">{tr(error)}</p>)}</div></li>;
       })}
     </ol>

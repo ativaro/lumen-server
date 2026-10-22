@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {ArrowLeft,ArrowUp} from 'lucide-react';
+import {ArrowLeft,ArrowUp,Square} from 'lucide-react';
 import {api,type Task} from './api';
 import {tr} from './i18n';
 import {ConversationPage} from './conversation-page';
@@ -34,12 +34,14 @@ export function ProjectConversation({task,changed,close,dirty}:{task:Task;change
     <button className="lpc-back" disabled={busy} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))close();}}><ArrowLeft size={17}/>{tr('Zurück zum Projektjournal')}</button>
     <p className="muted">{tr('Projektgespräch')}: {task.project_context?.title}</p>
     <ConversationPage selected={task} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
+      {({stopping,stop}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send();}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>
         <textarea id="project-followup" value={prompt} rows={3} maxLength={12000} disabled={busy} onChange={e=>setPrompt(e.target.value)}
           placeholder={tr('Was möchtest du über dein Projekt wissen?')} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send();}}}/>
-        <button type="submit" disabled={busy||!prompt.trim()}><ArrowUp size={16}/>{tr(busy?'Frage wird gesendet …':'Frage senden')}</button>
+        <button type={active?'button':'submit'} disabled={active?stopping:busy||!prompt.trim()} onClick={active?()=>void stop():undefined}>{active?<Square size={16}/>:<ArrowUp size={16}/ >}{tr(active?'Antwort stoppen':busy?'Frage wird gesendet …':'Frage senden')}</button>
       </form>
+      }
     </ConversationPage>
     {error&&<p role="alert" className="error">{error}</p>}
   </section>;

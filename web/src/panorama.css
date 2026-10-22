@@ -3,7 +3,7 @@
 .panorama .server-nav { display: flex; justify-content: space-between; gap: 20px; height: 66px; padding: 0 24px; background: var(--window); border-color: var(--line); }
 .panorama .server-nav .brand { gap: 10px; color: var(--text); }
 .panorama .server-nav .brand > span:last-child { font-size: 18px; letter-spacing: .2px; }
-.panorama .nav-tools { margin-left: auto; }
+.panorama .nav-tools { order: 2; margin-left: auto; flex-shrink: 0; }
 .panorama .panorama-menu { display: none; }
 .panorama .main { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: calc(100dvh - 104px); margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
@@ -37,25 +37,15 @@
 .panorama .statusbar { padding: 10px 24px; background: var(--window); border-top: 1px solid var(--line); color: var(--muted); max-width: none; }
 .panorama .server-apps button { background: var(--surface); border-color: var(--line); border-radius: var(--radius); box-shadow: none; }
 .panorama .server-apps.catalog { gap: 16px; }
-.panorama .conversation-tools { margin: 0 0 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.panorama .conversation-tools { margin: 0 0 12px; }
 .panorama .conversation-tools button { padding: 8px 12px; font-size: 13px; }
 .panorama .conversation-tools button[aria-current] { background: var(--soft); color: var(--accent); border-radius: calc(var(--radius) * .7); }
 .panorama.conversations-active .main { min-height: 0; overflow: hidden; }
 .panorama.conversations-active .panorama-rail { overflow-y: auto; overscroll-behavior: contain; }
 .panorama.conversations-active .content { overflow: hidden; }
 .panorama .conversation-page-host:not([hidden]) { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.panorama .conversation-layout { grid-template-columns: minmax(0, 1fr) minmax(200px, 260px); gap: 24px; }
-.panorama .conversation-main { background: transparent; border: 0; border-radius: 0; max-width: none; }
-.panorama .conversation-transcript { padding: 8px 12px 20px 0; }
-.panorama .conversation-composer { border: 0; padding: 12px 0 0; }
 .panorama .composer { background: var(--surface); border: 1px solid var(--line); box-shadow: none; border-radius: var(--radius); }
 .panorama .composer textarea { background: transparent; }
-.panorama .conversation-context { min-width: 0; min-height: 0; overflow: auto; padding: 4px 0 16px 20px; border-left: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
-.panorama .conversation-context h2 { font-size: 15px; margin-bottom: 20px; }
-.panorama .conversation-context h3 { font-size: 13px; margin-bottom: 12px; }
-.panorama .conversation-context p { font-size: 13px; margin-bottom: 18px; }
-.panorama .conversation-context small { display: block; font-size: 11px; }
-.panorama .conversation-context button { font-size: 12px; margin-block: 8px; }
 .panorama .knowledge-workspace { border: 0; background: transparent; grid-template-columns: minmax(145px, 180px) minmax(180px, 240px) minmax(0, 1fr); }
 .panorama .knowledge-navigation { padding: 4px 14px 16px 0; }
 .panorama .knowledge-notes { background: transparent; border-color: var(--line); }
@@ -106,9 +96,6 @@
   .panorama .knowledge-navigation .knowledge-caption { margin-top: 8px; }
 }
 @media (max-width: 1050px) {
-  .panorama .conversation-layout { grid-template-columns: minmax(0, 1fr); }
-  .panorama .conversation-context { border-left: 0; border-top: 1px solid var(--line); padding: 16px 0; max-height: 160px; }
-  .panorama .conversation-layout { grid-template-rows: minmax(0, 1fr) auto; gap: 14px; }
   .panorama .lp-overview { grid-template-columns: minmax(0, 1fr); }
   .panorama .lp-overview > section:nth-child(n) { grid-column: 1; grid-row: auto; border: 1px solid var(--line); border-radius: var(--radius); }
   .panorama .lp-overview > section:nth-child(1) { order: 3; }
@@ -127,9 +114,6 @@
   .panorama.conversations-active .content { flex: 1; min-height: 0; }
   .panorama .page-title h1 { font-size: 25px; }
   .panorama .page-title { flex-wrap: wrap; }
-  .panorama .conversation-context { max-height: 115px; }
-  .panorama .conversation-context h2 { margin-bottom: 8px; }
-  .panorama .conversation-context p { margin-bottom: 8px; }
   .panorama .knowledge-workspace, .panorama[data-page=media] .inbox-layout { grid-template-columns: minmax(0, 1fr); }
   .panorama .knowledge-navigation { grid-column: 1; }
   .panorama .knowledge-notes { border: 0; }
@@ -146,13 +130,13 @@
 .panorama-apps, .panorama-rail-footer { flex-shrink: 0; }
 .panorama.conversations-active .panorama-recent { flex: 0 0 auto; }
 
-/* App navigation stays visible above the contextual column and content. */
+/* One shared header keeps primary navigation beside the brand and account tools. */
 .panorama { font-size: 14px; line-height: 1.55; }
-.panorama > .panorama-apps { display: flex; gap: 4px; padding: 8px 24px; border-bottom: 1px solid var(--line); background: var(--window); flex-shrink: 0; overflow-x: auto; }
-.panorama > .panorama-apps button { flex: 1 0 auto; gap: 8px; min-height: 44px; padding: 8px 12px; border-radius: calc(var(--radius) * .7); color: var(--muted); }
-.panorama > .panorama-apps button:nth-child(n) { margin: 0; }
-.panorama > .panorama-apps button:hover, .panorama > .panorama-apps button[aria-current] { background: var(--soft); color: var(--text); }
-.panorama > .panorama-apps .lumen-app-icon { width: 24px; height: 24px; }
+.panorama .server-nav > .panorama-apps { display: flex; justify-content: flex-start; order: 1; gap: 4px; padding: 0; background: var(--window); flex: 1; min-width: 0; overflow-x: auto; }
+.panorama .server-nav > .panorama-apps button { flex: 0 0 auto; gap: 6px; min-height: 40px; padding: 8px; font-size: 12px; border-radius: calc(var(--radius) * .7); color: var(--muted); }
+.panorama .server-nav > .panorama-apps button:nth-child(n) { margin: 0; }
+.panorama .server-nav > .panorama-apps button:hover, .panorama .server-nav > .panorama-apps button[aria-current] { background: var(--soft); color: var(--text); }
+.panorama .server-nav > .panorama-apps .lumen-app-icon { width: 24px; height: 24px; }
 .panorama .main { grid-template-columns: minmax(0, 1fr); }
 .panorama.with-context .main { grid-template-columns: 220px minmax(0, 1fr); }
 .panorama .panorama-rail { display: none; }
@@ -167,16 +151,6 @@
 .panorama .panorama-local { display: flex; gap: 8px; margin-bottom: 16px; }
 .panorama .panorama-local button { min-height: 36px; padding: 8px 12px; border-radius: calc(var(--radius) * .7); }
 .panorama .panorama-local button[aria-current] { background: var(--soft); color: var(--text); }
-.panorama .conversation-layout.steps-hidden { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.panorama .conversation-context[hidden] { display: none; }
-.panorama .conversation-step-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
-.panorama .conversation-step-heading h2 { margin: 0; }
-.panorama .conversation-step-heading button { min-width: 36px; min-height: 36px; margin: 0; }
-.panorama .conversation-materials { margin-block: 16px; }
-.panorama .conversation-materials summary { cursor: pointer; color: var(--muted); padding-block: 8px; }
-.panorama .conversation-main .inline-actions { flex-wrap: wrap; }
-.panorama .conversation-context .tool-activity { margin: 0; border: 0; }
-.panorama .conversation-context .tool-activity summary { flex-wrap: wrap; }
 .panorama .avatar { background: var(--soft); color: var(--text); border-color: var(--line); }
 .panorama button:focus-visible, .panorama a:focus-visible, .panorama input:focus-visible, .panorama textarea:focus-visible, .panorama select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .panorama .error { color: var(--danger); }
@@ -184,20 +158,19 @@
 .panorama .answer blockquote { color: var(--muted); }
 .panorama .knowledge-workspace { grid-template-columns: minmax(140px, 190px) minmax(180px, 250px) minmax(0, 1fr); }
 @media(max-width:1200px) {
-  .panorama > .panorama-apps button { flex-direction: column; font-size: 12px; min-width: 76px; }
+  .panorama .server-nav > .panorama-apps button { min-width: 0; }
   .panorama .nav-tools { gap: 12px; }
   .panorama.with-context .main { grid-template-columns: 190px minmax(0, 1fr); }
 }
 @media(max-width:760px) {
-  .panorama > .panorama-apps { padding: 4px 12px; }
-  .panorama > .panorama-apps button { flex: 1; min-width: 0; padding: 8px 4px; font-size: 11px; }
-  .panorama > .panorama-apps button:nth-child(n+5) { display: none; }
+  .panorama .server-nav > .panorama-apps { order: 3; flex: 1 0 100%; padding: 4px 0 0; border-top: 1px solid var(--line); }
+  .panorama .server-nav > .panorama-apps button { flex: 1; flex-direction: column; min-width: 0; padding: 8px 4px; font-size: 11px; }
+  .panorama .server-nav > .panorama-apps button:nth-child(n+5) { display: none; }
   .panorama.with-context .panorama-rail { display: none; }
   .panorama.with-context .panorama-rail.is-open { display: flex; }
   .panorama .main, .panorama.with-context .main { display: flex; }
   .panorama .knowledge-workspace { grid-template-columns: minmax(0, 1fr); }
-  .panorama .conversation-context { max-height: 30dvh; }
-  .panorama .server-nav { flex-wrap: nowrap; }
+  .panorama .server-nav { flex-wrap: wrap; }
   .panorama .server-nav .brand > span:last-child { display: none; }
   .panorama .nav-tools { gap: 4px; }
 }
