@@ -58,6 +58,7 @@ async page => {
   await main.getByRole('navigation', { name: 'Einstellungen', exact: true }).getByRole('button', { name: 'Geräte', exact: true }).click();
   await main.getByRole('heading', { name: 'Deine Geräte.', exact: true }).waitFor();
   assert(await main.locator('.settings-layout').isVisible(), 'Devices must open inside Settings');
+  assert(await page.locator('.server-nav').evaluate(el=>el.classList.contains('navigation-expanded')), 'Settings also adapts the header without an active app button');
   await page.getByRole('button', { name: 'Apps öffnen', exact: true }).click();
   const overflow = page.getByRole('navigation', { name: 'Alle Apps', exact: true });
   assert(await overflow.getByRole('button', { name: 'Geräte', exact: true }).count() === 0, 'Devices returned as a standalone app');

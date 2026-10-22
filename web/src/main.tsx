@@ -323,7 +323,7 @@ function App() {
     if (loading) return;
     const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
     const current = navigation?.querySelector<HTMLElement>("[aria-current]");
-    if (!navigation || !current) return;
+    if (!navigation) return;
     const header = navigation.parentElement!;
     const buttons = [...navigation.querySelectorAll<HTMLButtonElement>("button")];
     const siblings = [...header.children].filter(item => item !== navigation) as HTMLElement[];
@@ -342,7 +342,7 @@ function App() {
         - siblings.reduce((width, item) => width + item.getBoundingClientRect().width, 0)
         - siblings.length * parseFloat(headerStyle.columnGap);
       header.classList.toggle("navigation-expanded", required > available);
-      current.scrollIntoView({ block: "nearest", inline: "nearest" });
+      current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     };
     reveal();
     const observer = new ResizeObserver(reveal);
