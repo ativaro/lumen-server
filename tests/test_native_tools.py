@@ -164,10 +164,11 @@ def test_uncertain_write_stops_connection_and_later_binding(isolated_database, m
     assert len(client.get(f"/api/tasks/{task['id']}/proposals").json()) == 1
 
 
-def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path):
+def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, isolated_database):
     from server import engine
 
-    task = dict(actor_id=uuid4(), workspace_id=uuid4())
+    client, user = account()
+    task = running(client, user)
     binary = tmp_path / "engine"
     binary.touch()
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))

@@ -1,0 +1,696 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -157,7 +157,7 @@
+     "pacote@21.5.0": "patches/pacote@21.5.0.patch",
+     "@ai-sdk/google@3.0.73": "patches/@ai-sdk%2Fgoogle@3.0.73.patch",
+     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",
+-    "@modelcontextprotocol/sdk@1.29.0": "patches/@modelcontextprotocol%2Fsdk@1.29.0.patch",
++    "@modelcontextprotocol/sdk@1.32.0": "patches/@modelcontextprotocol%2Fsdk@1.32.0.patch",
+     "effect@4.0.0-beta.83": "patches/effect@4.0.0-beta.83.patch",
+     "@tanstack/virtual-core@3.17.3": "patches/@tanstack%2Fvirtual-core@3.17.3.patch",
+     "@ai-sdk/openai-compatible@2.0.41": "patches/@ai-sdk%2Fopenai-compatible@2.0.41.patch",
+diff --git a/packages/opencode/package.json b/packages/opencode/package.json
+--- a/packages/opencode/package.json
++++ b/packages/opencode/package.json
+@@ -80,7 +80,7 @@
+     "@effect/platform-node": "catalog:",
+     "@ff-labs/fff-bun": "0.9.4",
+     "@gitlab/opencode-gitlab-auth": "1.3.3",
+-    "@modelcontextprotocol/sdk": "1.29.0",
++    "@modelcontextprotocol/sdk": "1.32.0",
+     "@octokit/graphql": "9.0.2",
+     "@octokit/rest": "catalog:",
+     "@openauthjs/openauth": "catalog:",
+diff --git a/bun.lock b/bun.lock
+--- a/bun.lock
++++ b/bun.lock
+@@ -595,7 +595,7 @@
+         "@effect/platform-node": "catalog:",
+         "@ff-labs/fff-bun": "0.9.4",
+         "@gitlab/opencode-gitlab-auth": "1.3.3",
+-        "@modelcontextprotocol/sdk": "1.29.0",
++        "@modelcontextprotocol/sdk": "1.32.0",
+         "@octokit/graphql": "9.0.2",
+         "@octokit/rest": "catalog:",
+         "@openauthjs/openauth": "catalog:",
+@@ -1058,10 +1058,10 @@
+     "tree-sitter-bash",
+   ],
+   "patchedDependencies": {
++    "@modelcontextprotocol/sdk@1.32.0": "patches/@modelcontextprotocol%2Fsdk@1.32.0.patch",
+     "@pierre/trees@1.0.0-beta.4": "patches/@pierre%2Ftrees@1.0.0-beta.4.patch",
+     "@tanstack/virtual-core@3.17.3": "patches/@tanstack%2Fvirtual-core@3.17.3.patch",
+     "@ai-sdk/xai@3.0.102": "patches/@ai-sdk%2Fxai@3.0.102.patch",
+-    "@modelcontextprotocol/sdk@1.29.0": "patches/@modelcontextprotocol%2Fsdk@1.29.0.patch",
+     "gcp-metadata@8.1.2": "patches/gcp-metadata@8.1.2.patch",
+     "@ai-sdk/openai@3.0.88": "patches/@ai-sdk%2Fopenai@3.0.88.patch",
+     "@standard-community/standard-openapi@0.2.9": "patches/@standard-community%2Fstandard-openapi@0.2.9.patch",
+@@ -1826,7 +1826,7 @@
+ 
+     "@mixmark-io/domino": ["@mixmark-io/domino@2.2.0", "", {}, "sha512-Y28PR25bHXUg88kCV7nivXrP2Nj2RueZ3/l/jdx6J9f8J4nsEGcgX0Qe6lt7Pa+J79+kPiJU3LguR6O/6zrLOw=="],
+ 
+-    "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.29.0", "", { "dependencies": { "@hono/node-server": "^1.19.9", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-zo37mZA9hJWpULgkRpowewez1y6ML5GsXJPY8FI0tBBCd77HEvza4jDqRKOXgHNn867PVGCyTdzqpz0izu5ZjQ=="],
++    "@modelcontextprotocol/sdk": ["@modelcontextprotocol/sdk@1.32.0", "", { "dependencies": { "@hono/node-server": "^1.19.9 || ^2.0.5", "ajv": "^8.17.1", "ajv-formats": "^3.0.1", "content-type": "^1.0.5", "cors": "^2.8.5", "cross-spawn": "^7.0.5", "eventsource": "^3.0.2", "eventsource-parser": "^3.0.0", "express": "^5.2.1", "express-rate-limit": "^8.2.1", "hono": "^4.11.4", "jose": "^6.1.3", "json-schema-typed": "^8.0.2", "pkce-challenge": "^5.0.0", "raw-body": "^3.0.0", "zod": "^3.25 || ^4.0", "zod-to-json-schema": "^3.25.1" }, "peerDependencies": { "@cfworker/json-schema": "^4.1.1" }, "optionalPeers": ["@cfworker/json-schema"] }, "sha512-8BviX/hK4Gd2eL1KdTwm0gfl4d3wdoErW0Jd00h6nomUAtk6IJk5vwQJc6kfWtJTzN5OEV/lgIiJKI8fiDGAlA=="],
+ 
+     "@motionone/animation": ["@motionone/animation@10.18.0", "", { "dependencies": { "@motionone/easing": "^10.18.0", "@motionone/types": "^10.17.1", "@motionone/utils": "^10.18.0", "tslib": "^2.3.1" } }, "sha512-9z2p5GFGCm0gBsZbi8rVMOAJCtw1WqBTIPw3ozk06gDvZInBPIsQcHgYogEJ4yuHJ+akuW8g1SEIOpTOvYs8hw=="],
+ 
+diff --git a/patches/@modelcontextprotocol%2Fsdk@1.32.0.patch b/patches/@modelcontextprotocol%2Fsdk@1.32.0.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/@modelcontextprotocol%2Fsdk@1.32.0.patch
+@@ -0,0 +1,634 @@
++diff --git a/dist/cjs/client/auth.d.ts b/dist/cjs/client/auth.d.ts
++--- a/dist/cjs/client/auth.d.ts
+++++ b/dist/cjs/client/auth.d.ts
++@@ -217,6 +217,15 @@
++  */
++ export declare function parseErrorResponse(input: Response | string): Promise<OAuthError>;
++ /**
+++ * Selects scopes per the MCP spec and augments them for refresh token support.
+++ */
+++export declare function determineScope(options: {
+++    requestedScope?: string;
+++    resourceMetadata?: OAuthProtectedResourceMetadata;
+++    authServerMetadata?: AuthorizationServerMetadata;
+++    clientMetadata: OAuthClientMetadata;
+++}): string | undefined;
+++/**
++  * Orchestrates the full auth flow with a server.
++  *
++  * This can be used as a single entry point for all authorization functionality,
++diff --git a/dist/cjs/client/auth.js b/dist/cjs/client/auth.js
++--- a/dist/cjs/client/auth.js
+++++ b/dist/cjs/client/auth.js
++@@ -7,6 +7,7 @@
++ exports.selectClientAuthMethod = selectClientAuthMethod;
++ exports.parseErrorResponse = parseErrorResponse;
++ exports.auth = auth;
+++exports.determineScope = determineScope;
++ exports.isHttpsUrl = isHttpsUrl;
++ exports.selectResourceURL = selectResourceURL;
++ exports.extractWWWAuthenticateParams = extractWWWAuthenticateParams;
++@@ -226,6 +227,19 @@
++         throw error;
++     }
++ }
+++/**
+++ * Selects scopes per the MCP spec and augments them for refresh token support.
+++ */
+++function determineScope({ requestedScope, resourceMetadata, authServerMetadata, clientMetadata }) {
+++    let effectiveScope = requestedScope || resourceMetadata?.scopes_supported?.join(' ') || clientMetadata.scope;
+++    if (effectiveScope &&
+++        authServerMetadata?.scopes_supported?.includes('offline_access') &&
+++        !effectiveScope.split(' ').includes('offline_access') &&
+++        clientMetadata.grant_types?.includes('refresh_token')) {
+++        effectiveScope = `${effectiveScope} offline_access`;
+++    }
+++    return effectiveScope;
+++}
++ async function authInternal(provider, { serverUrl, authorizationCode, scope, resourceMetadataUrl, fetchFn }) {
++     // Check if the provider has cached discovery state to skip discovery
++     const cachedState = await provider.discoveryState?.();
++@@ -291,12 +305,12 @@
++     // provider's own `validateResourceURL` is used as returned.
++     const selectedResource = await selectResourceURL(serverUrl, provider, resourceMetadata);
++     const resource = selectedResource && resourceMetadata && !provider.validateResourceURL ? resourceMetadata.resource : selectedResource;
++-    // Apply scope selection strategy (SEP-835):
++-    // 1. WWW-Authenticate scope (passed via `scope` param)
++-    // 2. PRM scopes_supported
++-    // 3. Client metadata scope (user-configured fallback)
++-    // The resolved scope is used consistently for both DCR and the authorization request.
++-    const resolvedScope = scope || resourceMetadata?.scopes_supported?.join(' ') || provider.clientMetadata.scope;
+++    const resolvedScope = determineScope({
+++        requestedScope: scope,
+++        resourceMetadata,
+++        authServerMetadata: metadata,
+++        clientMetadata: provider.clientMetadata
+++    });
++     // Handle client registration if needed. Client information stamped for a different
++     // authorization server reads back as `undefined`, so the flow re-registers exactly as if
++     // nothing were stored.
++@@ -833,7 +847,7 @@
++     if (scope) {
++         authorizationUrl.searchParams.set('scope', scope);
++     }
++-    if (scope?.includes('offline_access')) {
+++    if (scope?.split(' ').includes('offline_access')) {
++         // if the request includes the OIDC-only "offline_access" scope,
++         // we need to set the prompt to "consent" to ensure the user is prompted to grant offline access
++         // https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess
++diff --git a/dist/cjs/client/index.d.ts b/dist/cjs/client/index.d.ts
++--- a/dist/cjs/client/index.d.ts
+++++ b/dist/cjs/client/index.d.ts
++@@ -428,6 +428,8 @@
++      *
++      * For task-based execution with streaming behavior, use client.experimental.tasks.callToolStream() instead.
++      */
+++    callTool(params: CallToolRequest['params'], resultSchema?: undefined, options?: RequestOptions): Promise<SchemaOutput<typeof CallToolResultSchema>>;
+++    callTool<T extends typeof CallToolResultSchema | typeof CompatibilityCallToolResultSchema>(params: CallToolRequest['params'], resultSchema: T, options?: RequestOptions): Promise<SchemaOutput<T>>;
++     callTool(params: CallToolRequest['params'], resultSchema?: typeof CallToolResultSchema | typeof CompatibilityCallToolResultSchema, options?: RequestOptions): Promise<{
++         [x: string]: unknown;
++         content: ({
++diff --git a/dist/cjs/client/index.js b/dist/cjs/client/index.js
++--- a/dist/cjs/client/index.js
+++++ b/dist/cjs/client/index.js
++@@ -277,46 +277,52 @@
++     }
++     async connect(transport, options) {
++         await super.connect(transport);
+++        transport.onsessionexpired = async () => {
+++            await this._initialize(transport);
+++        };
++         // When transport sessionId is already set this means we are trying to reconnect.
++         // In this case we don't need to initialize again.
++         if (transport.sessionId !== undefined) {
++             return;
++         }
++         try {
++-            const result = await this.request({
++-                method: 'initialize',
++-                params: {
++-                    protocolVersion: types_js_1.LATEST_PROTOCOL_VERSION,
++-                    capabilities: this._capabilities,
++-                    clientInfo: this._clientInfo
++-                }
++-            }, types_js_1.InitializeResultSchema, options);
++-            if (result === undefined) {
++-                throw new Error(`Server sent invalid initialize result: ${result}`);
++-            }
++-            if (!types_js_1.SUPPORTED_PROTOCOL_VERSIONS.includes(result.protocolVersion)) {
++-                throw new Error(`Server's protocol version is not supported: ${result.protocolVersion}`);
++-            }
++-            this._serverCapabilities = result.capabilities;
++-            this._serverVersion = result.serverInfo;
++-            // HTTP transports must set the protocol version in each header after initialization.
++-            if (transport.setProtocolVersion) {
++-                transport.setProtocolVersion(result.protocolVersion);
++-            }
++-            this._instructions = result.instructions;
++-            await this.notification({
++-                method: 'notifications/initialized'
++-            });
++-            // Set up list changed handlers now that we know server capabilities
++-            if (this._pendingListChangedConfig) {
++-                this._setupListChangedHandlers(this._pendingListChangedConfig);
++-                this._pendingListChangedConfig = undefined;
++-            }
+++            await this._initialize(transport, options);
++         }
++         catch (error) {
++             // Disconnect if initialization fails.
++             void this.close();
++             throw error;
+++        }
+++    }
+++    async _initialize(transport, options) {
+++        const result = await this.request({
+++            method: 'initialize',
+++            params: {
+++                protocolVersion: types_js_1.LATEST_PROTOCOL_VERSION,
+++                capabilities: this._capabilities,
+++                clientInfo: this._clientInfo
+++            }
+++        }, types_js_1.InitializeResultSchema, options);
+++        if (result === undefined) {
+++            throw new Error(`Server sent invalid initialize result: ${result}`);
+++        }
+++        if (!types_js_1.SUPPORTED_PROTOCOL_VERSIONS.includes(result.protocolVersion)) {
+++            throw new Error(`Server's protocol version is not supported: ${result.protocolVersion}`);
+++        }
+++        this._serverCapabilities = result.capabilities;
+++        this._serverVersion = result.serverInfo;
+++        // HTTP transports must set the protocol version in each header after initialization.
+++        if (transport.setProtocolVersion) {
+++            transport.setProtocolVersion(result.protocolVersion);
+++        }
+++        this._instructions = result.instructions;
+++        await this.notification({
+++            method: 'notifications/initialized'
+++        });
+++        // Set up list changed handlers now that we know server capabilities
+++        if (this._pendingListChangedConfig) {
+++            this._setupListChangedHandlers(this._pendingListChangedConfig);
+++            this._pendingListChangedConfig = undefined;
++         }
++     }
++     /**
++@@ -529,10 +535,12 @@
++      * Cache validators for tool output schemas.
++      * Called after listTools() to pre-compile validators for better performance.
++      */
++-    cacheToolMetadata(tools) {
++-        this._cachedToolOutputValidators.clear();
++-        this._cachedKnownTaskTools.clear();
++-        this._cachedRequiredTaskTools.clear();
+++    cacheToolMetadata(tools, reset = true) {
+++        if (reset) {
+++            this._cachedToolOutputValidators.clear();
+++            this._cachedKnownTaskTools.clear();
+++            this._cachedRequiredTaskTools.clear();
+++        }
++         for (const tool of tools) {
++             // If the tool has an outputSchema, create and cache the validator
++             if (tool.outputSchema) {
++@@ -558,7 +566,7 @@
++     async listTools(params, options) {
++         const result = await this.request({ method: 'tools/list', params }, types_js_1.ListToolsResultSchema, options);
++         // Cache the tools and their output schemas for future validation
++-        this.cacheToolMetadata(result.tools);
+++        this.cacheToolMetadata(result.tools, params?.cursor === undefined);
++         return result;
++     }
++     /**
++diff --git a/dist/cjs/client/streamableHttp.js b/dist/cjs/client/streamableHttp.js
++--- a/dist/cjs/client/streamableHttp.js
+++++ b/dist/cjs/client/streamableHttp.js
++@@ -218,7 +218,7 @@
++                     if (!event.event || event.event === 'message') {
++                         try {
++                             const message = types_js_1.JSONRPCMessageSchema.parse(JSON.parse(event.data));
++-                            if ((0, types_js_1.isJSONRPCResultResponse)(message)) {
+++                            if ((0, types_js_1.isJSONRPCResultResponse)(message) || (0, types_js_1.isJSONRPCErrorResponse)(message)) {
++                                 // Mark that we received a response - no need to reconnect for this request
++                                 receivedResponse = true;
++                                 if (replayMessageId !== undefined) {
++@@ -304,7 +304,38 @@
++         this.onclose?.();
++     }
++     async send(message, options) {
+++        return this._send(message, options, false);
+++    }
+++    async _recoverSession(expiredSessionId) {
+++        if (this._sessionRecovery) {
+++            await this._sessionRecovery;
+++            return true;
+++        }
+++        if (this._sessionId !== expiredSessionId)
+++            return true;
+++        this._sessionId = undefined;
+++        this._sessionRecovery = Promise.resolve().then(() => this.onsessionexpired?.());
++         try {
+++            await this._sessionRecovery;
+++        }
+++        catch (error) {
+++            this._sessionId = undefined;
+++            await this.close();
+++            throw error;
+++        }
+++        finally {
+++            this._sessionRecovery = undefined;
+++        }
+++        return true;
+++    }
+++    async _send(message, options, isSessionRetry) {
+++        try {
+++            if (this._sessionRecovery && !(0, types_js_1.isInitializeRequest)(message) && !(0, types_js_1.isInitializedNotification)(message)) {
+++                await this._sessionRecovery;
+++                if (options?.isRequestActive?.() === false) {
+++                    throw new Error('Request is no longer active');
+++                }
+++            }
++             const { resumptionToken, onresumptiontoken } = options || {};
++             if (resumptionToken) {
++                 // If we have at last event ID, we need to reconnect the SSE stream
++@@ -312,6 +343,7 @@
++                 return;
++             }
++             const headers = await this._commonHeaders();
+++            const requestSessionId = headers.get('mcp-session-id') ?? undefined;
++             headers.set('content-type', 'application/json');
++             headers.set('accept', 'application/json, text/event-stream');
++             const init = {
++@@ -324,11 +356,20 @@
++             const response = await (0, transport_js_1.fetchWithinOrigin)(this._fetch ?? fetch)(this._url, init);
++             // Handle session ID received during initialization
++             const sessionId = response.headers.get('mcp-session-id');
++-            if (sessionId) {
+++            if (sessionId && (requestSessionId === undefined || this._sessionId === requestSessionId)) {
++                 this._sessionId = sessionId;
++             }
++             if (!response.ok) {
++                 const text = await response.text().catch(() => null);
+++                if (response.status === 404 && requestSessionId && !isSessionRetry && !(0, types_js_1.isInitializedNotification)(message)) {
+++                    const recovered = await this._recoverSession(requestSessionId);
+++                    if (options?.isRequestActive?.() === false) {
+++                        throw new Error('Request is no longer active');
+++                    }
+++                    if (recovered) {
+++                        return this._send(message, options, true);
+++                    }
+++                }
++                 if (response.status === 401 && this._authProvider) {
++                     // Prevent infinite recursion when server returns 401 after successful auth
++                     if (this._hasCompletedAuthFlow) {
++@@ -349,7 +390,7 @@
++                     // Mark that we completed auth flow
++                     this._hasCompletedAuthFlow = true;
++                     // Purposely _not_ awaited, so we don't call onerror twice
++-                    return this.send(message);
+++                    return this._send(message, options, isSessionRetry);
++                 }
++                 if (response.status === 403 && this._authProvider) {
++                     const { resourceMetadataUrl, scope, error } = (0, auth_js_1.extractWWWAuthenticateParams)(response);
++@@ -376,7 +417,7 @@
++                         if (result !== 'AUTHORIZED') {
++                             throw new auth_js_1.UnauthorizedError();
++                         }
++-                        return this.send(message);
+++                        return this._send(message, options, isSessionRetry);
++                     }
++                 }
++                 throw new StreamableHTTPError(response.status, `Error POSTing to endpoint: ${this._unfollowedRedirect(response, this._url) ?? text}`);
++diff --git a/dist/cjs/shared/protocol.js b/dist/cjs/shared/protocol.js
++--- a/dist/cjs/shared/protocol.js
+++++ b/dist/cjs/shared/protocol.js
++@@ -772,7 +772,12 @@
++             }
++             else {
++                 // No related task - send through transport normally
++-                this._transport.send(jsonrpcRequest, { relatedRequestId, resumptionToken, onresumptiontoken }).catch(error => {
+++                this._transport.send(jsonrpcRequest, {
+++                    relatedRequestId,
+++                    resumptionToken,
+++                    onresumptiontoken,
+++                    isRequestActive: () => this._responseHandlers.has(messageId)
+++                }).catch(error => {
++                     this._cleanupTimeout(messageId);
++                     reject(error);
++                 });
++diff --git a/dist/esm/client/auth.d.ts b/dist/esm/client/auth.d.ts
++--- a/dist/esm/client/auth.d.ts
+++++ b/dist/esm/client/auth.d.ts
++@@ -217,6 +217,15 @@
++  */
++ export declare function parseErrorResponse(input: Response | string): Promise<OAuthError>;
++ /**
+++ * Selects scopes per the MCP spec and augments them for refresh token support.
+++ */
+++export declare function determineScope(options: {
+++    requestedScope?: string;
+++    resourceMetadata?: OAuthProtectedResourceMetadata;
+++    authServerMetadata?: AuthorizationServerMetadata;
+++    clientMetadata: OAuthClientMetadata;
+++}): string | undefined;
+++/**
++  * Orchestrates the full auth flow with a server.
++  *
++  * This can be used as a single entry point for all authorization functionality,
++diff --git a/dist/esm/client/auth.js b/dist/esm/client/auth.js
++--- a/dist/esm/client/auth.js
+++++ b/dist/esm/client/auth.js
++@@ -200,6 +200,19 @@
++         // Throw otherwise
++         throw error;
++     }
+++}
+++/**
+++ * Selects scopes per the MCP spec and augments them for refresh token support.
+++ */
+++export function determineScope({ requestedScope, resourceMetadata, authServerMetadata, clientMetadata }) {
+++    let effectiveScope = requestedScope || resourceMetadata?.scopes_supported?.join(' ') || clientMetadata.scope;
+++    if (effectiveScope &&
+++        authServerMetadata?.scopes_supported?.includes('offline_access') &&
+++        !effectiveScope.split(' ').includes('offline_access') &&
+++        clientMetadata.grant_types?.includes('refresh_token')) {
+++        effectiveScope = `${effectiveScope} offline_access`;
+++    }
+++    return effectiveScope;
++ }
++ async function authInternal(provider, { serverUrl, authorizationCode, scope, resourceMetadataUrl, fetchFn }) {
++     // Check if the provider has cached discovery state to skip discovery
++@@ -266,12 +279,12 @@
++     // provider's own `validateResourceURL` is used as returned.
++     const selectedResource = await selectResourceURL(serverUrl, provider, resourceMetadata);
++     const resource = selectedResource && resourceMetadata && !provider.validateResourceURL ? resourceMetadata.resource : selectedResource;
++-    // Apply scope selection strategy (SEP-835):
++-    // 1. WWW-Authenticate scope (passed via `scope` param)
++-    // 2. PRM scopes_supported
++-    // 3. Client metadata scope (user-configured fallback)
++-    // The resolved scope is used consistently for both DCR and the authorization request.
++-    const resolvedScope = scope || resourceMetadata?.scopes_supported?.join(' ') || provider.clientMetadata.scope;
+++    const resolvedScope = determineScope({
+++        requestedScope: scope,
+++        resourceMetadata,
+++        authServerMetadata: metadata,
+++        clientMetadata: provider.clientMetadata
+++    });
++     // Handle client registration if needed. Client information stamped for a different
++     // authorization server reads back as `undefined`, so the flow re-registers exactly as if
++     // nothing were stored.
++@@ -808,7 +821,7 @@
++     if (scope) {
++         authorizationUrl.searchParams.set('scope', scope);
++     }
++-    if (scope?.includes('offline_access')) {
+++    if (scope?.split(' ').includes('offline_access')) {
++         // if the request includes the OIDC-only "offline_access" scope,
++         // we need to set the prompt to "consent" to ensure the user is prompted to grant offline access
++         // https://openid.net/specs/openid-connect-core-1_0.html#OfflineAccess
++diff --git a/dist/esm/client/index.d.ts b/dist/esm/client/index.d.ts
++--- a/dist/esm/client/index.d.ts
+++++ b/dist/esm/client/index.d.ts
++@@ -428,6 +428,8 @@
++      *
++      * For task-based execution with streaming behavior, use client.experimental.tasks.callToolStream() instead.
++      */
+++    callTool(params: CallToolRequest['params'], resultSchema?: undefined, options?: RequestOptions): Promise<SchemaOutput<typeof CallToolResultSchema>>;
+++    callTool<T extends typeof CallToolResultSchema | typeof CompatibilityCallToolResultSchema>(params: CallToolRequest['params'], resultSchema: T, options?: RequestOptions): Promise<SchemaOutput<T>>;
++     callTool(params: CallToolRequest['params'], resultSchema?: typeof CallToolResultSchema | typeof CompatibilityCallToolResultSchema, options?: RequestOptions): Promise<{
++         [x: string]: unknown;
++         content: ({
++diff --git a/dist/esm/client/index.js b/dist/esm/client/index.js
++--- a/dist/esm/client/index.js
+++++ b/dist/esm/client/index.js
++@@ -273,46 +273,52 @@
++     }
++     async connect(transport, options) {
++         await super.connect(transport);
+++        transport.onsessionexpired = async () => {
+++            await this._initialize(transport);
+++        };
++         // When transport sessionId is already set this means we are trying to reconnect.
++         // In this case we don't need to initialize again.
++         if (transport.sessionId !== undefined) {
++             return;
++         }
++         try {
++-            const result = await this.request({
++-                method: 'initialize',
++-                params: {
++-                    protocolVersion: LATEST_PROTOCOL_VERSION,
++-                    capabilities: this._capabilities,
++-                    clientInfo: this._clientInfo
++-                }
++-            }, InitializeResultSchema, options);
++-            if (result === undefined) {
++-                throw new Error(`Server sent invalid initialize result: ${result}`);
++-            }
++-            if (!SUPPORTED_PROTOCOL_VERSIONS.includes(result.protocolVersion)) {
++-                throw new Error(`Server's protocol version is not supported: ${result.protocolVersion}`);
++-            }
++-            this._serverCapabilities = result.capabilities;
++-            this._serverVersion = result.serverInfo;
++-            // HTTP transports must set the protocol version in each header after initialization.
++-            if (transport.setProtocolVersion) {
++-                transport.setProtocolVersion(result.protocolVersion);
++-            }
++-            this._instructions = result.instructions;
++-            await this.notification({
++-                method: 'notifications/initialized'
++-            });
++-            // Set up list changed handlers now that we know server capabilities
++-            if (this._pendingListChangedConfig) {
++-                this._setupListChangedHandlers(this._pendingListChangedConfig);
++-                this._pendingListChangedConfig = undefined;
++-            }
+++            await this._initialize(transport, options);
++         }
++         catch (error) {
++             // Disconnect if initialization fails.
++             void this.close();
++             throw error;
+++        }
+++    }
+++    async _initialize(transport, options) {
+++        const result = await this.request({
+++            method: 'initialize',
+++            params: {
+++                protocolVersion: LATEST_PROTOCOL_VERSION,
+++                capabilities: this._capabilities,
+++                clientInfo: this._clientInfo
+++            }
+++        }, InitializeResultSchema, options);
+++        if (result === undefined) {
+++            throw new Error(`Server sent invalid initialize result: ${result}`);
+++        }
+++        if (!SUPPORTED_PROTOCOL_VERSIONS.includes(result.protocolVersion)) {
+++            throw new Error(`Server's protocol version is not supported: ${result.protocolVersion}`);
+++        }
+++        this._serverCapabilities = result.capabilities;
+++        this._serverVersion = result.serverInfo;
+++        // HTTP transports must set the protocol version in each header after initialization.
+++        if (transport.setProtocolVersion) {
+++            transport.setProtocolVersion(result.protocolVersion);
+++        }
+++        this._instructions = result.instructions;
+++        await this.notification({
+++            method: 'notifications/initialized'
+++        });
+++        // Set up list changed handlers now that we know server capabilities
+++        if (this._pendingListChangedConfig) {
+++            this._setupListChangedHandlers(this._pendingListChangedConfig);
+++            this._pendingListChangedConfig = undefined;
++         }
++     }
++     /**
++@@ -525,10 +531,12 @@
++      * Cache validators for tool output schemas.
++      * Called after listTools() to pre-compile validators for better performance.
++      */
++-    cacheToolMetadata(tools) {
++-        this._cachedToolOutputValidators.clear();
++-        this._cachedKnownTaskTools.clear();
++-        this._cachedRequiredTaskTools.clear();
+++    cacheToolMetadata(tools, reset = true) {
+++        if (reset) {
+++            this._cachedToolOutputValidators.clear();
+++            this._cachedKnownTaskTools.clear();
+++            this._cachedRequiredTaskTools.clear();
+++        }
++         for (const tool of tools) {
++             // If the tool has an outputSchema, create and cache the validator
++             if (tool.outputSchema) {
++@@ -554,7 +562,7 @@
++     async listTools(params, options) {
++         const result = await this.request({ method: 'tools/list', params }, ListToolsResultSchema, options);
++         // Cache the tools and their output schemas for future validation
++-        this.cacheToolMetadata(result.tools);
+++        this.cacheToolMetadata(result.tools, params?.cursor === undefined);
++         return result;
++     }
++     /**
++diff --git a/dist/esm/client/streamableHttp.js b/dist/esm/client/streamableHttp.js
++--- a/dist/esm/client/streamableHttp.js
+++++ b/dist/esm/client/streamableHttp.js
++@@ -1,6 +1,6 @@
++ import { mediaTypeEssence } from '../shared/mediaType.js';
++ import { createFetchWithInit, fetchLeavingRedirects, fetchWithinOrigin, followWithinOrigin, normalizeHeaders, unfollowedRedirect } from '../shared/transport.js';
++-import { isInitializedNotification, isJSONRPCRequest, isJSONRPCResultResponse, JSONRPCMessageSchema } from '../types.js';
+++import { isInitializedNotification, isInitializeRequest, isJSONRPCErrorResponse, isJSONRPCRequest, isJSONRPCResultResponse, JSONRPCMessageSchema } from '../types.js';
++ import { auth, extractWWWAuthenticateParams, UnauthorizedError } from './auth.js';
++ import { EventSourceParserStream } from 'eventsource-parser/stream';
++ // Default reconnection options for StreamableHTTP connections
++@@ -214,7 +214,7 @@
++                     if (!event.event || event.event === 'message') {
++                         try {
++                             const message = JSONRPCMessageSchema.parse(JSON.parse(event.data));
++-                            if (isJSONRPCResultResponse(message)) {
+++                            if (isJSONRPCResultResponse(message) || isJSONRPCErrorResponse(message)) {
++                                 // Mark that we received a response - no need to reconnect for this request
++                                 receivedResponse = true;
++                                 if (replayMessageId !== undefined) {
++@@ -300,7 +300,38 @@
++         this.onclose?.();
++     }
++     async send(message, options) {
+++        return this._send(message, options, false);
+++    }
+++    async _recoverSession(expiredSessionId) {
+++        if (this._sessionRecovery) {
+++            await this._sessionRecovery;
+++            return true;
+++        }
+++        if (this._sessionId !== expiredSessionId)
+++            return true;
+++        this._sessionId = undefined;
+++        this._sessionRecovery = Promise.resolve().then(() => this.onsessionexpired?.());
++         try {
+++            await this._sessionRecovery;
+++        }
+++        catch (error) {
+++            this._sessionId = undefined;
+++            await this.close();
+++            throw error;
+++        }
+++        finally {
+++            this._sessionRecovery = undefined;
+++        }
+++        return true;
+++    }
+++    async _send(message, options, isSessionRetry) {
+++        try {
+++            if (this._sessionRecovery && !isInitializeRequest(message) && !isInitializedNotification(message)) {
+++                await this._sessionRecovery;
+++                if (options?.isRequestActive?.() === false) {
+++                    throw new Error('Request is no longer active');
+++                }
+++            }
++             const { resumptionToken, onresumptiontoken } = options || {};
++             if (resumptionToken) {
++                 // If we have at last event ID, we need to reconnect the SSE stream
++@@ -308,6 +339,7 @@
++                 return;
++             }
++             const headers = await this._commonHeaders();
+++            const requestSessionId = headers.get('mcp-session-id') ?? undefined;
++             headers.set('content-type', 'application/json');
++             headers.set('accept', 'application/json, text/event-stream');
++             const init = {
++@@ -320,11 +352,20 @@
++             const response = await fetchWithinOrigin(this._fetch ?? fetch)(this._url, init);
++             // Handle session ID received during initialization
++             const sessionId = response.headers.get('mcp-session-id');
++-            if (sessionId) {
+++            if (sessionId && (requestSessionId === undefined || this._sessionId === requestSessionId)) {
++                 this._sessionId = sessionId;
++             }
++             if (!response.ok) {
++                 const text = await response.text().catch(() => null);
+++                if (response.status === 404 && requestSessionId && !isSessionRetry && !isInitializedNotification(message)) {
+++                    const recovered = await this._recoverSession(requestSessionId);
+++                    if (options?.isRequestActive?.() === false) {
+++                        throw new Error('Request is no longer active');
+++                    }
+++                    if (recovered) {
+++                        return this._send(message, options, true);
+++                    }
+++                }
++                 if (response.status === 401 && this._authProvider) {
++                     // Prevent infinite recursion when server returns 401 after successful auth
++                     if (this._hasCompletedAuthFlow) {
++@@ -345,7 +386,7 @@
++                     // Mark that we completed auth flow
++                     this._hasCompletedAuthFlow = true;
++                     // Purposely _not_ awaited, so we don't call onerror twice
++-                    return this.send(message);
+++                    return this._send(message, options, isSessionRetry);
++                 }
++                 if (response.status === 403 && this._authProvider) {
++                     const { resourceMetadataUrl, scope, error } = extractWWWAuthenticateParams(response);
++@@ -372,7 +413,7 @@
++                         if (result !== 'AUTHORIZED') {
++                             throw new UnauthorizedError();
++                         }
++-                        return this.send(message);
+++                        return this._send(message, options, isSessionRetry);
++                     }
++                 }
++                 throw new StreamableHTTPError(response.status, `Error POSTing to endpoint: ${this._unfollowedRedirect(response, this._url) ?? text}`);
++diff --git a/dist/esm/shared/protocol.js b/dist/esm/shared/protocol.js
++--- a/dist/esm/shared/protocol.js
+++++ b/dist/esm/shared/protocol.js
++@@ -768,7 +768,12 @@
++             }
++             else {
++                 // No related task - send through transport normally
++-                this._transport.send(jsonrpcRequest, { relatedRequestId, resumptionToken, onresumptiontoken }).catch(error => {
+++                this._transport.send(jsonrpcRequest, {
+++                    relatedRequestId,
+++                    resumptionToken,
+++                    onresumptiontoken,
+++                    isRequestActive: () => this._responseHandlers.has(messageId)
+++                }).catch(error => {
++                     this._cleanupTimeout(messageId);
++                     reject(error);
++                 });

@@ -1,3 +1,8 @@
+FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS engine-build
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates unzip && rm -rf /var/lib/apt/lists/*
+COPY deploy/engine /engine-inputs
+RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
+
 FROM golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651 AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
@@ -34,8 +39,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-
 COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py
-COPY deploy/fetch_engine.py /tmp/fetch_engine.py
-RUN python /tmp/fetch_engine.py && rm /tmp/fetch_engine.py
+COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
+COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models

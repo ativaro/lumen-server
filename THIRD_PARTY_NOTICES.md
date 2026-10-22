@@ -4,7 +4,7 @@ Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own l
 
 Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in the Lumen EULA applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.
 
-Docker services: PostgreSQL 18.3 (PostgreSQL License), Caddy 2.11.2 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); OpenCode 1.18.34 (MIT). Unmodified upstream components are downloaded during the local build, not relicensed as Lumen. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
+Docker services: PostgreSQL 18.3 (PostgreSQL License), Caddy 2.11.2 (Apache-2.0), rest-server 0.14.0 and restic 0.18.1 (BSD-2-Clause); OpenCode 1.18.34 (MIT). Upstream components are downloaded during the local build, not relicensed as Lumen; the OpenCode security rebuild below is explicitly modified. Official sources: https://github.com/postgres/postgres, https://github.com/caddyserver/caddy, https://github.com/restic/rest-server, https://github.com/restic/restic, https://github.com/anomalyco/opencode.
 
 whisper.cpp 1.9.4 and its GGML code use MIT; source is pinned by SHA-256 during the image build. Its miniaudio decoder offers MIT-0 or Unlicense; the unchanged license block is supplied in `licenses/whisper.cpp/miniaudio-LICENSE.txt`. The optional small-q5_1 weights derive from OpenAI Whisper (MIT), are downloaded only on administrator request and remain separate from user recordings. Source and model digests are in `server/speech_model.py`; the MIT text is in `licenses/whisper.cpp/LICENSE` and `licenses/whisper-model/LICENSE`.
 
@@ -412,3 +412,19 @@ Tiptap / ProseMirror and their Markdown dependencies are bundled locally. Upstre
 | rope-sequence | 1.3.4 | MIT |
 | use-sync-external-store | 1.7.0 | MIT |
 | w3c-keyname | 2.2.8 | MIT |
+
+### OpenCode MCP transport security rebuild
+
+OpenCode 1.18.34 (MIT), exact upstream commit
+`aec0b9a6d8898f68f923aaf08b7306d931fd9d76`, is built from source with
+`@modelcontextprotocol/sdk` 1.32.0 (MIT), addressing
+[GHSA-6prh-2h8m-c8cw](https://github.com/modelcontextprotocol/typescript-sdk/security/advisories/GHSA-6prh-2h8m-c8cw).
+OpenCode's existing SDK patch is retained with context rebased for 1.32.0;
+its functional added and removed lines are unchanged. No custom MCP transport
+or service adapter is added. `deploy/engine/` contains pinned source, Bun and
+model-catalogue digests plus the complete source delta and build recipe.
+The runtime image retains the upstream source archive, source patch, catalogue
+snapshot, MIT notices and measured build receipt in
+`/app/licenses/opencode/build/`. Only Linux x64 has been qualified;
+other targets fail the recipe explicitly. Absolute build paths may change
+binary bytes; pinned inputs and a measured artifact digest are recorded.
