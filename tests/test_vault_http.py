@@ -14,6 +14,16 @@ from test_vault_catalogue import setup, ORIGIN, SECRET
 pytestmark = pytest.mark.usefixtures("vault_storage")
 
 
+def test_model_gets_exact_vault_scope_and_self_contained_step_schema():
+    schema = tools.TOOLS["lumen_vault_http_request"]["model"].model_json_schema()
+    assert schema["properties"]["scope"]["pattern"] == r"^(personal|shared/[0-9a-f-]{36})$"
+    step = schema["properties"]["requests"]["items"]
+    assert step["additionalProperties"] is False
+    guard = step["properties"]["expect"]["anyOf"][0]
+    assert set(guard["required"]) == {"pointer", "equals"}
+    assert '"$ref"' not in json.dumps(schema)
+
+
 def login(monkeypatch, origin=ORIGIN):
     monkeypatch.setattr(vault.service_access, "resolve", lambda parsed: "192.0.2.1")
     client, user, body, entry = setup(monkeypatch)

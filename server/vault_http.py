@@ -65,6 +65,15 @@ class Plan(BaseModel):
         return self
 
 
+# Keep the embedded tool schema self-contained; nested $defs resolve at the decision root.
+STEP_SCHEMA = Step.model_json_schema()
+STEP_SCHEMA["properties"]["expect"] = {
+    "anyOf": [Expectation.model_json_schema(), {"type": "null"}],
+    "default": None,
+}
+STEP_SCHEMA.pop("$defs", None)
+
+
 def credentials(value, expected_origin):
     allowed = {"origin", "auth", "username", "password"}
     if not isinstance(value, dict) or set(value) - {"allow_plaintext"} != allowed:

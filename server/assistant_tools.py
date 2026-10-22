@@ -12,6 +12,7 @@ from .content import access
 from .context import audience_storages
 from .db import connection
 from .app_diagnostics import App as DiagnosticApp
+from .vault_http import STEP_SCHEMA
 
 router = APIRouter(prefix="/api")
 TOOLS = {}
@@ -19,6 +20,7 @@ Query = Annotated[str, Field(max_length=200)]
 Offset = Annotated[int, Field(ge=0, le=5000)]
 Title = Annotated[str, Field(min_length=1, max_length=200)]
 Text = Annotated[str, Field(max_length=16000)]
+VaultScope = Annotated[str, Field(pattern=r"^(personal|shared/[0-9a-f-]{36})$")]
 RESOURCE_TOOLS = {
     "lumen_files_search": "file", "lumen_drive_search": "file", "lumen_files_versions": "file",
     "lumen_files_read": "drive_file",
@@ -490,16 +492,16 @@ def lumen_vault_entries(task, user, call_id, query: Query = "", offset: Offset =
 
 
 @tool("vault_sync", private=True, writes=True)
-def lumen_vault_http_request(task, user, call_id, scope: Title, entry_id: Title,
-                             requests: Annotated[list[dict], Field(min_length=1, max_length=12)], reason: Title):
-    """Propose an ordered generic HTTP/JSON-RPC workflow using a published Vault login/token and its saved HTTP(S) origin. No token conversion required. Research the service protocol with the normal research tools; choose method/path/body yourself, never invent a fixed RPC envelope. Each of 1-12 steps has method GET/POST/PUT/PATCH/DELETE, origin-relative path, optional JSON body (not GET), optional capture_token JSON Pointer storing a response token for Bearer authentication in later steps, optional expect={pointer:JSON Pointer,equals:JSON scalar} to require a documented success value before continuing. Use response guards for protocol-level failures (including JSON-RPC errors); a 2xx alone proves no semantic success. Exact JSON values {\"$vault\":\"username\"} and {\"$vault\":\"password\"} insert saved fields in the connector; NEVER supply real credentials, raw headers or target URLs. Cookies and captured tokens stay in the connector and are discarded after this plan. Authentication responses are withheld: a 2xx is not proof of login, include an authenticated read. One explicit Vault approval covers the exact ordered plan once; HTTP additionally needs plaintext-risk consent and server-admin target approval. No request runs yet. The whole plan stops on failure, revocation or timeout; uncertain writes must not be retried. Use lumen_vault_request_status after approval to inspect actual results. Return pending honestly. No browser UI, SSH or permanent grant."""
+def lumen_vault_http_request(task, user, call_id, scope: VaultScope, entry_id: Title,
+                             requests: Annotated[list[dict], Field(min_length=1, max_length=12, json_schema_extra={"items":STEP_SCHEMA})], reason: Title):
+    """Propose an ordered generic HTTP/JSON-RPC workflow using a published Vault login/token and its saved HTTP(S) origin. Copy scope EXACTLY from lumen_vault_entries (personal or shared/UUID); scope is the Vault identifier, never a description of the task. No token conversion required. Research the service protocol with the normal research tools; choose method/path/body yourself, never invent a fixed RPC envelope. Each of 1-12 steps has method GET/POST/PUT/PATCH/DELETE, origin-relative path, optional JSON body (not GET), optional capture_token JSON Pointer storing a response token for Bearer authentication in later steps, optional expect={pointer:JSON Pointer,equals:JSON scalar} to require a documented success value before continuing. Use response guards for protocol-level failures (including JSON-RPC errors); a 2xx alone proves no semantic success. Exact JSON values {\"$vault\":\"username\"} and {\"$vault\":\"password\"} insert saved fields in the connector; NEVER supply real credentials, raw headers or target URLs. Cookies and captured tokens stay in the connector and are discarded after this plan. Authentication responses are withheld: a 2xx is not proof of login, include an authenticated read. One explicit Vault approval covers the exact ordered plan once; HTTP additionally needs plaintext-risk consent and server-admin target approval. No request runs yet. The whole plan stops on failure, revocation or timeout; uncertain writes must not be retried. Use lumen_vault_request_status after approval to inspect actual results. Return pending honestly. No browser UI, SSH or permanent grant."""
     from .vault_catalogue import propose
     from .vault_http import Plan
     return propose(user, call_id, scope, entry_id, Plan(requests=requests), reason)
 
 
 @tool("vault_sync", private=True, writes=True)
-def lumen_vault_request(task, user, call_id, scope: Title, entry_id: Title,
+def lumen_vault_request(task, user, call_id, scope: VaultScope, entry_id: Title,
                        method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"],
                        path: Annotated[str, Field(max_length=500)], reason: Title,
                        body: dict | list | None = None):
