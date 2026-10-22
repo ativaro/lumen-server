@@ -1,4 +1,7 @@
-.mobile-vault { padding: 16px; max-width: 1100px; margin: 0 auto; min-height: 100dvh; overflow-wrap: anywhere; }
+.mobile-vault { padding: 16px; max-width: 1100px; margin: 0 auto; min-height: 100dvh; overflow-wrap: anywhere; background: var(--window); }
+.mobile-vault input, .mobile-vault textarea, .mobile-vault select { background: var(--surface); color: var(--text); border-color: var(--line); }
+.mobile-vault .eyebrow { color: var(--muted); }
+.mobile-vault .primary { background: var(--accent); color: var(--on-accent); }
 .mobile-vault .page-title { margin-top: 0; }
 .mobile-vault-error { padding: 12px; margin-bottom: 16px; border: 1px solid currentColor; border-radius: 8px; }
 .mobile-vault button, .mobile-vault input, .mobile-vault select { min-height: 44px; }
