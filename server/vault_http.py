@@ -276,6 +276,7 @@ def send_plan(cfg, action, check):
                 resolve_address=lambda _: address,
             )
             remaining -= len(payload)
+            media_type = response_headers.get("content-type", "").partition(";")[0].strip().lower()
             known.update(c.value for c in jar)
             url_secrets.update(c.value for c in jar)
             if len(known) > 256 or response_headers.get("content-encoding", "identity").lower() != "identity":
@@ -286,7 +287,7 @@ def send_plan(cfg, action, check):
             if used or step.capture_token or step.capture_values or contains_secret(payload, known):
                 result.update(response_withheld=True, authentication_verified=False)
             else:
-                if payload and "json" not in response_headers.get("content-type", "").lower():
+                if payload and "json" not in media_type and media_type != "text/plain":
                     raise ValueError("Expected JSON")
                 result["data"] = json.loads(payload) if payload else None
                 if contains_secret(result["data"], known) or credential_fields(result["data"]):
@@ -295,8 +296,13 @@ def send_plan(cfg, action, check):
             steps.append(result)
             if not 200 <= status < 300:
                 return dict(steps=steps, http_status=status, untrusted_content=True)
-            if payload and "json" in response_headers.get("content-type", "").lower():
-                decoded = json.loads(payload)
+            if payload and ("json" in media_type or media_type == "text/plain"):
+                try:
+                    decoded = json.loads(payload)
+                except json.JSONDecodeError:
+                    if "json" in media_type:
+                        raise
+                    decoded = None  # Credential-bearing plain acknowledgements stay withheld.
                 replies = decoded if isinstance(decoded, list) else [decoded]
                 if any(
                     isinstance(reply, dict)

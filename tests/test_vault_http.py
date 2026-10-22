@@ -24,6 +24,41 @@ def test_model_gets_exact_vault_scope_and_self_contained_step_schema():
     assert '"$ref"' not in json.dumps(schema)
     assert step["properties"]["encoding"]["enum"] == ["json", "form_urlencoded"]
     assert step["properties"]["capture_values"]["maxProperties"] == 16
+    assert step["properties"]["delay_before_ms"]["maximum"] == 10000
+
+
+def test_pause_is_bound_to_exact_approval_and_replay_cannot_run_again(monkeypatch):
+    from fastapi import HTTPException
+    from test_vault_http_delay import Clock
+
+    client, user, _, entry = login(monkeypatch)
+    clock, calls = Clock(), []
+    monkeypatch.setattr(vault_http, "time", clock)
+    steps = plan()
+    steps[2]["delay_before_ms"] = 2000
+    identity = uuid4()
+    args = dict(scope="personal", entry_id=entry["id"], requests=steps, reason="Synthetic pause approval")
+    row = tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)
+    assert row["action"]["requests"][2]["delay_before_ms"] == 2000
+    changed = json.loads(json.dumps(args))
+    changed["requests"][2]["delay_before_ms"] = 3000
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task_for(user), "lumen_vault_http_request", changed, identity)
+    assert error.value.status_code == 409
+    assert tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)["id"] == row["id"]
+
+    def send(parsed, method, path, data, headers, **kwargs):
+        calls.append((clock.monotonic(), path))
+        reply = {"result": {"token": "synthetic-session-12345"}} if len(calls) == 1 else {"ok": True}
+        return 200, {"content-type": "application/json"}, json.dumps(reply).encode()
+
+    monkeypatch.setattr(vault.service_access, "https_request", send)
+    route = f"/api/vault/assistant/requests/{identity}"
+    approved = client.post(route + "/approve", json=credentials())
+    assert approved.status_code == 200 and approved.json()["state"] == "completed"
+    assert calls == [(0.0, "/rpc"), (0.0, "/status"), (2.0, "/actions")]
+    assert client.post(route + "/approve", json=credentials()).status_code == 409
+    assert len(calls) == 3
 
 
 def test_legacy_stored_action_can_be_retried_and_approved_without_schema_migration(monkeypatch):

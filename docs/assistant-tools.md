@@ -204,6 +204,29 @@ A missing pointer is not JSON null. Standard JSON-RPC 2.0 error envelopes stop t
 plan. A 2xx or credential submission alone never proves authentication; the model
 must include an authenticated check and appropriate response guards.
 
+`delay_before_ms` waits before the selected request: a strict integer from 0 to
+10,000 ms, with at most 10,000 ms total per plan. It is part of the exact approval
+and is shown before that step in the Vault preview. Zero is omitted from stored
+plans. Waiting counts toward the existing 60-second dispatch budget; current
+authorization is checked at most 0.5 seconds apart and again before dispatch.
+Revocation or timeout stops remaining steps without replay or an automatic
+compensating write. This is a minimum connector pause, not precise physical-device
+timing. Existing socket/response timeouts are separate; the dispatch budget is
+not a hard transport deadline.
+
+Device, room and resource IDs are discovered in the authorized remote service.
+Empty Notes, Drive or Vault-label searches do not prove that the service has no
+matching resource. When discovery needs credentials, propose a read plan first,
+then use its actual approved result to choose exact IDs and preserve relevant
+state in a separate action plan. Never guess IDs or report a pending plan as done.
+The ordinary `lumen-services` Agent Skill describes this workflow without
+service-specific routes or automatic extra permissions.
+
+Structured JSON responses may also arrive as `text/plain`. They receive the same
+JSON parsing, protocol-error checks and credential-field/reflection filtering.
+Unstructured text and HTML are not exposed through this reader. Credential-bearing
+plain acknowledgements continue to remain withheld.
+
 For bounded multi-step flows, `capture_values: {name: "/json/pointer"}` captures
 response scalars in connector memory. Names match `[A-Za-z][A-Za-z0-9_]{0,31}`;
 at most 16 per step and 32 per plan are allowed, each at most 4 KiB in UTF-8.

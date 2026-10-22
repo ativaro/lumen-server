@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { locale, tr } from "./i18n";
 import type { VaultWorker } from "./vault-client";
 
 type Entry={id:string;title:string;kind:string;origin:string};
 type Catalogue={scope:string;version_id:string;entries:Entry[];stale:boolean};
-type HttpStep={method:string;path:string;body:unknown;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
+type HttpStep={method:string;path:string;body:unknown;delay_before_ms?:number;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
 export type VaultUseRequest={id:string;scope:string;version_id:string;entry_id:string;title:string;origin:string;
   action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]};reason:string;state:string;expired:boolean;target_approval_required:boolean;can_approve_target:boolean};
 
@@ -23,6 +23,7 @@ export function VaultRequestPlan({row}:{row:VaultUseRequest}) {
     <h4>{row.title}</h4><p>{row.reason}</p>
     {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
     <ol className="vault-request-steps">{(row.action.kind==="http"?row.action.requests:[row.action]).map((step,index)=><li key={index}>
+      {!!step.delay_before_ms&&<small>{tr("Vor diesem Schritt warten:")} {(step.delay_before_ms/1000).toLocaleString(locale())} s</small>}
       <code>{step.method} {row.origin}{step.path}</code>
       {step.encoding==="form_urlencoded"&&<small>{tr("Formulardaten: application/x-www-form-urlencoded")}</small>}
       {step.body!=null&&(row.action.kind==="http"?<details><summary>{tr("Anfragedetails")}</summary><pre>{JSON.stringify(step.body,null,2)}</pre></details>:<pre>{JSON.stringify(step.body,null,2)}</pre>)}
