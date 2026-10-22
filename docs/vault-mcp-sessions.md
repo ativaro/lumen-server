@@ -54,3 +54,19 @@ mode. Do not restore an old full database merely to revert application code.
 During initial release installation the existing ingress hold prevents new user
 references before verification; synthetic Staging references are removed before
 promotion. Native clients and existing stored MCP credentials are unchanged.
+
+## Mobile conversation continuity
+
+Mobile conversations use the same personal remote-MCP connections as the browser,
+subject to the phone's current `tasks` and `services` grants. New mobile pairings
+include `services`; the owner can opt out under Devices → Server data → Delegated
+service connections. Existing devices retain their choices and can enable this
+area there without signing in again. Enabling it never creates a service connection
+or unlocks Vault. Vault connection proposals/status additionally need `vault_sync`.
+
+A browser conversation continued on a phone binds the new turn to that phone.
+It neither inherits the browser's authority nor loses tools when the phone has
+the necessary grants. Device revocation, logout, expiry, and service opt-out are
+checked during execution. Mobile cannot administer devices or stored MCP
+credentials through this grant. Learning, project and background restrictions
+are unchanged.

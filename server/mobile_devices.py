@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from .db import connection
 from .identity import digest
 
-AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media')
+AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media', 'services')
 TOOL_AREAS = {
     'lumen_app_diagnose': ('tasks',),
     'lumen_media_list': ('media',),
@@ -21,6 +21,8 @@ TOOL_AREAS = {
     'lumen_vault_entries': ('vault_sync',), 'lumen_vault_request': ('vault_sync',),
     'lumen_vault_http_request': ('vault_sync',),
     'lumen_vault_request_status': ('vault_sync',), 'lumen_vault_status': ('vault_sync',),
+    'lumen_vault_mcp_propose': ('services', 'vault_sync'),
+    'lumen_vault_mcp_status': ('services', 'vault_sync'),
     'lumen_drive_search': ('drive','photos'),
     'lumen_files_search': ('drive','photos','artifacts'),
     'lumen_files_read': ('drive','photos','artifacts'),

@@ -12,7 +12,7 @@ export const dataAreas: Record<string, string> = {
 };
 type Access = { areas: string[]; revision: number; revoked: boolean };
 type Device = { id: string; name: string; revoked: boolean; kind?: string };
-const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media"]);
+const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media", "services"]);
 
 export function DeviceData({ device, devices, onChoose, onChanged }: {
   device: Device; devices: Device[]; onChoose: (id: string) => void; onChanged: () => Promise<void>;

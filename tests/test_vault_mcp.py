@@ -121,11 +121,15 @@ def test_expiry_prunes_without_access_and_old_failure_cannot_delete_new_grant(mo
     assert identity not in vault_mcp._grants
 
 
-def test_mobile_can_consent_without_gaining_services_or_invocation(monkeypatch):
+def test_mobile_consent_does_not_override_opted_out_services(monkeypatch):
     from server import vault_mcp
     from test_vault_remote_unlock import mobile
     client,user,_,entry=setup(monkeypatch);p=propose(client,user,entry)
     phone=mobile(user)
+    identity=phone.get('/api/me').json()['user']['device_id']
+    path='/api/devices/'+identity+'/data-access'
+    rights=client.get(path).json()
+    client.put(path,json=dict(areas=[a for a in rights['areas'] if a!='services'],revision=rights['revision'])).raise_for_status()
     approved=approve(phone,p)
     assert approved.status_code==200,approved.text
     profile=phone.get('/api/me').json()['user']
@@ -137,6 +141,29 @@ def test_mobile_can_consent_without_gaining_services_or_invocation(monkeypatch):
                         (profile['device_id'],task['id'])).fetchone()
     with pytest.raises(HTTPException):
         with connection(user['id']) as db:remote_mcp.authority(db,task)
+
+
+def test_mobile_uses_browser_approved_vault_mcp_with_current_services_grant(monkeypatch):
+    from server import assistant_tools, vault_mcp
+    import httpx
+    from urllib.parse import urlsplit
+    from test_vault_remote_unlock import mobile
+    client,user,_,entry=setup(monkeypatch);p=propose(client,user,entry)
+    approve(client,p).raise_for_status()
+    phone=mobile(user)
+    assert 'services' in phone.get('/api/me').json()['user']['capabilities']
+    # Route the worker HEAD through the real in-process API and its ticket/session guards.
+    monkeypatch.setattr(httpx, 'head', lambda url, **kwargs: client.head(urlsplit(url).path, headers=kwargs['headers']))
+    task=running(phone,user)
+    config=remote_mcp.configuration(task)
+    assert len(config['entries'])==1
+    assert next(iter(config['entries'].values()))['url'].startswith('vault-mcp:')
+    assert SECRET not in str(config)
+    names={x['name'] for x in assistant_tools.catalogue(task)}
+    assert {'lumen_vault_mcp_propose','lumen_vault_mcp_status'}<=names
+    remote_mcp.check(task,config['refs'])
+    client.delete('/api/services/mcp/'+str(p['action']['connection_id'])+'/grant').raise_for_status()
+    with pytest.raises(HTTPException):remote_mcp.check(task,config['refs'])
 
 
 def test_desktop_approver_keeps_exact_vault_session_revision(monkeypatch):
