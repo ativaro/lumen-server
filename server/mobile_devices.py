@@ -86,6 +86,10 @@ def authorize(request, user):
     method = request.method
     if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
         return
+    if path == '/api/mobile/push' and method in ('GET', 'PUT', 'DELETE'):
+        area(user, 'vault_sync')
+        area(user, 'notifications')
+        return
     required = None
     if path == '/api/documents':
         kind = request.query_params.get('kind', 'note') if method == 'GET' else 'note'
