@@ -4210,5 +4210,7 @@
   "Tresoranfrage bereits beendet.": "Vault request already ended.",
   "Der Tresor wurde inzwischen geändert. Bitte erneut anfragen.": "The Vault changed. Please request again.",
   "Geräteentsperrung konnte nicht geprüft werden.": "Device unlock could not be checked.",
-  "Tresor gerade nicht verfügbar.": "Vault is currently unavailable."
+  "Tresor gerade nicht verfügbar.": "Vault is currently unavailable.",
+  "Nur die ausgewählten Quellen werden hinzugefügt. Große Dokumente liest Lumen abschnittsweise.": "Only selected sources are added. Lumen reads large documents in portions.",
+  "Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.": "The preview shows the first portion. Lumen can access further portions through the reference."
 }

@@ -64,7 +64,6 @@ def validate(data):
 
 
 def process(task, check, progress):
-    import hashlib
 
     user = {"id": task["actor_id"]}
     row = original(task["media_file"], user, task["workspace_id"])

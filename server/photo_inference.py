@@ -18,7 +18,6 @@ def run(directory, models, parent):
     import numpy as np
     import open_clip
     import torch
-    from PIL import Image, ImageOps
     from .sandbox import restrict
     from .photo_categories import CATEGORIES, select_categories
     from .photo_models import MODEL_FILES

@@ -85,6 +85,32 @@ def test_found_pdf_is_readable_without_attaching_it():
     assert task["attachments"] == [], "Reading must not forge a user attachment"
 
 
+def test_large_text_continuation_keeps_version_and_checks_current_access():
+    _, user = account()
+    text = 'First source section\n' + 'é🦊 details\n' * 9000 + 'LAST_SOURCE_LINE'
+    file = stored(user, name='Long source.txt', data=text.encode())
+    task = task_for(user)
+    first = tools.invoke(task, 'lumen_files_read', {'id':str(file['id'])}, uuid4())
+    assert first['truncated'] and first['next_offset'] == len(first['text'])
+    assert first['revision'] == file['version'] and 'LAST_SOURCE_LINE' not in first['text']
+    args = dict(id=str(file['id']), offset=first['next_offset'], revision=first['revision'])
+    second = tools.invoke(task, 'lumen_files_read', args, uuid4())
+    assert first['text'] + second['text'] == text and second['next_offset'] is None
+    assert second['evidence']['offset'] == args['offset']
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, 'lumen_files_read', {k:v for k,v in args.items() if k!='revision'}, uuid4())
+    assert error.value.status_code == 422
+    with connection() as db:
+        db.execute('UPDATE files SET version=version+1 WHERE id=%s', (file['id'],))
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, 'lumen_files_read', args, uuid4())
+    assert error.value.status_code == 409
+    with connection() as db:
+        db.execute("UPDATE files SET purpose='context' WHERE id=%s", (file['id'],))
+    with pytest.raises(HTTPException):
+        tools.invoke(task, 'lumen_files_read', args, uuid4())
+
+
 @pytest.mark.parametrize("blocked", ["foreign", "internal", "trashed", "old"])
 def test_discovered_or_guessed_ids_do_not_bypass_current_drive_access(blocked):
     _, user = account()

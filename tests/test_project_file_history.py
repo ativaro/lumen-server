@@ -92,13 +92,13 @@ def test_new_question_rechecks_current_version_after_reading_its_source(file_pro
     owner, user, project = file_project
     first = upload(owner, user, b'Initially current v1')
     change_link(owner, project, first['id'])
-    extract = resource_text.extract
+    extract = resource_text.read_portion
     changed = []
-    def replace_during_read(data, format):
+    def replace_during_read(data, format, offset=0):
         if not changed:
             changed.append(upload(owner, user, b'Concurrent v2', first['id']))
-        return extract(data, format)
-    monkeypatch.setattr(resource_text, 'extract', replace_during_read)
+        return extract(data, format, offset)
+    monkeypatch.setattr(resource_text, 'read_portion', replace_during_read)
     response = owner.post('/api/project-collections/' + project['id'] + '/questions',
                           json={'request_id': str(uuid4()), 'revision': detail(owner, project)['project']['revision'],
                                 'question': 'Use the current selected version', 'sources': [ref(first)]})

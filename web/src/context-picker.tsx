@@ -22,7 +22,7 @@ export function ContextPicker({
   useEffect(() => () => request.current?.abort(), []);
   const [rows, setRows] = useState<Source[]>([]),
     [next, setNext] = useState<number | null>(null),
-    [selected, setSelected] = useState<(Attachment & { text: string }) | null>(
+    [selected, setSelected] = useState<(Attachment & { text: string; truncated?: boolean }) | null>(
       null,
     ),
     [mode, setMode] = useState<"reference" | "copy">("reference"),
@@ -74,7 +74,7 @@ export function ContextPicker({
         </div>
         <p>
           {tr(
-            "Nur die ausgewählten Inhalte werden diesem Auftrag hinzugefügt. Texte bis insgesamt 60.000 Zeichen.",
+            "Nur die ausgewählten Quellen werden hinzugefügt. Große Dokumente liest Lumen abschnittsweise.",
           )}
         </p>
         <p className="muted">
@@ -115,8 +115,8 @@ export function ContextPicker({
               setBusy(true);
               setError("");
               try {
-                const preview = await api<Attachment & {text: string}>("/context/preview", {id:row.id, kind:row.kind, revision:row.revision, mode}, undefined, controller.signal);
-                if (!controller.signal.aborted) setSelected(preview);
+                const preview = await api<Attachment & {text: string; truncated?: boolean}>("/context/preview", {id:row.id, kind:row.kind, revision:row.revision, mode}, undefined, controller.signal);
+                if (!controller.signal.aborted) { setSelected(preview); if (preview.truncated) setMode("reference"); }
               } catch (e) {
                 if (!controller.signal.aborted) setError((e as Error).message);
               } finally {
@@ -136,6 +136,7 @@ export function ContextPicker({
         {selected && (
           <>
             <pre className="context-excerpt">{selected.text}</pre>
+            {selected.truncated && <p className="muted">{tr("Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.")}</p>}
             <fieldset>
               <legend>{tr("So verwenden")}</legend>
               <label>
@@ -154,6 +155,7 @@ export function ContextPicker({
                   type="radio"
                   name="context-mode"
                   checked={mode === "copy"}
+                  disabled={selected.truncated}
                   onChange={() => setMode("copy")}
                 />
                 {tr(
@@ -164,7 +166,7 @@ export function ContextPicker({
             <button
               type="button"
               className="primary"
-              disabled={value.length >= 20}
+              disabled={value.length >= 20 || (mode === "copy" && selected.truncated)}
               onClick={() => {
                 change([
                   ...value.filter((v) => v.id !== selected.id || v.kind !== selected.kind),

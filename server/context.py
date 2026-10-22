@@ -116,9 +116,8 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0):
         if not current or any(current[key]!=row[key] for key in ('version','sha256','size','workspace_id')):
             raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
         ensure_audience(db,[current['workspace_id']],destination)
-        result=dict(title=row['name'],**value)
-        if supported['format']!='text':
-            result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'])
+        result=dict(title=row['name'],revision=row['version'],**value)
+        result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'],offset=offset,end_offset=offset+len(value['text']))
         return result
     except ValueError:
         raise HTTPException(409, 'Der Dateiinhalt stimmt nicht mit dieser Version überein.') from None
@@ -212,7 +211,7 @@ def text(db, refs, *, destination=None):
             else:
                 header += f"\nFile {evidence['file_id']}, version {evidence['version']}, SHA-256 {evidence['sha256']}"
         if item.get('next_offset') is not None:
-            header += f"\nPartial source. Read the remaining file with lumen_files_read (or lumen_project_source_read in a project), id {ref['id']}, offset {item['next_offset']}. Do not claim a full summary before reading the remaining portions."
+            header += f"\nPartial source. Read the remaining file with lumen_files_read (or lumen_project_source_read in a project), id {ref['id']}, revision {ref['revision']}, offset {item['next_offset']}. Do not claim a full summary before reading the remaining portions."
         parts.append(header + '\n' + item['text'])
     return '\n\n'.join(parts)
 

@@ -26,7 +26,7 @@ def source(isolated_database, monkeypatch, tmp_path):
 
 def test_existing_pdf_and_office_use_central_metadata_without_parsing(source, monkeypatch):
     owner, user, device, native, row, ref = source
-    monkeypatch.setattr('server.resource_text.extract', lambda *a: pytest.fail('Capability must not parse'))
+    monkeypatch.setattr('server.resource_text.read_portion', lambda *a: pytest.fail('Capability must not parse'))
     monkeypatch.setattr('server.context.open_content', lambda *a: pytest.fail('Capability must not open content'))
     for name, mime in (('Selected.pdf','application/pdf'), ('Selected.docx','application/octet-stream')):
         with connection() as db:
@@ -86,7 +86,7 @@ def test_copy_other_kinds_bad_versions_and_extra_fields_are_rejected(source):
     assert owner.post(PATH, json=ref).status_code == 401
 
 
-def test_unsupported_and_oversized_sources_return_central_reasons(source):
+def test_type_support_is_shared_and_large_sources_remain_eligible(source):
     owner, _, _, native, row, ref = source
     for name, mime, size in (('model.iso','application/octet-stream',20),
                              ('large.pdf','application/pdf',10*1024**2+1)):
@@ -95,7 +95,8 @@ def test_unsupported_and_oversized_sources_return_central_reasons(source):
         response = native.post(PATH, json=ref)
         assert response.status_code == 200
         assert response.json() == owner.post('/api/context/capability', json=ref).json()
-        assert response.json()['supported'] is False and response.json()['reason']
+        assert response.json()['supported'] is (mime=='application/pdf')
+        assert bool(response.json()['reason']) is (mime!='application/pdf')
 
 
 def test_read_only_member_can_query_capability_without_write_rights(source):
