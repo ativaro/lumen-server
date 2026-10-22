@@ -53,13 +53,13 @@ def path_references(path):
     return names
 
 
-def expand_path(path, responses, credentials):
+def expand_path(path, responses, url_secrets):
     for name in path_references(path):
         value = responses[name]
         if (
             not isinstance(value, str) or not value or value in (".", "..")
             or any(c in "/\\?#%{}" or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
-            or contains_secret(value, credentials)
+            or contains_secret(value, url_secrets)
         ):
             raise ValueError("Invalid captured path segment")
         path = path.replace("{" + name + "}", quote(value, safe=""))
@@ -221,6 +221,7 @@ def send_plan(cfg, action, check):
     jar = CookieJar(policy=DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrict))
     username, password = cfg["username"], cfg["password"]
     known = {username, password}
+    url_secrets = {username, password}
     bearer = ""
     responses = {}
     steps = []
@@ -235,9 +236,9 @@ def send_plan(cfg, action, check):
                 raise TimeoutError("Plan deadline exceeded")
             parsed = service_access.origin(cfg["origin"], allow_http=True)
             literal_path = re.sub(r"\{" + NAME + r"\}", "", step.path)
-            if contains_secret(literal_path, known):
+            if contains_secret(literal_path, url_secrets):
                 raise ValueError("Secret in URL")
-            path = expand_path(step.path, responses, {username, password})
+            path = expand_path(step.path, responses, url_secrets)
             body = inject(step.body, username, password, responses=responses)
             if step.encoding == "form_urlencoded":
                 data = urlencode({key: scalar(value) for key, value in body.items()}).encode()
@@ -265,6 +266,7 @@ def send_plan(cfg, action, check):
             )
             remaining -= len(payload)
             known.update(c.value for c in jar)
+            url_secrets.update(c.value for c in jar)
             if len(known) > 256 or response_headers.get("content-encoding", "identity").lower() != "identity":
                 raise ValueError("Session or response limit")
             used = body != step.body or path != step.path
@@ -304,6 +306,9 @@ def send_plan(cfg, action, check):
                 if not isinstance(bearer, str) or not re.fullmatch(r"[\x21-\x7e]{1,4096}", bearer):
                     raise ValueError("Token not found")
                 known.add(bearer)
+                url_secrets.add(bearer)
+                if len(url_secrets) > 256:
+                    raise ValueError("URL session limit")
                 result["token_stored"] = True
             for name, location in step.capture_values.items():
                 value = pointer(json.loads(payload), location)
@@ -324,4 +329,5 @@ def send_plan(cfg, action, check):
     finally:
         jar.clear()
         known.clear()
+        url_secrets.clear()
         responses.clear()

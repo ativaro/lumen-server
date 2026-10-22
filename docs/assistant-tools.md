@@ -215,7 +215,9 @@ before approval. Missing pointers stop execution; they are not null values.
 A path may use a reference as one entire segment, such as `/flows/{flow}`.
 Only captured strings are allowed there. Separators, query/fragment characters,
 percent escapes, whitespace, control characters, dot traversal and reflected
-username/password values are rejected. The connector percent-encodes each segment
+username/password, recognized Bearer or cookie values are rejected, including
+standard encoded reflections and earlier session values after rotation. Ordinary
+captured flow IDs remain usable as bound segments. The connector percent-encodes each segment
 and validates the expanded origin-relative path again. Captures cannot change the
 fixed approved origin or query. No response-selected URLs, headers or redirects
 are accepted.

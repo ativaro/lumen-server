@@ -1,6 +1,7 @@
 """Synthetic, service-independent HTTP authentication flows and trust boundaries."""
 
 import base64
+from http.cookiejar import Cookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from threading import Thread
@@ -155,6 +156,76 @@ def test_captured_path_segment_cannot_change_target_path_or_carry_credentials(mo
     assert value not in json.dumps(result) if value else True
 
 
+def session_cookie(value, name="session"):
+    return Cookie(version=0, name=name, value=value, port=None, port_specified=False,
+                  domain="flow-fixture.example", domain_specified=False, domain_initial_dot=False,
+                  path="/", path_specified=True, secure=True, expires=None, discard=True,
+                  comment=None, comment_url=None, rest={"HttpOnly": None}, rfc2109=False)
+
+
+@pytest.mark.parametrize("kind", ["bearer", "cookie"])
+@pytest.mark.parametrize("rotate", [False, True])
+@pytest.mark.parametrize("encoding", ["direct", "hex", "base64", "base64url", "base64url_unpadded"])
+def test_recognized_current_and_old_sessions_cannot_escape_as_captured_url_segments(monkeypatch, kind, rotate, encoding):
+    secret = "recognized-session-7654321-~~~x"
+    encoded = {
+        "direct": secret,
+        "hex": secret.encode().hex(),
+        "base64": base64.b64encode(secret.encode()).decode(),
+        "base64url": base64.urlsafe_b64encode(secret.encode()).decode(),
+        "base64url_unpadded": base64.urlsafe_b64encode(secret.encode()).decode().rstrip("="),
+    }[encoding]
+    monkeypatch.setattr(vault_http.service_access, "allowed_origins", lambda: {ORIGIN})
+    monkeypatch.setattr(vault_http.service_access, "resolve", lambda _: "192.0.2.1")
+    calls = []
+
+    def send(parsed, method, path, data, headers, **kwargs):
+        calls.append(path)
+        value = secret if len(calls) == 1 else "replacement-session-123456"
+        if kind == "cookie":
+            kwargs["cookie_jar"].set_cookie(session_cookie(value))
+        return 200, {"content-type": "application/json"}, json.dumps({"token": value, "id": encoded}).encode()
+
+    monkeypatch.setattr(vault_http.service_access, "https_request", send)
+    first = dict(method="GET", path="/start", capture_values={
+        "flow": "/token" if kind == "bearer" and encoding == "direct" else "/id"
+    })
+    if kind == "bearer":
+        first["capture_token"] = "/token"
+    steps = [first]
+    if rotate:
+        steps.append(dict(method="GET", path="/rotate", **({"capture_token": "/token"} if kind == "bearer" else {})))
+    steps.append(dict(method="GET", path="/use/{flow}"))
+    result = vault_http.send_plan(config(), {"kind": "http", "requests": steps}, lambda: None)
+    assert result.get("error") == "plan_stopped" and len(calls) == (2 if rotate else 1), result
+    assert "/use/" not in " ".join(calls)
+    assert secret not in json.dumps(result) and encoded not in json.dumps(result)
+
+
+def test_recognized_url_secret_limit_stops_before_followup_network(monkeypatch):
+    monkeypatch.setattr(vault_http.service_access, "allowed_origins", lambda: {ORIGIN})
+    monkeypatch.setattr(vault_http.service_access, "resolve", lambda _: "192.0.2.1")
+    calls = []
+
+    def send(parsed, method, path, data, headers, **kwargs):
+        calls.append(path)
+        for i in range(254):
+            kwargs["cookie_jar"].set_cookie(session_cookie(f"private-cookie-{i:04}", f"session{i}"))
+        return 200, {"content-type": "application/json"}, b'{"token":"private-bearer-limit"}'
+
+    monkeypatch.setattr(vault_http.service_access, "https_request", send)
+    steps = [dict(method="GET", path="/start", capture_token="/token"), dict(method="GET", path="/protected")]
+    result = vault_http.send_plan(config(), {"kind": "http", "requests": steps}, lambda: None)
+    assert calls == ["/start"] and result.get("error") == "plan_stopped"
+
+
+def test_ordinary_flow_segment_remains_allowed_alongside_recognized_sessions(monkeypatch):
+    steps = [dict(method="GET", path="/start", capture_token="/token", capture_values={"flow": "/id"}),
+             dict(method="GET", path="/use/{flow}")]
+    result, calls = execute(monkeypatch, steps, [{"token": "private-bearer-123", "id": "ordinary-flow-id"}, {}])
+    assert result.get("error") is None and len(calls) == 2 and calls[1][2] == "/use/ordinary-flow-id"
+
+
 @pytest.mark.parametrize("value", [{"nested": 1}, [1], "x" * 4097, "ä" * 2049, float("nan"), float("inf")],
                          ids=lambda value: repr(value)[:50])
 def test_invalid_or_oversized_capture_stops_and_never_returns_payload(monkeypatch, value):
@@ -231,11 +302,12 @@ def test_capture_only_path_use_also_withholds_unrelated_response(monkeypatch):
     assert all(step["response_withheld"] for step in result["steps"])
 
 
-def test_capture_name_in_symbolic_path_is_not_mistaken_for_a_secret_literal(monkeypatch):
+@pytest.mark.parametrize("value", ["part", "fixed"])
+def test_generic_captures_do_not_reclassify_symbolic_or_literal_paths_as_credentials(monkeypatch, value):
     steps = [dict(method="GET", path="/start", capture_values={"part": "/id"}),
              dict(method="GET", path="/fixed/{part}")]
-    result, calls = execute(monkeypatch, steps, [{"id": "part"}, {"ok": True}])
-    assert result.get("error") is None and len(calls) == 2 and calls[1][2] == "/fixed/part"
+    result, calls = execute(monkeypatch, steps, [{"id": value}, {"ok": True}])
+    assert result.get("error") is None and len(calls) == 2 and calls[1][2] == "/fixed/" + value
 
 
 def test_captured_form_value_reflection_encoded_with_plus_never_reaches_result(monkeypatch):
