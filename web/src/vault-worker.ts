@@ -6,6 +6,7 @@ const methods = [
   "list",
   "catalogue",
   "actionCredentials",
+  "mcpCredentials",
   "httpCredentials",
   "get",
   "field",
@@ -36,7 +37,9 @@ const handle = async ({ data: { id, method, args } }: MessageEvent) => {
     self.postMessage({
       id,
       error:
-        "Tresor konnte nicht verarbeitet werden. Passphrase, Datei und unterstützte KDBX4-Parameter prüfen.",
+        method === "mcpCredentials"
+          ? "MCP-Freigabe nicht möglich. Prüfe Token-Eintrag, Bearer-Authentifizierung und HTTPS-Adresse."
+          : "Tresor konnte nicht verarbeitet werden. Passphrase, Datei und unterstützte KDBX4-Parameter prüfen.",
     });
   }
 };

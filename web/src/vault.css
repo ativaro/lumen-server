@@ -445,6 +445,7 @@
 .vault-use-request label.vault-notice { display: flex; flex-direction: row; gap: .75rem; align-items: flex-start; }
 .vault-use-request label.vault-notice input { width: 18px; height: 18px; flex: 0 0 auto; margin-top: .3rem; }
 .vault-request-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-top: 8px; }
+.vault-request-actions button { margin: 0; min-width: 0; max-width: 100%; white-space: normal; }
 .vault-request-steps details { margin-top: 8px; }
 
 .vault-request-dialog{width:min(680px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:24px;border:1px solid var(--line);border-radius:20px;background:var(--surface);color:inherit}
@@ -485,3 +486,6 @@
 .mobile-vault-request .vault-use-request { margin-block: 20px; }
 
 .vault-use-request label.vault-notice.error { background: color-mix(in srgb,var(--danger) 12%,var(--surface)); color: var(--text); }
+.vault-mcp-plan { display: grid; gap: 12px; margin-block: 16px; }
+.vault-mcp-plan dt { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.vault-mcp-plan dd { margin: 0; overflow-wrap: anywhere; }

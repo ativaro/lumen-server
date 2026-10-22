@@ -1,6 +1,9 @@
 .remote-mcp { margin-block: 24px; }
 .panorama .remote-mcp h3 { display: flex; align-items: center; gap: 8px; font-size: 17px; line-height: 1.35; font-weight: 500; margin: 0 0 12px; }
 .remote-mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.remote-mcp-pending { margin-block: 16px; }
+.remote-mcp-pending p { margin-top: 0; }
+.remote-mcp-pending a { display: inline-block; padding-block: 4px; }
 .remote-mcp .list-row small { overflow-wrap: anywhere; }
 .remote-mcp .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .service-panel .remote-mcp .checkbox-label { flex-direction: row; align-items: flex-start; line-height: 1.55; text-align: left; }

@@ -169,6 +169,32 @@ export class VaultSession {
       header:text(e,"LumenApiSecretHeader") || "X-API-Key",id_header:text(e,"LumenApiIdHeader"),
       token_id,token_secret:text(e,"Password")};
   }
+  mcpCredentials(id: string, expectedOrigin: string, path: string) {
+    const invalid=()=>new Error("MCP-Zugang oder Dienstziel inzwischen geändert.");
+    const safeURL=(value:string)=>{
+      if(!value || /[\u0000-\u001f\u007f\\]/.test(value))throw invalid();
+      const url=new URL(value);
+      if(url.protocol!=="https:" || url.username || url.password || url.hash)throw invalid();
+      return url;
+    };
+    // Reject transport and origin changes before reading any credential fields.
+    const origin=safeURL(expectedOrigin);
+    if(origin.origin!==expectedOrigin)throw invalid();
+    const summary=this.catalogue().find(e=>e.id===id);
+    if(!summary || summary.kind!=="token" || summary.origin!==expectedOrigin)throw invalid();
+    const entry=this.entry(id), auth=text(entry,"LumenApiAuth");
+    if((auth && auth!=="bearer") || text(entry,"LumenApiTokenId") || text(entry,"UserName"))throw invalid();
+    let endpoint=safeURL(text(entry,"LumenApiBase") || text(entry,"URL"));
+    if(endpoint.origin!==expectedOrigin)throw invalid();
+    if(path) {
+      if(!path.startsWith("/") || path.startsWith("//") || /[\u0000-\u001f\u007f\\#]/.test(path))throw invalid();
+      endpoint=safeURL(new URL(path,expectedOrigin).href);
+      if(endpoint.origin!==expectedOrigin)throw invalid();
+    }
+    const token_secret=text(entry,"Password");
+    if(!token_secret)throw invalid();
+    return {origin:expectedOrigin,url:endpoint.href,token_secret};
+  }
   httpCredentials(id: string, expectedOrigin: string) {
     const summary=this.catalogue().find(e=>e.id===id);
     if (!summary || !["login","token"].includes(summary.kind) || !summary.origin || summary.origin!==expectedOrigin)

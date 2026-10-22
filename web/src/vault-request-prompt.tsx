@@ -2,15 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { VaultBrowser } from "./vault";
-import { VaultRequestPlan, VaultTargetApproval, type VaultUseRequest } from "./vault-assistant";
+import { mcpRequestProblem, VaultRequestPlan, VaultRequestStatus, VaultTargetApproval, type VaultUseRequest } from "./vault-assistant";
 import type { SharedVault } from "./vault-sharing";
 
 export function VaultRequestContent({userId,request,shared,persistentUnlock,refresh}: {
   userId:string;request:VaultUseRequest;shared?:SharedVault;persistentUnlock:boolean;refresh:()=>Promise<void>;
 }) {
   if(request.expired||request.state!=="pending")
-    return <article className="vault-use-request"><VaultRequestPlan row={request}/><p role="status">{tr("Diese Anfrage ist nicht mehr offen.")}</p></article>;
-  if(request.target_approval_required!==false)
+    return <article className="vault-use-request"><VaultRequestPlan row={request}/>{request.state==="completed"&&request.action.kind==="mcp"?<VaultRequestStatus row={request} metadataFresh/>:<p role="status">{tr("Diese Anfrage ist nicht mehr offen.")}</p>}</article>;
+  if(mcpRequestProblem(request)||request.target_approval_required!==false)
     return <article className="vault-use-request"><VaultRequestPlan row={request}/><VaultTargetApproval row={request} refresh={refresh}/></article>;
   return <VaultBrowser key={request.id} userId={userId} scope={request.scope} shared={shared}
     storageReady={false} onDirty={()=>{}} persistentUnlock={persistentUnlock} requestId={request.id}/>;

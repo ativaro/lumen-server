@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cable, Plus } from "lucide-react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { locale, tr } from "./i18n";
+import type { VaultUseRequest } from "./vault-assistant";
 import "./remote-mcp.css";
 
 type Connection = {
@@ -14,6 +15,9 @@ type Connection = {
   allow_plaintext: boolean;
   allow_tools: boolean;
   target_approval_required: boolean;
+  credential_source?: "stored" | "vault";
+  grant_expires?: string | null;
+  vault_entry_title?: string;
 };
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 
@@ -23,11 +27,40 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const refresh = async () => {
-    setItems(await api<Connection[]>("/services/mcp"));
-    setLoaded(true);
+  const [now, setNow] = useState(Date.now);
+  const [pending, setPending] = useState<VaultUseRequest | null>(null);
+  const [metadataFresh, setMetadataFresh] = useState(false);
+  const refreshRevision = useRef(0);
+  const hasVault = items.some(item => item.credential_source === "vault");
+  const refresh = async (signal?: AbortSignal) => {
+    const revision = ++refreshRevision.current;
+    try {
+      const rows = await api<Connection[]>("/services/mcp", undefined, undefined, signal);
+      if (signal?.aborted || revision !== refreshRevision.current) return;
+      setItems(rows); setNow(Date.now()); setMetadataFresh(true);
+      setPending(previous => previous && rows.some(row => row.id === (previous.action.kind === "mcp" ? previous.action.connection_id : "") && row.grant_expires && Date.parse(row.grant_expires) > Date.now()) ? null : previous);
+      setLoaded(true);
+    } catch(cause) { if (!signal?.aborted && revision === refreshRevision.current) setMetadataFresh(false); throw cause; }
   };
   useEffect(() => { void action(refresh); }, [refreshKey]);
+  useEffect(() => {
+    if (!hasVault && !pending) return;
+    const controller = new AbortController(); let loading = false;
+    const load = async () => {
+      if (document.hidden || loading) return;
+      loading = true;
+      try { await refresh(controller.signal); } catch { /* Keep the last metadata; approval still requires a fresh server check. */ }
+      finally { loading = false; }
+    };
+    const timer = setInterval(() => void load(), 5000);
+    document.addEventListener("visibilitychange", load);
+    return () => { controller.abort(); clearInterval(timer); document.removeEventListener("visibilitychange", load); };
+  }, [hasVault, pending?.id]);
+  useEffect(() => {
+    if (!items.some(item => item.credential_source === "vault" && item.grant_expires)) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [items]);
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
     setBusy(true);
@@ -47,22 +80,40 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         <Plus size={16} /> {tr("Verbindung hinzufügen")}
       </button>
     </div>
-    <p className="muted">{tr("Die Freigabe gilt dauerhaft für alle Werkzeuge des Dienstes, einschließlich Änderungen auf deinen Auftrag hin. Projekte und Lernsitzungen erhalten diesen Zugriff nicht. Endpunkt und Header bleiben geheim; die Serververwaltung kann sie entschlüsseln.")}</p>
+    <p className="muted">{tr("Hinterlegte Zugänge sind dauerhaft freigegeben. Zugänge aus Lumen Vault benötigen eine Sitzungsfreigabe von höchstens einer Stunde. Beide erlauben alle Dienstwerkzeuge, einschließlich Änderungen auf deinen Auftrag hin. Projekte und Lernsitzungen erhalten diesen Zugriff nicht.")}</p>
+    {pending && <div className="vault-notice remote-mcp-pending" role="status">
+      <p>{tr("Die Anfrage ist in Lumen Vault bereit. Entsperre deinen persönlichen Tresor und prüfe dort die Sitzungsfreigabe.")}</p>
+      <a href="?app=vault">{tr("Lumen Vault öffnen")}</a>
+    </div>}
     {loaded && !items.length && <p className="muted">{tr("Noch keine Remote-MCP-Verbindungen freigegeben.")}</p>}
-    {items.map(item => <div className="list-row" key={item.id}>
+    {items.map(item => {
+      const vault = item.credential_source === "vault";
+      const expires = item.grant_expires ? Date.parse(item.grant_expires) : NaN;
+      const mayHaveGrant = vault && item.enabled && Number.isFinite(expires) && expires > now;
+      const active = metadataFresh && mayHaveGrant;
+      return <div className="list-row" key={item.id}>
       <Cable size={18} aria-hidden="true" />
       <span><strong>{item.title}</strong><small>{item.origin}</small>
-        <small>{tr(item.enabled ? "Werkzeugzugriff aktiviert" : "Werkzeugzugriff deaktiviert")}
-          {item.has_headers && <> · {tr("Authentifizierungsheader hinterlegt")}</>}
+        {vault && <small>{tr("Zugang aus Lumen Vault")}{item.vault_entry_title && <> · {item.vault_entry_title}</>}</small>}
+        <small>{vault ? tr(!metadataFresh ? "Status nicht verfügbar" : active ? "Für diese Sitzung freigegeben" : "Freigabe im Tresor erforderlich") : tr(item.enabled ? "Werkzeugzugriff aktiviert" : "Werkzeugzugriff deaktiviert")}
+          {active && <> · {tr("Bis")} {new Date(expires).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</>}
+          {!vault && item.has_headers && <> · {tr("Authentifizierungsheader hinterlegt")}</>}
           {item.target_approval_required && <> · {tr("Zielzulassung erforderlich")}</>}
         </small>
       </span>
-      <div className="remote-mcp-actions"><button className="secondary" disabled={busy || editor !== null} onClick={() => setEditor(item)}>{tr("Bearbeiten")}</button>
+      <div className="remote-mcp-actions">{vault ? mayHaveGrant ? <button className="secondary" disabled={busy || editor !== null} onClick={() => void run(() => api(`/services/mcp/${item.id}/grant`, undefined, "DELETE"))}>{tr("Freigabe beenden")}</button>
+        : <button className="secondary" disabled={busy || editor !== null} onClick={() => void run(async () => {
+          const request = await api<VaultUseRequest>(`/services/mcp/${item.id}/renew`, {});
+          if (request.action.kind !== "mcp" || request.action.connection_id !== item.id || request.scope !== "personal" || request.state !== "pending" || request.expired)
+            throw Error(tr("Diese Anfrage ist nicht mehr verfügbar."));
+          setPending(request);
+        })}>{tr("Erneut freigeben")}</button>
+        : <button className="secondary" disabled={busy || editor !== null} onClick={() => setEditor(item)}>{tr("Bearbeiten")}</button>}
       <button className="danger" disabled={busy || editor !== null} onClick={() => {
         if (window.confirm(tr("Diese Remote-MCP-Verbindung widerrufen? Laufende Aufträge verlieren den Zugriff.")))
           void run(() => api("/services/" + item.id, undefined, "DELETE"));
       }}>{tr("Widerrufen")}</button></div>
-    </div>)}
+    </div>;})}
     {editor !== null && <form className="service-form" key={current?.id ?? "new"} onSubmit={event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -103,6 +154,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         placeholder={tr(current ? "Leer lassen, um hinterlegte Header zu behalten" : "Optionales JSON-Objekt mit Headernamen und Werten")} /></label>
       {current?.has_headers && <label className="checkbox-label"><input name="clear_headers" type="checkbox" disabled={busy} />{tr("Hinterlegte Header entfernen")}</label>}
       <p className="muted">{tr("Das Dienstziel muss von der Serververwaltung zugelassen sein. Es werden nur Remote-Verbindungen unterstützt; lokale Programme werden nicht gestartet.")}</p>
+      <p className="muted">{tr("Endpunkt und Header bleiben vor dem KI-Modell verborgen. Hinterlegte Zugänge werden verschlüsselt gespeichert und können von der Serververwaltung entschlüsselt werden.")}</p>
       <label className="checkbox-label"><input name="allow_plaintext" type="checkbox" defaultChecked={current?.allow_plaintext ?? false} disabled={busy} />{tr("HTTP ohne Transportverschlüsselung ausdrücklich erlauben; Endpunkt, Header und Dienstinhalte können mitgelesen werden.")}</label>
       <label className="checkbox-label"><input name="enabled" type="checkbox" defaultChecked={current?.enabled ?? true} disabled={busy} />{tr("Werkzeugzugriff aktivieren")}</label>
       <label className="checkbox-label"><input name="allow_tools" type="checkbox" required disabled={busy} />{tr("Ich erlaube Lumen dauerhaft, alle Werkzeuge dieses Dienstes für meine persönlichen Aufträge zu verwenden, einschließlich Änderungen.")}</label>

@@ -99,3 +99,29 @@ assert.equal(first.field(id, "Password"), "synthetic-secret");
   v.put(id,{Title:"Synthetic login",URL:"https://service.example",LumenHidden:"1"});
   assert.throws(()=>v.httpCredentials(id,"https://service.example"));
 }
+{
+  const v=new VaultSession(); await v.create(password,"MCP Bearer fixture");
+  const fields={Title:"Synthetic MCP",LumenType:"token",URL:"https://mcp.example/private/endpoint?key=hidden",Password:"synthetic-mcp-secret"};
+  const id=v.put(null,fields);
+  assert.deepEqual(v.mcpCredentials(id,"https://mcp.example",""),{origin:"https://mcp.example",url:fields.URL,token_secret:fields.Password});
+  assert.equal(v.mcpCredentials(id,"https://mcp.example","/mcp?transport=http").url,"https://mcp.example/mcp?transport=http");
+  v.put(id,{Title:fields.Title,LumenApiBase:"https://mcp.example/other",LumenApiAuth:"bearer"});
+  assert.equal(v.mcpCredentials(id,"https://mcp.example","").url,"https://mcp.example/other");
+  for(const bad of ["http://mcp.example","https://other.example","https://mcp.example/","https://user@mcp.example","https://mcp.example#fragment"])
+    assert.throws(()=>v.mcpCredentials(id,bad,""));
+  for(const path of ["//other.example/mcp","https://other.example/mcp","mcp","/mcp#fragment","/\\\\other.example","/mcp\nnext"])
+    assert.throws(()=>v.mcpCredentials(id,"https://mcp.example",path));
+  for(const update of [
+    {LumenType:"login"},{LumenHidden:"1"},{LumenConflict:"1"},{LumenTrash:"1"},
+    {LumenApiAuth:"header"},{LumenApiAuth:"token_pair"},{LumenApiTokenId:"pair-id"},{UserName:"pair-id"},
+    {Password:""},{LumenApiBase:"http://mcp.example/mcp"},{LumenApiBase:"https://user:secret@mcp.example/mcp"},
+    {LumenApiBase:"https://mcp.example/mcp#fragment"},{LumenApiBase:"https://mcp.example/m\ncp"},
+  ]) {
+    const candidate=v.put(null,{...fields,...update});
+    assert.throws(()=>v.mcpCredentials(candidate,"https://mcp.example",""),JSON.stringify(Object.keys(update)));
+  }
+  assert(!JSON.stringify(v.catalogue()).includes(fields.Password));
+  assert(!JSON.stringify(v.catalogue()).includes("private/endpoint"));
+  assert(!JSON.stringify(v.catalogue()).includes("key=hidden"));
+  console.log("MCP Bearer release: exact visible token, HTTPS origin/path, pair exclusion and redacted catalogue passed");
+}

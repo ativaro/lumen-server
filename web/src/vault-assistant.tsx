@@ -1,24 +1,67 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { tr } from "./i18n";
+import { locale, tr } from "./i18n";
 import type { VaultWorker } from "./vault-client";
 
 type Entry={id:string;title:string;kind:string;origin:string};
 type Catalogue={scope:string;version_id:string;entries:Entry[];stale:boolean};
 type HttpStep={method:string;path:string;body:unknown;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
 export type VaultUseRequest={id:string;scope:string;version_id:string;entry_id:string;title:string;origin:string;
-  action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]};reason:string;state:string;expired:boolean;target_approval_required:boolean;can_approve_target:boolean};
+  action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]}|{kind:"mcp";title:string;path:string;connection_id:string;revision:number};reason:string;state:string;expired:boolean;target_approval_required:boolean;can_approve_target:boolean;grant_expires?:string|null};
+
+function requestStatus(row:VaultUseRequest,metadataFresh:boolean) {
+  if(row.expired&&row.state==="pending")return tr("Abgelaufen");
+  if(row.state==="completed"&&row.action.kind==="mcp") {
+    if(!metadataFresh)return tr("Status nicht verfügbar");
+    const expires=Date.parse(row.grant_expires||"");
+    return Number.isFinite(expires)&&expires>Date.now()
+      ? `${tr("Für diese Sitzung freigegeben")} · ${tr("Bis")} ${new Date(expires).toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"})}`
+      : tr("Freigabe beendet – Verbindung bleibt gespeichert");
+  }
+  return tr(({completed:"Ausgeführt",declined:"Abgelehnt",executing:"Wird ausgeführt",failed:"Fehlgeschlagen",uncertain:"Ausgang unklar – nicht automatisch wiederholen"}[row.state]||row.state));
+}
+
+export function VaultRequestStatus({row,metadataFresh}:{row:VaultUseRequest;metadataFresh:boolean}) {
+  return <p role="status">{requestStatus(row,metadataFresh)}</p>;
+}
+
+export function mcpRequestProblem(row:VaultUseRequest):string|null {
+  if(row.action.kind!=="mcp")return null;
+  if(row.scope!=="personal")return tr("MCP-Freigaben sind derzeit nur aus deinem persönlichen Tresor möglich.");
+  try {
+    const url=new URL(row.origin),action=row.action;
+    if(url.protocol!=="https:" || url.origin!==row.origin || /[\u0000-\u001f\u007f\\]/.test(row.origin))throw Error();
+    if(typeof action.path!=="string" || (action.path && (!action.path.startsWith("/") || action.path.startsWith("//") || /[\u0000-\u001f\u007f\\#]/.test(action.path))))throw Error();
+    if(typeof action.title!=="string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(action.connection_id) || !Number.isSafeInteger(action.revision) || action.revision<0)throw Error();
+  } catch { return tr("MCP-Freigaben benötigen eine gültige HTTPS-Adresse. Es wurden keine Zugangsdaten übertragen."); }
+  return null;
+}
 
 export async function readyUseRequest(id:string, signal:AbortSignal) {
   const row=await api<VaultUseRequest>(`/vault/assistant/requests/${id}`,undefined,undefined,signal);
   if(signal.aborted || row.id!==id || row.state!=="pending" || row.expired)
     throw Error(tr("Diese Anfrage ist nicht mehr verfügbar."));
+  const problem=mcpRequestProblem(row);
+  if(problem)throw Error(problem);
   if(row.target_approval_required!==false)
     throw Error(tr("Dieses Dienstziel muss zuerst von der Serververwaltung zugelassen werden."));
   return row;
 }
 
 export function VaultRequestPlan({row}:{row:VaultUseRequest}) {
+  const problem=mcpRequestProblem(row);
+  if(row.action.kind==="mcp")return <>
+    <h4>{row.action.title}</h4><p>{row.reason}</p>
+    <dl className="vault-mcp-plan"><div><dt>{tr("Zugang aus Lumen Vault")}</dt><dd>{row.title}</dd></div>
+      <div><dt>{tr("Dienstziel")}</dt><dd>{problem?tr("Nicht verfügbar"):<code>{row.origin}{row.action.path}</code>}</dd></div></dl>
+    {problem&&<p className="vault-notice error" role="alert">{problem}</p>}
+    <small>{tr("Benötigt einen Bearer-Token. Token-ID/Secret-Paare werden für MCP noch nicht unterstützt.")}</small>
+    {!row.action.path&&<p className="muted">{tr("Die vollständige MCP-Adresse wird erst bei deiner Freigabe aus diesem Eintrag gelesen.")}</p>}
+    <p>{tr("Du erlaubst Lumen alle MCP-Werkzeuge dieses Dienstes für deine persönlichen Aufträge, einschließlich Änderungen.")}</p>
+    <ul><li>{tr("Die Freigabe gilt für diese Anmeldesitzung, höchstens eine Stunde. Sie bleibt beim Sperren des Tresors aktiv.")}</li>
+      <li>{tr("Abmelden, Sitzungsablauf, ein Serverneustart, ein geänderter Tresor oder Eintrag und dein Widerruf beenden die Freigabe.")}</li></ul>
+    <small>{tr("Der Token bleibt im Connector-Arbeitsspeicher. Das KI-Modell erhält ihn nicht. Dienstinhalte können als Ergebnis zurückkommen.")}</small>
+  </>;
   return <>
     <h4>{row.title}</h4><p>{row.reason}</p>
     {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
@@ -37,6 +80,8 @@ export function VaultTargetApproval({row,refresh}:{row:VaultUseRequest;refresh:(
   const [plaintext,setPlaintext]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const mounted=useRef(true);
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const problem=mcpRequestProblem(row);
+  if(problem)return null;
   if(row.target_approval_required===false) return null;
   const http=row.origin.startsWith("http:");
   return <section className="vault-target-approval vault-notice" aria-label={tr("Dienstziel zulassen")}>
@@ -62,12 +107,15 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
   const refreshRevision=useRef(0);
   const [catalogue,setCatalogue]=useState<Catalogue|null>(null),[requests,setRequests]=useState<VaultUseRequest[]>([]),
     [error,setError]=useState(""),[working,setWorking]=useState(false);
+  const [metadataFresh,setMetadataFresh]=useState(false);
   const [plaintext,setPlaintext]=useState<Record<string,boolean>>({});
   const refresh=async()=>{
     const revision=++refreshRevision.current;
-    const [catalogues,rows]=await Promise.all([api<Catalogue[]>("/vault/assistant/catalogue"),api<VaultUseRequest[]>("/vault/assistant/requests")]);
-    if(revision!==refreshRevision.current)return;
-    setCatalogue(catalogues.find(c=>c.scope===scope)||null); setRequests(rows.filter(r=>r.scope===scope));
+    try {
+      const [catalogues,rows]=await Promise.all([api<Catalogue[]>("/vault/assistant/catalogue"),api<VaultUseRequest[]>("/vault/assistant/requests")]);
+      if(revision!==refreshRevision.current)return;
+      setCatalogue(catalogues.find(c=>c.scope===scope)||null); setRequests(rows.filter(r=>r.scope===scope));setMetadataFresh(true);
+    } catch(cause) { if(revision===refreshRevision.current)setMetadataFresh(false);throw cause; }
   };
   useEffect(()=>{let active=true;
     const load=()=>{if(active) void refresh().catch(e=>active&&setError(e.message));};
@@ -107,9 +155,9 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
       throw Error(tr("Die Anfrage wurde inzwischen geändert. Bitte erneut prüfen."));
     if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
     // Only this explicit button handler may ask the crypto worker for credential fields.
-    const http=row.action.kind==="http";
+    const http=row.action.kind==="http",mcp=row.action.kind==="mcp";
     if(http&&row.origin.startsWith("http:")&&!plaintext[row.id])throw Error(tr("Bitte das HTTP-Risiko ausdrücklich bestätigen."));
-    const credentials=await worker.call<Record<string,string>>(http?"httpCredentials":"actionCredentials",row.entry_id,row.origin);
+    const credentials=await worker.call<Record<string,string>>(mcp?"mcpCredentials":http?"httpCredentials":"actionCredentials",row.entry_id,row.origin,...(row.action.kind==="mcp"?[row.action.path]:[]));
     try {
       if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
       await api(`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id]}:credentials,"POST",signal);
@@ -123,12 +171,12 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
       <p role="status">{catalogue.entries.length} {tr("Einträge für Lumen sichtbar")}{catalogue.stale?" · "+tr("Verzeichnis veraltet. Bitte entsperren und abgleichen."):""}</p>
     </>:<p>{tr("Nach dem Entsperren werden die sichtbaren Einträge automatisch aktualisiert.")}</p>}
     <p>{tr("Einzelne Einträge kannst du unter Bearbeiten mit „Für Lumen nicht freigeben“ vollständig ausblenden.")}</p>
-    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Jede Verwendung braucht eine gesonderte Bestätigung.")}</small></>}
+    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und bestätigst den angefragten Zugriff im Tresor.")}</small></>}
     {error&&<p className="vault-notice error" role="alert">{error}</p>}
     {requests.filter(row=>!requestId||row.id===requestId).map(row=><article key={row.id} className="vault-use-request">
       <VaultRequestPlan row={row}/>
       {row.state==="pending"&&!row.expired?<>
-        <p>{tr("Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.")}</p>
+        {row.action.kind!=="mcp"&&<p>{tr("Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.")}</p>}
         <VaultTargetApproval row={row} refresh={refresh}/>
         {!worker&&!row.target_approval_required&&<p>{tr("Für die Bestätigung den Tresor oben entsperren.")}</p>}
         {row.action.kind==="http"&&row.origin.startsWith("http:")&&<label className="vault-notice error">
@@ -137,8 +185,8 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
           {tr("HTTP ist unverschlüsselt. Zugangsdaten und Sitzung können im Netzwerk mitgelesen werden. Diesen Ablauf trotzdem erlauben.")}
         </label>}
         <div className="vault-request-actions"><button className="secondary" disabled={working} onClick={()=>void run(()=>api(`/vault/assistant/requests/${row.id}/decline`,{}))}>{tr("Ablehnen")}</button>
-        <button className="primary" disabled={row.target_approval_required!==false||working||busy||!worker||version!==row.version_id||!!catalogue?.stale||(row.action.kind==="http"&&row.origin.startsWith("http:")&&!plaintext[row.id])} onClick={()=>void run(()=>approve(row))}>{tr(row.action.kind==="http"?"Diesen Ablauf einmal erlauben":"Diese Aktion einmal erlauben")}</button></div>
-      </>:<p role="status">{tr(row.expired&&row.state==="pending"?"Abgelaufen":({completed:"Ausgeführt",declined:"Abgelehnt",executing:"Wird ausgeführt",failed:"Fehlgeschlagen",uncertain:"Ausgang unklar – nicht automatisch wiederholen"}[row.state]||row.state))}</p>}
+        <button className="primary" disabled={!metadataFresh||!!mcpRequestProblem(row)||row.target_approval_required!==false||working||busy||!worker||version!==row.version_id||!!catalogue?.stale||(row.action.kind==="http"&&row.origin.startsWith("http:")&&!plaintext[row.id])} onClick={()=>void run(()=>approve(row))}>{tr(row.action.kind==="mcp"?"Für diese Sitzung freigeben":row.action.kind==="http"?"Diesen Ablauf einmal erlauben":"Diese Aktion einmal erlauben")}</button></div>
+      </>:<VaultRequestStatus row={row} metadataFresh={metadataFresh}/>}
     </article>)}
   </section>;
 }
