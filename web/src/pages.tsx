@@ -105,6 +105,7 @@ export function Routines({
       <PageTitle eyebrow={tr("WIEDERKEHRENDE ARBEIT")} title={tr("Routinen")}>
         <button className="primary" disabled={!canCreate} onClick={() => { setEditing(null); setPreview([]); setEditorOpen(true); }}><Plus size={17}/>{tr("Neue Routine")}</button>
       </PageTitle>
+      <p className="muted">{tr("Routinen lassen Lumen für dich mitdenken. Änderungsauslöser reagieren auf neue Notizen oder Dateien. Ein Heartbeat prüft regelmäßig, ob neue relevante Funde oder Fristen Aufmerksamkeit brauchen. Unveränderte Funde bleiben still; neue Hinweise erscheinen in Lumen Notification.")}</p>
       <dialog ref={editor} className="routine-editor" aria-label={tr(editing ? "Routine anpassen" : "Routine anlegen")}
         onCancel={event => { event.preventDefault(); closeEditor(); }}>
       <div className="routine-editor-close"><button aria-label={tr("Schließen")} onClick={closeEditor}><X size={20}/></button></div>
@@ -162,14 +163,14 @@ export function Routines({
           <label>
             {tr("Auslöser")}
             <select name="trigger" defaultValue={editing?.trigger}>
-              <option value="interval">{tr("Heartbeat / regelmäßig")}</option>
+              <option value="interval">{tr("Regelmäßig nachsehen (Heartbeat)")}</option>
               <option value="schedule">{tr("Zeitplan")}</option>
               <option value="document.changed">{tr("Notiz geändert")}</option>
               <option value="file.created">{tr("Datei hochgeladen")}</option>
             </select>
           </label>
           <label>
-            {tr("Heartbeat-Abstand")}
+            {tr("Abstand regelmäßiger Prüfungen")}
             <select
               name="interval_minutes"
               defaultValue={editing?.interval_minutes}

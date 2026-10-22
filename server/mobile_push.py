@@ -24,7 +24,8 @@ from .auth import current_user
 from .db import connection
 from .engine import cipher
 from .mobile_devices import lock as lock_mobile
-from .vault_remote_unlock import actor, live
+from .vault_remote_unlock import live
+from .identity import digest
 from .vault_catalogue import USE_CHANNEL
 
 router = APIRouter(prefix='/api/mobile/push')
@@ -71,7 +72,10 @@ def config():
 
 
 def principal(db, request):
-    proof, who = actor(db, request, mobile=True)
+    proof = digest(request.cookies.get('lumen_session', ''))
+    who = db.execute('SELECT * FROM lumen_mobile_notification_session(%s)', (proof,)).fetchone()
+    if not who:
+        raise HTTPException(403, 'Eine aktuelle mobile Benachrichtigungsfreigabe wird benötigt.')
     lock_mobile(db, {'device_kind': 'mobile', 'device_id': who['device_id']}, 'notifications')
     return proof, who
 
@@ -286,12 +290,96 @@ async def _send_use_requests(queue):
             queue.task_done()
 
 
+async def _pending_notification(db, identity):
+    return await (await db.execute(
+        """SELECT n.id,n.visible_after+interval '24 hours' AS expires FROM notifications n
+        JOIN notification_preferences p ON p.user_id=n.user_id AND p.proactive_push
+        WHERE n.id=%s AND n.proactive AND n.push_pending AND NOT n.read AND NOT n.archived
+        AND n.visible_after<=clock_timestamp() AND n.visible_after>clock_timestamp()-interval '24 hours'
+        AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())""", (identity,),
+    )).fetchone()
+
+
+async def notify_notification(user_id, identity):
+    """Send an optional generic hint; the authenticated inbox retains the actual content."""
+    settings = config()
+    if settings is None:
+        return
+    try:
+        async with asyncio.timeout(10):
+            async with _hint_connection(user_id) as db:
+                if not await _pending_notification(db, identity):
+                    return
+                recipients = await (await db.execute('SELECT * FROM lumen_mobile_notification_recipients() LIMIT 20')).fetchall()
+            if not recipients:
+                return
+            delivered = True
+            async with httpx.AsyncClient(http1=False, http2=True, timeout=3, trust_env=False, follow_redirects=False) as client:
+                for recipient in recipients:
+                    async with _hint_connection(user_id) as db:
+                        row = await _pending_notification(db, identity)
+                        if not row:
+                            return
+                        if not await (await db.execute(
+                            'SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=%s AND token_cipher=%s',
+                            (recipient['device_id'], recipient['token_cipher']),
+                        )).fetchone():
+                            continue
+                    token = cipher().decrypt(recipient['token_cipher'].encode()).decode()
+                    if not re.fullmatch(r'(?:[a-f0-9]{2}){32,100}', token):
+                        continue
+                    response = await client.post(
+                        'https://' + settings['host'] + '/3/device/' + token,
+                        headers={'authorization': 'bearer ' + provider_token(settings['pem'], settings['team'], settings['key_id']),
+                                 'apns-topic': settings['topic'], 'apns-push-type': 'alert', 'apns-priority': '10',
+                                 'apns-expiration': str(int(row['expires'].timestamp())),
+                                 'apns-collapse-id': 'lumen-notification-' + str(identity)},
+                        json={'aps': {'alert': 'Lumen: Ein neuer proaktiver Hinweis wartet auf dich.'},
+                              'lumen_notification_id': str(identity)},
+                    )
+                    if response.status_code == 410 or (response.status_code == 400 and response.json().get('reason') == 'BadDeviceToken'):
+                        async with _hint_connection(user_id) as db:
+                            await db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('mobile-push:' + str(recipient['device_id']),))
+                            await db.execute('UPDATE mobile_push_tokens SET token_cipher=NULL,revision=revision+1,updated=clock_timestamp() WHERE device_id=%s AND token_cipher=%s', (recipient['device_id'], recipient['token_cipher']))
+                    elif response.status_code != 200:
+                        delivered = False
+                        logging.getLogger('lumen.mobile').warning('apns.notification.failed')
+            if delivered:
+                async with _hint_connection(user_id) as db:
+                    await db.execute('UPDATE notifications SET push_pending=false WHERE id=%s', (identity,))
+    except Exception:
+        logging.getLogger('lumen.mobile').warning('apns.notification.failed')
+
+
+async def _send_notifications(ready):
+    after = 0
+    while True:
+        if ready.is_set():
+            try:
+                async with _hint_connection() as db:
+                    await db.execute("UPDATE notifications SET push_pending=false WHERE push_pending AND (read OR archived OR visible_after<clock_timestamp()-interval '24 hours')")
+                    rows = await (await db.execute(
+                        """SELECT id,user_id FROM notifications WHERE push_pending AND id>%s AND visible_after<=clock_timestamp()
+                        AND (snoozed_until IS NULL OR snoozed_until<=clock_timestamp()) ORDER BY id LIMIT 20""", (after,),
+                    )).fetchall()
+                # Rotate retries so an unreachable phone cannot block later users' hints.
+                after = rows[-1]['id'] if rows else 0
+                for row in rows:
+                    if not ready.is_set():
+                        break
+                    await notify_notification(row['user_id'], row['id'])
+            except Exception:
+                logging.getLogger('lumen.mobile').warning('apns.notifications.retry')
+        await asyncio.sleep(15)
+
+
 @asynccontextmanager
 async def use_request_hints(ready=None):
     """One leader across API processes, bounded advisory backlog, cancellable shutdown."""
     queue = asyncio.Queue(maxsize=32)
-    tasks = [asyncio.create_task(_listen_use_requests(queue, ready or asyncio.Event())),
-             asyncio.create_task(_send_use_requests(queue))]
+    ready = ready or asyncio.Event()
+    tasks = [asyncio.create_task(_listen_use_requests(queue, ready)),
+             asyncio.create_task(_send_use_requests(queue)), asyncio.create_task(_send_notifications(ready))]
     try:
         yield
     finally:

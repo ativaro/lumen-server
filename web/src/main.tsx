@@ -47,7 +47,7 @@ import {
 } from "lucide-react";
 import { api, setCsrf, Profile, Task } from "./api";
 import { PersonaChoice } from "./persona";
-import { Documents, Files, SettingsPage, Devices, Routines } from "./pages";
+import { Documents, Files, SettingsPage, Routines } from "./pages";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
@@ -58,7 +58,6 @@ const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
   ["conversations", "Gespräche", "search"],
-  ["devices", "Geräte", "node"],
   ["note", "Notes", "wissen"],
   ["projects", "Projekte", "workbench"],
   ["code", "Code & Automation", "code"],
@@ -325,10 +324,29 @@ function App() {
     const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
     const current = navigation?.querySelector<HTMLElement>("[aria-current]");
     if (!navigation || !current) return;
-    const reveal = () => current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const header = navigation.parentElement!;
+    const buttons = [...navigation.querySelectorAll<HTMLButtonElement>("button")];
+    const siblings = [...header.children].filter(item => item !== navigation) as HTMLElement[];
+    const reveal = () => {
+      const headerStyle = getComputedStyle(header), navStyle = getComputedStyle(navigation);
+      const visible = buttons.filter(button => button.getBoundingClientRect().width > 0);
+      // Measure the inline arrangement even when the labels currently sit beneath their icons.
+      const required = visible.reduce((width, button) => {
+        const style = getComputedStyle(button);
+        return width + (button.querySelector(".lumen-app-icon")?.getBoundingClientRect().width ?? 0)
+          + (button.querySelector("span")?.getBoundingClientRect().width ?? 0)
+          + parseFloat(style.columnGap) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+          + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      }, Math.max(0, visible.length - 1) * parseFloat(navStyle.columnGap));
+      const available = header.clientWidth - parseFloat(headerStyle.paddingLeft) - parseFloat(headerStyle.paddingRight)
+        - siblings.reduce((width, item) => width + item.getBoundingClientRect().width, 0)
+        - siblings.length * parseFloat(headerStyle.columnGap);
+      header.classList.toggle("navigation-expanded", required > available);
+      current.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
     reveal();
     const observer = new ResizeObserver(reveal);
-    observer.observe(navigation);
+    [header, navigation, ...siblings, ...buttons].forEach(item => observer.observe(item));
     return () => observer.disconnect();
   }, [page, profile?.user.id, loading]);
   useEffect(() => {
@@ -1050,7 +1068,6 @@ function App() {
               openTask={task => { setPlannedProjectTask(null); setSelected(task); setPage("tasks"); }}/>}
           </>}
           {page === "desktop-system" && <NativeSystem />}
-          {page === "devices" && <Devices action={action} />}
           {page === "backups" && <Backups action={action} />}
           {page === "vault" && (
             <VaultPage
@@ -1076,8 +1093,10 @@ function App() {
               initialKind={routineKind}
             />
           )}
-          {page === "settings" && (
+          {(page === "settings" || page === "devices") && (
             <SettingsPage
+              key={page}
+              initialSection={page === "devices" ? "devices" : undefined}
               navigate={go}
               profile={profile}
               action={action}

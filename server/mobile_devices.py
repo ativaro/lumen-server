@@ -89,7 +89,9 @@ def authorize(request, user):
     if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
         return
     if path == '/api/mobile/push' and method in ('GET', 'PUT', 'DELETE'):
-        area(user, 'vault_sync')
+        area(user, 'notifications')
+        return
+    if path == '/api/notifications/preferences' and method in ('GET', 'PUT'):
         area(user, 'notifications')
         return
     required = None

@@ -11,9 +11,9 @@ def test_semantic_findings_survive_rephrasing_clock_and_missing_sources(isolated
     client, user = account()
     workspace = str(user["workspace_id"])
     note = client.post(
-        "/api/documents", json=dict(workspace_id=workspace, title="期限", body="日本語", ai_allowed=True)
+        "/api/documents", json=dict(title="期限", body="日本語", ai_allowed=True)
     ).json()
-    body = dict(workspace_id=workspace, name="Review", kind="assistant", source_ids=[note["id"]])
+    body = dict(name="Review", kind="assistant", source_ids=[note["id"]])
     routine = client.post("/api/routines", json=body).json()
     task = dict(routine_id=routine["id"], workspace_id=workspace)
     now = datetime(2026, 10, 6, 12, tzinfo=timezone.utc)
@@ -48,7 +48,7 @@ def test_semantic_findings_survive_rephrasing_clock_and_missing_sources(isolated
     other, person = account()
     assert (
         other.post(
-            "/api/routines/preview", json={**body, "workspace_id": str(person["workspace_id"])}
+            "/api/routines/preview", json=body
         ).status_code
         == 403
     )
@@ -89,7 +89,6 @@ def test_proactive_worker_emits_once_and_invalid_model_output_emits_nothing(
     routine = client.post(
         "/api/routines",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
             name="Proactive",
             kind="assistant",
             quiet_start=0,
@@ -105,7 +104,7 @@ def test_proactive_worker_emits_once_and_invalid_model_output_emits_nothing(
         task = client.post(
             "/api/tasks",
             json=dict(
-                workspace_id=str(user["workspace_id"]), prompt="Proactive", idempotency_key=str(uuid4())
+                prompt="Proactive", idempotency_key=str(uuid4())
             ),
         ).json()
         with connection() as db:

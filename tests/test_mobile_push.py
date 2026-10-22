@@ -125,8 +125,11 @@ def test_revoked_or_changed_mobile_grants_receive_no_hint(vault, provider, mode)
                     db.execute('UPDATE devices SET capabilities=array_remove(capabilities,%s) WHERE id=%s', (mode, device))
     assert make(vault)['state'] == 'pending'
     assert provider[2] == []
-    if mode in ('vault_sync', 'notifications'):
+    if mode == 'notifications':
         assert phone.get(PUSH).status_code == 403
+    elif mode == 'vault_sync':
+        # Generic push remains available; the Vault recipient check below must still exclude it.
+        assert phone.get(PUSH).status_code == 200
     with connection(user['id']) as db:
         assert db.execute('SELECT * FROM lumen_mobile_push_recipients()').fetchall() == []
 
@@ -208,11 +211,14 @@ def test_real_http2_client_negotiates_local_tls(tmp_path):
                 protocol.initiate_connection()
                 sock.sendall(protocol.data_to_send())
                 while True:
-                    for event in protocol.receive_data(sock.recv(65536)):
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    for event in protocol.receive_data(data):
                         if isinstance(event, RequestReceived):
                             protocol.send_headers(event.stream_id, [(':status', '200')], end_stream=True)
                             sock.sendall(protocol.data_to_send())
-                            return
+                            # Keep reading until the client closes; unread SETTINGS can cause a reset.
                     sock.sendall(protocol.data_to_send())
 
         with ThreadPoolExecutor(max_workers=1) as pool:

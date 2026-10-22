@@ -31,9 +31,12 @@ import { Services } from "./services";
 import { AccountSecurity, AccountInvitations } from "./settings-existing";
 import "./settings.css";
 import { AccountPhotoSettings } from "./photo-settings";
+import { Devices } from "./devices";
+import { NotificationPreferences } from "./notifications";
 
 type Scope = "personal" | "apps" | "server";
 type Props = {
+  initialSection?: string;
   profile: Profile;
   action: (fn: () => Promise<unknown>) => Promise<void>;
   onDirty: (dirty: boolean) => void;
@@ -114,9 +117,9 @@ const sections = [
   },
   {
     id: "devices",
-    scope: "apps",
-    title: "Geräte & Abgleich",
-    description: "Verbundene Desktops und ihre Fähigkeiten verwalten.",
+    scope: "personal",
+    title: "Geräte",
+    description: "Verknüpfte Geräte, Fähigkeiten, Wake-on-LAN und Abgleich verwalten.",
     icon: Monitor,
     keywords:
       "Synchronisieren Sync Drive Notizen Tresor Desktop Pairing Wake LAN",
@@ -210,9 +213,9 @@ function Destination({
 
 export function SettingsPage(props: Props) {
   const { profile, onDirty, navigate } = props;
-  const [selected, setSelected] = useState("general"),
+  const [selected, setSelected] = useState(props.initialSection ?? "general"),
     [query, setQuery] = useState("");
-  const [visited, setVisited] = useState<string[]>(["general"]);
+  const [visited, setVisited] = useState<string[]>([props.initialSection ?? "general"]);
   const [drafts, setDrafts] = useState<Record<string, boolean>>({});
   const main = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -362,6 +365,7 @@ export function SettingsPage(props: Props) {
         return (
           <section className="panel form-panel">
             <h2>{tr("Meldungen und ruhige Zeiten")}</h2>
+            <NotificationPreferences />
             <p>
               {tr(
                 "Servermeldungen findest du über die Glocke. Ruhezeiten legst du pro Routine fest; Desktop-Popups und deren Kanäle verwaltest du auf dem jeweiligen Gerät.",
@@ -398,31 +402,7 @@ export function SettingsPage(props: Props) {
       case "permissions":
         return <ConnectedPermissions navigate={navigate} />;
       case "devices":
-        return (
-          <section className="panel form-panel">
-            <h2>{tr("Geräte und Synchronisation")}</h2>
-            <p>
-              {tr(
-                "Lege pro Verbindung fest, welche Daten abgeglichen werden und welche Aufgaben ein Desktop übernehmen darf.",
-              )}
-            </p>
-            {destination(
-              "Geräte verwalten",
-              "Verbindung, Fähigkeiten, Wake-on-LAN und Abgleich.",
-              "devices",
-            )}
-            {destination(
-              "Lumen Drive",
-              "Dateien und Ordner verwalten.",
-              "files",
-            )}
-            {destination(
-              "Lumen Notes",
-              "Notizen, Sammlungen und Erinnerungen öffnen.",
-              "note",
-            )}
-          </section>
-        );
+        return <Devices action={props.action} />;
       case "automation":
         return (
           <section className="panel form-panel">
@@ -573,7 +553,7 @@ export function SettingsPage(props: Props) {
           <ChevronRight size={13} />
           {tr(current.title)}
         </div>
-        <header className="settings-heading">
+        {(tokens.length > 0 || current.id !== "devices") && <header className="settings-heading">
           <h1 tabIndex={-1}>
             {tr(tokens.length ? "Einstellungen durchsuchen" : current.title)}
           </h1>
@@ -584,7 +564,7 @@ export function SettingsPage(props: Props) {
                 : current.description,
             )}
           </p>
-        </header>
+        </header>}
         {tokens.length > 0 && (
           <section
             className="panel settings-results"

@@ -6,10 +6,65 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict
 from .auth import current_user
 from .db import connection
-from .content import personal_storage
+from .content import personal_storage, event
 from .devices import device_user, require
 
 router = APIRouter()
+
+
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=0, strict=True)
+    proactive_push: bool = Field(strict=True)
+
+
+def preferences(db, user):
+    return db.execute(
+        "SELECT proactive_push,revision FROM notification_preferences WHERE user_id=%s", (user["id"],)
+    ).fetchone() or {"proactive_push": False, "revision": 0}
+
+
+@router.get("/api/notifications/preferences")
+def get_preferences(user=Depends(current_user)):
+    authorize(user)
+    with connection(user["id"]) as db:
+        return preferences(db, user)
+
+
+@router.put("/api/notifications/preferences")
+def put_preferences(body: Preferences, user=Depends(current_user)):
+    authorize(user)
+    with connection(user["id"]) as db:
+        if body.revision == 0:
+            row = db.execute(
+                "INSERT INTO notification_preferences(user_id,proactive_push) VALUES(%s,%s) ON CONFLICT DO NOTHING RETURNING proactive_push,revision",
+                (user["id"], body.proactive_push),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "UPDATE notification_preferences SET proactive_push=%s,revision=revision+1 WHERE user_id=%s AND revision=%s RETURNING proactive_push,revision",
+                (body.proactive_push, user["id"], body.revision),
+            ).fetchone()
+        if not row:
+            raise HTTPException(409, "Die Einstellung wurde inzwischen geändert. Bitte erneut laden.")
+        if not row["proactive_push"]:
+            db.execute("UPDATE notifications SET push_pending=false WHERE user_id=%s AND push_pending", (user["id"],))
+        return row
+
+
+def proactive(db, task, evaluation, visible_after, summary=""):
+    """Publish model-selected findings through the same inbox used by paired devices."""
+    findings = evaluation.findings if evaluation is not None else []
+    title = findings[0].title if len(findings) == 1 else task["title"]
+    body = ("\n\n".join(item.title + "\n" + item.detail for item in findings) or summary)[:2000]
+    row = db.execute(
+        """INSERT INTO notifications(user_id,workspace_id,task_id,title,body,visible_after,attention,proactive,push_pending)
+        VALUES(%s,%s,%s,%s,%s,%s,true,true,
+        coalesce((SELECT proactive_push FROM notification_preferences WHERE user_id=%s),false)) RETURNING id""",
+        (task["actor_id"], task["workspace_id"], task["id"], title[:300], body, visible_after, task["actor_id"]),
+    ).fetchone()
+    event(db, task["workspace_id"], "notification.created", {"id": row["id"]})
+    return row["id"]
 
 
 class Reminder(BaseModel):
@@ -67,7 +122,7 @@ def page(user, after, descending=False):
         # and read/archive changes below a device's delivery cursor are still seen.
         rows = db.execute(
             """SELECT id,task_id,left(title,300) AS title,
-            left(body,2000) AS body,created,read,archived,snoozed_until,state_revision,attention
+            left(body,2000) AS body,created,read,archived,snoozed_until,state_revision,attention,proactive
             FROM notifications WHERE user_id=%s AND id"""
             + ("<" if descending else ">")
             + """%s AND visible_after<=now()

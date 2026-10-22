@@ -350,10 +350,8 @@ def execute(task_id, generation=1):
 
                     now = datetime.now(timezone.utc)
                     visible = quiet_until(routine, now) or now
-                    db.execute(
-                        "INSERT INTO notifications(user_id,workspace_id,task_id,title,visible_after) VALUES (%s,%s,%s,%s,%s)",
-                        (task["actor_id"], task["workspace_id"], task_id, task["title"], visible),
-                    )
+                    from .notifications import proactive
+                    proactive(db, task, evaluation, visible, result)
                 elif previous and not routine.get('code_plan'):
                     db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:

@@ -6,8 +6,34 @@ import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 
 type Notice = { id:number; task_id:string|null; title:string; body:string;
-  created:string; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean };
+  created:string; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
+type Preferences = { proactive_push:boolean; revision:number };
+
+export function NotificationPreferences() {
+  const [value,setValue]=useState<Preferences|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  useEffect(()=>{
+    const controller=new AbortController();
+    api<Preferences>("/notifications/preferences",undefined,undefined,controller.signal).then(setValue).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    return ()=>controller.abort();
+  },[]);
+  async function change(enabled:boolean) {
+    if(!value)return;
+    setBusy(true);setError("");
+    try {setValue(await api<Preferences>("/notifications/preferences",{revision:value.revision,proactive_push:enabled},"PUT"));}
+    catch(e) {setError((e as Error).message);try {setValue(await api<Preferences>("/notifications/preferences"));} catch {setValue(null);}}
+    finally {setBusy(false);}
+  }
+  return <div className="form-panel">
+    <h3>{tr("Proaktive Hinweise")}</h3>
+    <p>{tr("Neue relevante Funde erscheinen in Lumen Notification. Unveränderte Funde bleiben still; die Ruhezeiten deiner Routine gelten weiter.")}</p>
+    <label className="check"><input type="checkbox" checked={value?.proactive_push??false} disabled={!value||busy}
+      onChange={e=>void change(e.target.checked)}/>{tr("Proaktive Hinweise zusätzlich aufs Handy senden")}</label>
+    <p className="muted">{tr("Dafür müssen Push-Mitteilungen in Lumen Mobile aktiviert sein. Auf dem Sperrbildschirm erscheint nur ein allgemeiner Hinweis; die Inhalte bleiben in Lumen.")}</p>
+    {busy && <p role="status">{tr("Wird gespeichert …")}</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </div>;
+}
 
 export function NotificationBell({ open }: { open:()=>void }) {
   const [unread,setUnread]=useState(0);
@@ -53,7 +79,7 @@ export function Notifications({ openTask }: { openTask:(id:string)=>Promise<void
   const shown=items.filter(row=>{
     const later=!!row.snoozed_until && Date.parse(row.snoozed_until)>now;
     return (row.title+" "+row.body).toLocaleLowerCase().includes(query.toLocaleLowerCase()) &&
-      (filter==="history"?row.archived:!row.archived && (filter==="later"?later:!later && (filter!=="attention" || row.attention)));
+      (filter==="history"?row.archived:!row.archived && (filter==="later"?later:!later && (filter!=="attention" || row.attention) && (filter!=="proactive" || row.proactive)));
   }).sort((a,b)=>Date.parse(b.created)-Date.parse(a.created));
   return <section className="notification-center">
     <PageTitle title="Lumen Notification" eyebrow={tr("Meldungen, Ergebnisse und Erinnerungen")}/>
@@ -62,17 +88,17 @@ export function Notifications({ openTask }: { openTask:(id:string)=>Promise<void
       <button disabled={busy} onClick={()=>{setError("");load();}}>{tr("Aktualisieren")}</button>
     </div>
     <div className="notification-filters" aria-label={tr("Meldungsansicht")}>
-      {[["all","Alle"],["attention","Braucht dich"],["later","Später"],["history","Verlauf"]].map(([key,label])=>
+      {[["all","Alle"],["proactive","Proaktiv"],["attention","Braucht dich"],["later","Später"],["history","Verlauf"]].map(([key,label])=>
         <button key={key} className={filter===key?"active":""} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{tr(label)}</button>)}
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {!shown.length && <Empty icon={Bell} title={busy?tr("Wird geladen …"):tr("Hier ist gerade alles ruhig.")} text={tr("Neue Meldungen erscheinen in deiner Zentrale.")}/>}
     <div className="notification-cards" aria-busy={busy}>
       {shown.map(row=><article key={row.id} className={"notification-card "+(!row.read?"unread":"")}>
-        <div className="notification-meta"><span><Bell size={16}/> Lumen Server {!row.read && <b>{tr("Ungelesen")}</b>}</span>
+        <div className="notification-meta"><span><Bell size={16}/> {row.proactive?tr("Lumen · Proaktiver Hinweis"):"Lumen Server"} {!row.read && <b>{tr("Ungelesen")}</b>}</span>
           <time dateTime={row.created}>{new Date(row.created).toLocaleString(locale())}</time>
           <button aria-label={tr(row.archived?"Wiederherstellen":"Meldung schließen")} disabled={busy} onClick={()=>change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button></div>
-        <h2>{row.title}</h2>{row.body && <p>{row.body}</p>}
+        <h2>{row.title}</h2>{row.body && <p style={{whiteSpace:"pre-wrap"}}>{row.body}</p>}
         <div className="notification-actions">
           {row.task_id && <button disabled={busy} onClick={async()=>{
             setError("");setBusy(true);

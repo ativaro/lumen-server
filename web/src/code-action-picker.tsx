@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
 import type {Entry} from './code-library';
+import {aiActions} from './code-ai-action';
 import {makeNode,names,toolNode,type TreeNode} from './code-sentence-plan';
 
 export type BlockCatalog={kinds:Record<string,{title:string;group:string;description:string}>;triggers:Record<string,unknown>;legacy_version2:{kinds:string[]}};
@@ -32,10 +33,12 @@ export function ActionPicker({catalog,version,routine,select}:{catalog:BlockCata
   }catch(e){if(!c.signal.aborted)setError(tr((e as Error).message));}finally{if(!c.signal.aborted)setReading(false);}
  }
  const matching=Object.entries(catalog.kinds).filter(([kind,item])=>names[kind]&&!['manual','end_each'].includes(kind)&&(version===3?kind!=='if_pdf':catalog.legacy_version2.kinds.includes(kind))&&(!routine||!['condition','choose','for_each','ai_check'].includes(kind))&&[tr(item.title),tr(item.description),tr(item.group)].some(s=>s.toLocaleLowerCase().includes(query.toLocaleLowerCase())));
+ const presets=catalog.kinds.ai?aiActions.filter(action=>(tr(action.title)+' '+tr(action.prompt)).toLocaleLowerCase().includes(query.toLocaleLowerCase())):[];
  return <section className="ls-catalog" aria-label={tr('Aktionen wählen')}>
   <label>{tr('Aktion oder Werkzeug suchen')}<input type="search" autoFocus disabled={reading} maxLength={200} value={query} onChange={e=>setQuery(e.target.value)}/></label>
+  {catalog.kinds.ai&&<section><h3>{tr('Mit Lumen verarbeiten')}</h3><div className="ls-catalog-grid">{presets.map(action=><button type="button" className="ls-catalog-choice" key={action.id} disabled={reading} onClick={()=>select({...makeNode('ai'),title:tr(action.title),config:tr(action.prompt)})}><strong>{tr(action.title)}</strong><span>{tr(action.prompt)}</span></button>)}</div></section>}
   {['Verarbeiten','Steuern','Handeln'].map(group=>{const rows=matching.filter(([,v])=>v.group===group);return rows.length>0&&<section key={group}><h3>{tr(group)}</h3><div className="ls-catalog-grid">{rows.map(([kind,item])=><button type="button" className="ls-catalog-choice" key={kind} disabled={reading} onClick={()=>select({...makeNode(kind),title:tr(item.title)})}><strong>{tr(item.title)}</strong><span>{tr(item.description)}</span></button>)}</div></section>;})}
-  {!matching.length&&<p>{tr('Keine passende Aktion gefunden.')}</p>}
+  {!matching.length&&!presets.length&&<p>{tr('Keine passende Aktion gefunden.')}</p>}
   {version===3&&<section><h3>{tr('Aus meinen Werkzeugen')}</h3><p className="muted">{tr('Die gewählte Anleitung wird als KI-Schritt kopiert. Werkzeug und Fassung bleiben erkennbar; es wird nichts ausgeführt.')}</p><div className="ls-catalog-grid">{tools.map(tool=><button type="button" className="ls-catalog-choice" key={tool.id} disabled={reading} onClick={()=>void copy(tool)}><strong>{tool.title}</strong><span>{tr('Version')} {tool.revision}</span></button>)}</div>{loading?<p role="status">{tr('Werkzeuge werden geladen …')}</p>:!tools.length&&<p>{tr('Keine passenden Werkzeuge.')}</p>}{next!==null&&<button type="button" disabled={loading||reading} onClick={()=>{const c=listRequest.current;if(c&&!c.signal.aborted)void load(next,c);}}>{tr('Weitere Werkzeuge laden')}</button>}</section>}
   {reading&&<p role="status">{tr('Werkzeugfassung wird geprüft …')}</p>}{error&&<p className="error" role="alert">{error} <button type="button" disabled={reading} onClick={()=>setRetry(v=>v+1)}>{tr('Neu laden')}</button></p>}
  </section>;

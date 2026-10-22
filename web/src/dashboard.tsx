@@ -27,11 +27,10 @@ const appIcons: Record<string, string> = {
   code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
   inbox: "inbox", translate: "translate", projects: "workbench",
   notifications: "notification", household: "household", media: "meetings",
-  reader: "reader", "desktop-system": "system", devices: "node", backups: "backups",
+  reader: "reader", "desktop-system": "system", backups: "backups",
 };
 
 const apps = [
-  { id:"devices", name:"Geräte", icon:Monitor, text:"Verbundene Geräte und ihre Freigaben." },
   { id:"code", name:"Code & Automation", icon:Cpu, text:"Eigene Apps, Werkzeuge und Abläufe in einer Sammlung." },
   { id: "photos", name: "Photos", icon: Camera, text: "Deine Fotos. An ihrem Ort." },
   {
