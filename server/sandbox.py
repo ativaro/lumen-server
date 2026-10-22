@@ -7,10 +7,12 @@ Called in a fresh single-threaded child, before exec; never preexec_fn in the AP
 import ctypes as C
 import ctypes.util
 import errno
+import json
 import os
 from pathlib import Path
 import platform
 import resource
+import re
 import socket
 import sys
 
@@ -33,7 +35,16 @@ class PortRule(C.Structure):
     _fields_ = [("access", C.c_uint64), ("port", C.c_uint64)]
 
 
-def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
+def checked_remote_ports(values, *, native):
+    if not isinstance(values, (list, tuple)) or len(values) > 16 or any(type(p) is not int or not 1 <= p <= 65535 for p in values):
+        raise ValueError("Invalid remote MCP ports")
+    if values and not native:
+        raise ValueError("Remote MCP ports require a networked native scope")
+    return tuple(sorted(set(values)))
+
+
+def restrict(root, binary, port, read_only=(), network=True, tool_port=None, remote_ports=()):
+    remote_ports = checked_remote_ports(remote_ports, native=network and tool_port is not None)
     if platform.machine() not in ("x86_64", "aarch64"):
         raise RuntimeError("Unsupported sandbox architecture")
     libc = C.CDLL(None, use_errno=True)
@@ -90,6 +101,7 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
         ports = ([(1, port), (2, 443), (2, 53)] + ([(4, 0), (8, 53)] if abi >= 10 else [])) if network else []
         if network and tool_port is not None:
             ports.append((2, tool_port))
+            ports.extend((2, value) for value in remote_ports)
         for rights, value in ports:
             attr = PortRule(rights, value)
             call(445, fd, 2, C.byref(attr), 0)
@@ -198,9 +210,12 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None):
 
 
 if __name__ == "__main__":
-    root, binary, port, *tool_ports = sys.argv[1:]
     try:
-        restrict(root, binary, int(port), tool_port=int(tool_ports[0]) if tool_ports else None)
+        root, binary, port, *tool_ports = sys.argv[1:]
+        if len(tool_ports) > 2 or any(not re.fullmatch(r"[1-9][0-9]{0,4}", p) or int(p) > 65535 for p in [port, *tool_ports[:1]]):
+            raise ValueError("Invalid engine TCP ports")
+        restrict(root, binary, int(port), tool_port=int(tool_ports[0]) if tool_ports else None,
+                 remote_ports=json.loads(tool_ports[1]) if len(tool_ports) == 2 else ())
         os.execve(binary, [binary, "serve", "--hostname", "127.0.0.1", "--port", port], os.environ)
     except Exception:
         sys.exit(126)

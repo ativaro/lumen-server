@@ -42,6 +42,10 @@ NAMES = {
 @contextmanager
 def binding(task, check, *, learning=None):
     task = deepcopy(task)
+    remote = dict(entries={}, refs=[], ports=[])
+    if learning is None:
+        from . import remote_mcp
+        remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
     failure = []
     lock = asyncio.Lock()
@@ -51,6 +55,10 @@ def binding(task, check, *, learning=None):
         if not active or failure:
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
+        if learning is None:
+            remote_mcp.check(task, remote["refs"])
+
+    validate()
 
     learning_calls = {}
 
@@ -165,7 +173,8 @@ def binding(task, check, *, learning=None):
                     raise RuntimeError("Native Werkzeugverbindung konnte nicht starten.")
                 time.sleep(0.01)
             yield dict(
-                id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port, check=validate, learning=learning is not None
+                id=str(identity), url=f"http://127.0.0.1:{port}/mcp", token=token, port=port, check=validate, learning=learning is not None,
+                remote_mcp=remote["entries"], remote_ports=remote["ports"],
             )
         finally:
             active = False
