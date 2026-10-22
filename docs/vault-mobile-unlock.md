@@ -19,3 +19,34 @@ Das iPhone benötigt `vault_sync` und für Push zusätzlich `notifications`. Akt
 `npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npx vite --config tests/vault-remote.vite.ts`, danach `tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
 
 Apple-Primärquellen: [APNs-Verbindung und Signiertoken](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [Push-Anfragen](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), [APNs-Registrierung](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
+
+## Einzelne Werkzeuganfragen
+
+Eine `vault_use_requests`-Anfrage ist keine vollständige Entsperranfrage für einen
+anderen Client. Lumen Mobile lädt beide Arten getrennt nach. Der Hinweis „Zugriff
+prüfen“ öffnet ausschließlich die aktuell autorisierte Werkzeuganfrage über
+`mobile-vault.html?vault_request=<UUID>`. Die Webansicht prüft Eigentümer,
+Tresorbereich, Mitgliedschaft und aktuelle Fassung. Geteilte Tresore können hier
+mit ihren bestehenden Rechten lokal per Passphrase geöffnet werden; die native
+Geräteentsperrung bleibt auf den persönlichen Tresor beschränkt. Ohne Kennung
+bleibt die normale mobile Tresoransicht erhalten.
+
+Ein noch nicht zugelassenes Dienstziel bleibt als prüfbare Anfrage sichtbar.
+Es findet weder ein Netzaufruf noch eine Entschlüsselung statt. Nur eine vollständige
+Browser-Administrationssitzung kann das genaue Ziel ausdrücklich dauerhaft zulassen;
+HTTP benötigt dabei eine Risikobestätigung. Gekoppelte Desktop-/Mobile-Sitzungen
+erhalten keine Administrationsrechte. Danach bleiben lokale Passphrase, Passkey
+oder eingerichtete Geräteentsperrung und die konkrete einmalige Aktionsfreigabe
+getrennte Schritte. Unmittelbar vor Schlüsselzugriff und Ausführung wird der
+aktuelle Antrag erneut geprüft. Ablehnen ist auch bei blockiertem Ziel möglich.
+
+Neue Werkzeuganfragen senden nach Datenbank-Commit ausschließlich ihre UUID an
+einen begrenzten API-Listener. Ein Advisory-Leader verhindert doppelte lokale
+Zusteller. Nur der API-Container besitzt den APNs-Schlüssel; Worker erhalten ihn
+nicht. Der mobile Push enthält einen generischen Hinweis und
+`lumen_vault_use_request`, niemals Dienstnamen oder Secrets. Er genehmigt nichts.
+Abgelaufene, entzogene oder veraltete Anfragen werden vor Zustellung erneut geprüft.
+Hinweise können bei Neustart oder voller Warteschlange ausfallen; die authentifizierte
+Vordergrundabfrage bleibt maßgeblich. Nach Freigabe kann Lumen das tatsächliche
+Ergebnis mit dem Statuswerkzeug lesen; eine allgemeine automatische Fortsetzung
+alter Aufträge wird damit nicht behauptet.
