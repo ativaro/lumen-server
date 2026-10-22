@@ -73,12 +73,13 @@ available tool or explains the unsupported action itself. Repeated invalid choic
 fail closed; operation budgets, revocation and approval rules remain unchanged.
 There is no service-name, language or smart-home keyword routing.
 
-The native Desktop also has generic HTTP/RPC, browser-login and SSH tools that
-inject credentials locally. Those executors are not yet available to the Server
-assistant. This is a capability gap, not a reason to call a saved login absent,
-request its secret in chat, or convert a password into an API token. Adding those
-capabilities requires a generic isolated executor and current user consent, not
-a connector hard-coded for one household or service.
+The Server assistant has the generic Vault HTTP/RPC executor described below,
+including bound response values and JSON/form bodies for multi-step authentication.
+The native Desktop additionally has local browser-login and SSH executors;
+interactive browser, SSH and MFA continuation remain unavailable on the Server.
+Those gaps do not imply a saved login is absent and do not justify asking for its
+secret in chat or converting a password into an API token. Additional execution
+capabilities require current user consent and a generic isolated executor.
 
 ## Opening Drive results
 
@@ -190,7 +191,7 @@ settings, storage mounts and the web image are retained; no schema migration.
 
 ## Generic Vault HTTP/RPC workflows
 
-`lumen_vault_http_request` accepts 1–12 ordered method/path/JSON-body steps for
+`lumen_vault_http_request` accepts 1–12 ordered method/path/body steps for
 published login or token entries with `http_request_supported`. The model researches
 the protocol and plans its requests. The connector inserts exact `$vault` username
 and password placeholders only after one explicit approval of the displayed plan.
@@ -203,13 +204,43 @@ A missing pointer is not JSON null. Standard JSON-RPC 2.0 error envelopes stop t
 plan. A 2xx or credential submission alone never proves authentication; the model
 must include an authenticated check and appropriate response guards.
 
-Cookies and captured tokens live only for this plan. Credential submission/capture
-responses, known credential reflections and responses containing credential fields
-are withheld from persisted/model results. This is not a guarantee that an arbitrary
-service cannot disguise a new secret as ordinary content. Service responses remain
-untrusted; callers must not request secret exports.
+For bounded multi-step flows, `capture_values: {name: "/json/pointer"}` captures
+response scalars in connector memory. Names match `[A-Za-z][A-Za-z0-9_]{0,31}`;
+at most 16 per step and 32 per plan are allowed, each at most 4 KiB in UTF-8.
+Only finite JSON scalars (including null) are accepted. Names cannot be overwritten.
+An exact `{"$response":"name"}` body value references an earlier capture, preserving
+its JSON type. References to the same step or future/unbound names are rejected
+before approval. Missing pointers stop execution; they are not null values.
 
-The target must already be approved by the server administrator. HTTPS verifies the
+A path may use a reference as one entire segment, such as `/flows/{flow}`.
+Only captured strings are allowed there. Separators, query/fragment characters,
+percent escapes, whitespace, control characters, dot traversal and reflected
+username/password values are rejected. The connector percent-encodes each segment
+and validates the expanded origin-relative path again. Captures cannot change the
+fixed approved origin or query. No response-selected URLs, headers or redirects
+are accepted.
+
+`encoding` defaults to `json`. `form_urlencoded` requires a flat object whose values
+are scalars or exact credential/response placeholders. Strings are URL-encoded;
+other scalar values use JSON spelling (`true`, `12`, `null`). Both encodings use the
+same credential injection and expanded-body limit. For example, a synthetic flow
+can capture an ID from `/start`, submit credentials to `/flows/{flow}`, capture its
+authorization code, submit that code as a form to `/token`, capture the access token
+with `capture_token`, and finally read a protected endpoint. Protocol paths and
+response guards remain chosen from researched service documentation. No MFA or
+arbitrary interactive-flow capability is implied.
+
+Cookies, captured values and tokens live only for this plan. Credential submission,
+capture and response-reference step responses are fully withheld, including when
+only a path uses a capture. Known reflections (including standard percent/form,
+Base64 and hex encodings) and responses containing credential fields are also
+withheld from persisted/model results. This does not guarantee that an arbitrary
+service cannot disguise a new secret as ordinary content. Responses remain
+untrusted; callers must not request secret exports. New default fields are omitted
+from stored plans so existing approved/pending JSON plans retain their row shape.
+
+An unapproved target leaves the request pending until server administrator approval;
+execution checks that prerequisite before credentials are read. HTTPS verifies the
 hostname and certificate. HTTP requires explicit admin target consent AND a separate
 plaintext-risk checkbox at execution. No downgrade, redirect, raw model headers or
 model-selected host is accepted. DNS is pinned once for the plan. Existing token and

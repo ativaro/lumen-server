@@ -22,6 +22,69 @@ def test_model_gets_exact_vault_scope_and_self_contained_step_schema():
     guard = step["properties"]["expect"]["anyOf"][0]
     assert set(guard["required"]) == {"pointer", "equals"}
     assert '"$ref"' not in json.dumps(schema)
+    assert step["properties"]["encoding"]["enum"] == ["json", "form_urlencoded"]
+    assert step["properties"]["capture_values"]["maxProperties"] == 16
+
+
+def test_legacy_stored_action_can_be_retried_and_approved_without_schema_migration(monkeypatch):
+    client, user, _, entry = login(monkeypatch)
+    identity = uuid4()
+    args = dict(scope="personal", entry_id=entry["id"], requests=plan(), reason="Synthetic legacy retry")
+    row = tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)
+    old = {"kind": "http", "requests": [dict(
+        method=s["method"], path=s["path"], body=s.get("body"), capture_token=s.get("capture_token"),
+        expect=s.get("expect")
+    ) for s in plan()]}
+    with connection(user["id"]) as db:
+        db.execute("UPDATE vault_use_requests SET action=%s::jsonb WHERE id=%s", (json.dumps(old), identity))
+    retried = tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)
+    assert retried["id"] == row["id"] and retried["action"] == old
+    monkeypatch.setattr(vault.service_access, "https_request", lambda *a, **kw: (
+        200, {"content-type": "application/json"}, b'{"result":{"token":"synthetic-legacy-token"},"ok":true}'
+    ))
+    approved = client.post(f"/api/vault/assistant/requests/{identity}/approve", json=credentials())
+    assert approved.status_code == 200 and approved.json()["state"] == "completed", approved.text
+
+
+def test_bound_flow_survives_proposal_retry_and_one_exact_approval(monkeypatch):
+    from urllib.parse import parse_qs
+
+    client, user, _, entry = login(monkeypatch)
+    identity = uuid4()
+    steps = [
+        dict(method="GET", path="/start", capture_values={"flow": "/id"}),
+        dict(method="POST", path="/flows/{flow}", encoding="form_urlencoded", body={
+            "code": {"$response": "flow"}, "password": {"$vault": "password"}
+        }, capture_token="/token"),
+        dict(method="GET", path="/protected", expect={"pointer": "/ok", "equals": True}),
+    ]
+    args = dict(scope="personal", entry_id=entry["id"], requests=steps, reason="Synthetic bound flow")
+    row = tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)
+    assert row["action"]["requests"][0]["capture_values"] == {"flow": "/id"}
+    assert row["action"]["requests"][1]["encoding"] == "form_urlencoded"
+    assert tools.invoke(task_for(user), "lumen_vault_http_request", args, identity)["id"] == row["id"]
+    calls = []
+
+    def send(parsed, method, path, data, headers, **kwargs):
+        calls.append(path)
+        if path == "/start":
+            reply = {"id": "private-flow-123456"}
+        elif path == "/flows/private-flow-123456":
+            assert parse_qs(data.decode()) == {"code": ["private-flow-123456"], "password": [SECRET]}
+            reply = {"token": "private-token-654321"}
+        else:
+            assert path == "/protected" and headers["Authorization"] == "Bearer private-token-654321"
+            reply = {"ok": True}
+        return 200, {"content-type": "application/json"}, json.dumps(reply).encode()
+
+    monkeypatch.setattr(vault.service_access, "https_request", send)
+    route = f"/api/vault/assistant/requests/{identity}"
+    approved = client.post(route + "/approve", json=credentials())
+    assert approved.status_code == 200 and approved.json()["state"] == "completed", approved.text
+    assert len(calls) == 3 and approved.json()["result"]["steps"][2]["data"] == {"ok": True}
+    for value in (SECRET, "private-flow-123456", "private-token-654321"):
+        assert value not in approved.text and value not in client.get(route).text
+    assert client.post(route + "/approve", json=credentials()).status_code == 409 and len(calls) == 3
 
 
 def login(monkeypatch, origin=ORIGIN):

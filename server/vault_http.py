@@ -4,30 +4,75 @@ import base64
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 import http.client
 import json
+import math
 import re
 import time
-from typing import Literal
-from urllib.parse import quote
+from typing import Annotated, Literal
+from urllib.parse import quote, quote_plus, urlencode
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from . import service_access
 
 MISSING = object()
+NAME = r"[A-Za-z][A-Za-z0-9_]{0,31}"
+CaptureName = Annotated[str, Field(pattern="^" + NAME + "$")]
+JsonPointer = Annotated[str, Field(pattern=r"^/(?:[^~]|~[01])*$", max_length=512)]
 
 
-def inject(value, username, password, depth=0):
+def inject(value, username, password, depth=0, *, responses=None):
     if depth > 24:
         raise ValueError("JSON nesting limit")
     if isinstance(value, dict):
+        if "$response" in value:
+            name = value["$response"]
+            if set(value) != {"$response"} or not isinstance(name, str) or not re.fullmatch(NAME, name):
+                raise ValueError("Invalid response placeholder")
+            return value if responses is None else responses[name]
         if "$vault" in value:
             if set(value) != {"$vault"} or value["$vault"] not in ("username", "password"):
                 raise ValueError("Invalid credential placeholder")
             return username if value["$vault"] == "username" else password
-        return {k: inject(v, username, password, depth + 1) for k, v in value.items()}
+        return {k: inject(v, username, password, depth + 1, responses=responses) for k, v in value.items()}
     if isinstance(value, list):
-        return [inject(v, username, password, depth + 1) for v in value]
+        return [inject(v, username, password, depth + 1, responses=responses) for v in value]
     return value
+
+
+def path_references(path):
+    pathname, _, query = path.partition("?")
+    if "{" in query or "}" in query:
+        raise ValueError("Response references cannot change a query")
+    names = set()
+    for part in pathname.split("/"):
+        if "{" in part or "}" in part:
+            match = re.fullmatch(r"\{(" + NAME + r")\}", part)
+            if not match:
+                raise ValueError("Response references must occupy a complete path segment")
+            names.add(match[1])
+    return names
+
+
+def expand_path(path, responses, credentials):
+    for name in path_references(path):
+        value = responses[name]
+        if (
+            not isinstance(value, str) or not value or value in (".", "..")
+            or any(c in "/\\?#%{}" or c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+            or contains_secret(value, credentials)
+        ):
+            raise ValueError("Invalid captured path segment")
+        path = path.replace("{" + name + "}", quote(value, safe=""))
+    service_access.Operation(id="http", title="HTTP", path=path)
+    return path
+
+
+def scalar(value):
+    if type(value) not in (str, bool, int, float, type(None)) or (
+        isinstance(value, float) and not math.isfinite(value)
+    ):
+        raise ValueError("Expected a finite JSON scalar")
+    return value if isinstance(value, str) else json.dumps(value, allow_nan=False)
 
 
 class Expectation(BaseModel):
@@ -41,16 +86,35 @@ class Step(BaseModel):
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
     path: str = Field(min_length=1, max_length=500)
     body: dict | list | None = None
+    encoding: Literal["json", "form_urlencoded"] = "json"
+    capture_values: dict[CaptureName, JsonPointer] = Field(default_factory=dict, max_length=16)
     capture_token: str | None = Field(default=None, pattern=r"^/(?:[^~]|~[01])*$", max_length=512)
     expect: Expectation | None = None
 
     @model_validator(mode="after")
     def bounded(self):
         service_access.Operation(id="http", title="HTTP", method=self.method, path=self.path)
+        path_references(self.path)
         if self.method == "GET" and self.body is not None:
             raise ValueError("GET has no body")
         inject(self.body, "username", "password")
+        if self.encoding == "form_urlencoded":
+            if not isinstance(self.body, dict) or "$vault" in self.body or "$response" in self.body:
+                raise ValueError("Form bodies must be flat objects")
+            for value in self.body.values():
+                if not isinstance(value, dict) or set(value) not in ({"$vault"}, {"$response"}):
+                    scalar(value)
         return self
+
+    @model_serializer(mode="wrap")
+    def stored_shape(self, handler):
+        # Retried legacy rows must keep their original action shape without a migration.
+        value = handler(self)
+        if self.encoding == "json":
+            value.pop("encoding", None)
+        if not self.capture_values:
+            value.pop("capture_values", None)
+        return value
 
 
 class Plan(BaseModel):
@@ -60,6 +124,19 @@ class Plan(BaseModel):
 
     @model_validator(mode="after")
     def bounded(self):
+        available = {}
+        for step in self.requests:
+            try:
+                inject(step.body, "username", "password", responses=available)
+                if path_references(step.path) - available.keys():
+                    raise KeyError
+            except KeyError:
+                raise ValueError("Response references must name an earlier capture") from None
+            if step.capture_values.keys() & available.keys():
+                raise ValueError("Capture names cannot be overwritten")
+            available.update({name: "captured" for name in step.capture_values})
+            if len(available) > 32:
+                raise ValueError("Plan exceeds 32 captured values")
         if len(json.dumps(self.model_dump(), ensure_ascii=False).encode()) > 32768:
             raise ValueError("Plan exceeds 32 KiB")
         return self
@@ -97,8 +174,12 @@ def contains_secret(value, secrets):
             for s in (
                 secret,
                 base64.b64encode(secret.encode()).decode(),
+                base64.b64encode(secret.encode()).decode().rstrip("="),
+                base64.urlsafe_b64encode(secret.encode()).decode(),
+                base64.urlsafe_b64encode(secret.encode()).decode().rstrip("="),
                 secret.encode().hex(),
                 quote(secret, safe=""),
+                quote_plus(secret, safe=""),
                 json.dumps(secret, ensure_ascii=True)[1:-1],
             )
         ):
@@ -141,6 +222,7 @@ def send_plan(cfg, action, check):
     username, password = cfg["username"], cfg["password"]
     known = {username, password}
     bearer = ""
+    responses = {}
     steps = []
     remaining = 1024 * 1024
     deadline = time.monotonic() + 60
@@ -152,23 +234,28 @@ def send_plan(cfg, action, check):
             if time.monotonic() >= deadline:
                 raise TimeoutError("Plan deadline exceeded")
             parsed = service_access.origin(cfg["origin"], allow_http=True)
-            if contains_secret(step.path, known):
+            literal_path = re.sub(r"\{" + NAME + r"\}", "", step.path)
+            if contains_secret(literal_path, known):
                 raise ValueError("Secret in URL")
-            body = inject(step.body, username, password)
-            data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+            path = expand_path(step.path, responses, {username, password})
+            body = inject(step.body, username, password, responses=responses)
+            if step.encoding == "form_urlencoded":
+                data = urlencode({key: scalar(value) for key, value in body.items()}).encode()
+            else:
+                data = None if body is None else json.dumps(body, ensure_ascii=False).encode()
             if data is not None and len(data) > 32768:
                 raise ValueError("Expanded body too large")
             headers = {
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",
-                "Content-Type": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded" if step.encoding == "form_urlencoded" else "application/json",
             }
             if bearer:
                 headers["Authorization"] = "Bearer " + bearer
             status, response_headers, payload = service_access.https_request(
                 parsed,
                 step.method,
-                step.path,
+                path,
                 data,
                 headers,
                 allow_http=cfg.get("allow_plaintext") is True,
@@ -180,10 +267,10 @@ def send_plan(cfg, action, check):
             known.update(c.value for c in jar)
             if len(known) > 256 or response_headers.get("content-encoding", "identity").lower() != "identity":
                 raise ValueError("Session or response limit")
-            used = body != step.body
+            used = body != step.body or path != step.path
             result = dict(http_status=status, untrusted_content=True)
             # Authentication responses and cookies are connector state, never model context.
-            if used or step.capture_token or contains_secret(payload, known):
+            if used or step.capture_token or step.capture_values or contains_secret(payload, known):
                 result.update(response_withheld=True, authentication_verified=False)
             else:
                 if payload and "json" not in response_headers.get("content-type", "").lower():
@@ -218,6 +305,13 @@ def send_plan(cfg, action, check):
                     raise ValueError("Token not found")
                 known.add(bearer)
                 result["token_stored"] = True
+            for name, location in step.capture_values.items():
+                value = pointer(json.loads(payload), location)
+                text = scalar(value)
+                if len(text.encode()) > 4096:
+                    raise ValueError("Captured value exceeds 4 KiB")
+                responses[name] = value
+                known.add(text)
         return dict(steps=steps, http_status=steps[-1]["http_status"], untrusted_content=True)
     except (OSError, ValueError, RecursionError, KeyError, http.client.HTTPException, HTTPException):
         # Preserve partial receipts; neither the connector nor the model may replay this plan.
@@ -230,3 +324,4 @@ def send_plan(cfg, action, check):
     finally:
         jar.clear()
         known.clear()
+        responses.clear()
