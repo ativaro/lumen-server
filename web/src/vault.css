@@ -481,6 +481,7 @@
 .vault-request-dialog>footer { flex-wrap: wrap; margin-top: 20px; }
 .mobile-vault-request { padding: clamp(16px,4vw,28px); }
 .mobile-vault-request h1 { margin: 0 0 12px; font-size: 26px; line-height: 1.2; }
+.mobile-vault-request-actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .mobile-vault-request .vault-use-request { margin-block: 20px; }
 
 .vault-use-request label.vault-notice.error { background: color-mix(in srgb,var(--danger) 12%,var(--surface)); color: var(--text); }

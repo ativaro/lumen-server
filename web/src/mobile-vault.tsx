@@ -46,10 +46,10 @@ export function MobileVaultRequest({userId,id}:{userId:string;id:string}) {
   return <section className="mobile-vault-request"><h1>{tr("Lumen Zugriff prüfen")}</h1>
     <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.")}</p>
     {error?<p role="alert">{error}</p>:request?<VaultRequestContent userId={userId} request={request} shared={shared} persistentUnlock={false} refresh={async()=>setReload(v=>v+1)}/>:<p role="status">{tr("Anfrage wird geprüft …")}</p>}
-    {request?.state==="pending"&&request.target_approval_required&&<button type="button" className="secondary" onClick={()=>{
+    <div className="mobile-vault-request-actions">{request?.state==="pending"&&request.target_approval_required&&<button type="button" className="secondary" onClick={()=>{
       void api(`/vault/assistant/requests/${request.id}/decline`,{}).then(()=>setReload(v=>v+1)).catch(e=>setError(e.message));
     }}>{tr("Ablehnen")}</button>}
-    <button type="button" className="secondary" onClick={()=>setReload(v=>v+1)}>{tr("Erneut prüfen")}</button>
+    <button type="button" className="secondary" onClick={()=>setReload(v=>v+1)}>{tr("Erneut prüfen")}</button></div>
   </section>;
 }
 
