@@ -481,3 +481,5 @@
 .vault-request-dialog>footer { flex-wrap: wrap; margin-top: 20px; }
 .mobile-vault-request { padding: clamp(16px,4vw,28px); }
 .mobile-vault-request .vault-use-request { margin-block: 20px; }
+
+.vault-use-request label.vault-notice.error { background: color-mix(in srgb,var(--danger) 12%,var(--surface)); color: var(--text); }
