@@ -82,6 +82,30 @@ def test_wait_rejects_nonfinite_unbounded_or_coerced_input(seconds):
         tools.TOOLS["lumen_wait"]["model"].model_validate(dict(seconds=seconds))
 
 
+def test_wait_uses_only_the_existing_mobile_task_grant_and_rechecks_revocation(monkeypatch):
+    from server import code_project_agent, devices, mobile_devices, project_chat
+
+    assert mobile_devices.tool_areas("lumen_wait") == ("tasks",)
+    monkeypatch.setattr(code_project_agent, "scope", lambda *a: None)
+    monkeypatch.setattr(project_chat, "guard", lambda *a: None)
+    monkeypatch.setattr(tools, "access", lambda *a: None)
+    grants, checked = {"tasks"}, []
+
+    def require(user, area):
+        checked.append(area)
+        if area not in grants:
+            raise HTTPException(403, "Synthetic revoked mobile task grant")
+
+    monkeypatch.setattr(devices, "require", require)
+    user = dict(id=uuid4(), device_id=uuid4(), device_kind="mobile")
+    task = dict(actor_id=user["id"], workspace_id=uuid4())
+    tools.permitted(task, tools.TOOLS["lumen_wait"], user)
+    assert checked == ["tasks"]
+    grants.clear()
+    with pytest.raises(HTTPException):
+        tools.permitted(task, tools.TOOLS["lumen_wait"], user)
+
+
 @pytest.mark.parametrize("seconds", [0, 0.05, 2, 30])
 def test_wait_is_monotonic_measured_and_rechecks_between_bounded_sleeps(allowed, monkeypatch, seconds):
     task, state = allowed

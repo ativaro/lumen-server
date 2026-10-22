@@ -12,7 +12,7 @@ TOOL_AREAS = {
     'lumen_media_script': ('media',), 'lumen_media_transcribe': ('media', 'drive'), 'lumen_media_speak': ('media',),
     'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
     'lumen_project_source_read': ('projects',), 'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
-    'lumen_web_read': ('tasks',), 'lumen_weather_places': ('tasks',),
+    'lumen_web_read': ('tasks',), 'lumen_wait': ('tasks',), 'lumen_weather_places': ('tasks',),
     'lumen_weather_forecast': ('tasks',), 'lumen_tasks_list': ('tasks',),
     'lumen_notes_search': ('notes',), 'lumen_notes_read': ('notes',),
     'lumen_notes_propose_edit': ('notes',), 'lumen_notes_propose_connections': ('notes',),
