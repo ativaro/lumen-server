@@ -18,7 +18,7 @@ window.fetch=async(input:any,init:any={})=>{
   if(path==='/api/vault/assistant/catalogue')return json(init.method==='PUT'?{ok:true}:[{scope:'personal',version_id:version,stale:false,entries:[{id:row.entry_id,title:row.title,kind:'login',origin:row.origin}]}]);
   if(path==='/api/vault/assistant/requests')return json([row]);
   if(path===`/api/vault/assistant/requests/${row.id}`) {counters.get++;return json(row);}
-  if(path===`/api/vault/assistant/requests/${row.id}/approve`) {counters.approve++;if(row.target_approval_required)throw Error('blocked target attempted');return json({ok:true});}
+  if(path===`/api/vault/assistant/requests/${row.id}/approve`) {const delays=row.action.kind==='http'?row.action.requests.map(s=>s.delay_before_ms||0):[];if(delays.some(Boolean)&&JSON.stringify(JSON.parse(init.body).confirmed_delays)!==JSON.stringify(delays))throw Error('displayed pause not confirmed');counters.approve++;if(row.target_approval_required)throw Error('blocked target attempted');return json({ok:true});}
   if(path===`/api/vault/assistant/requests/${row.id}/decline`) {row.state='declined';return json({ok:true});}
   if(path==='/api/vault/personal/versions') {counters.versions++;return json([{id:version,current:true,sha256:sha,size:encrypted.byteLength,created:new Date().toISOString()}]);}
   if(path===`/api/vault/personal/versions/${version}/content`)return new Response(encrypted.slice(0));

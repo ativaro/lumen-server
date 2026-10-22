@@ -214,6 +214,12 @@ compensating write. This is a minimum connector pause, not precise physical-devi
 timing. Existing socket/response timeouts are separate; the dispatch budget is
 not a hard transport deadline.
 
+A nonzero delay also requires the approval client to acknowledge the exact
+displayed per-step timing vector (`confirmed_delays`). Missing or different
+acknowledgements, including an older still-open client that cannot show waits,
+are rejected before consumption or network I/O. Reloading opens the current
+preview; zero-delay legacy plans retain their existing approval envelope.
+
 Device, room and resource IDs are discovered in the authorized remote service.
 Empty Notes, Drive or Vault-label searches do not prove that the service has no
 matching resource. When discovery needs credentials, propose a read plan first,

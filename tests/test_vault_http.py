@@ -54,7 +54,11 @@ def test_pause_is_bound_to_exact_approval_and_replay_cannot_run_again(monkeypatc
 
     monkeypatch.setattr(vault.service_access, "https_request", send)
     route = f"/api/vault/assistant/requests/{identity}"
-    approved = client.post(route + "/approve", json=credentials())
+    assert client.post(route + "/approve", json=credentials()).status_code == 409
+    for wrong in ([0, 0, 3000], [False, 0, 2000], [0, 2000]):
+        assert client.post(route + "/approve", json=credentials(confirmed_delays=wrong)).status_code == 409
+    assert calls == [] and client.get(route).json()["state"] == "pending"
+    approved = client.post(route + "/approve", json=credentials(confirmed_delays=[0, 0, 2000]))
     assert approved.status_code == 200 and approved.json()["state"] == "completed"
     assert calls == [(0.0, "/rpc"), (0.0, "/status"), (2.0, "/actions")]
     assert client.post(route + "/approve", json=credentials()).status_code == 409

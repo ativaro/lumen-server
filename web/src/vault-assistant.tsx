@@ -113,7 +113,8 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     const credentials=await worker.call<Record<string,string>>(http?"httpCredentials":"actionCredentials",row.entry_id,row.origin);
     try {
       if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
-      await api(`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id]}:credentials,"POST",signal);
+      const delays=row.action.kind==="http"?row.action.requests.map(s=>s.delay_before_ms||0):[];
+      await api(`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id],...(delays.some(Boolean)?{confirmed_delays:delays}:{})}:credentials,"POST",signal);
     }
     finally{for(const key of Object.keys(credentials)) credentials[key]="";}
   };

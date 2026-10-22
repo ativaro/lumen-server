@@ -361,6 +361,12 @@ def execute(identity, value, user):
         kinds = ("login", "token") if http_plan else ("token",)
         if not entry or entry["origin"] != row["origin"] or entry["kind"] not in kinds:
             raise HTTPException(409, "Eintrag nicht mehr verfügbar.")
+        delays = [step.get("delay_before_ms", 0) for step in row["action"]["requests"]] if http_plan else []
+        if any(delays):
+            confirmed = value.get("confirmed_delays") if isinstance(value, dict) else None
+            if not isinstance(confirmed, list) or any(type(v) is not int for v in confirmed) or confirmed != delays:
+                raise HTTPException(409, "Bitte Lumen neu laden und die Wartezeiten in der aktuellen Vorschau bestätigen.")
+            value = {k: v for k, v in value.items() if k != "confirmed_delays"}
         try:
             cfg = vault_http.credentials(value, row["origin"]) if http_plan else credentials(value, row["origin"])
             service_access.origin(cfg["origin"], allow_http=http_plan)
