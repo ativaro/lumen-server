@@ -212,6 +212,8 @@ def owned(db, identity, user):
     ).fetchone()
     if not row:
         raise HTTPException(404, "Dienstzugang nicht gefunden.")
+    if config(row).get("kind") == "remote_mcp":
+        raise HTTPException(409, "Diese Verbindung verwendet Remote-MCP-Werkzeuge.")
     if user.get("task_id"):
         from .service_tasks import guard
 
@@ -239,6 +241,7 @@ def services(user=Depends(current_user)):
                 "SELECT * FROM service_access WHERE user_id=%s AND NOT revoked ORDER BY created",
                 (user["id"],),
             ).fetchall()
+            if config(row).get("kind") != "remote_mcp"
         ]
 
 
@@ -250,6 +253,8 @@ def save(body: Service, user=Depends(current_user)):
     with connection(user["id"]) as db:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(user["id"]),))
         old = db.execute("SELECT * FROM service_access WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
+        if old and config(old).get("kind") == "remote_mcp":
+            raise HTTPException(409, "Dieser Dienstzugang hat einen anderen Verbindungstyp.")
         storage = old["workspace_id"] if old else personal_storage(user)
         access(user, storage, True)
         if (old and old["revision"] != body.revision) or (not old and body.revision):

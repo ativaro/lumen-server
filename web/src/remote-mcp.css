@@ -1,0 +1,14 @@
+.remote-mcp { margin-block: 24px; }
+.panorama .remote-mcp h3 { display: flex; align-items: center; gap: 8px; font-size: 17px; line-height: 1.35; font-weight: 500; margin: 0 0 12px; }
+.remote-mcp-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.remote-mcp .list-row small { overflow-wrap: anywhere; }
+.remote-mcp .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.service-panel .remote-mcp .checkbox-label { flex-direction: row; align-items: flex-start; line-height: 1.55; text-align: left; }
+.remote-mcp .checkbox-label input { flex-shrink: 0; margin-top: 4px; }
+.remote-mcp input::placeholder { color: var(--muted); opacity: 1; }
+.remote-mcp input[type="checkbox"] { accent-color: var(--accent); }
+@media (max-width: 600px) {
+  .remote-mcp .list-row > span:nth-child(2) { flex-basis: calc(100% - 36px); }
+  .remote-mcp .remote-mcp-actions { margin-left: 28px; }
+  .remote-mcp .list-row button { font-size: 14px; min-height: 36px; }
+}

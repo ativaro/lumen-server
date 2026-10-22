@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { KeyRound, Plus, LockKeyhole } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { RemoteMCP } from "./remote-mcp";
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 type Operation = { id: string; title: string; method: string; path: string };
 type Service = {
@@ -50,6 +51,7 @@ export function Services({
     [auth, setAuth] = useState("bearer"),
     [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [remoteRefresh, setRemoteRefresh] = useState(0);
   const [operations, setOperations] = useState<Operation[]>([
     { id: "status", title: "", method: "GET", path: "" },
   ]);
@@ -62,6 +64,7 @@ export function Services({
     setServices(s);
     setCalls(c);
     setOrigins(o);
+    setRemoteRefresh(value => value + 1);
   };
   const run = async (fn: () => Promise<unknown>) => {
     if (busy) return;
@@ -105,6 +108,7 @@ export function Services({
           "Dies ist delegierter Serverzugriff. Die Serververwaltung kann diese Zugangswerte entschlüsseln. Verwende eingeschränkte Diensttoken; dein persönlicher Tresor bleibt getrennt.",
         )}
       </p>
+      <RemoteMCP action={action} refreshKey={remoteRefresh} />
       {submitted && (
         <p role="status">
           {tr(
