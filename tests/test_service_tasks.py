@@ -7,6 +7,7 @@ from server import worker, service_access as broker
 
 
 def test_invalid_service_choice_can_recover_to_vault_metadata_without_a_service_call(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the explicit structured fallback.
     from server import vault_catalogue
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
@@ -36,6 +37,7 @@ def test_invalid_service_choice_can_recover_to_vault_metadata_without_a_service_
 
 
 def test_invalid_service_recovery_is_bounded_and_never_dispatches(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the explicit structured fallback.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, _ = account()
     decisions = []

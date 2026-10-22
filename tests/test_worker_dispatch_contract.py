@@ -146,6 +146,10 @@ def dispatch_once(state):
         module = types.ModuleType("dispatch_audit." + name)
         module.tick = lambda: None
         modules[module.__name__] = module
+    vault_cleanups = []
+    unlocks = types.ModuleType("dispatch_audit.vault_remote_unlock")
+    unlocks.cleanup = lambda db: vault_cleanups.append(db)
+    modules[unlocks.__name__] = unlocks
     previous = {name: sys.modules.get(name) for name in modules}
     sys.modules.update(modules)
 
@@ -172,7 +176,7 @@ def dispatch_once(state):
         try:
             asyncio.run(namespace["dispatch"]())
         except Stopped:
-            pass
+            assert len(vault_cleanups) == 1 and isinstance(vault_cleanups[0], DB)
     finally:
         for name, original in previous.items():
             if original is None:

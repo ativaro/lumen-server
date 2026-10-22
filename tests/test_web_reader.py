@@ -143,6 +143,7 @@ def test_tool_schema_has_no_header_or_identity_override():
 
 
 def test_worker_and_mcp_share_public_reader(monkeypatch):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # This worker fixture supplies structured decisions.
     from test_auth import account
     from server import worker, mcp
 
