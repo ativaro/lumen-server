@@ -61,6 +61,14 @@ async (page) => {
    await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(body)});
  });
  await page.goto(base+'/mobile-vault.html?vault_request='+id);await page.getByRole('heading',{name:'Lumen Vault Werkzeugtest',exact:true}).waitFor();
+ for(const theme of ['glass','graphite','atelier','midnight']) {
+   await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+   await page.waitForFunction(()=>{const el=document.querySelector('.mobile-vault-request button.secondary');return el&&getComputedStyle(el).color===getComputedStyle(document.querySelector('main')).color;});
+   assert(await page.locator('.mobile-vault-request h1').evaluate(el=>getComputedStyle(el).fontSize==='26px'),'mobile request title too large');
+   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'actual mobile request overflow');
+   await page.screenshot({path:'ARTIFACT_ROOT/ui-mobile-'+theme+'.png',fullPage:true});
+ }
+ checks.push('actual mobile request compact26px heading and no overflow in four Panorama themes');
  await page.getByRole('button',{name:'Ablehnen',exact:true}).click();await page.getByText('Diese Anfrage ist nicht mehr offen.',{exact:true}).waitFor();
  assert(declines===1,'mobile cannot decline blocked target');checks.push('actual mobile page opens exact authorized use and declines blocked intent');
  for(const suffix of ['?vault_request=invalid','?vault_request='+id+'&vault_request='+id,'?vault_request='+id+'&other=1','?vault_request='+id+'#fragment']) {
