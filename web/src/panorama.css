@@ -133,7 +133,7 @@
 /* One shared header keeps primary navigation beside the brand and account tools. */
 .panorama { font-size: 14px; line-height: 1.55; }
 .panorama .server-nav > .panorama-apps { display: flex; justify-content: flex-start; order: 1; gap: 4px; padding: 0; background: var(--window); flex: 1; min-width: 0; overflow-x: auto; }
-.panorama .server-nav > .panorama-apps button { flex: 0 0 auto; gap: 6px; min-height: 40px; padding: 8px; font-size: 12px; border-radius: calc(var(--radius) * .7); color: var(--muted); }
+.panorama .server-nav > .panorama-apps button { flex: 0 0 auto; gap: 8px; min-height: 44px; padding: 8px 12px; font-size: 14px; border-radius: calc(var(--radius) * .7); color: var(--muted); }
 .panorama .server-nav > .panorama-apps button:nth-child(n) { margin: 0; }
 .panorama .server-nav > .panorama-apps button:hover, .panorama .server-nav > .panorama-apps button[aria-current] { background: var(--soft); color: var(--text); }
 .panorama .server-nav > .panorama-apps .lumen-app-icon { width: 24px; height: 24px; }
