@@ -167,3 +167,23 @@ def test_expiry_forgets_upstream_sessions_and_old_revoke_keeps_newer_lease(monke
     assert identity in vault_mcp._grants
     grant['deadline']=0;vault_mcp.prune()
     with pytest.raises(transport._Reject):transport._session(scope,handle)
+
+
+def test_finished_tasks_release_session_capacity_without_revoking_the_grant(monkeypatch):
+    from server import vault_mcp, vault_mcp_transport as transport
+    client,user,_,entry=setup(monkeypatch);p=propose(client,user,entry);approve(client,p).raise_for_status()
+    identity=str(p['action']['connection_id']);grant=vault_mcp._grants[identity]
+    previous=running(client,user)
+    key=lambda task:str(task['id'])+':'+str(task['generation'])
+    old=transport._handle((grant['nonce'],key(previous)),'upstream-previous')
+    # Only one upstream session is allowed here; the next live task must reclaim it.
+    monkeypatch.setattr(transport,'SESSIONS_PER_GRANT',1)
+    with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(previous['id'],))
+    task=running(client,user)
+    ref=dict(id=identity,revision=grant['revision'],origin=ORIGIN)
+    token=vault_mcp.ticket(task,ref)
+    assert client.head('/api/internal/vault-mcp/'+identity,headers={'Authorization':'Bearer '+token}).status_code==204
+    with pytest.raises(transport._Reject):transport._session((grant['nonce'],key(previous)),old)
+    new=transport._handle((grant['nonce'],key(task)),'upstream-current')
+    assert transport._session((grant['nonce'],key(task)),new)=='upstream-current'
+    assert vault_mcp._grants[identity]['nonce']==grant['nonce']

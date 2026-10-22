@@ -87,6 +87,20 @@ def forget(grant_id: str) -> None:
             _forgotten.add(grant_id)
 
 
+def task_keys(grant_id):
+    with _lock:
+        _prune()
+        return {key[1] for key in _sessions if key[0] == grant_id}
+
+
+def forget_tasks(grant_id, finished):
+    # Delete only positively ended generations, never a new task absent from an old snapshot.
+    with _lock:
+        for key in list(_sessions):
+            if key[0] == grant_id and key[1] in finished:
+                del _sessions[key]
+
+
 def _session(scope, handle, kind="session"):
     with _lock:
         _prune()

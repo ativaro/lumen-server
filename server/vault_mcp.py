@@ -280,6 +280,14 @@ def authorized(identity, token):
         if cfg.get('kind') != 'remote_mcp' or not cfg.get('vault_ref') or cfg['allow_tools'] is not True:
             raise HTTPException(403, 'Keine Vault-MCP-Freigabe.')
     grant = live(row, cfg)
+    from .vault_mcp_transport import task_keys, forget_tasks
+    candidates = task_keys(grant['nonce'])
+    if candidates:
+        with connection(owner) as db:
+            active = db.execute("""SELECT id,generation FROM tasks WHERE actor_id=%s AND state='running'
+                AND lease_until>clock_timestamp() AND (id::text||':'||generation::text)=ANY(%s)""",
+                (owner, list(candidates))).fetchall()
+        forget_tasks(grant['nonce'], candidates-{str(t['id'])+':'+str(t['generation']) for t in active})
     return {**grant, 'headers':{'Authorization':'Bearer '+grant['token_secret']},
             'secrets':[grant['token_secret'],grant['url']], 'grant_id':grant['nonce'],
             'task_key':str(task_id)+':'+str(value['generation']), 'allow_plaintext':False}

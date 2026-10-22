@@ -577,3 +577,14 @@ def test_resource_cleanup_survives_asgi_cancellation_scope(h, monkeypatch):
             await response.resources.close()
         assert h.feeds[0].closed
     asyncio.run(run())
+
+
+def test_finished_snapshot_does_not_evict_concurrently_created_live_task():
+    grant='synthetic-retirement-race'
+    old=transport._handle((grant,'old-task'),'old-upstream')
+    candidates=transport.task_keys(grant)
+    new=transport._handle((grant,'new-task'),'new-upstream')
+    transport.forget_tasks(grant,candidates)
+    with pytest.raises(transport._Reject):transport._session((grant,'old-task'),old)
+    assert transport._session((grant,'new-task'),new)=='new-upstream'
+    transport.forget(grant)
