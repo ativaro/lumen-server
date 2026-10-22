@@ -460,3 +460,11 @@
 
 .vault-shell label.vault-visibility { flex-direction: row; align-items: center; color: var(--text); }
 .vault-visibility input[type="checkbox"] { width: 18px; height: 18px; flex: 0 0 auto; }
+.vault-remote-unlock { margin-top: 16px; width: 100%; }
+.vault-remote-card { display: grid; gap: 12px; padding: 20px; margin: 16px 0; text-align: left; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.vault-remote-card h3, .vault-remote-card p { margin: 0; }
+.vault-remote-card p, .vault-remote-card small { color: var(--muted); line-height: 1.6; }
+.vault-verification { font-variant-numeric: tabular-nums; font-size: 30px; font-weight: 600; letter-spacing: .2em; text-align: center; padding: 8px; }
+.vault-remote-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.vault-remote-actions button { min-height: 44px; white-space: normal; }
+.vault-remote-approvals { padding: 0 16px; }

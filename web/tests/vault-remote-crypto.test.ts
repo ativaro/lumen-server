@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import {newRemoteUnlock, remoteCode, sealRemoteUnlock} from "../src/vault-remote-crypto.ts";
+const user = crypto.randomUUID(), version = crypto.randomUUID();
+const bundle = {password: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))), keyFile: ""};
+const receiving = await newRemoteUnlock(user, version);
+const binding = {...receiving.request, nonce: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")};
+const request = {...binding, state: "pending", expires: new Date(Date.now()+60000).toISOString(),
+  verification_code: await remoteCode(binding, user), requester_label: "Synthetic browser"};
+const sealed = await sealRemoteUnlock(request, user, bundle);
+assert.equal(sealed.length, 512);
+assert(!sealed.includes(bundle.password));
+assert.deepEqual(await receiving.open(sealed, request), bundle);
+await assert.rejects(receiving.open(sealed, request));
+await assert.rejects(sealRemoteUnlock(request, crypto.randomUUID(), bundle));
+await assert.rejects(sealRemoteUnlock({...request, verification_code: "wrong"}, user, bundle));
+await assert.rejects(sealRemoteUnlock({...request, state: "consumed"}, user, bundle));
+await assert.rejects(sealRemoteUnlock({...request, expires: "2000-01-01"}, user, bundle));
+await assert.rejects(sealRemoteUnlock({...request, expires: "invalid"}, user, bundle));
+await assert.rejects(sealRemoteUnlock(request, user, {...bundle, password: "plaintext"}));
+const wrong = await newRemoteUnlock(user, version);
+await assert.rejects(wrong.open(sealed, request));
+const cancelled = await newRemoteUnlock(user, version); cancelled.close();
+await assert.rejects(cancelled.open(sealed, request));
+console.log("Remote Vault RSA roundtrip, exact context, expiry, one-use and cancelled-key checks passed");

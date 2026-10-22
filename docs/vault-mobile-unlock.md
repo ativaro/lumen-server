@@ -1,0 +1,21 @@
+# Lumen Vault: mobile Freigabe
+
+Der persönliche Server-Tresor kann zusätzlich über ein verbundenes iPhone geöffnet werden. Masterpassphrase, Schlüsseldatei und vorhandener Passkey bleiben direkt verwendbar. Gemeinsame Tresore sind nicht Teil dieser Freigabe.
+
+Im Browser oder eingebetteten Desktop-Vault „Mit Lumen Mobile entsperren“ wählen. In Lumen Mobile die Entsperranfrage öffnen, anfragenden Client und sechsstellige Prüfnummer vergleichen und ausdrücklich freigeben. Eine eingerichtete Geräteentsperrung fordert auch bei bereits offenem iPhone-Vault erneut Face ID/Touch ID an. Ohne Geräteentsperrung zunächst lokal die Masterpassphrase verwenden. Der vollständige persönliche Tresor wird auf dem anfragenden Client geöffnet; dies ist weitergehender als eine einzelne Werkzeugaktion. Eine Werkzeugaktion braucht weiterhin ihre eigene konkrete Bestätigung.
+
+Nur dieselbe Kontobindung mit aktiver mobiler Vault-Freigabe darf bestätigen. Die zwei Minuten gültige Anfrage bindet die exakte anfragende Sitzung, Geräteberechtigung, aktuelle Tresorfassung und einen neuen RSA-OAEP3072/SHA256-Schlüssel. Der private RSA-Schlüssel ist nicht exportierbar und lebt nur in der anfragenden Ansicht. Das iPhone prüft die Entschlüsselung der angefragten Fassung lokal und verschlüsselt das Schlüsselmaterial für diesen Empfänger. Ein Serverzufallswert fließt in Prüfnummer und OAEP-Kontext ein. Der Server vermittelt nur Chiffretext; Ablauf, Widerruf, Fassungstausch, Abbruch und einmalige Abholung werden geprüft. Beim Verlassen der anfragenden Seite wird der private Schlüssel verworfen. Das bestehende Vertrauensmodell für vom Server ausgelieferten Browsercode gilt weiter; dies ist kein Schutz gegen bösartig ausgetauschten Same-Origin-Code.
+
+Die offene Mobile-App lädt wartende Anfragen nach. Optionales APNs-Opt-in sendet ausschließlich einen generischen Hinweis und die Anfragekennung; Tippen lädt frische authentifizierte Anfragen und genehmigt nichts. APNs-Zustellung ist ein Hinweis, keine Voraussetzung für Masterpassphrase, Passkey oder Vordergrundfreigabe. Native Face-ID-Entsperrung bleibt lokal in der geschützten, nicht synchronisierenden Keychain.
+
+## Optionaler Push-Betrieb
+
+Server: `LUMEN_APNS_KEY_FILE` (absoluter, eigentümergeschützter P256-PEM-Schlüssel), `LUMEN_APNS_TEAM_ID`, `LUMEN_APNS_KEY_ID`, `LUMEN_APNS_TOPIC`, `LUMEN_APNS_ENVIRONMENT` (`production` für TestFlight, `sandbox` für Entwicklung). Schlüssel nur als geschütztes Secret-Mount bereitstellen, nie im Repository. Getrennte Apple-APNs-Schlüssel auf Lumen Mobile und jeweilige Umgebung beschränken. Die signierte App benötigt das passende `aps-environment`-Entitlement und ein aktualisiertes Provisionierungsprofil. Das ist unabhängig vom App-Store-Connect-Release-Schlüssel.
+
+Das iPhone benötigt `vault_sync` und für Push zusätzlich `notifications`. Aktivieren/Deaktivieren sind explizit. Geräte-Push-Token werden verschlüsselt, sitzungs- und berechtigungsgebunden gespeichert. Registrierungen verwenden einen Revisionsvergleich; Abschalten erhöht die Revision und verhindert verspätetes erneutes Aktivieren durch eine ältere Anfrage. Einmal abgelaufene oder widerrufene Freigaben werden nicht automatisch erneuert. Providerfehler enthalten keine Geräte- oder Signiertokens im Log.
+
+## Prüfung
+
+`npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npx vite --config tests/vault-remote.vite.ts`, danach `tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
+
+Apple-Primärquellen: [APNs-Verbindung und Signiertoken](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [Push-Anfragen](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), [APNs-Registrierung](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).

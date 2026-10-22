@@ -32,6 +32,9 @@ import { VaultEntry } from "./vault-entry";
 import { VaultSharing, type SharedVault } from "./vault-sharing";
 import "./vault.css";
 import { VaultStorageSetup, type VaultStorageState } from "./storage";
+import type {CredentialBundle} from "./vault-crypto";
+import {VaultRemoteApprovals, VaultRemoteUnlock} from "./vault-remote";
+import {sealRemoteUnlock, type RemoteUnlockRequest} from "./vault-remote-crypto";
 
 export function VaultPage({
   userId,
@@ -283,6 +286,7 @@ export function VaultBrowser({
     window.addEventListener("keydown", reset);
     document.addEventListener("visibilitychange", hide);
     window.addEventListener("pagehide", lock);
+    hide();
     return () => {
       clearTimeout(timer);
       window.removeEventListener("pointerdown", reset);
@@ -373,6 +377,7 @@ export function VaultBrowser({
     form?: HTMLFormElement,
     passkey: boolean | "device" = false,
     submitted?: FormData,
+    remote?: {bundle: CredentialBundle; version: string; signal: AbortSignal},
   ) {
     const signal = abort.current.signal;
     const rows = await listVersions(),
@@ -380,11 +385,17 @@ export function VaultBrowser({
     if (!mounted.current || signal.aborted) return;
     if (latest && "epoch" in latest) epoch.current = Number(latest.epoch);
     const w = new VaultWorker();
+    const stopRemote = () => w.close();
+    remote?.signal.addEventListener("abort", stopRemote, {once: true});
     worker.current?.close();
     worker.current = w;
     let initialized = false;
     try {
-      if (passkey) {
+      if (remote) {
+        if (remote.signal.aborted || document.hidden) throw Error(tr("Abgebrochen."));
+        if (!latest || latest.id !== remote.version) throw Error(tr("Der Tresor wurde inzwischen geändert. Bitte erneut anfragen."));
+        await w.call("openCredential", await versionBytes(scope, latest), remote.bundle);
+      } else if (passkey) {
         if (!latest) throw Error(tr("Noch kein Tresor vorhanden."));
         await w.call(
           "openCredential",
@@ -411,7 +422,11 @@ export function VaultBrowser({
           );
         else await w.call("create", password, shared?.title || "Lumen Vault");
       }
-      if (worker.current !== w) return;
+      if (worker.current !== w || (remote && (remote.signal.aborted || document.hidden))) {
+        w.close(); if (worker.current === w) worker.current = null;
+        return;
+      }
+      remote?.signal.removeEventListener("abort", stopRemote);
       head.current = latest;
       initialized = true;
       setOpen(true);
@@ -425,6 +440,39 @@ export function VaultBrowser({
         setOpen(false);
       }
       throw e;
+    } finally {
+      remote?.signal.removeEventListener("abort", stopRemote);
+    }
+  }
+  async function approveRemote(request: RemoteUnlockRequest) {
+    if (gate.current || scope !== "personal" || !nativeUnlock) throw Error(tr("Tresor gerade nicht verfügbar."));
+    const parent = abort.current.signal, controller = new AbortController(), signal = controller.signal;
+    gate.current = true; setBusy(true);
+    const verifier = new VaultWorker();
+    const stop = () => { controller.abort(); verifier.close(); };
+    const hide = () => { if (document.hidden) stop(); };
+    parent.addEventListener("abort", stop, {once: true});
+    document.addEventListener("visibilitychange", hide); window.addEventListener("pagehide", stop);
+    try {
+      const latest = (await listVersions()).find(v => v.current);
+      if (!latest || latest.id !== request.version_id) throw Error(tr("Der Tresor wurde inzwischen geändert. Bitte erneut anfragen."));
+      // An already-open phone must not bypass a fresh biometric confirmation.
+      const status = await deviceUnlock(userId, scope, "status", signal) as typeof device;
+      if (typeof status?.available !== "boolean" || typeof status?.enrolled !== "boolean")
+        throw Error(tr("Geräteentsperrung konnte nicht geprüft werden."));
+      setDevice(status);
+      const bundle = status.enrolled
+        ? deviceCredential(await deviceUnlock(userId, scope, "load", signal))
+        : await current().call<CredentialBundle>("credentials");
+      await verifier.call("openCredential", await versionBytes(scope, latest), bundle);
+      const ciphertext = await sealRemoteUnlock(request, userId, await verifier.call("credentials"));
+      if (signal.aborted || !mounted.current || document.hidden) throw Error(tr("Abgebrochen."));
+      await api(`/vault/unlock-requests/${request.id}/approve`, {ciphertext}, "POST", signal);
+    } finally {
+      verifier.close();
+      parent.removeEventListener("abort", stop);
+      document.removeEventListener("visibilitychange", hide); window.removeEventListener("pagehide", stop);
+      if (!parent.aborted && mounted.current) { gate.current = false; setBusy(false); }
     }
   }
   const download = async () => {
@@ -563,6 +611,8 @@ export function VaultBrowser({
           {status}
         </p>
       )}
+      {nativeUnlock && <VaultRemoteApprovals userId={userId} enrolled={device.enrolled} busy={busy}
+        unlocked={open} approve={approveRemote}/>}
       <VaultAssistant requestId={requestId} scope={scope} worker={open ? worker.current : null}
         version={head.current?.id || null} revision={viewKey} busy={busy || unsaved || retry}
         signal={abort.current.signal} isCurrent={(w,v)=>worker.current===w && head.current?.id===v && !gate.current} />
@@ -671,6 +721,9 @@ export function VaultBrowser({
               </button>}
             </form>
           )}
+          {persistentUnlock && scope === "personal" && versions.find(v => v.current) &&
+            <VaultRemoteUnlock key={versions.find(v => v.current)!.id} userId={userId} versionId={versions.find(v => v.current)!.id}
+              accept={(bundle, version, signal) => run(() => unlock(undefined, false, undefined, {bundle, version, signal}))}/>}
           {nativeUnlock && <small>{tr("Geräteentsperrung kannst du nach dem ersten Entsperren aktivieren. Deine Passphrase bleibt zur Wiederherstellung nötig.")}</small>}
           {persistentUnlock && <small>
             {tr(
