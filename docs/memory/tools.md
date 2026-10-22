@@ -12,7 +12,7 @@ zulässig; das Modell kann damit kein anderes Projekt auswählen. Ein Engineproz
 für ein anderes Arbeitsverzeichnis muss dort gestartet werden. Globale Erinnerungen
 bleiben verfügbar. Stabile projektübergreifende Zuordnungen sind ein eigener Schritt.
 
-Server bindet Konto/Arbeitsraum an den Auftrag. Werkzeugquellen speichern zusätzlich
+Server bindet Konto und internes Speicherziel an den Auftrag. Werkzeugquellen speichern zusätzlich
 ihre Revision. Bei Korrektur, Widerruf oder ausgeschaltetem Gedächtnis werden alte
 Werkzeugantworten nicht erneut als aktueller Kontext übergeben. Vor Migration 074
 unversionierte Werkzeugquellen lassen sich nicht verlässlich nachqualifizieren:
@@ -20,8 +20,12 @@ dafür ist eine neue Anfrage erforderlich, statt alte Ergebnisse still zu verwen
 
 Die nativen HTTP-MCP-Verträge (Lesen, Vorschlag, menschliche Freigabe, Vergessen,
 frische Folgeanfrage, Rechte und verlorene Antwort) sind synthetisch getestet.
-Die neue Sechswerkzeug-Variante ist weiterhin hinter `LUMEN_NATIVE_MEMORY_TOOLS`;
-eine echte Modellqualifikation und produktive Aktivierung sind getrennte Schritte.
+Der native Standardpfad verwendet seit dem Quellvertrag vom 22.10.2026 denselben
+aktuell berechtigten Server-App-Katalog wie die strukturierte Ausführung.
+`LUMEN_NATIVE_MEMORY_TOOLS=false` bleibt der ausdrückliche Opt-out. Geräte-,
+Projekt-, Code- und Lernrechte werden dadurch nicht erweitert; siehe
+[nativer Ausführungsvertrag](../native-memory.md). Eine echte Modellqualifikation
+und produktive Aktivierung sind getrennte Schritte.
 
 ## Reale Prüfung der erweiterten Werkzeuge
 

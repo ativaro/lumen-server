@@ -11,7 +11,8 @@ from server.db import connection
 from server.worker import recover_expired, execute
 
 
-def test_hard_worker_exit_stops_at_durable_task_boundary(tmp_path):
+def test_hard_worker_exit_stops_at_durable_task_boundary(tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks worker.respond.
     a, _ = account()
     response = a.post(
         "/api/tasks",

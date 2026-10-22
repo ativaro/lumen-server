@@ -233,10 +233,14 @@ def test_authentication_failure_stops_the_plan_and_withholds_reflection(monkeypa
 
 def test_mobile_and_native_catalogues_expose_proposal_not_approval(monkeypatch):
     from server import mobile_devices, native_tools
+    from test_native_tools import rpc, running
 
     assert mobile_devices.tool_areas("lumen_vault_http_request") == ("vault_sync",)
-    assert "lumen_vault_http_request" in native_tools.NAMES
     client, user, _, entry = login(monkeypatch)
+    with native_tools.binding(running(client, user), lambda: None) as native:
+        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        assert "lumen_vault_http_request" in names
+        assert not any("approve" in name for name in names)
     rows = tools.invoke(task_for(user), "lumen_vault_entries", {}, uuid4())
     assert rows["entries"][0]["http_request_supported"] is True
     assert not rows["entries"][0]["api_request_supported"]

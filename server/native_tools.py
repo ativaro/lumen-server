@@ -18,28 +18,6 @@ import uvicorn
 
 from . import assistant_tools
 
-# First qualified slice. Add other app tools only with their native execution proof.
-NAMES = {
-    "lumen_media_list", "lumen_media_script", "lumen_media_transcribe", "lumen_media_speak",
-    "lumen_drive_search",
-    "lumen_files_search",
-    "lumen_files_read",
-    "lumen_web_read",
-    "lumen_notes_search",
-    "lumen_notes_read",
-    "lumen_memory_list",
-    "lumen_memory_read",
-    "lumen_memory_propose",
-    "lumen_memory_forget",
-    "lumen_vault_entries",
-    "lumen_vault_request",
-    "lumen_vault_http_request",
-    "lumen_vault_request_status",
-    "lumen_code_list","lumen_code_read","lumen_code_prepare","lumen_code_start",
-    "lumen_code_control","lumen_code_activation",
-}
-
-
 @contextmanager
 def binding(task, check, *, learning=None):
     task = deepcopy(task)
@@ -76,7 +54,7 @@ def binding(task, check, *, learning=None):
             validate()
             learning_calls[key]=(name, deepcopy(arguments), result)
             return result
-        if name not in NAMES:
+        if name not in {row["name"] for row in assistant_tools.catalogue(task)}:
             raise RuntimeError("Werkzeug ist für diesen nativen Ablauf nicht freigegeben.")
         call_id = uuid5(identity, json.dumps(request_id))
         rows = assistant_tools.history(task)
@@ -104,11 +82,11 @@ def binding(task, check, *, learning=None):
             from .memory_agent import TOOLS
             return types.ListToolsResult(tools=[types.Tool(**row) for row in TOOLS])
         rows = await anyio.to_thread.run_sync(assistant_tools.catalogue, task)
+        await anyio.to_thread.run_sync(validate)
         return types.ListToolsResult(
             tools=[
                 types.Tool(name=row["name"], description=row["description"], inputSchema=row["inputSchema"])
                 for row in rows
-                if row["name"] in NAMES
             ]
         )
 
@@ -187,7 +165,7 @@ def enabled(task):
     import os
 
     return (
-        os.getenv("LUMEN_NATIVE_MEMORY_TOOLS") == "true"
+        os.getenv("LUMEN_NATIVE_MEMORY_TOOLS", "true") == "true"
         and task.get("tools_enabled")
         and task["kind"] == "assistant"
         and not task.get("routine_id")

@@ -37,6 +37,101 @@ def rpc(native, method, params=None, identity=1, token=None):
     )
 
 
+@pytest.mark.parametrize("setting,expected", [(None, True), ("true", True), ("false", False)])
+def test_native_is_default_with_explicit_opt_out_and_existing_route_exclusions(monkeypatch, setting, expected):
+    monkeypatch.delenv("LUMEN_NATIVE_MEMORY_TOOLS", raising=False)
+    if setting is not None:
+        monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", setting)
+    task = dict(kind="assistant", tools_enabled=True)
+    assert native_tools.enabled(task) is expected
+    for extra in (dict(tools_enabled=False), dict(kind="report"), dict(routine_id=uuid4()),
+                  dict(service_refs=[dict(id=str(uuid4()), revision=1)])):
+        assert not native_tools.enabled({**task, **extra})
+
+
+def test_native_uses_entire_current_authorized_catalogue_and_real_system_adapter(isolated_database):
+    from server.code_project_agent import NAMES as FILE_TOOLS
+
+    client, user = account()
+    task = running(client, user)
+    expected = [{key: row[key] for key in ("name", "description", "inputSchema")}
+                for row in assistant_tools.catalogue(task)]
+    with native_tools.binding(task, lambda: None) as native:
+        listing = rpc(native, "tools/list").json()["result"]["tools"]
+        assert [{key: row[key] for key in ("name", "description", "inputSchema")} for row in listing] == expected
+        names = {row["name"] for row in listing}
+        assert {"lumen_system_status", "lumen_routine_preview", "lumen_vault_http_request"} <= names
+        assert not names & FILE_TOOLS
+        assert "lumen_project_source_read" not in names
+        assert all(row["inputSchema"]["additionalProperties"] is False for row in listing)
+        assert all(not {"actor_id", "workspace_id", "task", "user"} & row["inputSchema"]["properties"].keys() for row in listing)
+        result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
+        assert not result.get("isError")
+        assert json.loads(result["content"][0]["text"])["scope"] == "host"
+    receipts = assistant_tools.history(task)
+    assert len(receipts) == 1 and receipts[0]["name"] == "lumen_system_status"
+    assert receipts[0]["state"] == "completed"
+
+
+@pytest.mark.parametrize("name", ["lumen_code_file_write", "lumen_project_source_read", "lumen_unknown"])
+def test_native_rejects_unlisted_scope_or_unknown_tools_before_execution(isolated_database, name):
+    client, user = account()
+    task = running(client, user)
+    with native_tools.binding(task, lambda: None) as native:
+        assert name not in {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        result = rpc(native, "tools/call", dict(name=name, arguments={}), 2).json()["result"]
+        assert result["isError"]
+        assert result["content"][0]["text"] == "Lumen stopped this tool connection. Check the task before retrying."
+    assert assistant_tools.history(task) == []
+
+
+@pytest.mark.parametrize("initially_allowed", [False, True])
+def test_native_listing_and_calls_follow_current_device_catalogue(isolated_database, initially_allowed):
+    client, user = account()
+    capabilities = ["tasks", "memory"] if initially_allowed else ["tasks"]
+    device = client.post("/api/devices", json=dict(name="Lumen synthetic device", capabilities=capabilities)).json()
+    task = running(client, user)
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET tool_device_id=%s WHERE id=%s RETURNING *", (device["id"], task["id"])).fetchone()
+    with native_tools.binding(task, lambda: None) as native:
+        listing = rpc(native, "tools/list").json()["result"]["tools"]
+        assert ("lumen_notes_read" in {row["name"] for row in listing}) is initially_allowed
+        if initially_allowed:
+            client.put("/api/devices/" + device["id"] + "/permissions", json=dict(capabilities=["tasks"])).raise_for_status()
+        assert "lumen_notes_read" not in {row["name"] for row in rpc(native, "tools/list", identity=2).json()["result"]["tools"]}
+        result = rpc(native, "tools/call", dict(name="lumen_notes_read", arguments=dict(id=str(uuid4()))), 3).json()["result"]
+        assert result["isError"]
+    assert assistant_tools.history(task) == []
+
+
+def test_native_project_catalogue_keeps_stored_project_boundary(isolated_database):
+    from test_project_chat import setup, start
+
+    client, _, project, _ = setup()
+    queued = start(client, project).json()["task"]
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *", (queued["id"],)).fetchone()
+    with native_tools.binding(task, lambda: None) as native:
+        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        assert names == {"lumen_project_read", "lumen_project_source_read"}
+        result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
+        assert result["isError"]
+    assert assistant_tools.history(task) == []
+
+
+def test_native_learning_does_not_inherit_ordinary_application_tools():
+    from server.memory_agent import LearningSession, TOOLS
+
+    learning = LearningSession("I prefer the synthetic train", [], {})
+    with native_tools.binding({}, lambda: None, learning=learning) as native:
+        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        assert names == {row["name"] for row in TOOLS}
+        rejected = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
+        assert rejected["isError"]
+        context = rpc(native, "tools/call", dict(name="lumen_memory_learning_context", arguments={}), 3).json()["result"]
+        assert not context.get("isError")
+
+
 def memory(client, user, body="Prefer the bus", confirmed=True):
     result = client.post(
         "/api/documents",
@@ -58,11 +153,12 @@ def test_native_binding_retries_scope_approval_and_new_read(isolated_database):
     foreign = memory(other, stranger, "Foreign memory")
     memory(client, user, "Unconfirmed memory", False)
     task = running(client, user)
+    expected_names = {row["name"] for row in assistant_tools.catalogue(task)}
     with native_tools.binding(task, lambda: None) as native:
         task["workspace_id"] = stranger["workspace_id"]  # Binding owns an immutable task snapshot.
         assert rpc(native, "tools/list", token="wrong").status_code == 401
         listing = rpc(native, "tools/list").json()["result"]["tools"]
-        assert {r["name"] for r in listing} == native_tools.NAMES
+        assert {r["name"] for r in listing} == expected_names
         result = rpc(
             native, "tools/call", dict(name="lumen_memory_list", arguments={"query": "Travel"}), 2
         ).json()["result"]

@@ -59,6 +59,7 @@ def test_worker_reads_real_note_then_creates_reviewable_memory(monkeypatch, tmp_
     import json
     from server import worker
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
@@ -119,6 +120,7 @@ def test_revoked_device_right_and_note_consent_stop_tools(monkeypatch, tmp_path)
     from server import worker
     from server.db import connection
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     device = client.post("/api/devices", json=dict(name="Restricted", capabilities=["tasks"])).json()
@@ -192,6 +194,7 @@ def test_duplicate_mutation_and_uncertain_receipt_are_not_replayed(monkeypatch, 
     from server import worker
     from server.db import connection
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
@@ -243,6 +246,7 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     from server import worker
     from server.db import connection
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # Exercise the structured decision route.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     note = client.post(
@@ -291,7 +295,9 @@ def test_empty_server_read_catalogue_uses_real_adapters():
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
     task = task_for(user)
-    for name, spec in tools.TOOLS.items():
+    for row in tools.catalogue(task):
+        name = row["name"]
+        spec = tools.TOOLS[name]
         schema = spec["model"].model_json_schema()
         if not spec["writes"] and not schema.get("required"):
             result = tools.invoke(task, name, {}, uuid4())

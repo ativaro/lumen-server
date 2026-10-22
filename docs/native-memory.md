@@ -1,32 +1,41 @@
 # Lumen: native Gedächtniswerkzeuge
 
-Dieses Dokument beschreibt den Quellvertrag vom 13.10.2026 für den weiterhin
-optionalen nativen Pfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
+Dieses Dokument beschreibt den Quellvertrag vom 22.10.2026 für den nativen
+Standardpfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
 als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneute
 Live-Modellabnahme des aktuellen Account-Kandidaten. Der nachgelagerte native
 Lerner vom 13.10.2026 wird unabhängig davon durch die persönlichen Lernschalter
 gesteuert; siehe [Server-Lernen](memory/server-native-learning.md).
-Der native Pfad normaler Assistant-Aufträge bleibt standardmäßig aus.
+Der native Pfad normaler Assistant-Aufträge ist standardmäßig aktiv.
+`LUMEN_NATIVE_MEMORY_TOOLS=false` schaltet ausdrücklich auf die bisherige
+strukturierte Ausführung zurück. Der historische Name dieses Schalters
+beschränkt den aktuellen Katalog nicht auf Gedächtniswerkzeuge.
 
 ## Ablauf und Einbauorte
 
-`server/worker.py` wählt bei `LUMEN_NATIVE_MEMORY_TOOLS=true` für normale
+`server/worker.py` wählt ohne abweichende Einstellung oder bei
+`LUMEN_NATIVE_MEMORY_TOOLS=true` für normale
 Assistant-Aufträge mit aktivierten Werkzeugen und ohne Routinen oder
 Dienstreferenzen den nativen Pfad (`server/native_tools.py:enabled`).
-Ohne diese explizite Einstellung bleibt die bisherige Ausführung aktiv.
-Die Einstellung ist für die Qualifikation gedacht; sie stellt noch nicht alle
-App-Werkzeuge auf native Ausführung um.
+Gespeicherte Projektgespräche behalten ihren eigenen begrenzten Weg. Routinen,
+fest gewählte Dienstreferenzen und der nachgelagerte Lerner werden dadurch
+nicht auf einen anderen Ausführungspfad umgestellt.
 
 `server/engine.py` startet unter `engines/<user>/account/native/<lauf-id>` ein
 eigenes temporäres Engine-Profil mit dem gewöhnlichen
-`skill`-Werkzeug und einem MCP-Server. `server/skills/lumen-memory/SKILL.md`
-beschreibt Lesen, Merken und Korrigieren. Die Engine führt die Modell-/Werkzeug-
+`skill`-Werkzeug und einem MCP-Server. Die freigegebenen Skills `lumen-memory`,
+`lumen-audio` und `lumen-service-access` werden passend zum Auftrag entdeckt.
+Die Engine führt die Modell-/Werkzeug-
 Schritte selbst aus. Kein StructuredOutput-Entscheidungsprotokoll in diesem Pfad.
 
-`server/native_tools.py:NAMES` begrenzt den nativen Katalog auf Notizsuche/-lesen,
-Gedächtnissuche/-lesen, Erinnerungs-/Vergessensvorschläge und die vorhandenen
-Vault-Katalog-/Anfrage-/Statuswerkzeuge. Der tatsächlich sichtbare Katalog wird
-zusätzlich nach Geräte-, Gedächtnis- und Auftragsrechten gefiltert. Vault-Anfragen
+`server/native_tools.py` veröffentlicht denselben aktuell berechtigten
+Server-App-Katalog wie `server/assistant_tools.py:catalogue`, einschließlich
+beispielsweise Diagnose, Systemstatus und Routinen. Es gibt keine zweite starre
+Teilmenge. Auflistung und Aufruf prüfen die bestehenden Geräte-, Gedächtnis-,
+Projekt-, Code- und Auftragsrechte; `execute` prüft sie bei der tatsächlichen
+Ausführung erneut. Code-Dateiwerkzeuge erscheinen nicht außerhalb ihres
+vorhandenen privaten Code-Auftrags. Dies behauptet keine Verfügbarkeit aller
+lokalen Desktop-Werkzeuge auf dem Server. Vault-Anfragen
 übernehmen keine Zugangswerte ins Modell und benötigen ihren eigenen expliziten
 Freigabeschritt. Der nachgelagerte Lerner erhält stattdessen nur seine zwei
 Werkzeuge für Lernkontext und Kandidatenabgabe.
@@ -34,8 +43,10 @@ Werkzeuge für Lernkontext und Kandidatenabgabe.
 Ein serverseitig erzeugter Zugang bindet die Verbindung an genau Auftrag,
 Generation und Konto. Das interne Speicherziel des Auftrags dient der bestehenden
 Zugriffs- und Empfängerprüfung; es ist kein globaler Produktkontext und kein
-Modellparameter. Die Sandbox erlaubt zusätzlich ausschließlich den
-zugewiesenen Werkzeugport. Der Zugang und das temporäre Profil enden mit dem Lauf.
+Modellparameter. Die Sandbox erlaubt den zugewiesenen Werkzeugport und die
+ausdrücklich konfigurierten Ports persönlicher Remote-MCP-Verbindungen;
+[Dienstgrenzen und Widerruf](remote-mcp.md) gelten zusätzlich. Der Zugang und
+das temporäre Profil enden mit dem Lauf.
 
 Der native Skill-Lader verwendet OpenCodes normalen Ripgrep-Unterprozess.
 `server/sandbox.py` erlaubt dafür ausschließlich in diesem nativen Pfad bereits
@@ -87,7 +98,9 @@ Läufen ist providerabhängig und wird nicht aus Treffern innerhalb eines Laufs 
 - `tests/test_native_tools.py`: echter MCP-HTTP-Transport, falscher/abgelaufener
   Zugang, fremdes Konto, Quellenwiderruf, Generation, Rolle und Gerät, identischer
   Wiederholungsaufruf, konkurrierende Vorschauen, unklarer Schreibausgang und
-  Aufräumen nach fehlgeschlagenem Engine-Start.
+  Aufräumen nach fehlgeschlagenem Engine-Start, Standardaktivierung/Opt-out,
+  vollständiger berechtigter Katalog samt Schemas, echter Systemstatus und
+  abgewiesene Geräte-/Projekt-/Code-/unbekannte Werkzeuge.
 - `tests/test_sandbox.py` und `tests/test_native_pipes.py`: echte Kernelprüfung des
   einzelnen Werkzeugports; andere Aufgaben-/API-/Datenbankports bleiben gesperrt.
   Nur verbundene Stream-Paare sind zulässig. Fremde benannte/abstrakte Sockets sind
