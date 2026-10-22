@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import time
 from typing import Annotated, Literal, get_type_hints
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
@@ -147,6 +148,9 @@ def catalogue(task):
 
 
 def invoke(task, name, arguments, call_id):
+    if name == "lumen_wait":
+        # A wait checks saved Code authority each tick without retaining its transaction across sleep.
+        return _invoke(task, name, arguments, call_id, {})
     from .code_app_access import invocation
     with invocation(task) as delegated:
         return _invoke(task,name,arguments,call_id,delegated)
@@ -455,6 +459,25 @@ def lumen_system_status(task, user, call_id):
     from .system import system_status
 
     return system_status(user)
+
+
+@tool()
+def lumen_wait(task, user, call_id, seconds: Annotated[float, Field(ge=0, le=30, strict=True, allow_inf_nan=False)]):
+    """Wait 0-30 seconds between dependent actions in a requested short sequence. Returns the measured monotonic server wait. Task cancellation, expiry and permission loss stop the wait. This is not a scheduler; model/network latency adds to the physical interval between external actions. No shell or external request."""
+    from .service_tasks import guard
+    from .code_app_access import tool_guard
+
+    started = time.monotonic()
+    while True:
+        with connection(task["actor_id"]) as db:
+            guard(db, task["id"], user, task["generation"], ("running",))
+            tool_guard(db, task["id"], hold_task=False)
+        permitted(task, TOOLS["lumen_wait"], principal(task))
+        elapsed = time.monotonic() - started
+        remaining = seconds - elapsed
+        if remaining <= 0:
+            return dict(requested_seconds=seconds, elapsed_seconds=elapsed)
+        time.sleep(min(0.25, remaining))
 
 
 @tool(private=True)
