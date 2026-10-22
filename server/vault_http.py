@@ -90,6 +90,7 @@ class Step(BaseModel):
     capture_values: dict[CaptureName, JsonPointer] = Field(default_factory=dict, max_length=16)
     capture_token: str | None = Field(default=None, pattern=r"^/(?:[^~]|~[01])*$", max_length=512)
     expect: Expectation | None = None
+    delay_before_ms: int = Field(default=0, strict=True, ge=0, le=10000)
 
     @model_validator(mode="after")
     def bounded(self):
@@ -114,6 +115,8 @@ class Step(BaseModel):
             value.pop("encoding", None)
         if not self.capture_values:
             value.pop("capture_values", None)
+        if self.delay_before_ms == 0:
+            value.pop("delay_before_ms", None)
         return value
 
 
@@ -124,6 +127,8 @@ class Plan(BaseModel):
 
     @model_validator(mode="after")
     def bounded(self):
+        if sum(step.delay_before_ms for step in self.requests) > 10000:
+            raise ValueError("Plan exceeds 10000 ms total wait")
         available = {}
         for step in self.requests:
             try:
@@ -231,9 +236,15 @@ def send_plan(cfg, action, check):
         parsed = service_access.origin(cfg["origin"], allow_http=True)
         address = service_access.resolve(parsed)
         for step in plan.requests:
-            check()
-            if time.monotonic() >= deadline:
-                raise TimeoutError("Plan deadline exceeded")
+            wait_until = time.monotonic() + step.delay_before_ms / 1000
+            while True:
+                check()
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("Plan deadline exceeded")
+                if now >= wait_until:
+                    break
+                time.sleep(min(0.5, wait_until - now, deadline - now))
             parsed = service_access.origin(cfg["origin"], allow_http=True)
             literal_path = re.sub(r"\{" + NAME + r"\}", "", step.path)
             if contains_secret(literal_path, url_secrets):
