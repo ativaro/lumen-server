@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { VaultAssistant } from "./vault-assistant";
+import { readyUseRequest, VaultAssistant } from "./vault-assistant";
 import {
   LockKeyhole,
   UnlockKeyhole,
@@ -383,6 +383,11 @@ export function VaultBrowser({
     const rows = await listVersions(),
       latest = rows.find((v) => v.current) || null;
     if (!mounted.current || signal.aborted) return;
+    if (requestId) {
+      const request = await readyUseRequest(requestId, signal);
+      if (request.scope !== scope || request.version_id !== latest?.id)
+        throw Error(tr("Der Tresor wurde inzwischen geändert. Bitte erneut anfragen."));
+    }
     if (latest && "epoch" in latest) epoch.current = Number(latest.epoch);
     const w = new VaultWorker();
     const stopRemote = () => w.close();

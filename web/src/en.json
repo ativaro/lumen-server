@@ -4213,5 +4213,22 @@
   "Tresor gerade nicht verfügbar.": "Vault is currently unavailable.",
   "Nur die ausgewählten Quellen werden hinzugefügt. Große Dokumente liest Lumen abschnittsweise.": "Only selected sources are added. Lumen reads large documents in portions.",
   "Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.": "The preview shows the first portion. Lumen can access further portions through the reference.",
-  "Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Große JPEG- und PNG-Dateien werden speicherschonend verarbeitet; andere Formate erscheinen im Bericht.": "Identical images are detected by content. Naming conflicts are reported. Large JPEG and PNG files are processed with bounded memory; other formats appear in the report."
+  "Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Große JPEG- und PNG-Dateien werden speicherschonend verarbeitet; andere Formate erscheinen im Bericht.": "Identical images are detected by content. Naming conflicts are reported. Large JPEG and PNG files are processed with bounded memory; other formats appear in the report.",
+  "Diese Anfrage ist nicht mehr verfügbar.": "This request is no longer available.",
+  "Dieses Dienstziel muss zuerst von der Serververwaltung zugelassen werden.": "The server administrator must approve this service destination first.",
+  "Die Anfrage wurde inzwischen geändert. Bitte erneut prüfen.": "The request has changed. Please review it again.",
+  "Dienstziel zulassen": "Approve service destination",
+  "Zielzulassung erforderlich": "Destination approval required",
+  "Der Server darf dieses Dienstziel noch nicht erreichen. Es wurden keine Zugangsdaten übertragen und keine Schritte ausgeführt.": "The server is not yet allowed to access this destination. No credentials have been transferred and no steps have run.",
+  "Du kannst als Serververwaltung dieses genaue Ziel dauerhaft zulassen. Den oben gezeigten Ablauf bestätigst du danach separat im Tresor.": "As a server administrator, you can permanently allow this exact destination. You will then approve the plan shown above separately in the vault.",
+  "Dieses Ziel verwendet unverschlüsseltes HTTP. Zugangsdaten und Sitzung können im Netzwerk mitgelesen werden. Dieses genaue HTTP-Ziel trotzdem zulassen.": "This destination uses unencrypted HTTP. Credentials and sessions may be read on the network. Allow this exact HTTP destination anyway.",
+  "Ziel wird geprüft …": "Checking destination …",
+  "Dieses Dienstziel zulassen": "Allow this service destination",
+  "Öffne Lumen Server im Browser mit einem Administrationskonto und prüfe diese Anfrage. Eine gekoppelte App erhält dadurch keine Verwaltungsrechte.": "Open Lumen Server in a browser with an administrator account and review this request. A paired app does not receive administration rights.",
+  "Diese Anfrage ist nicht mehr offen.": "This request is no longer pending.",
+  "Lumen Zugriff prüfen": "Review Lumen access",
+  "Zugriffsanfrage schließen": "Close access request",
+  "Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.": "Review the service destination and requested plan. Credentials remain in your vault until you approve the specific action.",
+  "Diese Anfrage ist nicht gültig.": "This request is not valid.",
+  "Anfrage wird geprüft …": "Checking request …"
 }

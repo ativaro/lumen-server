@@ -468,3 +468,16 @@
 .vault-remote-actions { display: flex; gap: 12px; flex-wrap: wrap; }
 .vault-remote-actions button { min-height: 44px; white-space: normal; }
 .vault-remote-approvals { padding: 0 16px; }
+
+.vault-target-approval { border-radius: 12px; display: grid; gap: 12px; overflow-wrap: anywhere; }
+.vault-target-approval h4,.vault-target-approval p { margin: 0; }
+.vault-target-approval button { justify-self: start; white-space: normal; text-align: start; }
+.vault-target-approval label.vault-notice { margin: 0; }
+.vault-target-approval button.primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.vault-request-dialog>header button,.vault-request-dialog>footer button { color: var(--text); min-height: 44px; min-width: 44px; }
+.mobile-vault-request button.secondary { background: var(--surface); color: var(--text); border-color: var(--line); }
+.vault-request-dialog>header { align-items: start; }
+.vault-request-dialog>header button { flex-shrink: 0; }
+.vault-request-dialog>footer { flex-wrap: wrap; margin-top: 20px; }
+.mobile-vault-request { padding: clamp(16px,4vw,28px); }
+.mobile-vault-request .vault-use-request { margin-block: 20px; }

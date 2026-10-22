@@ -2,8 +2,19 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { VaultBrowser } from "./vault";
-import type { VaultUseRequest } from "./vault-assistant";
+import { VaultRequestPlan, VaultTargetApproval, type VaultUseRequest } from "./vault-assistant";
 import type { SharedVault } from "./vault-sharing";
+
+export function VaultRequestContent({userId,request,shared,persistentUnlock,refresh}: {
+  userId:string;request:VaultUseRequest;shared?:SharedVault;persistentUnlock:boolean;refresh:()=>Promise<void>;
+}) {
+  if(request.expired||request.state!=="pending")
+    return <article className="vault-use-request"><VaultRequestPlan row={request}/><p role="status">{tr("Diese Anfrage ist nicht mehr offen.")}</p></article>;
+  if(request.target_approval_required!==false)
+    return <article className="vault-use-request"><VaultRequestPlan row={request}/><VaultTargetApproval row={request} refresh={refresh}/></article>;
+  return <VaultBrowser key={request.id} userId={userId} scope={request.scope} shared={shared}
+    storageReady={false} onDirty={()=>{}} persistentUnlock={persistentUnlock} requestId={request.id}/>;
+}
 
 export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unlockedScope: string | null}) {
   const seen = useRef(new Set<string>());
@@ -13,6 +24,7 @@ export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unl
   const [error, setError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const close = () => { current.current = null; setRequest(null); };
+  useEffect(() => { seen.current.clear(); close(); setShared([]); setError(""); }, [userId]);
   useEffect(() => {
     let active = true, loading = false;
     const controller = new AbortController();
@@ -26,6 +38,7 @@ export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unl
         if (current.current) {
           const row = rows.find(r => r.id === current.current?.id);
           if (!row || row.expired) close();
+          else { current.current = row; setRequest(row); }
           return;
         }
         // Respect another active modal; do not steal focus or stack password prompts.
@@ -39,7 +52,7 @@ export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unl
         seen.current = new Set([...seen.current].filter(id => rows.some(r => r.id === id)));
         seen.current.add(next.id);
         setShared(members); setError(""); current.current = next; setRequest(next);
-      } catch { /* Existing connection UI reports offline/auth failures. Never prompt on stale data. */ }
+      } catch { if(active) close(); /* Never prompt from stale authorization data. */ }
       finally { loading = false; }
     };
     void poll(); const timer = setInterval(() => void poll(), 2000);
@@ -55,13 +68,16 @@ export function VaultRequestPrompt({userId, unlockedScope}: {userId: string; unl
   if (!request) return null;
   return <dialog ref={dialog} className="vault-request-dialog" aria-labelledby="vault-request-title"
     onCancel={e => { e.preventDefault(); close(); }}>
-    <header><h2 id="vault-request-title">{tr("Lumen Vault entsperren")}</h2>
-      <button type="button" aria-label={tr("Entsperranfrage schließen")} onClick={close}>×</button></header>
-    <p>{tr("Lumen benötigt diesen Tresoreintrag. Entsperre den Tresor hier. Die konkrete Aktion bestätigst du danach separat.")}</p>
+    <header><h2 id="vault-request-title">{tr("Lumen Zugriff prüfen")}</h2>
+      <button type="button" aria-label={tr("Zugriffsanfrage schließen")} onClick={close}>×</button></header>
+    <p>{tr("Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.")}</p>
     {error && <p role="alert">{error}</p>}
-    <VaultBrowser key={request.id} userId={userId} scope={request.scope}
-      shared={shared.find(v => request.scope === "shared/" + v.id)} storageReady={false}
-      onDirty={() => {}} persistentUnlock requestId={request.id} />
+    <VaultRequestContent userId={userId} request={request}
+      shared={shared.find(v => request.scope === "shared/" + v.id)} persistentUnlock
+      refresh={async()=>{
+        const row=await api<VaultUseRequest>(`/vault/assistant/requests/${request.id}`);
+        if(current.current?.id===row.id) { current.current=row;setRequest(row); }
+      }}/>
     <footer><button type="button" onClick={close}>{tr("Später")}</button>
       <button type="button" onClick={() => {
         void api(`/vault/assistant/requests/${request.id}/decline`, {}).then(close).catch(e => setError(e.message));
