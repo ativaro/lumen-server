@@ -21,7 +21,8 @@ def verified_copy(source, output, row, directory, check=lambda: None):
             raise OSError("Für die Verarbeitung fehlt freier temporärer Speicher.")
         digest.update(block)
         output.write(block)
-    if count != row["size"] or digest.hexdigest() != row["sha256"]:
+    if count != row["size"] or (row["sha256"] is not None and digest.hexdigest() != row["sha256"]):
         raise ValueError("Der Dateiinhalt stimmt nicht mit dieser Version überein.")
     output.flush()
     output.seek(0)
+    return digest.hexdigest()

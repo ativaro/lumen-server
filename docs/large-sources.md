@@ -26,7 +26,7 @@ Photos erstellt für große Originale eine Arbeitskopie mit höchstens 8 MP. JPE
 nutzt reduzierte Dekodierung vor dem vollständigen Pixelaufbau; PNG wird im
 abgeschirmten Prozess verkleinert. Der bestehende Go-Prozessor erzeugt weiterhin
 320-/2048-Pixel-Vorschauen. Originalbytes, Auflösung, Orientierung und Metadaten
-bleiben erhalten. Der frühere 40-MP-/64-MiB-Ausschluss für Vorschauen entfällt.
+bleiben erhalten. Der frühere 40-MP-/64-MiB-Ausschluss für Vorschauen entfällt. Der Ordner-/NAS-Import verwendet denselben reservierten temporären Speicher und übernimmt auch größere Originale; Dateistempel werden vor und nach der Kopie geprüft.
 Personen-/Motiverkennung verwendet dieselbe Vorbereitung. Vollauflösende und
 modellgestützte Bearbeitung behält ihre getrennten tatsächlichen Arbeitsbudgets.
 

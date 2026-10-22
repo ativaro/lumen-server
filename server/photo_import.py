@@ -1,6 +1,5 @@
 """Previewed, resumable copies from explicitly attached read-only sources."""
 
-import hashlib
 import os
 from pathlib import PurePosixPath
 import stat
@@ -23,7 +22,6 @@ from .storage import Objects, target
 
 router = APIRouter(prefix="/api/photos/imports")
 FORMATS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
-MAX_BYTES = 64 * 1024**2
 
 
 def stamp(info):
@@ -102,8 +100,8 @@ def scan(body: Scan, user=Depends(current_user)):
                         error = "Symlinks und Spezialdateien werden nicht importiert."
                     elif not mime:
                         error = "Dieses Format wird noch nicht unterstützt."
-                    elif not 0 < info.st_size <= MAX_BYTES:
-                        error = "Die Datei ist leer oder größer als 64 MiB."
+                    elif info.st_size <= 0:
+                        error = "Die Datei ist leer."
                     try:
                         FolderName(name=entry.name)
                     except ValueError:
@@ -320,19 +318,22 @@ def process(task, check, progress):
 
 def copy_item(row, item, task, user, check):
     os.close(source_root(row, user))
+    from .photo_jobs import root
+    from .source_stream import verified_copy
+    root().mkdir(parents=True, mode=0o700, exist_ok=True)
     fd, _, info = open_source(row["source_id"], item["path"], user)
-    with os.fdopen(fd, "rb") as source, tempfile.TemporaryFile() as out:
+    with os.fdopen(fd, "rb") as source, tempfile.TemporaryFile(dir=root()) as out:
         if stamp(info) != item["stamp"]:
             raise HTTPException(409, "Die Datei hat sich seit der Vorschau geändert. Bitte neu scannen.")
-        digest, size = hashlib.sha256(), 0
-        while block := source.read(1024 * 1024):
-            check()
-            size += len(block)
-            if size > MAX_BYTES:
-                raise HTTPException(413, "Die Datei ist größer als 64 MiB.")
-            digest.update(block)
-            out.write(block)
-        if size != item["size"] or stamp(os.fstat(source.fileno())) != item["stamp"]:
+        size = item['size']
+        try:
+            # Unmanaged sources are pinned by their pre/post filesystem stamp.
+            digest = verified_copy(source, out, dict(size=size,sha256=None), root(), check)
+        except ValueError:
+            raise HTTPException(409, 'Die Datei wurde während des Imports geändert.') from None
+        except OSError:
+            raise HTTPException(503, 'Für den Import fehlt freier temporärer Speicher oder die Quelle ist nicht erreichbar.') from None
+        if stamp(os.fstat(source.fileno())) != item["stamp"]:
             raise HTTPException(409, "Die Datei wurde während des Imports geändert.")
         out.seek(0)
         header = out.read(8)
@@ -374,7 +375,7 @@ def copy_item(row, item, task, user, check):
                 get_album(db, row["album_id"], write=True)
             old = db.execute(
                 "SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
-                (row["workspace_id"], digest.hexdigest()),
+                (row["workspace_id"], digest),
             ).fetchone()
             state = "duplicate" if old else "imported"
             if not old:
@@ -401,7 +402,7 @@ def copy_item(row, item, task, user, check):
                         name,
                         item["mime"],
                         size,
-                        digest.hexdigest(),
+                        digest,
                         identity,
                         row["folder_id"],
                         row["storage_target"],
@@ -418,7 +419,7 @@ def copy_item(row, item, task, user, check):
                     db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (row["album_id"],))
             db.execute(
                 "UPDATE photo_import_items SET state=%s,error='',file_id=%s,sha256=%s WHERE import_id=%s AND position=%s",
-                (state, old["id"], digest.hexdigest(), row["id"], item["position"]),
+                (state, old["id"], digest, row["id"], item["position"]),
             )
 
 

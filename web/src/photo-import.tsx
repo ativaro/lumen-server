@@ -38,7 +38,7 @@ export default function PhotoImport({canCreate,openTask,changed}:{canCreate:bool
         <label className="photo-import-check"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.target.checked)}/>{tr("Unterordner einschließen")}</label>
         <label>{tr("Zielordner in Lumen Drive")}<select value={folder} onChange={e=>setFolder(e.target.value)}><option value="">{tr("Photos-Verzeichnis")}</option>{folders.map(f=><option key={f.id} value={f.id}>{photoFolderPath(f,folders)}</option>)}</select></label>
         <label>{tr("Zu Album hinzufügen")}<select value={album} onChange={e=>setAlbum(e.target.value)}><option value="">{tr("Kein Album")}</option>{albums.map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select></label>
-        <p>{tr("Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. JPEG und PNG bis 64 MiB; andere Formate erscheinen im Bericht.")}</p>
+        <p>{tr("Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Große JPEG- und PNG-Dateien werden speicherschonend verarbeitet; andere Formate erscheinen im Bericht.")}</p>
         <button disabled={!source||busy} type="submit">{tr("Vorschau erstellen")}</button>
       </fieldset>
     </form>}

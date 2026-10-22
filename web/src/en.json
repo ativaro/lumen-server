@@ -4212,5 +4212,6 @@
   "Geräteentsperrung konnte nicht geprüft werden.": "Device unlock could not be checked.",
   "Tresor gerade nicht verfügbar.": "Vault is currently unavailable.",
   "Nur die ausgewählten Quellen werden hinzugefügt. Große Dokumente liest Lumen abschnittsweise.": "Only selected sources are added. Lumen reads large documents in portions.",
-  "Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.": "The preview shows the first portion. Lumen can access further portions through the reference."
+  "Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.": "The preview shows the first portion. Lumen can access further portions through the reference.",
+  "Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Große JPEG- und PNG-Dateien werden speicherschonend verarbeitet; andere Formate erscheinen im Bericht.": "Identical images are detected by content. Naming conflicts are reported. Large JPEG and PNG files are processed with bounded memory; other formats appear in the report."
 }

@@ -58,6 +58,28 @@ def report(client, manifest):
     return response.json()
 
 
+def test_import_large_original_uses_bounded_copy_and_previews(source):
+    client, _, folder, _ = source
+    selected = folder/'large'
+    selected.mkdir()
+    original = selected/'Large.png'
+    original.write_bytes(image('red'))
+    with original.open('r+b') as stream:
+        stream.truncate(64*1024**2+1024)
+    with original.open('rb') as stream:
+        expected = hashlib.file_digest(stream, 'sha256').hexdigest()
+    manifest = scan(source, path='large')
+    assert len(manifest['items']) == 1 and manifest['items'][0]['state'] == 'pending'
+    task = start(client, manifest)
+    execute(task['id'])
+    finished = client.get('/api/tasks/'+task['id']).json()
+    assert finished['state'] == 'completed', finished
+    result = report(client, manifest)
+    assert result['previews_pending'] == 0 and result['items'][0]['state'] == 'imported'
+    assert result['items'][0]['sha256'] == expected
+    assert client.get('/api/photos/'+result['items'][0]['file_id']+'/preview').status_code == 200
+
+
 def test_preview_import_checksums_album_and_repeated_scan(source):
     client, user, folder, _ = source
     album = client.post(
