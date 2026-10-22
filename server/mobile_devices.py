@@ -114,6 +114,8 @@ def authorize(request, user):
     elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/{identity}/{kind}') and method == 'GET':
         required = 'photos'
     elif path in {
+        '/api/vault/unlock-requests', '/api/vault/unlock-requests/{identity}/approve',
+        '/api/vault/unlock-requests/{identity}/decline',
         '/api/vault/personal/versions', '/api/vault/personal/versions/{identity}',
         '/api/vault/personal/versions/{identity}/content', '/api/vault/shared',
         '/api/vault/shared/{identity}/members', '/api/vault/shared/{identity}/versions',

@@ -41,6 +41,7 @@ from .native_conversations import router as native_conversations_router
 from .vault_shared import router as vault_shared_router
 from .vault_sync import router as vault_sync_router, browser as vault_browser_router
 from .vault_catalogue import router as vault_catalogue_router
+from .vault_remote_unlock import router as vault_remote_unlock_router
 from .routines import router as routines_router
 from .code_library import router as code_library_router
 from .code_project_api import router as code_project_router, bridge as code_project_bridge
@@ -185,6 +186,7 @@ app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
 app.include_router(vault_browser_router)
 app.include_router(vault_catalogue_router)
+app.include_router(vault_remote_unlock_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
 app.include_router(code_library_router)

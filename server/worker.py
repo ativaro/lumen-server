@@ -542,6 +542,9 @@ async def dispatch():
             for row in pending:
                 _enqueue(db, row)
             recover_expired(db)
+            from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
+
+            cleanup_vault_unlocks(db)
         try:
             from .routines import tick
 
