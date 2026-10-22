@@ -44,6 +44,8 @@ class ConnectionMetadata(BaseModel):
     allow_tools: bool
     allow_plaintext: bool
     target_approval_required: bool
+    credential_source: str = "stored"
+    grant_expires: str | None = None
 
 
 def endpoint(value, allow_plaintext):
@@ -80,9 +82,12 @@ def header_values(values):
 
 
 def metadata(row, cfg):
+    from .vault_mcp import expires
     return {**{key: row[key] for key in ("id", "title", "origin", "revision")},
             "enabled": cfg["enabled"], "has_headers": bool(cfg["headers"]),
             "allow_tools": cfg["allow_tools"], "allow_plaintext": cfg["allow_plaintext"],
+            "credential_source": "vault" if cfg.get("vault_ref") else "stored",
+            "grant_expires": expires(row,cfg) if cfg.get("vault_ref") else None,
             "target_approval_required": row["origin"] not in broker.allowed_origins()}
 
 
@@ -111,6 +116,8 @@ def save(body: RemoteConnection, user=Depends(current_user)):
             db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(user["id"]),))
             old = db.execute("SELECT * FROM service_access WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
             previous = broker.config(old) if old else {}
+            if previous.get("vault_ref"):
+                raise HTTPException(409, "Vault-Verbindungen werden ausschließlich im Tresor erneut freigegeben.")
             if previous and previous.get("kind") != "remote_mcp":
                 raise HTTPException(409, "Dieser Dienstzugang hat einen anderen Verbindungstyp.")
             if (old and old["revision"] != body.revision) or (not old and body.revision):
@@ -155,7 +162,7 @@ def eligible(task):
 
 def authority(db, task):
     from .service_tasks import guard
-    if not eligible(task):
+    if not eligible(task) or not task.get("id") or task.get("generation") is None:
         raise HTTPException(403, "Remote-MCP-Verbindungen sind für diesen Auftrag nicht freigegeben.")
     user = {"id": task["actor_id"]}
     current = guard(db, task["id"], user, task["generation"], ("running",))
@@ -180,6 +187,9 @@ def authority(db, task):
 def checked(row, cfg):
     if row["revoked"] or cfg.get("kind") != "remote_mcp" or not cfg["enabled"] or cfg["allow_tools"] is not True:
         raise HTTPException(409, "Diese Remote-MCP-Verbindung ist nicht mehr freigegeben.")
+    if cfg.get("vault_ref"):
+        broker.resolve(broker.origin(row["origin"]))
+        return None
     target, port = endpoint(cfg["url"], cfg["allow_plaintext"])
     if target != row["origin"]:
         raise HTTPException(409, "Die Zuordnung dieser Remote-MCP-Verbindung ist ungültig.")
@@ -199,20 +209,29 @@ def configuration(task):
             raise
         rows = db.execute("SELECT * FROM service_access WHERE user_id=%s AND NOT revoked ORDER BY id",
                           (user["id"],)).fetchall()
-        result, ports = dict(entries={}, refs=[], ports=[]), set()
-        for row in rows:
-            cfg = broker.config(row)
-            if cfg.get("kind") != "remote_mcp" or not cfg["enabled"]:
+    result, ports = dict(entries={}, refs=[], ports=[]), set()
+    from .vault_mcp import ready
+    for row in rows:
+        cfg = broker.config(row)
+        if cfg.get("kind") != "remote_mcp" or not cfg["enabled"]:
+            continue
+        if row["workspace_id"] != task["workspace_id"] or alias(row["id"]) in result["entries"]:
+            raise HTTPException(409, "Die persönliche Remote-MCP-Zuordnung ist ungültig.")
+        ref = dict(id=str(row["id"]), revision=row["revision"], origin=row["origin"])
+        port = checked(row, cfg)
+        if cfg.get("vault_ref"):
+            if not ready(task, ref):
                 continue
-            if row["workspace_id"] != task["workspace_id"] or alias(row["id"]) in result["entries"]:
-                raise HTTPException(409, "Die persönliche Remote-MCP-Zuordnung ist ungültig.")
-            ports.add(checked(row, cfg))
-            result["entries"][alias(row["id"])] = dict(type="remote", url=cfg["url"], headers=cfg["headers"], enabled=True, oauth=False)
-            result["refs"].append(dict(id=str(row["id"]), revision=row["revision"], origin=row["origin"]))
-        if len(result["refs"]) > LIMIT:
-            raise HTTPException(409, "Zu viele aktive Remote-MCP-Verbindungen.")
-        result["ports"] = sorted(ports)
-        return result
+            entry = dict(type="remote", url="vault-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
+        else:
+            ports.add(port)
+            entry = dict(type="remote", url=cfg["url"], headers=cfg["headers"], enabled=True, oauth=False)
+        result["entries"][alias(row["id"])] = entry
+        result["refs"].append(ref)
+    if len(result["refs"]) > LIMIT:
+        raise HTTPException(409, "Zu viele aktive Remote-MCP-Verbindungen.")
+    result["ports"] = sorted(ports)
+    return result
 
 
 def check(task, refs):
@@ -220,6 +239,7 @@ def check(task, refs):
         raise HTTPException(409, "Ungültige Remote-MCP-Zuordnung.")
     if not refs:
         return
+    delegated = []
     with connection(task["actor_id"]) as db:
         user = authority(db, task)
         seen = set()
@@ -237,4 +257,10 @@ def check(task, refs):
             if (not row or row["workspace_id"] != task["workspace_id"]
                     or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]):
                 raise HTTPException(409, "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.")
-            checked(row, broker.config(row))
+            cfg = broker.config(row)
+            checked(row, cfg)
+            if cfg.get("vault_ref"):
+                delegated.append(ref)
+    from .vault_mcp import ready
+    if any(not ready(task, ref) for ref in delegated):
+        raise HTTPException(409, "Die Vault-Sitzungsfreigabe wurde beendet.")

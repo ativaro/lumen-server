@@ -14,6 +14,8 @@ import anyio
 from mcp import types
 from mcp.server.lowlevel.server import Server
 from starlette.responses import Response
+from starlette.requests import Request
+from fastapi import HTTPException
 import uvicorn
 
 from . import assistant_tools
@@ -26,6 +28,7 @@ def binding(task, check, *, learning=None):
         from . import remote_mcp
         remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
+    vault_routes = {"/remote/"+entry["url"][10:] for entry in remote["entries"].values() if entry["url"].startswith("vault-mcp:")}
     failure = []
     lock = asyncio.Lock()
     active = True
@@ -135,11 +138,28 @@ def binding(task, check, *, learning=None):
             ):
                 await Response(status_code=401)(scope, receive, send)
                 return
+            if scope["path"].startswith("/remote/"):
+                ref = next((r for r in remote["refs"] if scope["path"] == "/remote/"+r["id"]
+                            and scope["path"] in vault_routes), None)
+                if ref is None:
+                    await Response(status_code=403)(scope, receive, send)
+                    return
+                from .vault_mcp import forward
+                try:
+                    response = await forward(Request(scope,receive), task, ref, validate)
+                except HTTPException as exc:
+                    response = Response(status_code=exc.status_code)
+                await response(scope, receive, send)
+                return
         await transport(scope, receive, send)
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
+        for entry in remote["entries"].values():
+            if entry["url"].startswith("vault-mcp:"):
+                entry["url"] = f"http://127.0.0.1:{port}/remote/"+entry["url"][10:]
+                entry["headers"] = {"Authorization":"Bearer "+token}
         listener = uvicorn.Server(
             uvicorn.Config(app, log_level="critical", access_log=False, timeout_graceful_shutdown=5)
         )

@@ -76,6 +76,7 @@ from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
 from .service_access import router as services_router
 from .remote_mcp import router as remote_mcp_router
+from .vault_mcp import router as vault_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
 from .speech import router as speech_router
@@ -238,6 +239,7 @@ app.include_router(compose_pdf_router)
 app.include_router(reader_router)
 
 app.include_router(remote_mcp_router)
+app.include_router(vault_mcp_router)
 app.include_router(services_router)
 
 app.include_router(inbox_router)

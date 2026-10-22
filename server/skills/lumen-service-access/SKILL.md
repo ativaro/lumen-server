@@ -45,3 +45,17 @@ Existing user, device, project, source and connection permissions still apply.
    tool work into manual script creation merely because the task has several
    steps. A genuinely absent tool or ambiguous target is a specific limitation,
    not evidence that every route or the entire service is unavailable.
+
+## Connecting a saved MCP token
+
+Use `lumen_vault_mcp_status` before proposing a duplicate connection. For an
+unconnected personal Bearer entry, `lumen_vault_mcp_propose` creates a visible
+Vault review. Use the saved endpoint or a documented origin-relative Streamable
+HTTP path; no token, username or real credential belongs in tool arguments.
+Approval delegates all MCP tools for that login for at most one hour, independently
+of relocking the Vault. It is not a remote action or successful discovery. A new
+ordinary turn loads the connection after approval; never silently replay a write.
+Renew an existing connection_id instead of creating duplicates. Missing, expired
+or revoked access is a specific pending consent, not reason to export credentials
+or claim every service capability is unavailable. This Vault mode is currently
+HTTPS/Bearer/Streamable HTTP only; existing manual MCP configuration is unchanged.

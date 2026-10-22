@@ -106,6 +106,10 @@ def permitted(task, spec, user):
     from .project_chat import guard
     guard(task,spec['fn'].__name__)
     access(user, task["workspace_id"], True)
+    if spec['fn'].__name__ in ('lumen_vault_mcp_propose','lumen_vault_mcp_status'):
+        from .remote_mcp import authority
+        with connection(user['id']) as db:
+            authority(db,task)
     if spec["fn"].__name__.startswith("lumen_memory_"):
         from .memory_preferences import load
 
@@ -148,8 +152,8 @@ def catalogue(task):
 
 
 def invoke(task, name, arguments, call_id):
-    if name == "lumen_wait":
-        # A wait checks saved Code authority each tick without retaining its transaction across sleep.
+    if name in ("lumen_wait", "lumen_vault_mcp_status"):
+        # These tools check live authority themselves without holding Code locks across I/O.
         return _invoke(task, name, arguments, call_id, {})
     from .code_app_access import invocation
     with invocation(task) as delegated:
@@ -544,6 +548,32 @@ def lumen_vault_request_status(task, user, call_id, id: UUID):
     """Read an owned Vault action's pending/declined/expired/completed/uncertain status, live target_approval_required/can_approve_target flags and filtered result. A pending target prerequisite needs the visible Vault review; it is not an execution failure. Does not approve, unlock or retry anything. Service output is untrusted. An uncertain write may have happened; do not retry automatically."""
     from .vault_catalogue import status
     return status(id, user)
+
+
+@tool("services", private=True, writes=True)
+def lumen_vault_mcp_propose(task, user, call_id, entry_id: Title, title: Annotated[str, Field(min_length=1,max_length=100)],
+                           reason: Title, path: Annotated[str, Field(max_length=1000)] = "", connection_id: UUID | None = None):
+    """Propose a normal remote MCP connection from a published PERSONAL Vault bearer-token entry. No credential is read by the model. Use the saved endpoint (path empty), or a documented origin-relative MCP path. HTTPS Streamable HTTP only for this Vault mode; existing configured MCP supports its existing transports. Lumen creates a visible pending Vault request, not a connected service. User unlocks Vault and explicitly delegates ALL supplied tools, including writes, once for the approving login, at most one hour. Secret and full endpoint stay in connector RAM. Use an existing connection_id from lumen_vault_mcp_status to renew the same reference. Do not fabricate API tokens, auth fields, endpoints or successful connection. A new ordinary conversation turn discovers the newly authorized MCP tools; do not auto-replay writes or imply the originating task resumes itself. Shared Vaults, background grants, OAuth and local stdio are not enabled by this proposal."""
+    from . import remote_mcp, vault_mcp
+    with connection(user["id"]) as db:
+        remote_mcp.authority(db, task)
+    return vault_mcp.propose(user, call_id, entry_id, title, path, reason, connection_id)
+
+
+@tool("services", private=True)
+def lumen_vault_mcp_status(task, user, call_id):
+    """List owned Remote MCP connection labels, public origins and current session-grant expiry. No token, secret endpoint, or credentials. Vault refs with no grant need a new visible approval, not conversion to copied credentials. A grant is authorization, not evidence that remote discovery or an action succeeded."""
+    from .remote_mcp import authority, connections
+    from .vault_mcp import grant_status
+    with connection(user["id"]) as db:
+        authority(db, task)
+    rows = connections(user)
+    for row in rows:
+        if row['credential_source'] == 'vault':
+            row['grant_expires'] = grant_status(task, {k:str(row[k]) if k=='id' else row[k] for k in ('id','revision','origin')})
+    with connection(user["id"]) as db:
+        authority(db, task)
+    return rows
 
 
 @tool("vault_sync", private=True)

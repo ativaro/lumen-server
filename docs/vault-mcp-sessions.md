@@ -1,0 +1,56 @@
+# Lumen Vault: MCP session delegation
+
+The Vault remains the credential source. `lumen_vault_mcp_propose` creates an
+ordinary visible Vault consent request from published personal token metadata.
+The model chooses a documented endpoint path; it never receives a token. Only
+an explicit client button extracts that one entry from the unlocked KDBX worker.
+
+A consent authorizes the server's normal MCP tools, including writes, for the
+approving authentication session, at most one hour. Relocking the Vault does not
+cancel this explicitly delegated session. Logout, device revocation, removal of
+Vault access, a changed current Vault version/catalogue entry, explicit revoke,
+expiry or API restart makes the connection unusable. Expired RAM entries are
+removed even without a subsequent request. Python cannot guarantee zeroization
+of every string copy. No whole-Vault key is sent to this connector.
+
+Durable service configuration contains a Vault entry/version reference, public
+origin and connection revision. The full saved MCP endpoint and Bearer are held
+only in the API process RAM, never in OpenCode configuration/environment. A
+purpose-, owner-, task/generation- and connection-revision-bound encrypted ticket
+allows the worker host to relay through its existing task-local native port.
+The engine sandbox gains no API port. The API independently validates the current
+task, lease, personal audience, invoking device's tasks/services permissions,
+approving session/device and current Vault reference before use. No transaction
+is retained over proxy streaming. Only protocol headers cross this relay.
+
+After consent, start a new ordinary turn to discover the connection's tools.
+There is no automatic replay of the proposal task or an uncertain write.
+Renewal creates a fresh one-use request for the same connection plus revision.
+Revocation stops further connector work; it cannot undo an already accepted
+remote mutation. Configuration authorization is not evidence of remote success.
+
+This first Vault-reference mode supports personal Bearer tokens, HTTPS and MCP
+Streamable HTTP. Legacy SSE endpoint discovery, shared Vault delegation, OAuth,
+local stdio and unattended/background grants are excluded. Existing manually
+configured MCP connections keep their previous supported transports and encrypted
+configuration; they are not silently converted or copied from the Vault.
+
+Deployment: API and worker share the service-key volume. Kubernetes uses its
+existing pod loopback. Compose sets `LUMEN_VAULT_CONNECTOR_URL=http://api:8000` on
+the worker; neither address is added to the engine sandbox. The API must remain
+a single process for RAM grants; multiple API replicas need a dedicated isolated
+connector rather than persisting these credentials or silently falling back.
+
+This reduces plaintext files, credential duplication and model exposure. A fully
+compromised API or host can still read/use active grants, and a malicious client
+update can steal secrets on unlock. It is not protection from host-root access.
+
+Rollback to a pre-reference server needs one preparatory step while ingress/jobs
+are held: disable (do not delete) newly created `remote_mcp` configurations that
+contain `vault_ref`, incrementing both encrypted and row revisions together.
+Keep their encrypted reference rows and take a verified encrypted DB backup.
+The older configuration reader can skip disabled rows but cannot use this new
+mode. Do not restore an old full database merely to revert application code.
+During initial release installation the existing ingress hold prevents new user
+references before verification; synthetic Staging references are removed before
+promotion. Native clients and existing stored MCP credentials are unchanged.

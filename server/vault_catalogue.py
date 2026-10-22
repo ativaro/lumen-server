@@ -148,7 +148,7 @@ def propose(user, identity, scope, entry_id, action, reason):
             if (old["scope"], old["entry_id"], old["action"], old["reason"]) != (
                 scope,
                 entry_id,
-                action.model_dump(),
+                action.model_dump(mode="json"),
                 reason,
             ):
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
@@ -160,6 +160,9 @@ def propose(user, identity, scope, entry_id, action, reason):
             )
         entry = next((e for e in row["entries"] if e["id"] == entry_id), None)
         http_plan = isinstance(action, vault_http.Plan)
+        mcp = getattr(action, "kind", None) == "mcp"
+        if mcp and scope != "personal":
+            raise HTTPException(400, "MCP-Sitzungen benötigen einen persönlichen Tresoreintrag.")
         if not entry or entry["kind"] not in (("login", "token") if http_plan else ("token",)) or not entry["origin"]:
             raise HTTPException(400, "Dieser Eintrag hat keinen unterstützten HTTPS-API-Zugang.")
         # An intent is reviewable even when its destination still needs administrator approval.
@@ -182,7 +185,7 @@ def propose(user, identity, scope, entry_id, action, reason):
                 entry_id,
                 entry["title"],
                 entry["origin"],
-                Jsonb(action.model_dump()),
+                Jsonb(action.model_dump(mode="json")),
                 reason,
             ),
         )
@@ -204,8 +207,14 @@ def requests(user=Depends(current_user)):
         ).fetchall()
     allowed = set(service_access.allowed_origins())
     can_approve = bool(user.get('admin')) and not user.get('device_id') and not user.get('device_kind')
-    return [dict(r, target_approval_required=r['origin'] not in allowed, can_approve_target=can_approve)
-            for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
+    result = [dict(r, target_approval_required=r['origin'] not in allowed, can_approve_target=can_approve)
+              for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
+    from .vault_mcp import request_expiry
+    for row in result:
+        if row['action'].get('kind') == 'mcp':
+            row['grant_expires'] = request_expiry(row, user)
+    return result
+
 
 
 @router.get("/requests/{identity}")
@@ -338,7 +347,12 @@ async def approve(identity: UUID, request: Request, user=Depends(current_user)):
         raw[:] = b"\0" * len(raw)
     from starlette.concurrency import run_in_threadpool
 
-    return await run_in_threadpool(execute, identity, value, user)
+    with connection(user["id"]) as db:
+        row = db.execute("SELECT action FROM vault_use_requests WHERE id=%s", (identity,)).fetchone()
+    handler = execute
+    if row and row["action"].get("kind") == "mcp":
+        from .vault_mcp import approve as handler
+    return await run_in_threadpool(handler, identity, value, user)
 
 
 def execute(identity, value, user):
