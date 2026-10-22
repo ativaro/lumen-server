@@ -16,7 +16,7 @@ from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
-from .mobile_push import router as mobile_push_router
+from .mobile_push import router as mobile_push_router, use_request_hints
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
 from .photo_library import router as photo_library_router
@@ -97,7 +97,7 @@ async def lifespan(app):
     migrate()
     from .drive_uploads import reconcile
     await asyncio.to_thread(reconcile)
-    async with transport.router.lifespan_context(transport):
+    async with use_request_hints(), transport.router.lifespan_context(transport):
         yield
 
 

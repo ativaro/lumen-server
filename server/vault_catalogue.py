@@ -17,6 +17,7 @@ from .mobile_devices import lock
 from . import service_access, vault_http
 
 router = APIRouter(prefix="/api/vault/assistant")
+USE_CHANNEL = 'lumen_vault_use'
 
 
 class Entry(BaseModel):
@@ -161,7 +162,9 @@ def propose(user, identity, scope, entry_id, action, reason):
         http_plan = isinstance(action, vault_http.Plan)
         if not entry or entry["kind"] not in (("login", "token") if http_plan else ("token",)) or not entry["origin"]:
             raise HTTPException(400, "Dieser Eintrag hat keinen unterstützten HTTPS-API-Zugang.")
-        service_access.origin(entry["origin"], allow_http=http_plan)
+        # An intent is reviewable even when its destination still needs administrator approval.
+        # Execution retains the live target-policy check before any network activity.
+        service_access.origin(entry["origin"], check=False, allow_http=http_plan)
         if (
             db.execute(
                 "SELECT count(*) n FROM vault_use_requests WHERE created>now()-interval '1 hour'"
@@ -183,6 +186,8 @@ def propose(user, identity, scope, entry_id, action, reason):
                 reason,
             ),
         )
+        # PostgreSQL delivers this only on commit. Idempotent retries above emit no hint.
+        db.execute('SELECT pg_notify(%s,%s)', (USE_CHANNEL, str(identity)))
     return status(identity, user)
 
 
@@ -197,7 +202,10 @@ def requests(user=Depends(current_user)):
         rows = db.execute(
             "SELECT *,expires<=now() AS expired FROM vault_use_requests ORDER BY created DESC LIMIT 50"
         ).fetchall()
-    return [r for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
+    allowed = set(service_access.allowed_origins())
+    can_approve = bool(user.get('admin')) and not user.get('device_id') and not user.get('device_kind')
+    return [dict(r, target_approval_required=r['origin'] not in allowed, can_approve_target=can_approve)
+            for r in rows if (r["scope"], r["version_id"], r["entry_id"]) in visible]
 
 
 @router.get("/requests/{identity}")

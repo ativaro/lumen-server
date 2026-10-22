@@ -1,4 +1,5 @@
 """Optional generic APNs hints; fresh authenticated Vault requests remain the authority."""
+import asyncio
 import importlib.util
 import logging
 import os
@@ -6,10 +7,14 @@ import re
 import stat
 import time
 import threading
+from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import UUID
 
 import httpx
 import jwt
+import psycopg
+from psycopg.rows import dict_row
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -20,6 +25,7 @@ from .db import connection
 from .engine import cipher
 from .mobile_devices import lock as lock_mobile
 from .vault_remote_unlock import actor, live
+from .vault_catalogue import USE_CHANNEL
 
 router = APIRouter(prefix='/api/mobile/push')
 HOSTS = {'production': 'api.push.apple.com', 'sandbox': 'api.sandbox.push.apple.com'}
@@ -170,3 +176,125 @@ def notify(user_id, identity):
         return
     except Exception:
         logging.getLogger('lumen.mobile').warning('apns.delivery.failed')
+
+
+@asynccontextmanager
+async def _hint_connection(user_id=None):
+    async with await psycopg.AsyncConnection.connect(
+        os.environ['LUMEN_DATABASE_URL'], row_factory=dict_row, connect_timeout=3,
+        options='-c statement_timeout=3000',
+    ) as db:
+        if user_id is not None:
+            await db.execute('SET LOCAL ROLE lumen_app')
+            await db.execute("SELECT set_config('lumen.user_id',%s,true)", (str(user_id),))
+        yield db
+
+
+async def notify_use(identity):
+    """API-only advisory hint, with fresh owner/RLS/version and per-device checks."""
+    settings = config()
+    if settings is None:
+        return
+    try:
+        # Bound the whole delivery as well as each HTTP request; cancellation closes both clients.
+        async with asyncio.timeout(10):
+            async with _hint_connection() as db:
+                owner = await (await db.execute(
+                    'SELECT r.user_id FROM vault_use_requests r JOIN users u ON u.id=r.user_id AND u.active WHERE r.id=%s',
+                    (identity,),
+                )).fetchone()
+            if not owner:
+                return
+            user_id = owner['user_id']
+            async with _hint_connection(user_id) as db:
+                recipients = await (await db.execute('SELECT * FROM lumen_mobile_push_recipients() LIMIT 20')).fetchall()
+            async with httpx.AsyncClient(http1=False, http2=True, timeout=3, trust_env=False, follow_redirects=False) as client:
+                for recipient in recipients:
+                    async with _hint_connection(user_id) as db:
+                        # RLS checks current shared membership; never send to another member's devices.
+                        row = await (await db.execute(
+                            """SELECT r.expires FROM vault_use_requests r JOIN vault_catalogues c
+                            ON c.user_id=r.user_id AND c.scope=r.scope AND c.version_id=r.version_id
+                            WHERE r.id=%s AND r.state='pending' AND r.expires>clock_timestamp()
+                            AND EXISTS(SELECT 1 FROM jsonb_array_elements(c.entries) e WHERE e->>'id'=r.entry_id
+                              AND e->>'origin'=r.origin AND (e->>'kind'='token' OR (r.action->>'kind'='http' AND e->>'kind'='login')))
+                            AND ((r.scope='personal' AND EXISTS(SELECT 1 FROM vault_versions v WHERE v.id=r.version_id AND v.current))
+                              OR EXISTS(SELECT 1 FROM shared_vault_versions v WHERE 'shared/'||v.vault_id::text=r.scope
+                                AND v.id=r.version_id AND v.current))""", (identity,),
+                        )).fetchone()
+                        if not row:
+                            return
+                        if not await (await db.execute(
+                            'SELECT 1 FROM lumen_mobile_push_recipients() WHERE device_id=%s AND token_cipher=%s',
+                            (recipient['device_id'], recipient['token_cipher']),
+                        )).fetchone():
+                            continue
+                    token = cipher().decrypt(recipient['token_cipher'].encode()).decode()
+                    if not re.fullmatch(r'(?:[a-f0-9]{2}){32,100}', token):
+                        continue
+                    response = await client.post(
+                        'https://' + settings['host'] + '/3/device/' + token,
+                        headers={'authorization': 'bearer ' + provider_token(settings['pem'], settings['team'], settings['key_id']),
+                                 'apns-topic': settings['topic'], 'apns-push-type': 'alert', 'apns-priority': '10',
+                                 'apns-expiration': str(int(row['expires'].timestamp()))},
+                        json={'aps': {'alert': 'Lumen: Eine Vault-Werkzeuganfrage wartet auf Freigabe.'},
+                              'lumen_vault_use_request': str(identity)},
+                    )
+                    if response.status_code == 410 or (response.status_code == 400 and response.json().get('reason') == 'BadDeviceToken'):
+                        async with _hint_connection(user_id) as db:
+                            await db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('mobile-push:' + str(recipient['device_id']),))
+                            await db.execute('UPDATE mobile_push_tokens SET token_cipher=NULL,revision=revision+1,updated=clock_timestamp() WHERE device_id=%s AND token_cipher=%s', (recipient['device_id'], recipient['token_cipher']))
+                    elif response.status_code != 200:
+                        logging.getLogger('lumen.mobile').warning('apns.delivery.failed')
+    except Exception:
+        logging.getLogger('lumen.mobile').warning('apns.delivery.failed')
+
+
+async def _listen_use_requests(queue, ready):
+    while True:
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                os.environ['LUMEN_DATABASE_URL'], autocommit=True, row_factory=dict_row, connect_timeout=3,
+                options='-c statement_timeout=3000',
+            ) as db:
+                leader = await (await db.execute("SELECT pg_try_advisory_lock(hashtextextended('lumen-vault-use-push',0)) AS ok")).fetchone()
+                if leader['ok']:
+                    await db.execute('LISTEN ' + USE_CHANNEL)
+                    ready.set()
+                    while True:
+                        async for note in db.notifies(timeout=1, stop_after=32):
+                            # NOTIFY is a hint, never authority. Malformed/full queues are discarded.
+                            try:
+                                identity = UUID(note.payload)
+                                if str(identity) == note.payload:
+                                    queue.put_nowait(identity)
+                            except (ValueError, asyncio.QueueFull):
+                                pass
+        except Exception:
+            logging.getLogger('lumen.mobile').warning('apns.listener.reconnecting')
+        finally:
+            ready.clear()
+        await asyncio.sleep(2)
+
+
+async def _send_use_requests(queue):
+    while True:
+        identity = await queue.get()
+        try:
+            await notify_use(identity)
+        finally:
+            queue.task_done()
+
+
+@asynccontextmanager
+async def use_request_hints(ready=None):
+    """One leader across API processes, bounded advisory backlog, cancellable shutdown."""
+    queue = asyncio.Queue(maxsize=32)
+    tasks = [asyncio.create_task(_listen_use_requests(queue, ready or asyncio.Event())),
+             asyncio.create_task(_send_use_requests(queue))]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
