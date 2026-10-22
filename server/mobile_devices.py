@@ -19,6 +19,7 @@ TOOL_AREAS = {
     'lumen_memory_list': ('memory',), 'lumen_memory_read': ('memory',),
     'lumen_memory_propose': ('memory',), 'lumen_memory_forget': ('memory',),
     'lumen_vault_entries': ('vault_sync',), 'lumen_vault_request': ('vault_sync',),
+    'lumen_vault_http_request': ('vault_sync',),
     'lumen_vault_request_status': ('vault_sync',), 'lumen_vault_status': ('vault_sync',),
     'lumen_drive_search': ('drive','photos'),
     'lumen_files_search': ('drive','photos','artifacts'),

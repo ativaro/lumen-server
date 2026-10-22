@@ -4182,5 +4182,14 @@
   "Aufnahme suchen …": "Search recordings …",
   "Zur Aufnahme springen": "Jump to recording",
   "Entwurf": "Draft",
-  "Maximal 64 MB pro Datei.": "Maximum 64 MB per file."
+  "Maximal 64 MB pro Datei.": "Maximum 64 MB per file.",
+  "Bitte das HTTP-Risiko ausdrücklich bestätigen.": "Please explicitly acknowledge the HTTP risk.",
+  "Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.": "One workflow · one approval. Each step runs at most once.",
+  "Sitzungstoken bleibt im Connector.": "Session token stays in the connector.",
+  "HTTP ist unverschlüsselt. Zugangsdaten und Sitzung können im Netzwerk mitgelesen werden. Diesen Ablauf trotzdem erlauben.": "HTTP is unencrypted. Credentials and sessions can be intercepted on the network. Allow this workflow anyway.",
+  "Diesen Ablauf einmal erlauben": "Allow this workflow once",
+  "HTTPS empfohlen. HTTP nur nach ausdrücklicher Risikobestätigung für Vault-Abläufe. Die Zielfreigabe gibt keine Zugangsdaten frei.": "HTTPS recommended. HTTP requires explicit risk consent for Vault workflows. Allowing a destination does not grant credentials.",
+  "HTTP-Ziel erlauben: Verbindungen sind unverschlüsselt.": "Allow HTTP destination: connections are unencrypted.",
+  "Antwort prüfen:": "Check response:",
+  "Anfragedetails": "Request details"
 }

@@ -6,6 +6,7 @@ const methods = [
   "list",
   "catalogue",
   "actionCredentials",
+  "httpCredentials",
   "get",
   "field",
   "put",

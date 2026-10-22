@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .mobile_devices import lock
-from . import service_access
+from . import service_access, vault_http
 
 router = APIRouter(prefix="/api/vault/assistant")
 
@@ -29,7 +29,7 @@ class Entry(BaseModel):
     @model_validator(mode="after")
     def service_origin(self):
         if self.origin:
-            service_access.origin(self.origin, check=False)
+            service_access.origin(self.origin, check=False, allow_http=True)
         return self
 
 
@@ -123,7 +123,8 @@ def entries(user, query="", offset=0):
     published = catalogues(user)
     rows = [
         dict(e, scope=c["scope"], stale=c["stale"], updated=c["updated"],
-             api_request_supported=e["kind"] == "token" and bool(e["origin"]))
+             api_request_supported=e["kind"] == "token" and e["origin"].startswith("https://"),
+             http_request_supported=e["kind"] in ("login", "token") and bool(e["origin"]))
         for c in published
         for e in c["entries"]
         if query.casefold() in (e["title"] + " " + e["origin"]).casefold()
@@ -157,9 +158,10 @@ def propose(user, identity, scope, entry_id, action, reason):
                 409, "Eintragsverzeichnis fehlt oder ist veraltet. Tresor öffnen und abgleichen."
             )
         entry = next((e for e in row["entries"] if e["id"] == entry_id), None)
-        if not entry or entry["kind"] != "token" or not entry["origin"]:
+        http_plan = isinstance(action, vault_http.Plan)
+        if not entry or entry["kind"] not in (("login", "token") if http_plan else ("token",)) or not entry["origin"]:
             raise HTTPException(400, "Dieser Eintrag hat keinen unterstützten HTTPS-API-Zugang.")
-        service_access.origin(entry["origin"])
+        service_access.origin(entry["origin"], allow_http=http_plan)
         if (
             db.execute(
                 "SELECT count(*) n FROM vault_use_requests WHERE created>now()-interval '1 hour'"
@@ -347,11 +349,13 @@ def execute(identity, value, user):
         entry = (
             next((e for e in catalogue["entries"] if e["id"] == row["entry_id"]), None) if catalogue else None
         )
-        if not entry or entry["origin"] != row["origin"] or entry["kind"] != "token":
+        http_plan = row["action"].get("kind") == "http"
+        kinds = ("login", "token") if http_plan else ("token",)
+        if not entry or entry["origin"] != row["origin"] or entry["kind"] not in kinds:
             raise HTTPException(409, "Eintrag nicht mehr verfügbar.")
         try:
-            cfg = credentials(value, row["origin"])
-            service_access.origin(cfg["origin"])
+            cfg = vault_http.credentials(value, row["origin"]) if http_plan else credentials(value, row["origin"])
+            service_access.origin(cfg["origin"], allow_http=http_plan)
         except (ValueError, ValidationError):
             raise HTTPException(422, "Ungültiger Dienstzugang.") from None
         db.execute("UPDATE vault_use_requests SET state='executing',started=now() WHERE id=%s", (identity,))
@@ -368,14 +372,32 @@ def execute(identity, value, user):
             if (
                 not fresh
                 or fresh["version_id"] != row["version_id"]
-                or not any(e["id"] == row["entry_id"] and e["origin"] == row["origin"] and e["kind"] == "token" for e in fresh["entries"])
+                or not any(e["id"] == row["entry_id"] and e["origin"] == row["origin"] and e["kind"] in kinds for e in fresh["entries"])
                 or current_version(db, row["scope"], lock=True) != row["version_id"]
             ):
                 raise HTTPException(409, "Freigabe inzwischen widerrufen.")
-            result = send_once(cfg, row["action"])
-        state = "completed" if 200 <= result["http_status"] < 300 else "failed"
+            if not http_plan:
+                result = send_once(cfg, row["action"])
+        if http_plan:
+            def check():
+                with connection() as auth:
+                    active = auth.execute("SELECT 1 FROM users WHERE id=%s AND active", (user["id"],)).fetchone()
+                    session = auth.execute("SELECT 1 FROM sessions WHERE user_id=%s AND csrf=%s AND expires>clock_timestamp()",
+                                           (user["id"], user.get("csrf", ""))).fetchone()
+                    if not active or not session:
+                        raise HTTPException(401, "Die freigebende Sitzung ist beendet.")
+                with connection(user["id"]) as db:
+                    lock(db, user, 'vault_sync')
+                    current = db.execute("SELECT * FROM vault_catalogues WHERE scope=%s", (row["scope"],)).fetchone()
+                    live = db.execute("SELECT 1 FROM vault_use_requests WHERE id=%s AND state='executing' AND expires>now()", (identity,)).fetchone()
+                    if (not live or not current or current["version_id"] != row["version_id"]
+                        or current_version(db, row["scope"]) != row["version_id"]
+                        or not any(e["id"] == row["entry_id"] and e["origin"] == row["origin"] and e["kind"] in kinds for e in current["entries"])):
+                        raise HTTPException(409, "Freigabe inzwischen widerrufen.")
+            result = vault_http.send_plan(cfg, row["action"], check)
+        state = "uncertain" if result.get("uncertain") else "failed" if result.get("error") else "completed" if 200 <= result["http_status"] < 300 else "failed"
     except (OSError, ValueError, RecursionError, http.client.HTTPException, HTTPException):
-        state = "failed" if row["action"]["method"] == "GET" else "uncertain"
+        state = "uncertain" if http_plan or row["action"]["method"] != "GET" else "failed"
     finally:
         cfg.clear()
     with connection(user["id"]) as db:

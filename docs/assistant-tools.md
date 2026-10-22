@@ -58,8 +58,8 @@ path and its activity history; MCP cannot impersonate another user or select ano
 `lumen_vault_entries` searches published labels, not decrypted Vault contents.
 `catalogue_state` distinguishes `current`, `needs_refresh` and `not_published`;
 an empty result never proves that no saved login exists. An empty `origin` means
-no HTTPS origin was published; the stored entry may still have a website or an
-HTTP address. Each row separately
+no HTTP(S) origin was published; older catalogues can omit HTTP. Refresh the
+Vault before concluding that a stored website is absent. Each row separately
 reports `api_request_supported`: the current API connector accepts token entries
 with an HTTPS origin. A saved login can exist without this capability. This flag
 is not consent; `lumen_vault_request` still requires exact approval and rechecks
@@ -187,3 +187,39 @@ settings, storage mounts and the web image are retained; no schema migration.
 - Local evidence, prior image references, source hashes and database backup:
   `.runtime/weather-release/`; suite output: `.runtime/weather-tests.log`.
   The previous API/worker image is `lumen-server-optin:6519a0e`.
+
+## Generic Vault HTTP/RPC workflows
+
+`lumen_vault_http_request` accepts 1–12 ordered method/path/JSON-body steps for
+published login or token entries with `http_request_supported`. The model researches
+the protocol and plans its requests. The connector inserts exact `$vault` username
+and password placeholders only after one explicit approval of the displayed plan.
+There are no service-name, room-name or language routes and no implicit permanent
+credential grant. The existing token API tool remains separate.
+
+Each step may specify `capture_token` (JSON Pointer) for connector-only Bearer state,
+and `expect: {pointer, equals}` for a protocol success condition before proceeding.
+A missing pointer is not JSON null. Standard JSON-RPC 2.0 error envelopes stop the
+plan. A 2xx or credential submission alone never proves authentication; the model
+must include an authenticated check and appropriate response guards.
+
+Cookies and captured tokens live only for this plan. Credential submission/capture
+responses, known credential reflections and responses containing credential fields
+are withheld from persisted/model results. This is not a guarantee that an arbitrary
+service cannot disguise a new secret as ordinary content. Service responses remain
+untrusted; callers must not request secret exports.
+
+The target must already be approved by the server administrator. HTTPS verifies the
+hostname and certificate. HTTP requires explicit admin target consent AND a separate
+plaintext-risk checkbox at execution. No downgrade, redirect, raw model headers or
+model-selected host is accepted. DNS is pinned once for the plan. Existing token and
+provider transports remain HTTPS-only. One MiB total response, 32 KiB total plan,
+32 KiB expanded body per step, a 60-second plan check and a 15-second per-request
+network deadline bound execution (a final request may finish after the plan check).
+
+Every step rechecks the approving session/account, device area, current Vault
+version, visible entry, request lifetime and target policy. The approval is consumed
+before network I/O. A failed prerequisite stops later steps; partial receipts survive.
+Unknown write outcomes are never automatically replayed. No secrets are kept in the
+request table. This path executes on the server without a desktop relay, but does not
+add a browser UI, SSH, interactive MFA or a background schedule credential grant.

@@ -86,3 +86,16 @@ assert.equal(first.field(id, "Password"), "synthetic-secret");
   assert.deepEqual(v.catalogue(),[]);
   assert.throws(()=>v.actionCredentials(token,"https://service.example"));
 }
+{
+  const v=new VaultSession(); await v.create(password,"Generic HTTP fixture");
+  const id=v.put(null,{Title:"Synthetic login",LumenType:"login",URL:"http://service.example:8123/path?hidden=private",UserName:"private-user",Password:"local-only-password"});
+  assert.deepEqual(v.catalogue(),[{id,title:"Synthetic login",kind:"login",origin:"http://service.example:8123"}]);
+  assert.throws(()=>v.actionCredentials(id,"http://service.example:8123"));
+  assert.deepEqual(v.httpCredentials(id,"http://service.example:8123"),{origin:"http://service.example:8123",auth:"login",username:"private-user",password:"local-only-password"});
+  assert.throws(()=>v.httpCredentials(id,"http://other.example:8123"));
+  v.put(id,{Title:"Synthetic login",URL:"http://user:password@service.example"});
+  assert.equal(v.catalogue()[0].origin,"");
+  assert.throws(()=>v.httpCredentials(id,"http://service.example"));
+  v.put(id,{Title:"Synthetic login",URL:"https://service.example",LumenHidden:"1"});
+  assert.throws(()=>v.httpCredentials(id,"https://service.example"));
+}

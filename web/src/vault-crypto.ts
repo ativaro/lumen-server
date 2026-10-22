@@ -153,7 +153,7 @@ export class VaultSession {
       let origin="";
       try {
         const url=new URL(text(entry,"LumenApiBase") || text(entry,"URL"));
-        if (url.protocol==="https:" && !url.username && !url.password) origin=url.origin;
+        if (["https:","http:"].includes(url.protocol) && !url.username && !url.password) origin=url.origin;
       } catch { /* Entries without a service remain discoverable. */ }
       return {id:e.id,title:e.title.slice(0,200),kind:["login","token","note","recovery"].includes(e.kind)?e.kind:"other",origin};
     });
@@ -168,6 +168,13 @@ export class VaultSession {
     return {origin:summary.origin,auth:text(e,"LumenApiAuth") || (token_id?"token_pair":"bearer"),
       header:text(e,"LumenApiSecretHeader") || "X-API-Key",id_header:text(e,"LumenApiIdHeader"),
       token_id,token_secret:text(e,"Password")};
+  }
+  httpCredentials(id: string, expectedOrigin: string) {
+    const summary=this.catalogue().find(e=>e.id===id);
+    if (!summary || !["login","token"].includes(summary.kind) || !summary.origin || summary.origin!==expectedOrigin)
+      throw Error("Eintrag oder Ziel inzwischen geändert.");
+    const e=this.entry(id);
+    return {origin:summary.origin,auth:"login",username:text(e,"UserName") || text(e,"LumenApiTokenId"),password:text(e,"Password")};
   }
   field(id: string, key: string) {
     return text(this.entry(id), key);

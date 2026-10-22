@@ -32,6 +32,7 @@ NAMES = {
     "lumen_memory_forget",
     "lumen_vault_entries",
     "lumen_vault_request",
+    "lumen_vault_http_request",
     "lumen_vault_request_status",
     "lumen_code_list","lumen_code_read","lumen_code_prepare","lumen_code_start",
     "lumen_code_control","lumen_code_activation",

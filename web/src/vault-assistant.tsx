@@ -5,14 +5,16 @@ import type { VaultWorker } from "./vault-client";
 
 type Entry={id:string;title:string;kind:string;origin:string};
 type Catalogue={scope:string;version_id:string;entries:Entry[];stale:boolean};
+type HttpStep={method:string;path:string;body:unknown;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
 export type VaultUseRequest={id:string;scope:string;version_id:string;entry_id:string;title:string;origin:string;
-  action:{method:string;path:string;body:unknown};reason:string;state:string;expired:boolean};
+  action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]};reason:string;state:string;expired:boolean};
 
 export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurrent,requestId}:{requestId?:string;scope:string;worker:VaultWorker|null;version:string|null;revision:number;busy:boolean;signal:AbortSignal;isCurrent:(w:VaultWorker,v:string)=>boolean}) {
   const publication=useRef<Promise<void>|null>(null);
   const refreshRevision=useRef(0);
   const [catalogue,setCatalogue]=useState<Catalogue|null>(null),[requests,setRequests]=useState<VaultUseRequest[]>([]),
     [error,setError]=useState(""),[working,setWorking]=useState(false);
+  const [plaintext,setPlaintext]=useState<Record<string,boolean>>({});
   const refresh=async()=>{
     const revision=++refreshRevision.current;
     const [catalogues,rows]=await Promise.all([api<Catalogue[]>("/vault/assistant/catalogue"),api<VaultUseRequest[]>("/vault/assistant/requests")]);
@@ -53,10 +55,12 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
   const approve=async(row:VaultUseRequest)=>{
     if(!worker || version!==row.version_id || row.expired || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor zuerst entsperren und abgleichen."));
     // Only this explicit button handler may ask the crypto worker for credential fields.
-    const credentials=await worker.call<Record<string,string>>("actionCredentials",row.entry_id,row.origin);
+    const http=row.action.kind==="http";
+    if(http&&row.origin.startsWith("http:")&&!plaintext[row.id])throw Error(tr("Bitte das HTTP-Risiko ausdrücklich bestätigen."));
+    const credentials=await worker.call<Record<string,string>>(http?"httpCredentials":"actionCredentials",row.entry_id,row.origin);
     try {
       if(signal.aborted || !isCurrent(worker,row.version_id)) throw Error(tr("Tresor gesperrt."));
-      await api(`/vault/assistant/requests/${row.id}/approve`,credentials,"POST",signal);
+      await api(`/vault/assistant/requests/${row.id}/approve`,http?{...credentials,allow_plaintext:!!plaintext[row.id]}:credentials,"POST",signal);
     }
     finally{for(const key of Object.keys(credentials)) credentials[key]="";}
   };
@@ -71,13 +75,23 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
     {error&&<p className="vault-notice error" role="alert">{error}</p>}
     {requests.filter(row=>!requestId||row.id===requestId).map(row=><article key={row.id} className="vault-use-request">
       <h4>{row.title}</h4><p>{row.reason}</p>
-      <code>{row.action.method} {row.origin}{row.action.path}</code>
-      {row.action.body!==null&&<pre>{JSON.stringify(row.action.body,null,2)}</pre>}
+      {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
+      <ol className="vault-request-steps">{(row.action.kind==="http"?row.action.requests:[row.action]).map((step,index)=><li key={index}>
+        <code>{step.method} {row.origin}{step.path}</code>
+        {step.body!=null&&(row.action.kind==="http"?<details><summary>{tr("Anfragedetails")}</summary><pre>{JSON.stringify(step.body,null,2)}</pre></details>:<pre>{JSON.stringify(step.body,null,2)}</pre>)}
+        {step.capture_token&&<small>{tr("Sitzungstoken bleibt im Connector.")} <code>{step.capture_token}</code></small>}
+        {step.expect&&<small>{tr("Antwort prüfen:")} <code>{step.expect.pointer} = {JSON.stringify(step.expect.equals)}</code></small>}
+      </li>)}</ol>
       {row.state==="pending"&&!row.expired?<>
         <p>{tr("Einmalige Verwendung: Der Connector erhält den Zugang nur für diese Aktion. Das KI-Modell erhält kein Secret. Dienstinhalte können als Ergebnis zurückkommen.")}</p>
         {!worker&&<p>{tr("Für die Bestätigung den Tresor oben entsperren.")}</p>}
-        <button disabled={working} onClick={()=>void run(()=>api(`/vault/assistant/requests/${row.id}/decline`,{}))}>{tr("Ablehnen")}</button>
-        <button disabled={working||busy||!worker||version!==row.version_id||!!catalogue?.stale} onClick={()=>void run(()=>approve(row))}>{tr("Diese Aktion einmal erlauben")}</button>
+        {row.action.kind==="http"&&row.origin.startsWith("http:")&&<label className="vault-notice error">
+          <input type="checkbox" checked={!!plaintext[row.id]} disabled={working}
+            onChange={e=>setPlaintext({...plaintext,[row.id]:e.target.checked})}/>
+          {tr("HTTP ist unverschlüsselt. Zugangsdaten und Sitzung können im Netzwerk mitgelesen werden. Diesen Ablauf trotzdem erlauben.")}
+        </label>}
+        <div className="vault-request-actions"><button className="secondary" disabled={working} onClick={()=>void run(()=>api(`/vault/assistant/requests/${row.id}/decline`,{}))}>{tr("Ablehnen")}</button>
+        <button className="primary" disabled={working||busy||!worker||version!==row.version_id||!!catalogue?.stale||(row.action.kind==="http"&&row.origin.startsWith("http:")&&!plaintext[row.id])} onClick={()=>void run(()=>approve(row))}>{tr(row.action.kind==="http"?"Diesen Ablauf einmal erlauben":"Diese Aktion einmal erlauben")}</button></div>
       </>:<p role="status">{tr(row.expired&&row.state==="pending"?"Abgelaufen":({completed:"Ausgeführt",declined:"Abgelehnt",executing:"Wird ausgeführt",failed:"Fehlgeschlagen",uncertain:"Ausgang unklar – nicht automatisch wiederholen"}[row.state]||row.state))}</p>}
     </article>)}
   </section>;

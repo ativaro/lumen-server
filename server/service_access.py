@@ -65,13 +65,13 @@ class Service(BaseModel):
     operations: list[Operation] = Field(min_length=1, max_length=20)
 
 
-def origin(value, check=True):
+def origin(value, check=True, *, allow_http=False):
     try:
         parsed = urlsplit(value)
     except ValueError:
         raise HTTPException(400, "Bitte einen gültigen HTTPS-Ursprung angeben.")
     if (
-        parsed.scheme != "https"
+        parsed.scheme not in (("https", "http") if allow_http else ("https",))
         or not parsed.hostname
         or parsed.username
         or parsed.password
@@ -84,7 +84,8 @@ def origin(value, check=True):
     if check and value not in allowed_origins():
         raise HTTPException(400, "Dieses Dienstziel ist noch nicht von der Serververwaltung freigegeben.")
     try:
-        parsed.port
+        if parsed.port == 0:
+            raise ValueError("Invalid port")
         value.encode("ascii")
     except (ValueError, UnicodeError):
         raise HTTPException(400, "Bitte einen gültigen HTTPS-Ursprung angeben.")
@@ -111,6 +112,7 @@ def allowed_origins(purpose="service"):
 class Origin(BaseModel):
     purpose: Literal["service", "provider"] = "service"
     origin: str = Field(max_length=300)
+    allow_plaintext: bool = False
 
 
 @router.get("/origins")
@@ -121,7 +123,7 @@ def origins(purpose: Literal["service", "provider"] = "service", user=Depends(cu
 
 @router.post("/origins")
 def allow_origin(body: Origin, user=Depends(admin_user)):
-    parsed = origin(body.origin, check=False)
+    parsed = origin(body.origin, check=False, allow_http=body.purpose == "service" and body.allow_plaintext)
     try:
         resolve(parsed)
     except (OSError, ValueError):
@@ -144,7 +146,7 @@ def disallow_origin(body: Origin, user=Depends(admin_user)):
 
 
 def resolve(parsed):
-    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or (80 if parsed.scheme == "http" else 443), type=socket.SOCK_STREAM)
     if not addresses or len(addresses) > 32:
         raise ValueError("No bounded service address")
     ips = []
@@ -383,18 +385,28 @@ def send(cfg, op, body):
 
 
 def https_request(
-    parsed, method, path, body, headers, limit=1024 * 1024, *, resolve_address=None, allow_redirects=False
+    parsed, method, path, body, headers, limit=1024 * 1024, *, resolve_address=None, allow_redirects=False,
+    allow_http=False, cookie_jar=None
 ):
     """Bounded verified transport; caller must authorize the origin before calling."""
+    if parsed.scheme != "https" and not (allow_http and parsed.scheme == "http"):
+        raise ValueError("HTTPS required")
     address = (resolve_address or resolve)(parsed)
-    channel = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443, timeout=10)
+    port = parsed.port or (80 if parsed.scheme == "http" else 443)
+    channel = (http.client.HTTPConnection if parsed.scheme == "http" else http.client.HTTPSConnection)(parsed.hostname, port, timeout=10)
+    cookie_request = None
+    if cookie_jar is not None:
+        from urllib.request import Request
+        cookie_request = Request(parsed.geturl() + path, headers=headers, method=method)
+        cookie_jar.add_cookie_header(cookie_request)
+        headers = dict(cookie_request.header_items())
     deadline = None
     expired = threading.Event()
     try:
         # DNS is resolved once. TLS still verifies the approved hostname (no proxy/redirect path).
-        raw = socket.create_connection((address, parsed.port or 443), timeout=10)
+        raw = socket.create_connection((address, port), timeout=10)
         try:
-            channel.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parsed.hostname)
+            channel.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=parsed.hostname) if parsed.scheme == "https" else raw
         except BaseException:
             raw.close()
             raise
@@ -413,6 +425,8 @@ def https_request(
         deadline.start()
         channel.request(method, path, body=body, headers=headers)
         response = channel.getresponse()
+        if cookie_jar is not None:
+            cookie_jar.extract_cookies(response, cookie_request)
         if 300 <= response.status < 400:
             if allow_redirects:
                 return response.status, {key.lower(): value for key, value in response.getheaders()}, b""

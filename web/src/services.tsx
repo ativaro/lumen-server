@@ -78,6 +78,7 @@ export function Services({
   useEffect(() => {
     action(refresh);
   }, []);
+  const httpsOrigins=origins.filter(o=>o.origin.startsWith("https://"));
   return (
     <section className="panel form-panel service-panel">
       <div className="section-heading">
@@ -116,7 +117,7 @@ export function Services({
           <summary>{tr("Erlaubte Dienstziele verwalten")}</summary>
           <p>
             {tr(
-              "Nur HTTPS. Die Freigabe erlaubt ein Ziel für alle Konten, gibt aber keine Zugangsdaten frei.",
+              "HTTPS empfohlen. HTTP nur nach ausdrücklicher Risikobestätigung für Vault-Abläufe. Die Zielfreigabe gibt keine Zugangsdaten frei.",
             )}
           </p>
           {origins.map((o) => (
@@ -151,13 +152,13 @@ export function Services({
                 .trim()
                 .replace(/\/$/, "");
               run(async () => {
-                await api("/services/origins", { origin });
+                await api("/services/origins", { origin, allow_plaintext:new FormData(f).get("allow_plaintext")==="on" });
                 f.reset();
               });
             }}
           >
             <label>
-              HTTPS
+              {tr("Dienstziel")}
               <input
                 name="origin"
                 type="url"
@@ -166,6 +167,7 @@ export function Services({
                 maxLength={300}
               />
             </label>
+            <label><input name="allow_plaintext" type="checkbox" />{tr("HTTP-Ziel erlauben: Verbindungen sind unverschlüsselt.")}</label>
             <button className="secondary" disabled={busy}>
               {tr("Ziel erlauben")}
             </button>
@@ -329,12 +331,12 @@ export function Services({
               <option value="" disabled>
                 {tr("Erlaubtes Ziel wählen")}
               </option>
-              {origins.map((o) => (
+              {httpsOrigins.map((o) => (
                 <option key={o.origin}>{o.origin}</option>
               ))}
             </select>
           </label>
-          {!origins.length && (
+          {!httpsOrigins.length && (
             <p>
               {tr("Die Serververwaltung muss zuerst ein HTTPS-Ziel erlauben.")}
             </p>
@@ -486,7 +488,7 @@ export function Services({
             )}
           </p>
           <div className="inline-form">
-            <button className="primary" disabled={busy || !origins.length}>
+            <button className="primary" disabled={busy || !httpsOrigins.length}>
               {tr("Verschlüsselt speichern und freigeben")}
             </button>
             <button

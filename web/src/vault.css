@@ -441,6 +441,11 @@
 .vault-use-request { margin-top: 1rem; padding: 1rem; border: 1px solid var(--border); border-radius: 12px; }
 .vault-use-request code { overflow-wrap: anywhere; }
 .vault-use-request pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; }
+.vault-request-steps { padding-inline-start: 1.5rem; display: grid; gap: 1rem; }
+.vault-use-request label.vault-notice { display: flex; flex-direction: row; gap: .75rem; align-items: flex-start; }
+.vault-use-request label.vault-notice input { width: 18px; height: 18px; flex: 0 0 auto; margin-top: .3rem; }
+.vault-request-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-top: 8px; }
+.vault-request-steps details { margin-top: 8px; }
 
 .vault-request-dialog{width:min(680px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto;padding:24px;border:1px solid var(--line);border-radius:20px;background:var(--surface);color:inherit}
 .vault-request-dialog::backdrop{background:#06151bb3;backdrop-filter:blur(4px)}
