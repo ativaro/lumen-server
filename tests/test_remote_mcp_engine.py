@@ -110,15 +110,34 @@ def test_session_grants_exact_remote_alias_and_loads_relevant_skills_on_demand(r
     assert {p["pattern"] for p in session["permission"] if p["permission"] == "skill"} == set(SKILLS)
     payload = next(json.loads(r.content) for r in response.calls if r.url.path.endswith("/prompt_async"))
     assert "Load the lumen-memory skill" not in payload["system"]
+    assert "Unavailable remote MCP connections:" not in payload["system"]
     assert "synthetic-only" not in json.dumps(payload)
 
 
-@pytest.mark.parametrize("status", ["failed", "disabled", "needs_auth"])
-def test_unavailable_configured_mcp_is_honest_and_never_submits_prompt(response, status):
+@pytest.mark.parametrize("status", ["failed", "disabled", "needs_auth", "needs_client_registration", None,
+                                     "https://fixture.invalid/private=synthetic-only", {"private": "synthetic-only"}])
+def test_unavailable_remote_mcp_preserves_chat_and_other_tools_without_secret_status(response, status):
+    available = "m_" + "b" * 12
+    remote = {**REMOTE, available: REMOTE[ALIAS]}
     response.status[ALIAS] = {"status": status, "error": "https://fixture.invalid/mcp?private=synthetic-only"}
-    with pytest.raises(RuntimeError, match="MCP") as failure:
+    response.status[available] = {"status": "connected"}
+    result = engine.respond(task(descriptor(remote_mcp=remote)), "", lambda: None)
+    assert result == "Verified synthetic result"
+    session = next(json.loads(r.content) for r in response.calls if r.url.path == "/session")
+    assert dict(permission=available + "_*", pattern="*", action="allow") in session["permission"]
+    payload = next(json.loads(r.content) for r in response.calls if r.url.path.endswith("/prompt_async"))
+    warning = payload["system"].split("Unavailable remote MCP connections:", 1)[1]
+    safe = status if isinstance(status, str) and status in {"failed", "disabled", "needs_auth", "needs_client_registration"} else "unavailable"
+    assert json.dumps({ALIAS: safe}) in warning and available not in warning
+    assert "synthetic-only" not in json.dumps(payload) and "fixture.invalid" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("status", ["failed", "disabled", "needs_auth", None])
+def test_internal_lumen_mcp_remains_mandatory(response, status):
+    response.status["lumen"] = {"status": status, "error": "synthetic-only"}
+    with pytest.raises(RuntimeError, match="native Werkzeugverbindung") as failure:
         engine.respond(task(descriptor(remote_mcp=REMOTE)), "", lambda: None)
-    assert "synthetic-only" not in str(failure.value) and "fixture.invalid" not in str(failure.value)
+    assert "synthetic-only" not in str(failure.value)
     assert not any(r.url.path in ("/session", "/session/synthetic-session/prompt_async") for r in response.calls)
 
 
@@ -128,6 +147,8 @@ def test_learning_session_ignores_external_descriptor_and_unavailable_status(res
     session = next(json.loads(r.content) for r in response.calls if r.url.path == "/session")
     assert {p["pattern"] for p in session["permission"] if p["permission"] == "skill"} == {"lumen-memory-learning"}
     assert not any(p["permission"] == ALIAS + "_*" for p in session["permission"])
+    payload = next(json.loads(r.content) for r in response.calls if r.url.path.endswith("/prompt_async"))
+    assert ALIAS not in payload["system"]
 
 
 @pytest.mark.parametrize("boundary", ["/session/synthetic-session/message", "/session/status"])
