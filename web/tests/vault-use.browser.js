@@ -39,6 +39,11 @@ async (page) => {
  await page.getByText('Im Browser entsperrt',{exact:true}).waitFor();s=await status();assert(s.loads===1&&s.approve===0,'FaceID executed action');
  await page.getByRole('checkbox').check();await page.getByRole('button',{name:'Diesen Ablauf einmal erlauben',exact:true}).click();
  await page.waitForFunction(()=>window.useFixture.status().approve===1);checks.push('native bridge unlock then separate explicit exact plan approval');
+ await fresh('?flow=1');
+ await page.getByText('Formulardaten: application/x-www-form-urlencoded',{exact:true}).waitFor();
+ assert(await page.locator('code').filter({hasText:'flow ← /flow_id'}).count()===1,'capture reference not reviewable');
+ assert(await page.locator('code').filter({hasText:'/session/{flow}'}).count()===1,'symbolic path not reviewable');
+ checks.push('generic response references and form encoding visible in exact plan');
  await fresh('?mode=native');await page.setViewportSize({width:390,height:844});
  assert(await page.getByRole('button',{name:'Dieses Dienstziel zulassen',exact:true}).count()===0,'mobile admin privilege');
  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'390px horizontal overflow');

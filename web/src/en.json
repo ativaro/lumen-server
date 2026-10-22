@@ -4230,5 +4230,7 @@
   "Zugriffsanfrage schließen": "Close access request",
   "Prüfe das Dienstziel und den angefragten Ablauf. Zugangsdaten bleiben bis zu deiner konkreten Freigabe im Tresor.": "Review the service destination and requested plan. Credentials remain in your vault until you approve the specific action.",
   "Diese Anfrage ist nicht gültig.": "This request is not valid.",
-  "Anfrage wird geprüft …": "Checking request …"
+  "Anfrage wird geprüft …": "Checking request …",
+  "Formulardaten: application/x-www-form-urlencoded": "Form data: application/x-www-form-urlencoded",
+  "Antwortwert bleibt im Connector:": "Response value stays in the connector:"
 }

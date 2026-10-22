@@ -5,7 +5,7 @@ import type { VaultWorker } from "./vault-client";
 
 type Entry={id:string;title:string;kind:string;origin:string};
 type Catalogue={scope:string;version_id:string;entries:Entry[];stale:boolean};
-type HttpStep={method:string;path:string;body:unknown;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
+type HttpStep={method:string;path:string;body:unknown;encoding?:"json"|"form_urlencoded";capture_values?:Record<string,string>;capture_token?:string|null;expect?:{pointer:string;equals:unknown}|null};
 export type VaultUseRequest={id:string;scope:string;version_id:string;entry_id:string;title:string;origin:string;
   action:({kind?:undefined}&HttpStep)|{kind:"http";requests:HttpStep[]};reason:string;state:string;expired:boolean;target_approval_required:boolean;can_approve_target:boolean};
 
@@ -24,7 +24,9 @@ export function VaultRequestPlan({row}:{row:VaultUseRequest}) {
     {row.action.kind==="http"&&<p>{tr("Ein Ablauf · eine Freigabe. Jeder Schritt wird höchstens einmal ausgeführt.")}</p>}
     <ol className="vault-request-steps">{(row.action.kind==="http"?row.action.requests:[row.action]).map((step,index)=><li key={index}>
       <code>{step.method} {row.origin}{step.path}</code>
+      {step.encoding==="form_urlencoded"&&<small>{tr("Formulardaten: application/x-www-form-urlencoded")}</small>}
       {step.body!=null&&(row.action.kind==="http"?<details><summary>{tr("Anfragedetails")}</summary><pre>{JSON.stringify(step.body,null,2)}</pre></details>:<pre>{JSON.stringify(step.body,null,2)}</pre>)}
+      {Object.entries(step.capture_values||{}).map(([name,path])=><small key={name}>{tr("Antwortwert bleibt im Connector:")} <code>{name} ← {path}</code></small>)}
       {step.capture_token&&<small>{tr("Sitzungstoken bleibt im Connector.")} <code>{step.capture_token}</code></small>}
       {step.expect&&<small>{tr("Antwort prüfen:")} <code>{step.expect.pointer} = {JSON.stringify(step.expect.equals)}</code></small>}
     </li>)}</ol>

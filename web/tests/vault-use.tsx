@@ -30,6 +30,12 @@ const fakeWorker={call:async(operation:string)=>{if(operation==='catalogue')retu
 const root=createRoot(document.getElementById('root')!);const params=new URLSearchParams(location.search),mode=params.get('mode');
 if(mode==='native')row.can_approve_target=false;
 if(params.get('ready')==='1')row.target_approval_required=false;
+if(params.get('flow')==='1')row.action={kind:'http',requests:[
+ {method:'POST',path:'/session/start',body:{client_id:row.origin},capture_values:{flow:'/flow_id'}},
+ {method:'POST',path:'/session/{flow}',body:{username:{$vault:'username'},password:{$vault:'password'}},capture_values:{authorization:'/code'}},
+ {method:'POST',path:'/session/token',encoding:'form_urlencoded',body:{grant_type:'authorization_code',code:{$response:'authorization'}},capture_token:'/access_token'},
+ {method:'GET',path:'/status',body:null}
+]};
 function render(){
  root.render(<main className="panorama" style={{padding:24,maxWidth:760,margin:'auto'}}><h1>Lumen Vault</h1>{mode==='assistant'?<VaultAssistant scope="personal" requestId={row.id} worker={fakeWorker as any} version={version} revision={0} busy={false} signal={new AbortController().signal} isCurrent={()=>true}/>:mode==='native'?<VaultRequestContent userId={user} request={{...row}} persistentUnlock={false} refresh={async()=>render()}/>:<VaultRequestPrompt userId={user} unlockedScope={null}/>}</main>);
 }
