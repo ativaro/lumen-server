@@ -165,13 +165,13 @@ def test_rerun_and_replay_retain_scope_and_conversation_link(isolated_database):
     assert any(r['kind']=='conversation' and r['resource_id']==rerun.json()['conversation_id'] for r in client.get('/api/project-collections/'+p['id']).json()['links'])
 
 
-def test_live_source_budget_counts_prior_reads(isolated_database):
+def test_live_source_portions_remain_readable_after_prior_reads(isolated_database):
     from psycopg.types.json import Jsonb
     client,user,p,note=setup();first=start(client,p).json()['task'];task=raw(first['id'])
     with connection() as db:
         db.execute("INSERT INTO assistant_tool_calls(id,task_id,workspace_id,actor_id,name,arguments,state,result) VALUES(%s,%s,%s,%s,'lumen_project_source_read','{}','completed',%s)",(uuid4(),first['id'],user['workspace_id'],user['id'],Jsonb(dict(text='x'*60000))))
-    with pytest.raises(HTTPException) as error:tools.invoke(task,'lumen_project_source_read',dict(id=note['id'],kind='note',revision=1),uuid4())
-    assert error.value.status_code==413
+    result=tools.invoke(task,'lumen_project_source_read',dict(id=note['id'],kind='note',revision=1),uuid4())
+    assert result['text'] and result['source']['id']==note['id']
 
 
 @pytest.mark.parametrize('change',['edit','unlink'])

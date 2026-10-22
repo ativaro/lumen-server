@@ -42,22 +42,47 @@ func process(source, directory string) (Metadata, error) {
 	}
 	defer f.Close()
 	stat, err := f.Stat()
-	if err != nil || !stat.Mode().IsRegular() || stat.Size() > 64*1024*1024 {
+	if err != nil || !stat.Mode().IsRegular() {
 		return metadata, errors.New("source_limit")
 	}
 	config, format, err := image.DecodeConfig(f)
 	if err != nil || (format != "jpeg" && format != "png") {
 		return metadata, errors.New("invalid_image")
 	}
-	if config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40000000 {
-		return metadata, errors.New("pixel_limit")
+	if config.Width <= 0 || config.Height <= 0 {
+		return metadata, errors.New("invalid_image")
 	}
-	f.Seek(0, 0)
-	img, err := imaging.Decode(f, imaging.AutoOrientation(true))
+	decode := f
+	prepared := false
+	if data, readErr := os.ReadFile(filepath.Join(directory, "preview-source.json")); readErr == nil {
+		if len(data) > 1024 || json.Unmarshal(data, &metadata) != nil || metadata.Format != format ||
+			!((metadata.Width == config.Width && metadata.Height == config.Height) || (metadata.Width == config.Height && metadata.Height == config.Width)) {
+			return metadata, errors.New("invalid_image")
+		}
+		decode, err = os.Open(filepath.Join(directory, "preview-source.png"))
+		if err != nil {
+			return metadata, errors.New("invalid_image")
+		}
+		defer decode.Close()
+		working, _, err := image.DecodeConfig(decode)
+		if err != nil || working.Width <= 0 || working.Height <= 0 || int64(working.Width)*int64(working.Height) > 8000000 {
+			return metadata, errors.New("resource_budget")
+		}
+		prepared = true
+	} else if !os.IsNotExist(readErr) {
+		return metadata, errors.New("invalid_image")
+	} else if int64(config.Width)*int64(config.Height) > (1024*1024*1024)/16 {
+		// Full-resolution edits need pixels; previews use the pre-decoded working raster.
+		return metadata, errors.New("resource_budget")
+	}
+	decode.Seek(0, 0)
+	img, err := imaging.Decode(decode, imaging.AutoOrientation(!prepared))
 	if err != nil {
 		return metadata, errors.New("invalid_image")
 	}
-	metadata.Width, metadata.Height, metadata.Format = img.Bounds().Dx(), img.Bounds().Dy(), format
+	if !prepared {
+		metadata.Width, metadata.Height, metadata.Format = img.Bounds().Dx(), img.Bounds().Dy(), format
+	}
 	edited := false
 	if recipe, readErr := os.ReadFile(filepath.Join(directory, "recipe.json")); readErr == nil {
 		f.Seek(0, 0)

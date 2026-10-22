@@ -39,12 +39,9 @@ def run(directory, models, parent):
         with (Path(models) / name).open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise RuntimeError("Model checksum mismatch")
-    Image.MAX_IMAGE_PIXELS = 40000000
-    with Image.open(Path(directory) / "original") as source:
-        if source.format not in ("JPEG", "PNG") or source.width * source.height > 40000000:
-            raise ValueError("Unsupported image")
-        image = ImageOps.exif_transpose(source).convert("RGB")
-    del source
+    from .photo_decode import working_image
+    image, _ = working_image(Path(directory) / 'original')
+    image = image.convert('RGB')
     image.thumbnail((1600, 1600))
     pixels = np.asarray(image)
     detector = dlib.get_frontal_face_detector()

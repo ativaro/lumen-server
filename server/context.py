@@ -1,6 +1,9 @@
 """Explicit task context: revision-bound references or user-confirmed snapshots."""
 
 import hashlib
+import os
+from pathlib import Path
+import tempfile
 from time import monotonic
 from typing import Literal
 from uuid import UUID
@@ -62,7 +65,7 @@ def ensure_audience(db, storage_ids, destination):
         raise HTTPException(403, "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.")
 
 
-def read(db, ref, *, metadata_only=False, destination=None):
+def read(db, ref, *, metadata_only=False, destination=None, offset=0):
     if ref['kind'] == 'conversation':
         return conversation(db, ref, metadata_only=metadata_only, destination=destination)
     if ref['kind'] not in ('note', 'file'):
@@ -94,30 +97,33 @@ def read(db, ref, *, metadata_only=False, destination=None):
     ensure_audience(db, [row["workspace_id"]], destination)
     if row["version"] != ref["revision"]:
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
-    from .resource_text import capability, extract
+    from .resource_text import capability, read_portion
     supported=capability(row)
     if not supported['supported']:
         raise HTTPException(400,supported['reason'])
     if metadata_only:
         return dict(title=row["name"], text="")
-    if supported['format']!='text' and not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('lumen:document-parser',0)) AS ok").fetchone()['ok']:
+    if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('lumen:document-parser',0)) AS ok").fetchone()['ok']:
         raise HTTPException(503,'Der Dokumentleser ist beschäftigt. Bitte später erneut versuchen.')
     try:
-        with open_content(row["id"]) as source:
-            data = source.read(supported['limits']['bytes']+1)
-        if len(data) != row["size"] or hashlib.sha256(data).hexdigest() != row["sha256"]:
-            raise HTTPException(409, "Der Dateiinhalt stimmt nicht mit dieser Version überein.")
-        value=extract(data,supported['format'])
+        from .source_stream import verified_copy
+        directory = Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'document-jobs'
+        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
+            verified_copy(source, pinned, row, directory)
+            value=read_portion(pinned,supported['format'],offset)
         current=db.execute('SELECT version,sha256,size,workspace_id FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
         if not current or any(current[key]!=row[key] for key in ('version','sha256','size','workspace_id')):
             raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
         ensure_audience(db,[current['workspace_id']],destination)
-        result=dict(title=row['name'],text=value)
+        result=dict(title=row['name'],**value)
         if supported['format']!='text':
             result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'])
         return result
-    except (OSError, UnicodeError):
-        raise HTTPException(409, "Die Kontextdatei kann nicht gelesen werden.") from None
+    except ValueError:
+        raise HTTPException(409, 'Der Dateiinhalt stimmt nicht mit dieser Version überein.') from None
+    except OSError:
+        raise HTTPException(503, 'Die Datei kann derzeit nicht verarbeitet werden. Prüfe Erreichbarkeit und freien temporären Speicher.') from None
 
 
 def conversation(db, ref, *, metadata_only=False, destination=None):
@@ -171,6 +177,8 @@ def prepare(db, refs, *, destination=None):
             raise HTTPException(504, 'Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.')
         value = ref.model_dump(mode="json")
         content = read(db, value, destination=destination)
+        if ref.mode == 'copy' and content.get('truncated'):
+            raise HTTPException(422, 'Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.')
         total += len(content["text"])
         if total > 60000:
             raise HTTPException(413, "Die gewählten Inhalte überschreiten 60.000 Zeichen.")
@@ -203,17 +211,20 @@ def text(db, refs, *, destination=None):
                 header += f"\nEarlier AI analysis; task {evidence['task_id']}, conversation {evidence['conversation_id']}, roles user/assistant, revision {evidence['revision']}, SHA-256 {evidence['sha256']}"
             else:
                 header += f"\nFile {evidence['file_id']}, version {evidence['version']}, SHA-256 {evidence['sha256']}"
+        if item.get('next_offset') is not None:
+            header += f"\nPartial source. Read the remaining file with lumen_files_read (or lumen_project_source_read in a project), id {ref['id']}, offset {item['next_offset']}. Do not claim a full summary before reading the remaining portions."
         parts.append(header + '\n' + item['text'])
     return '\n\n'.join(parts)
 
 
 @router.post("/context/preview")
-def preview(body: ContextRef, user=Depends(current_user)):
+def preview(body: ContextRef, offset: int=Query(0,ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db,app_request(db,user) as user:
         if restricted(user):
             source_access(db,user,[],[body.model_dump(mode='json')])
             if body.kind=='file':source_metadata(db,body.model_dump(mode='json'),current_user_file=True)
-        return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"))}
+        return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"), offset=offset)}
+
 
 
 @router.post('/context/capability')

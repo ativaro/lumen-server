@@ -151,7 +151,7 @@ def inventory(db, task, project_id, offset, user):
                 next_offset=offset+50 if len(scope['sources'])>offset+50 else None)
 
 
-def read(task,user,ref):
+def read(task,user,ref,*,offset=0):
     from .context import read as context_read
     from .project_collections import grant
     scope=bound(task)
@@ -159,10 +159,8 @@ def read(task,user,ref):
     grant(user,ref['kind'])
     with connection(user['id']) as db:
         allowed(db,scope,ref)
-        value=context_read(db,ref,destination=task['workspace_id'])
+        value=context_read(db,ref,destination=task['workspace_id'],offset=offset)
         allowed(db,scope,ref)
-        used=db.execute("SELECT coalesce(sum(length(result->>'text')),0) AS characters FROM assistant_tool_calls WHERE task_id=%s AND name=%s AND state='completed'",(task['id'],READ_TOOL)).fetchone()['characters']
-        if used+task.get('_project_chat_characters',0)+len(value['text'])>60000:raise HTTPException(413,'Die gelesenen Projektquellen überschreiten 60.000 Zeichen.')
     evidence=value.get('evidence',dict(sha256=hashlib.sha256(value['text'].encode()).hexdigest(),revision=ref['revision']))
     return dict(**value,source={**ref,'mode':'reference'},provenance=evidence,project_id=str(scope['project_id']))
 

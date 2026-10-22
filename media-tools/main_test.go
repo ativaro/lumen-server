@@ -111,7 +111,7 @@ func TestProcessBoundsFormatsAndTransparentPNG(t *testing.T) {
 	binary.BigEndian.PutUint32(oversized[20:24], 100000)
 	binary.BigEndian.PutUint32(oversized[29:33], crc32.ChecksumIEEE(oversized[12:29]))
 	os.WriteFile(path, oversized, 0600)
-	if _, err := process(path, dir); err == nil || err.Error() != "pixel_limit" {
+	if _, err := process(path, dir); err == nil || err.Error() != "resource_budget" {
 		t.Fatalf("unbounded decode: %v", err)
 	}
 }

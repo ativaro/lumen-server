@@ -255,15 +255,15 @@ def test_access_change_during_extraction_withholds_the_result(monkeypatch):
 
     _, user = account()
     file = stored(user)
-    extract = resource_text.extract
+    extract = resource_text.read_portion
 
-    def changed(data, format):
-        result = extract(data, format)
+    def changed(data, format, offset=0):
+        result = extract(data, format, offset)
         with connection() as db:
             db.execute("UPDATE files SET purpose='context' WHERE id=%s", (file["id"],))
         return result
 
-    monkeypatch.setattr(resource_text, "extract", changed)
+    monkeypatch.setattr(resource_text, "read_portion", changed)
     with pytest.raises(HTTPException):
         tools.invoke(task_for(user), "lumen_files_read", {"id": str(file["id"])}, uuid4())
 
@@ -276,17 +276,17 @@ def test_desktop_drive_revocation_during_extraction_withholds_the_result(monkeyp
     file = stored(user)
     task = task_for(user)
     task["tool_device_id"] = device["id"]
-    extract = resource_text.extract
+    extract = resource_text.read_portion
 
-    def changed(data, format):
-        result = extract(data, format)
+    def changed(data, format, offset=0):
+        result = extract(data, format, offset)
         response = client.put(
             f"/api/devices/{device['id']}/permissions", json={"capabilities": ["artifacts", "tasks"]}
         )
         assert response.status_code == 200, response.text
         return result
 
-    monkeypatch.setattr(resource_text, "extract", changed)
+    monkeypatch.setattr(resource_text, "read_portion", changed)
     with pytest.raises(HTTPException) as error:
         tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403

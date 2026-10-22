@@ -65,7 +65,7 @@ def test_capability_is_metadata_only_and_keeps_plain_text_compatibility(monkeypa
     monkeypatch.setattr(subprocess,'run',lambda *a,**kw:pytest.fail('Capability ran a parser'))
     assert resource_text.capability(dict(name='slides.pptx',mime='application/octet-stream',size=40))['supported']
     assert not resource_text.capability(dict(name='model.iso',mime='application/octet-stream',size=40))['supported']
-    assert not resource_text.capability(dict(name='slides.pptx',mime='application/octet-stream',size=64*1024**2+1))['supported']
+    assert resource_text.capability(dict(name='slides.pptx',mime='application/octet-stream',size=64*1024**2+1))['supported']
     assert resource_text.extract(b'','text')==''
 
 

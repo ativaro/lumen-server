@@ -33,11 +33,11 @@ def test_office_capability_preview_and_post_read_revision_guard(isolated_databas
     assert 'Paragraph 1' in preview.json()['text'] and 'VCF source decision' in preview.json()['text']
     assert preview.json()['evidence']['sha256']==hashlib.sha256(data).hexdigest()
     from server import resource_text
-    original=resource_text.extract
-    def revoked(data,format):
+    original=resource_text.read_portion
+    def revoked(data,format,offset=0):
         with connection() as db: db.execute('UPDATE files SET trashed=true WHERE id=%s',(file['id'],))
-        return original(data,format)
-    monkeypatch.setattr(resource_text,'extract',revoked)
+        return original(data,format,offset)
+    monkeypatch.setattr(resource_text,'read_portion',revoked)
     response=client.post('/api/context/preview',json=ref)
     assert response.status_code in (403,404,409)
 

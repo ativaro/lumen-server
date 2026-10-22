@@ -78,17 +78,9 @@ def process(task, check, progress):
     root().mkdir(parents=True, mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=str(task["id"]) + "-", dir=root()) as temporary:
         directory = Path(temporary)
-        digest, count = hashlib.sha256(), 0
+        from .source_stream import verified_copy
         with open_content(row["id"]) as source, (directory / "original").open("xb") as out:
-            while block := source.read(1024 * 1024):
-                check()
-                count += len(block)
-                if count > 64 * 1024**2:
-                    raise RuntimeError("Das Foto überschreitet das Größenlimit von 64 MiB.")
-                digest.update(block)
-                out.write(block)
-        if count != row["size"] or digest.hexdigest() != row["sha256"]:
-            raise RuntimeError("Der Foto-Inhalt stimmt nicht mit dieser Dateiversion überein.")
+            verified_copy(source, out, row, directory, check)
         with (directory / "result.json").open("wb") as output:
             child = subprocess.Popen(
                 [python(), "-m", "server.photo_inference", temporary, str(models()), str(os.getpid())],

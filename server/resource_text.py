@@ -1,5 +1,7 @@
 """One bounded, read-only document capability and extractor for explicit AI sources."""
 from pathlib import Path
+import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -23,14 +25,44 @@ def capability(row):
     suffix = Path(row.get('name', '')).suffix.lower()
     mime = row['mime']
     format = 'pdf' if mime == 'application/pdf' or suffix == '.pdf' else 'text' if mime in TEXT_MIMES else (suffix if suffix in OFFICE_SUFFIXES else OFFICE_MIMES.get(mime, '')).lstrip('.')
-    maximum = 10*1024**2 if format == 'pdf' else 64*1024**2 if format in {v[1:] for v in OFFICE_SUFFIXES} else MAX_TEXT
     reason = '' if format else 'Dieser Dateityp ist nicht als Textquelle unterstützt.'
-    if row['size'] > maximum:
-        reason = 'Die Datei überschreitet die Lesegrenze für dieses Format.'
-    limits=dict(bytes=maximum, characters=MAX_TEXT)
-    if format == 'pdf':limits.update(pages=100,seconds=8,memory_bytes=512*1024**2)
-    elif '.'+format in OFFICE_SUFFIXES:limits.update(zip_entries=10000,xml_part_bytes=8*1024**2,xml_total_bytes=32*1024**2,seconds=8,memory_bytes=384*1024**2)
+    limits=dict(characters=MAX_TEXT, seconds=8, memory_bytes=512*1024**2, paginated=True)
     return dict(supported=bool(format) and not reason, readable=None, format=format, limits=limits, reason=reason)
+
+
+def read_portion(stream, format, offset=0):
+    """Keep originals on disk and return one resumable, bounded text portion."""
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise HTTPException(422, 'Ungültiger Leseabschnitt.')
+    if format not in {'text', 'pdf', *(v[1:] for v in OFFICE_SUFFIXES)}:
+        raise HTTPException(422, 'Dieser Dateityp ist nicht als Textquelle unterstützt.')
+    try:
+        descriptor = stream.fileno()
+    except (AttributeError, io.UnsupportedOperation):
+        with tempfile.TemporaryFile() as pinned:
+            stream.seek(0)
+            while block := stream.read(1024**2):
+                pinned.write(block)
+            pinned.flush()
+            return read_portion(pinned, format, offset)
+    try:
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(
+                [sys.executable, '-I', str(Path(__file__).with_name('resource_portion_worker.py')), str(descriptor), format, str(offset)],
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                pass_fds=(descriptor,), timeout=8, env={'LANG': 'C.UTF-8'},
+            )
+            output.seek(0)
+            raw = output.read(300001)
+        if result.returncode or len(raw) > 300000:
+            raise ValueError('Parser resource budget or invalid document')
+        value = json.loads(raw)
+        text, cursor = value['text'], value['next_offset']
+        if not isinstance(text, str) or len(text) > MAX_TEXT or '\0' in text or (cursor is not None and (type(cursor) is not int or cursor != offset + len(text) or cursor <= offset)):
+            raise ValueError('Invalid portion')
+        return dict(text=text, next_offset=cursor, truncated=cursor is not None)
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        raise HTTPException(422, 'Dieser Abschnitt konnte nicht gelesen werden. Die Datei ist ungültig, verschlüsselt oder die Verarbeitung benötigt mehr Arbeitsspeicher beziehungsweise Zeit.') from None
 
 
 def extract(data, format):

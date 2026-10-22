@@ -32,17 +32,9 @@ def process(task, check, progress):
     root().mkdir(parents=True, mode=0o700, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=str(task["id"]) + "-", dir=root()) as temporary:
         directory = Path(temporary)
-        digest, count = hashlib.sha256(), 0
+        from .source_stream import verified_copy
         with open_content(row["id"]) as source, (directory / "original").open("xb") as out:
-            while block := source.read(1024 * 1024):
-                check()
-                count += len(block)
-                if count > 64 * 1024**2:
-                    raise RuntimeError("Das Foto überschreitet das Größenlimit von 64 MiB.")
-                digest.update(block)
-                out.write(block)
-        if count != row["size"] or digest.hexdigest() != row["sha256"]:
-            raise RuntimeError("Der Foto-Inhalt stimmt nicht mit dieser Dateiversion überein.")
+            verified_copy(source, out, row, directory, check)
         if task.get("photo_recipe"):
             (directory / "recipe.json").write_text(json.dumps(task["photo_recipe"]))
 
@@ -110,6 +102,11 @@ def process(task, check, progress):
             (directory / "recipe.json").rename(directory / "applied-recipe.json")
         if task["kind"] == "photo_ocr":
             (directory / "ocr.request").touch()
+        if not task.get('photo_recipe'):
+            from .photo_analysis import python
+            progress('Vorschau wird speicherschonend vorbereitet …')
+            if run([python(), '-m', 'server.photo_decode', temporary, str(os.getpid())], 'decode.log', 90):
+                raise RuntimeError('Die Bildvorschau konnte nicht erstellt werden. Prüfe Bildformat, Arbeitsspeicher und Verarbeitungszeit. Das Original bleibt erhalten.')
         code = run(
             [
                 sys.executable,
@@ -145,8 +142,8 @@ def process(task, check, progress):
                 raise RuntimeError(
                     "Die gewählte Bearbeitung ist ungültig oder überschreitet die Grenze für Ausschnitt oder Pinselarbeit."
                 )
-            if data.get("error") == "pixel_limit":
-                raise RuntimeError("Dieses Bild überschreitet die Grenze von 40 Megapixeln für Vorschauen.")
+            if data.get("error") == "resource_budget":
+                raise RuntimeError('Für diese Bearbeitung reicht der verfügbare Arbeitsspeicher nicht aus. Das Original bleibt erhalten.')
             raise RuntimeError(
                 "Das Bild konnte nicht verarbeitet werden. Prüfe JPEG/PNG-Datei und Serverspeicher."
             )
@@ -156,7 +153,6 @@ def process(task, check, progress):
             or type(data.get("height")) is not int
             or data["width"] <= 0
             or data["height"] <= 0
-            or data["width"] * data["height"] > 40000000
         ):
             raise RuntimeError("Die Bildverarbeitung lieferte ungültige Metadaten.")
         images = {}
