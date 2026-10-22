@@ -71,6 +71,7 @@ def decision_schema(catalogue, tools=()):
     schema["description"] = (
         "Next worker decision: request a real operation, or answer after the task is fulfilled."
     )
+    schema["properties"]["action"]["enum"] = sorted({c["properties"]["action"]["const"] for c in choices})
     schema["properties"]["tool"]["enum"] = ["", *(item["name"] for item in tools)]
     schema["anyOf"] = choices
     return schema
@@ -142,7 +143,8 @@ def run(task, context, check, respond):
     from . import assistant_tools
 
     app_tools = bool(task.get("tools_enabled") and not task.get("routine_id"))
-    for _ in range(19 if app_tools else 7):
+    selection_errors = 0
+    for _ in range(21 if app_tools else 7):
         check()
         tools = assistant_tools.catalogue(task) if app_tools else []
         tool_calls = assistant_tools.history(task) if app_tools else []
@@ -201,6 +203,14 @@ def run(task, context, check, respond):
                 'For server RAM, use {"action":"tool","tool":"lumen_system_status","arguments":{}}. '
                 "An empty history means you have not queried the database yet, not that it is empty."
             )
+            if selection_errors:
+                instruction += (
+                    "\nDecision feedback: service_not_delegated. No service request was dispatched. "
+                    "action=call accepts only IDs from the explicitly allowed service metadata. "
+                    "Published Vault entry references are not delegated service IDs. "
+                    "Use the available application tools with action=tool to discover stored entries and supported usage, "
+                    "or answer honestly if the requested action is unsupported. Never invent a grant or infer absence from a rejected decision."
+                )
         if task.get("routine_id"):
             from .findings import Evaluation
 
@@ -266,6 +276,9 @@ def run(task, context, check, respond):
         if len(calls) >= 6:
             raise RuntimeError("Das Limit von sechs Dienstanfragen wurde erreicht.")
         if str(choice.service_id) not in {r["id"] for r in task["service_refs"]}:
+            if app_tools and selection_errors < 2:
+                selection_errors += 1
+                continue
             raise RuntimeError("Das Modell hat einen nicht freigegebenen Dienst gewählt.")
         method = next(
             (

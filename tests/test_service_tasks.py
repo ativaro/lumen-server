@@ -1,8 +1,54 @@
 import json
+import pytest
 from uuid import uuid4
 from test_service_access import setup_service, SECRET
 from test_auth import account
 from server import worker, service_access as broker
+
+
+def test_invalid_service_choice_can_recover_to_vault_metadata_without_a_service_call(monkeypatch, tmp_path):
+    from server import vault_catalogue
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, user = account()
+    entry = dict(id="published-login-reference", title="Synthetic login", kind="login", origin="")
+    monkeypatch.setattr(vault_catalogue, "catalogues", lambda user: [
+        dict(scope="personal", entries=[entry], stale=False, updated="2026-10-22T00:00:00Z")
+    ])
+    dispatched = []
+    monkeypatch.setattr(broker, "propose", lambda *a, **k: dispatched.append(a))
+    replies = iter([
+        dict(action="call", service_id=str(uuid4()), operation="status", body={}),
+        dict(action="tool", tool="lumen_vault_entries", arguments=dict(query="Synthetic login")),
+        dict(action="answer", text="Der Login ist gespeichert, hat aber keinen konfigurierten API-Zugang."),
+    ])
+    protocols = []
+    def respond(task, *args):
+        protocols.append(task["_service_protocol"])
+        return json.dumps(next(replies))
+    monkeypatch.setattr(worker, "respond", respond)
+    task = client.post("/api/tasks", json=dict(prompt="Ist mein Login gespeichert?", idempotency_key=str(uuid4()))).json()
+    worker.execute(task["id"])
+    result = client.get("/api/tasks/" + task["id"]).json()
+    assert result["state"] == "completed" and "Login ist gespeichert" in result["result"]
+    assert not dispatched
+    assert "service_not_delegated" in protocols[1]
+    assert [c["name"] for c in client.get("/api/tasks/" + task["id"] + "/tools").json()] == ["lumen_vault_entries"]
+
+
+def test_invalid_service_recovery_is_bounded_and_never_dispatches(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    client, _ = account()
+    decisions = []
+    def respond(*args):
+        decisions.append(True)
+        return json.dumps(dict(action="call", service_id=str(uuid4()), operation="status"))
+    monkeypatch.setattr(worker, "respond", respond)
+    monkeypatch.setattr(broker, "propose", lambda *a, **k: pytest.fail("must never dispatch"))
+    task = client.post("/api/tasks", json=dict(prompt="Check my saved login", idempotency_key=str(uuid4()))).json()
+    worker.execute(task["id"])
+    result = client.get("/api/tasks/" + task["id"]).json()
+    assert result["state"] == "failed" and len(decisions) == 3
+    assert client.get("/api/tasks/" + task["id"] + "/tools").json() == []
 
 
 def test_explicit_service_task_reads_waits_and_resumes_after_exact_approval(monkeypatch, tmp_path):
@@ -237,6 +283,9 @@ def test_service_decision_schema_binds_operation_body_and_identity():
         ]
     )
     validator = Draft202012Validator(schema)
+    assert schema["properties"]["action"]["enum"] == ["answer", "call"]
+    assert decision_schema([])["properties"]["action"]["enum"] == ["answer"]
+    assert decision_schema([], [{"name": "read", "inputSchema": {"type": "object"}}])["properties"]["action"]["enum"] == ["answer", "tool"]
     valid = {"action": "call", "service_id": identity, "operation": "read", "body": {}}
     validator.validate(valid)
     validator.validate({**valid, "operation": "write", "body": {"title": "Changed"}})

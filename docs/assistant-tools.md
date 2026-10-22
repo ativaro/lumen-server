@@ -53,6 +53,33 @@ path and its activity history; MCP cannot impersonate another user or select ano
 - Existing queued tasks and scheduled routines retain their previous tool scope;
   enabling this feature does not silently expand an existing automatic schedule.
 
+## Vault discovery and service decisions
+
+`lumen_vault_entries` searches published labels, not decrypted Vault contents.
+`catalogue_state` distinguishes `current`, `needs_refresh` and `not_published`;
+an empty result never proves that no saved login exists. An empty `origin` means
+no HTTPS origin was published; the stored entry may still have a website or an
+HTTP address. Each row separately
+reports `api_request_supported`: the current API connector accepts token entries
+with an HTTPS origin. A saved login can exist without this capability. This flag
+is not consent; `lumen_vault_request` still requires exact approval and rechecks
+the current entry, account, origin policy and Vault revision.
+
+Vault entry references are arguments to Vault tools, not delegated service IDs.
+The decision schema lists only action types currently available. If an interactive
+model nevertheless selects an undelegated service, the worker dispatches nothing
+and gives the model at most two corrective decisions. The model chooses the next
+available tool or explains the unsupported action itself. Repeated invalid choices
+fail closed; operation budgets, revocation and approval rules remain unchanged.
+There is no service-name, language or smart-home keyword routing.
+
+The native Desktop also has generic HTTP/RPC, browser-login and SSH tools that
+inject credentials locally. Those executors are not yet available to the Server
+assistant. This is a capability gap, not a reason to call a saved login absent,
+request its secret in chat, or convert a password into an API token. Adding those
+capabilities requires a generic isolated executor and current user consent, not
+a connector hard-coded for one household or service.
+
 ## Opening Drive results
 
 Both `lumen_files_search` and `lumen_drive_search` return `open_url` and

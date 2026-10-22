@@ -120,15 +120,19 @@ def remove(scope: str, user=Depends(current_user)):
 
 
 def entries(user, query="", offset=0):
+    published = catalogues(user)
     rows = [
-        dict(e, scope=c["scope"], stale=c["stale"], updated=c["updated"])
-        for c in catalogues(user)
+        dict(e, scope=c["scope"], stale=c["stale"], updated=c["updated"],
+             api_request_supported=e["kind"] == "token" and bool(e["origin"]))
+        for c in published
         for e in c["entries"]
         if query.casefold() in (e["title"] + " " + e["origin"]).casefold()
     ]
     return dict(
         entries=rows[offset : offset + 20],
         next_offset=offset + 20 if len(rows) > offset + 20 else None,
+        catalogue_state="needs_refresh" if any(c["stale"] for c in published) else "current" if published else "not_published",
+        catalogue_scope="published_entries",
         requires_confirmation=True,
         secrets_available=False,
     )

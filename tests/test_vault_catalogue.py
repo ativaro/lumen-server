@@ -62,6 +62,29 @@ def test_catalogue_allowlist_account_scope_and_locked_model_visibility(monkeypat
     assert not any("approve" in x["name"] for x in tools.catalogue(task_for(user)))
 
 
+def test_assistant_catalogue_distinguishes_stored_login_from_supported_api_and_stale_absence(monkeypatch):
+    client, user, body, token = setup(monkeypatch)
+    login = dict(id=str(uuid4()), title="Synthetic login", kind="login", origin="")
+    client.put("/api/vault/assistant/catalogue", json={**body, "entries": [token, login]}).raise_for_status()
+    result = tools.invoke(task_for(user), "lumen_vault_entries", {}, uuid4())
+    assert result["catalogue_state"] == "current"
+    assert result["catalogue_scope"] == "published_entries"
+    by_id = {entry["id"]: entry for entry in result["entries"]}
+    assert by_id[token["id"]]["api_request_supported"] is True
+    assert by_id[login["id"]]["api_request_supported"] is False
+    assert by_id[login["id"]]["kind"] == "login"
+    unmatched = tools.invoke(task_for(user), "lumen_vault_entries", dict(query="not-in-published-labels"), uuid4())
+    assert unmatched["entries"] == [] and unmatched["catalogue_state"] == "current"
+    newer = str(uuid4())
+    client.post("/api/vault/personal/versions/" + newer, params=dict(expected=body["version_id"]),
+                content=bytes.fromhex("03d9a29a67fb4bb501000400") + b"new").raise_for_status()
+    stale = tools.invoke(task_for(user), "lumen_vault_entries", {}, uuid4())
+    assert stale["entries"] == [] and stale["catalogue_state"] == "needs_refresh"
+    other, stranger = account()
+    unpublished = tools.invoke(task_for(stranger), "lumen_vault_entries", {}, uuid4())
+    assert unpublished["entries"] == [] and unpublished["catalogue_state"] == "not_published"
+
+
 def test_exact_consent_cancel_replay_and_credential_reflection(monkeypatch):
     client, user, body, entry = setup(monkeypatch)
     calls = []
