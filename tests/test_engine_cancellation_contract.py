@@ -150,6 +150,8 @@ class EngineCancellationTests(unittest.TestCase):
         self.namespace = dict(
             __name__="engine_audit.engine",
             __package__="engine_audit",
+            __file__=str(Path(__file__).parents[1] / "server/engine.py"),
+            Path=Path,
             asyncio=asyncio,
             ThreadPoolExecutor=ThreadPoolExecutor,
             nullcontext=nullcontext,
@@ -165,7 +167,7 @@ class EngineCancellationTests(unittest.TestCase):
             n
             for n in ast.parse(path.read_text()).body
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name in ("respond", "assistant_messages", "_structured_response")
+            and n.name in ("respond", "assistant_messages", "_structured_response", "service_strategy")
         ]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "server/engine.py", "exec"), self.namespace)
 
