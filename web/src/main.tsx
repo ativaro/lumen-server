@@ -257,7 +257,7 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
     </main>
   );
 }
-type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string } };
+type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string; capabilities?: string[] } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
   const [mobile] = useState(isMobilePresentation);
@@ -464,17 +464,21 @@ function App() {
     let active = true;
     const controller = new AbortController();
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
+    const grantKey = (value: unknown) => Array.isArray(value) && value.every(area => typeof area === "string")
+      ? JSON.stringify([...new Set(value)].sort()) : undefined;
+    const grants = grantKey(profile.user.capabilities);
     setMobileLive("connecting");
     const ended = () => {
       if (!active) return;
       active = false;
+      controller.abort();
       setConnected(false); setProfile(null); setCsrf("");
     };
     const updates = refreshQueue(async () => {
       try {
         const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
         if (!active) return;
-        if (value.user.id !== profile.user.id) { ended(); return; }
+        if (value.user.id !== profile.user.id || grants === undefined || grantKey(value.user.capabilities) !== grants) { ended(); return; }
         if (page === "tasks") {
           const rows = await api<Task[]>("/tasks?include_dismissed=true&limit=" + taskLimit, undefined, undefined, controller.signal);
           if (!active) return;
@@ -493,7 +497,10 @@ function App() {
     };
     // Mobile uses opaque, permission-filtered invalidations, never the global feed.
     const events = new EventSource("/api/mobile/events/stream");
-    events.addEventListener("ready", () => {
+    events.addEventListener("ready", message => {
+      try {
+        if (grants === undefined || grantKey(JSON.parse((message as MessageEvent).data).areas) !== grants) { events.close(); ended(); return; }
+      } catch { events.close(); ended(); return; }
       if (active) { setMobileLive("connected"); updates.request(); }
     });
     events.addEventListener("invalidate", message => {
