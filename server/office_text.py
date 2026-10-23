@@ -5,8 +5,6 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
-EXTENSIONS = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm"}
-
 
 def iter_text(stream, suffix):
     with zipfile.ZipFile(stream) as archive:
@@ -121,15 +119,3 @@ def iter_text(stream, suffix):
                     value = "".join(node.text or "" for node in paragraph.iter() if tag(node) == "t")
                     if value.strip():
                         yield f"{name} · Paragraph {index}: {value}\n"
-
-
-def extract(stream, suffix, limit):
-    output = []
-    used = 0
-    for value in iter_text(stream, suffix):
-        if used + len(value) > limit:
-            output.append(value[: max(0, limit - used)])
-            return "".join(output).rstrip("\n"), True
-        output.append(value)
-        used += len(value)
-    return "".join(output).rstrip("\n"), False
