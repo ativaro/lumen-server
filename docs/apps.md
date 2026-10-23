@@ -2,12 +2,13 @@
 
 ## Projekte
 
-Ein Projekt ist ein bestehender privater oder geteilter Arbeitsraum. Der neue
-Einstieg verbindet dessen Notizen, Dateien und Aufträge; Anlage und Mitgliedschaft
-verwenden unverändert die geprüften Workspace-Verträge. Inhalte werden weder
-kopiert noch implizit geteilt. `GET /api/projects/{workspace}` liefert diese
-Übersicht. Das MCP-Werkzeug `lumen_server_project` bleibt auf den gekoppelten
-privaten Bereich begrenzt und zeigt Dateireferenzen nur mit Artefaktrecht.
+Ein Projekt fasst ausdrücklich ausgewählte Materialien, Gespräche und Aufgaben
+zusammen. Es ist keine globale Arbeitsraumauswahl. Inhalte behalten ihr Eigentum
+und ihre ursprünglichen Zugriffsrechte; eine Projektmitgliedschaft gibt private
+Quellen nicht automatisch frei. Die aktuelle Projektoberfläche verwendet
+`/api/project-collections`; bestehende `/api/projects`-Routen bleiben als
+Kompatibilität erhalten. Gekoppelte Geräte benötigen zusätzlich die passenden
+Projekt- und Quellenfreigaben. [Konto- und Projektmodell](account-resources.md).
 
 Die Oberfläche folgt Lumen Desktop mit Projekten → Vorhaben → Aufgaben und
 den Detailansichten Notizen, Material, Aufgabe und Ergebnisse. Revisionen,
@@ -88,7 +89,8 @@ ein Hörskript umsetzen. Die lokale CPU-Erkennung verwendet whisper.cpp 1.9.4 un
 das separat installierbare, hashgeprüfte Whisper-small-Modell (190 MB).
 Maximal 15 Minuten/32 MB je Erkennung, WAV-Aufbereitung im Browser, begrenzter
 Offline-Prozess ohne Netzwerkzugriff. Die normalen Aufträge bieten Abbruch,
-Ergebnisdateien, Quoten und Workspace-Rechte. MCP nutzt Aufgaben-/Artefaktrechte.
+Ergebnisdateien, Quoten und die Zugriffsrechte der verwendeten Quellen.
+MCP benötigt die passenden Aufgaben- und Artefaktrechte.
 
 Echte Erkennung und tatsächliche Modellantworten für Zusammenfassung/Hörskript
 wurden geprüft. Browseraufnahme mit Pegel/Stoppen/Verwerfen und ausdrücklich bestätigtem Upload
@@ -99,8 +101,8 @@ Siehe [Medienvertrag](media-contract.md).
 
 Verträge, Geräte und eigene Ereignisse mit Anbieter, Referenz, Beginn, Frist,
 Notizen und bis zu 20 bewusst ausgewählten Belegen. Belege verweisen auf feste
-Files-Versionen. Private/geteilte Arbeitsräume bleiben getrennt; Leser können
-ansehen, Bearbeiter ändern. Revisionskonflikte überschreiben keine Entwürfe.
+Dateiversionen. Persönliche und freigegebene Einträge behalten ihre
+Zugriffsrechte; Leser können ansehen, Bearbeiter ändern. Revisionskonflikte überschreiben keine Entwürfe.
 Archivieren behält Daten/Belege; das Archiv kann nachgeladen werden.
 
 „Erinnerung einrichten“ öffnet die vorhandenen Routinen mit dem Fristencheck als
