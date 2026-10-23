@@ -1,0 +1,117 @@
+"""Private one-time preparation for the image-based container distribution."""
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+from urllib.parse import urlsplit
+
+FOLDERS = {'app':10001,'keys':10001,'db':999,'backups':0,'caddy-data':0,'caddy-config':0}
+
+
+def own(path, uid, gid):
+    os.chown(path, uid, gid, follow_symlinks=False)
+
+
+def private_file(path):
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_size>16384:
+        raise ValueError('Installationsdatei muss privat und regulär sein.')
+    with path.open() as stream:return json.load(stream)
+
+
+def configuration(state):
+    if state.is_symlink() or not state.is_dir():
+        raise ValueError('Installationsordner muss ein echtes Verzeichnis sein.')
+    value=private_file(state/'.lumen-install.json')
+    if value.get('format')!=1 or set(value)!= {'format','origin','bind','name','uid','gid','host_dir','secrets'}:
+        raise ValueError('Unbekannter Installationsstand.')
+    if set(value['secrets'])!={'LUMEN_DB_PASSWORD','LUMEN_SECRET_KEY','LUMEN_SETUP_TOKEN'} or any(not re.fullmatch('[0-9a-f]{64}',v) for v in value['secrets'].values()):
+        raise ValueError('Ungültiger Installationsstand.')
+    return value
+
+
+def read(state):
+    return {k:v for k,v in configuration(Path(state)).items() if k!='secrets'}
+
+
+def setup_link(state):
+    value=configuration(Path(state))
+    return value['origin']+'/#setup='+value['secrets']['LUMEN_SETUP_TOKEN']
+
+
+def prepare(state, *, origin, bind, name, uid, gid, host_dir=None):
+    state=Path(state)
+    u=urlsplit(origin)
+    if u.scheme!='https' or not u.hostname or not re.fullmatch(r'[a-zA-Z0-9.-]+',u.hostname) or u.username or u.password or u.path not in ('','/') or u.query or u.fragment or any(c.isspace() for c in origin):
+        raise ValueError('Eine reine HTTPS-Adresse verwenden.')
+    port=u.port or 443
+    if not 1<=port<=65535:raise ValueError('Ungültiger Port.')
+    if not isinstance(uid,int) or not isinstance(gid,int) or min(uid,gid)<0 or max(uid,gid)>2147483647:
+        raise ValueError('Ungültiger Besitzer.')
+    address=ipaddress.ip_address(bind)
+    if address.version!=4:raise ValueError('Eine IPv4-Bind-Adresse verwenden.')
+    if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,62}',name):raise ValueError('Ungültiger Installationsname.')
+    root=str(host_dir or state.absolute())
+    if not Path(root).is_absolute() or any(c in root for c in '\n\r\0$,`\\"'):
+        raise ValueError('Einen absoluten lokalen Datenordner verwenden.')
+    if state.is_symlink() or not state.is_dir():raise ValueError('Datenordner muss ein echtes Verzeichnis sein.')
+    expected=dict(format=1,origin=origin.rstrip('/'),bind=str(address),name=name,uid=uid,gid=gid,host_dir=root)
+    marker=state/'.lumen-install.json'
+    if marker.exists() or marker.is_symlink():
+        value=configuration(state)
+        if {k:v for k,v in value.items() if k!='secrets'}!=expected:
+            raise ValueError('Installation bereits vorbereitet. Bestehende Adresse und Datenablage verwenden.')
+    else:
+        if any(state.iterdir()):raise ValueError('Einen leeren Datenordner für die neue Installation wählen.')
+        value={**expected,'secrets':{k:secrets.token_hex(32) for k in ('LUMEN_DB_PASSWORD','LUMEN_SECRET_KEY','LUMEN_SETUP_TOKEN')}}
+        state.chmod(0o700)
+        fd=os.open(marker,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'w') as stream:
+            json.dump(value,stream);stream.flush();os.fsync(stream.fileno())
+        own(marker,uid,gid)
+    # Committed private metadata precedes derived files so interrupted preparation can resume.
+    env={**value['secrets'],'LUMEN_ORIGIN':value['origin'],'LUMEN_PORT':str(port),'LUMEN_BIND':value['bind'],
+         'LUMEN_TLS':'internal','LUMEN_INSTALL_ROOT':root,'COMPOSE_PROJECT_NAME':name,'LUMEN_GUIDED_SETUP':'1'}
+    content=''.join(k+'='+json.dumps(v,ensure_ascii=False)+'\n' for k,v in env.items())
+    path=state/'.env'
+    if path.exists() or path.is_symlink():
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or path.read_text()!=content:
+            raise ValueError('Bestehende Konfiguration wurde geändert; keine Schlüssel überschrieben.')
+    else:
+        fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+        with os.fdopen(fd,'w') as stream:stream.write(content);stream.flush();os.fsync(stream.fileno())
+        own(path,uid,gid)
+    for name,owner in FOLDERS.items():
+        path=state/name
+        if not path.exists() and not path.is_symlink():path.mkdir(mode=0o700)
+        if path.is_symlink() or not path.is_dir():raise ValueError('Ungültiges Datenverzeichnis.')
+        own(path,owner,owner)
+    own(state,uid,gid)
+    return read(state)
+
+
+def main():
+    p=argparse.ArgumentParser(description='Lumen Server · Containerinstallation')
+    p.add_argument('action',choices=['prepare','info','link'])
+    p.add_argument('--directory',default='/install')
+    p.add_argument('--host-dir')
+    p.add_argument('--origin',default='https://localhost:18443')
+    p.add_argument('--bind',default='127.0.0.1')
+    p.add_argument('--name',default='lumen-server')
+    p.add_argument('--uid',type=int,default=1000)
+    p.add_argument('--gid',type=int,default=1000)
+    a=p.parse_args()
+    try:
+        if a.action=='prepare':print(json.dumps(prepare(Path(a.directory),origin=a.origin,bind=a.bind,name=a.name,uid=a.uid,gid=a.gid,host_dir=a.host_dir)))
+        elif a.action=='link':print(setup_link(a.directory))
+        else:print(json.dumps(read(a.directory)))
+    except (ValueError,OSError,json.JSONDecodeError) as error:
+        p.exit(1,'Lumen: Vorbereitung oder private Konfiguration prüfen. '+(str(error) if isinstance(error,ValueError) else '')+'\n')
+
+
+if __name__=='__main__':main()
