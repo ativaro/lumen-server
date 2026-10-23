@@ -8,6 +8,7 @@ async page => {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   const assert = (ok, message) => { if (!ok) throw Error(message); };
+  const settleTheme = () => page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a => a.effect?.getComputedTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))); });
   const folder = (id, name, parent_id = null) => ({id, name, parent_id, count:0, revision:1, trashed:false, can_write:true});
   const folders = [folder('family','Family'), folder('photos','Fotos','family'), folder('year','2026','photos'), folder('budget','Budget','family'), folder('house','Haus','family'), folder('site','Planung und Unterlagen','house'), folder('work','Arbeit'), folder('shared','Geteilte Unterlagen','not-accessible'), {...folder('trash','Gelöschter Ordner'), trashed:true}];
   for (let i = 0; i < 24; i++) folders.push(folder('section-'+i, ['Allgemeine Unterlagen','Dokumente und Verträge','Finanzen und Rechnungen','Renovierung und Sanierung'][i%4]+' '+(i+1),'site'));
@@ -34,6 +35,7 @@ async page => {
   const drive = page.getByRole('region',{name:'Lumen Drive',exact:true});
   await drive.locator('.lf-folderlink').first().waitFor();
   await page.evaluate(() => document.fonts.ready);
+  await settleTheme();
   assert(await page.evaluate(() => [400,500,600].every(weight => document.fonts.check(weight+' 14px "DM Sans"'))), 'actual product fonts loaded');
   const tree = drive.getByRole('navigation',{name:'Ordner'});
   if (!await tree.count()) {
@@ -68,6 +70,9 @@ async page => {
   await page.screenshot({path:'output/playwright/drive-folders-after-expanded.png'});
   for (const theme of ['glass','graphite','atelier','midnight']) {
     await page.evaluate(theme => {document.documentElement.dataset.theme = theme;},theme);
+    await settleTheme();
+    await page.evaluate(() => window.scrollTo(0,0));
+    await page.mouse.move(0,0);
     await page.screenshot({path:'output/playwright/drive-folders-'+theme+'.png'});
   }
   for (const width of [1024,768,540,390,320]) {
