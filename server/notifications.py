@@ -27,6 +27,8 @@ def publish(db, user_id, storage, title, body='', *, kind: Kind = 'message', key
     if kind not in get_args(Kind) or not 0 < len(title) <= 300 or len(body) > 2000 or (key is not None and not 0 < len(key) <= 256):
         raise ValueError('Ungültige Lumen-Mitteilung.')
     reference = Origin.model_validate(origin).model_dump(mode='json') if origin else {}
+    from .notification_delivery import settings, schedule
+    delivery=settings(db,{'id':user_id})
     row = db.execute('''INSERT INTO notifications(user_id,workspace_id,title,body,kind,source_key,task_id,origin,attention,proactive,visible_after)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET
@@ -39,8 +41,7 @@ def publish(db, user_id, storage, title, body='', *, kind: Kind = 'message', key
                           visible_after or datetime.now(timezone.utc))).fetchone()
     identity = row['id'] if row else db.execute('SELECT id FROM notifications WHERE user_id=%s AND source_key=%s', (user_id, key)).fetchone()['id']
     if row:
-        from .notification_delivery import schedule
-        schedule(db,user_id,identity,kind,visible_after or datetime.now(timezone.utc))
+        schedule(db,user_id,identity,kind,visible_after or datetime.now(timezone.utc),delivery)
         event(db, storage, 'notification.created', {'id': identity})
     return identity
 
@@ -131,6 +132,10 @@ def proactive(db, task, evaluation, visible_after, summary=""):
     delivery=settings(db,{'id':task['actor_id']})
     if 'suggestion' not in delivery.modes:
         db.execute("UPDATE notifications SET push_pending=coalesce((SELECT proactive_push FROM notification_preferences WHERE user_id=%s),false),push_after=visible_after,push_mode='immediate' WHERE id=%s AND NOT read AND NOT resolved AND NOT archived", (task['actor_id'], identity))
+        configured=db.execute('SELECT delivery,proactive_push FROM notification_preferences WHERE user_id=%s',(task['actor_id'],)).fetchone()
+        if configured and configured['delivery'] and configured['proactive_push']:
+            from .notification_delivery import schedule
+            schedule(db,task['actor_id'],identity,'suggestion',visible_after,delivery.model_copy(update={'modes':{**delivery.modes,'suggestion':'immediate'}}))
     return identity
 
 
@@ -151,6 +156,8 @@ def remind(body, user):
         )
     with connection(user["id"]) as db:
         storage = personal_storage(user)
+        from .notification_delivery import settings, schedule
+        delivery=settings(db,user)
         existing = db.execute(
             "SELECT * FROM notifications WHERE user_id=%s AND reminder_key=%s",
             (user["id"], body.idempotency_key),
@@ -162,6 +169,7 @@ def remind(body, user):
             VALUES (%s,%s,%s,%s,%s,'reminder') ON CONFLICT(user_id,reminder_key) DO UPDATE SET reminder_key=EXCLUDED.reminder_key RETURNING *""",
             (user["id"], storage, body.title, body.due, body.idempotency_key),
         ).fetchone()
+        schedule(db,user['id'],created['id'],'reminder',body.due,delivery)
         return {k: v for k, v in created.items() if k != "workspace_id"}
 
 

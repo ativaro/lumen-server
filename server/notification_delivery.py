@@ -31,7 +31,7 @@ class Delivery(BaseModel):
 
 
 def settings(db,user):
-    row=db.execute('SELECT delivery,revision FROM notification_preferences WHERE user_id=%s',(user['id'],)).fetchone()
+    row=db.execute('SELECT delivery,revision FROM notification_preferences WHERE user_id=%s FOR SHARE',(user['id'],)).fetchone()
     return Delivery(revision=row['revision'] if row else 0,**(row['delivery'] if row else {}))
 
 
@@ -51,9 +51,19 @@ def put(body:Delivery,user=Depends(current_user)):
         else:
             row=db.execute('UPDATE notification_preferences SET delivery=%s,proactive_push=CASE WHEN %s THEN %s ELSE proactive_push END,revision=revision+1 WHERE user_id=%s AND revision=%s RETURNING revision',(Jsonb(value),'suggestion' in body.modes,body.modes.get('suggestion','inbox')!='inbox',user['id'],body.revision)).fetchone()
         if not row:raise HTTPException(409,'Die Zustellung wurde inzwischen geändert. Bitte neu laden.')
-        # Opting out also cancels queued hints; enabling never resends the entire history.
-        disabled=[kind for kind,mode in body.modes.items() if mode=='inbox']
-        db.execute('UPDATE notifications SET push_pending=false WHERE user_id=%s AND kind=ANY(%s)',(user['id'],disabled))
+        legacy=db.execute('SELECT proactive_push FROM notification_preferences WHERE user_id=%s',(user['id'],)).fetchone()['proactive_push']
+        after=0
+        while True:
+            rows=db.execute('SELECT id,kind,proactive,visible_after,snoozed_until FROM notifications WHERE user_id=%s AND push_pending AND id>%s ORDER BY id LIMIT 500 FOR UPDATE',(user['id'],after)).fetchall()
+            if not rows:break
+            for pending in rows:
+                prefs=body
+                if pending['proactive'] and 'suggestion' not in body.modes:
+                    prefs=body.model_copy(update={'modes':{**body.modes,'suggestion':'immediate' if legacy else 'inbox'}})
+                ready=max(datetime.now(timezone.utc),pending['visible_after'],pending['snoozed_until'] or pending['visible_after'])
+                mode,ready=due(prefs,pending['kind'],ready)
+                db.execute('UPDATE notifications SET push_pending=%s,push_after=%s,push_mode=%s WHERE id=%s',(mode!='inbox',ready,'digest' if mode=='digest' else 'immediate',pending['id']))
+            after=rows[-1]['id']
         return {**value,'revision':row['revision']}
 
 
@@ -72,8 +82,8 @@ def due(value:Delivery,kind,now):
     return mode,ready.astimezone(timezone.utc)
 
 
-def schedule(db,user_id,identity,kind,visible_after):
-    prefs=settings(db,{'id':user_id})
+def schedule(db,user_id,identity,kind,visible_after,prefs=None):
+    prefs=prefs or settings(db,{'id':user_id})
     mode,ready=due(prefs,kind,max(datetime.now(timezone.utc),visible_after))
     db.execute('UPDATE notifications SET push_pending=%s,push_after=%s,push_mode=%s WHERE id=%s',
                (mode!='inbox',ready,'digest' if mode=='digest' else 'immediate',identity))

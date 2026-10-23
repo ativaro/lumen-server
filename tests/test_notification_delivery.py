@@ -35,3 +35,37 @@ def test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite():
         assert not db.execute('SELECT push_pending FROM notifications WHERE id=%s',(first,)).fetchone()['push_pending']
     assert other.get('/api/notifications/delivery').json()['modes']=={}
     assert owner.put('/api/notifications/delivery',json={**current,'timezone':'bad'}).status_code==422
+
+
+def test_existing_pending_hints_follow_new_quiet_rules_without_resending_history():
+    owner,user=account()
+    config=owner.get('/api/notifications/delivery').json()
+    config.update(modes={'result':'immediate'},quiet_from=0,quiet_until=0)
+    config=owner.put('/api/notifications/delivery',json=config).json()
+    with connection(user['id']) as db:
+        pending=notifications.publish(db,user['id'],user['workspace_id'],'Wartet noch',kind='result')
+        delivered=notifications.publish(db,user['id'],user['workspace_id'],'Schon zugestellt',kind='result')
+        db.execute('UPDATE notifications SET push_pending=false WHERE id=%s',(delivered,))
+    config['modes']['result']='digest'
+    config=owner.put('/api/notifications/delivery',json=config).json()
+    with connection(user['id']) as db:
+        row=db.execute('SELECT * FROM notifications WHERE id=%s',(pending,)).fetchone()
+        assert row['push_pending'] and row['push_mode']=='digest' and row['push_after']>datetime.now(timezone.utc)
+        assert not db.execute('SELECT push_pending FROM notifications WHERE id=%s',(delivered,)).fetchone()['push_pending']
+
+
+def test_reminder_uses_its_due_time_and_legacy_proactive_switch_matches_delivery():
+    from datetime import timedelta
+    from uuid import uuid4
+    owner,user=account()
+    config=owner.get('/api/notifications/delivery').json()
+    config.update(modes={'reminder':'immediate','suggestion':'digest'},quiet_from=0,quiet_until=0)
+    config=owner.put('/api/notifications/delivery',json=config).json()
+    assert owner.get('/api/notifications/preferences').json()['proactive_push']
+    due_time=datetime.now(timezone.utc)+timedelta(hours=1)
+    row=owner.post('/api/notifications/reminders',json={'title':'Erinnerung','due':due_time.isoformat(),'idempotency_key':str(uuid4())}).json()
+    with connection(user['id']) as db:
+        pending=db.execute('SELECT push_pending,push_after FROM notifications WHERE id=%s',(row['id'],)).fetchone()
+        assert pending['push_pending'] and pending['push_after']==due_time
+    owner.put('/api/notifications/preferences',json={'revision':config['revision'],'proactive_push':False}).raise_for_status()
+    assert owner.get('/api/notifications/delivery').json()['modes']['suggestion']=='inbox'

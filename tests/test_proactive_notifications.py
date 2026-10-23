@@ -157,3 +157,31 @@ def test_unreachable_recipients_do_not_starve_later_notifications(isolated_datab
 
     asyncio.run(run())
     assert attempts == identities
+
+
+def test_digest_batches_once_and_does_not_acknowledge_newer_content(isolated_database,provider,monkeypatch):
+    from server import notifications
+    owner,user=account()
+    phone=mobile(user)
+    phone.put(PUSH,json={'token':TOKEN,'revision':0}).raise_for_status()
+    value=owner.get('/api/notifications/delivery').json()
+    value.update(modes={'result':'digest'},quiet_from=0,quiet_until=0)
+    owner.put('/api/notifications/delivery',json=value).raise_for_status()
+    with connection(user['id']) as db:
+        ids=[notifications.publish(db,user['id'],user['workspace_id'],'Ergebnis '+str(i),kind='result',key='result:'+str(i)) for i in range(3)]
+        db.execute("UPDATE notifications SET push_after=date_trunc('hour',now()) WHERE user_id=%s",(user['id'],))
+    records=mock_delivery(monkeypatch)
+    original=mobile_push.httpx.AsyncClient
+    class ChangedDuringSend(original):
+        async def post(self,url,**options):
+            with connection(user['id']) as db:
+                notifications.publish(db,user['id'],user['workspace_id'],'Aktualisiertes Ergebnis',kind='result',key='result:0')
+            return await super().post(url,**options)
+    monkeypatch.setattr(mobile_push.httpx,'AsyncClient',ChangedDuringSend)
+    asyncio.run(mobile_push.notify_notification(user['id'],ids[0]))
+    assert len(records)==1 and records[0]['headers']['apns-collapse-id'].startswith('lumen-digest-')
+    with connection(user['id']) as db:
+        rows=db.execute('SELECT id,push_pending FROM notifications ORDER BY id').fetchall()
+        assert rows[0]['push_pending'] and not any(row['push_pending'] for row in rows[1:])
+    asyncio.run(mobile_push.notify_notification(user['id'],ids[1]))
+    assert len(records)==1

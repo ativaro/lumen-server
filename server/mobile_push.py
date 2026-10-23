@@ -226,7 +226,7 @@ async def notify_use(identity):
                               OR EXISTS(SELECT 1 FROM shared_vault_versions v WHERE 'shared/'||v.vault_id::text=r.scope
                                 AND v.id=r.version_id AND v.current))""", (identity,),
                         )).fetchone()
-                        if not row:
+                        if not row or any(row[key]!=delivery[key] for key in ('state_revision','push_after','push_mode')):
                             return
                         if not await (await db.execute(
                             'SELECT 1 FROM lumen_mobile_push_recipients() WHERE device_id=%s AND token_cipher=%s',
@@ -297,7 +297,7 @@ def notification_origin():
 
 async def _pending_notification(db, identity):
     return await (await db.execute(
-        """SELECT n.id,n.user_id,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
+        """SELECT n.id,n.user_id,n.state_revision,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
         LEFT JOIN notification_preferences p ON p.user_id=n.user_id
         WHERE n.id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending AND NOT n.read AND NOT n.archived AND NOT n.resolved
         AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND n.visible_after>clock_timestamp()-interval '24 hours'
@@ -313,8 +313,11 @@ async def notify_notification(user_id, identity):
     try:
         async with asyncio.timeout(10):
             async with _hint_connection(user_id) as db:
-                if not await _pending_notification(db, identity):
-                    return
+                delivery=await _pending_notification(db, identity)
+                if not delivery:return
+                snapshots=[delivery]
+                if delivery['push_mode']=='digest':
+                    snapshots=await (await db.execute("SELECT id,state_revision,push_after,push_mode FROM notifications WHERE user_id=%s AND push_pending AND push_mode='digest' AND push_after=%s ORDER BY id LIMIT 500",(user_id,delivery['push_after']))).fetchall()
                 recipients = await (await db.execute('SELECT * FROM lumen_mobile_notification_recipients() LIMIT 20')).fetchall()
             if not recipients:
                 return
@@ -351,7 +354,9 @@ async def notify_notification(user_id, identity):
                         logging.getLogger('lumen.mobile').warning('apns.notification.failed')
             if delivered:
                 async with _hint_connection(user_id) as db:
-                    await db.execute("UPDATE notifications SET push_pending=false WHERE id=%s OR (user_id=%s AND push_mode='digest' AND push_after=%s AND %s)", (identity,user_id,row['push_after'],row['push_mode']=='digest'))
+                    await db.execute("""UPDATE notifications n SET push_pending=false FROM unnest(%s::bigint[],%s::integer[],%s::timestamptz[],%s::text[]) AS sent(id,revision,due,mode)
+                        WHERE n.user_id=%s AND n.id=sent.id AND n.state_revision=sent.revision AND n.push_after=sent.due AND n.push_mode=sent.mode""",
+                        ([item['id'] for item in snapshots],[item['state_revision'] for item in snapshots],[item['push_after'] for item in snapshots],[item['push_mode'] for item in snapshots],user_id))
     except Exception:
         logging.getLogger('lumen.mobile').warning('apns.notification.failed')
 
