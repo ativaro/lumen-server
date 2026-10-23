@@ -161,7 +161,8 @@ def overview(user=Depends(current_user)):
             (user["id"],),
         ).fetchall()
         history = db.execute(
-            """SELECT a.*,d.name AS device_name,t.name AS target_name FROM backup_activity a
+            """SELECT a.*,d.name AS device_name,t.name AS target_name,
+            (a.state='running' AND a.updated<now()-interval '15 minutes') AS reporting_stale FROM backup_activity a
             JOIN devices d ON d.id=a.device_id LEFT JOIN devices t ON t.id=a.target_device AND t.user_id=d.user_id
             WHERE d.user_id=%s ORDER BY a.started DESC,a.run LIMIT 100""",
             (user["id"],),

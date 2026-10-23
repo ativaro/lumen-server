@@ -43,7 +43,7 @@ def recovery_status(identity: UUID, body: RecoveryReport, user=Depends(device_us
             """SELECT r.source_device,r.target_device FROM backup_recovery r
             JOIN devices d ON d.id=r.source_device
             WHERE r.id=%s AND r.user_id=%s AND r.target_device=%s
-            AND NOT r.revoked AND r.expires>now() AND d.backup_disposition!='delete' FOR SHARE OF r,d""",
+            AND NOT r.revoked AND r.expires>now() AND d.backup_disposition!='delete' FOR SHARE OF r""",
             (identity, user["id"], user["device_id"]),
         ).fetchone()
         if not grant:
@@ -70,6 +70,7 @@ def recovery_status(identity: UUID, body: RecoveryReport, user=Depends(device_us
         if body.state == "completed" and body.operation == "restore":
             db.execute("UPDATE devices SET last_restore=now() WHERE id=%s", (grant["target_device"],))
         if body.state == "completed" and body.operation == "check" and body.full_check:
+            db.execute("UPDATE devices SET last_check=now() WHERE id=%s", (grant["source_device"],))
             db.execute("""UPDATE backup_snapshots SET checked_at=now() WHERE device_id=%s
                        AND reported_at <= (SELECT verification_started FROM backup_activity WHERE run=%s)""", (grant["source_device"], body.run))
     return {"ok": True, "source": "device-reported"}

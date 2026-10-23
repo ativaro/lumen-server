@@ -20,7 +20,7 @@ type Overview = {
     last_check: string | null; last_restore: string | null; snapshot_count: number; stored_bytes: number | null }[];
   months: { month: string; count: number }[];
   history: { run: string; device_id: string; device_name: string; target_name: string | null;
-    operation: string; state: string; full_check: boolean; started: string; updated: string }[];
+    operation: string; state: string; reporting_stale: boolean; full_check: boolean; started: string; updated: string }[];
   quota_per_device: number; deletion_protected: boolean;
 };
 type Catalogue = { items: Snapshot[]; total: number; offset: number; limit: number };
@@ -61,7 +61,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
     const timer = setInterval(async () => {
       if (polling || document.visibilityState === "hidden" || modal.current?.open) return;
       polling = true;
-      try { const [d, g] = await Promise.all([api<Device[]>("/devices?include_removed=true",undefined,undefined,controller.signal),api<Grant[]>("/backups/recovery",undefined,undefined,controller.signal)]); setDevices(d); setGrants(g); }
+      try { const [o, d, g] = await Promise.all([api<Overview>("/backups/overview",undefined,undefined,controller.signal),api<Device[]>("/devices?include_removed=true",undefined,undefined,controller.signal),api<Grant[]>("/backups/recovery",undefined,undefined,controller.signal)]); setOverview(o); setDevices(d); setGrants(g); }
       catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : tr("Status nicht erreichbar.")); }
       finally { polling = false; }
     },10000);
@@ -325,7 +325,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
 <small>{item.device_name}{item.target_name ? " → " + item.target_name : ""} · {date(item.started)}</small>
 <small>{tr("Letzte Meldung:")} {date(item.updated)}</small>
 </span>
-<span>{tr(states[item.state] || item.state)}</span>
+<span>{tr(item.reporting_stale ? "Keine aktuelle Statusmeldung" : states[item.state] || item.state)}</span>
 </div>)}
       <h3 className="bl-history-heading">{tr("Aktive Wiederherstellungsfreigaben")}</h3>{!active.length && <p className="bl-muted">{tr("Keine aktiven Freigaben.")}</p>}{active.map(item => <div className="bl-history-item" key={item.id}>
 <KeyRound size={18}/>

@@ -66,6 +66,13 @@ def test_full_checks_and_history_remain_distinct_from_backup_completion():
     assert outsider.get("/api/backups/overview").json()["history"] == []
     report(bridge, 4)
     assert owner.get("/api/backups/catalogue?checked=false").json()["total"] == 1
+    run = {"run": str(uuid4()), "operation": "restore", "state": "running"}
+    assert bridge.post("/bridge/backup-status", json=run).status_code == 200
+    with connection() as db:
+        db.execute("UPDATE backup_activity SET updated=now()-interval '20 minutes' WHERE run=%s", (run['run'],))
+    assert owner.get('/api/backups/overview').json()['history'][0]['reporting_stale'] is True
+    assert bridge.post("/bridge/backup-status", json={**run, "state": "completed"}).status_code == 200
+    assert owner.get('/api/backups/overview').json()['history'][0]['reporting_stale'] is False
 
 
 def test_catalogue_validates_metadata_and_device_capability():
@@ -127,7 +134,7 @@ def test_legacy_usage_is_owner_scoped_bounded_and_never_guessed(monkeypatch):
 
 def test_recovery_history_requires_the_granted_target_and_actual_run():
     owner, _ = account()
-    source, _ = paired(owner, "Source")
+    source, source_bridge = paired(owner, "Source")
     target, bridge = paired(owner, "Target")
     other, wrong = paired(owner, "Other target")
     grant = owner.post(f"/api/backups/{source['id']}/recovery", json={"target_device": target["id"]}).json()
@@ -136,6 +143,7 @@ def test_recovery_history_requires_the_granted_target_and_actual_run():
     assert wrong.post(path, json=run).status_code == 404
     assert bridge.post(path, json={**run,"state":"completed"}).status_code == 409
     assert bridge.post(path, json=run).status_code == 200
+    assert source_bridge.post('/bridge/backup-status', json=run).status_code == 409
     assert bridge.post(path, json={**run,"state":"completed"}).status_code == 200
     assert bridge.post(path, json={**run,"state":"completed"}).status_code == 200
     history = owner.get('/api/backups/overview').json()["history"]
@@ -160,6 +168,15 @@ def test_recovery_device_can_report_lost_source_catalogue_with_provenance():
     assert bridge.post(path,json={"snapshots":rows}).status_code==200
     items=owner.get('/api/backups/catalogue').json()['items']
     assert len(items)==2 and all(row['device_name']=='Lost source' and row['reporter_name']=='Recovery target' for row in items)
+    status=f"/bridge/backup-recovery/{grant['id']}/status"
+    run=dict(run=str(uuid4()),operation='check',state='running',full_check=True)
+    assert bridge.post(status,json=run).status_code==200
+    assert bridge.post(status,json={**run,'phase':'verify'}).status_code==200
+    assert bridge.post(status,json={**run,'state':'completed'}).status_code==200
+    devices={row['id']:row for row in owner.get('/api/backups/overview').json()['devices']}
+    assert devices[source['id']]['last_check'] is not None
+    assert devices[target['id']]['last_check'] is None
+    assert all(row['checked_at'] for row in owner.get('/api/backups/catalogue').json()['items'])
     owner.delete('/api/backups/recovery/'+grant['id'])
     assert bridge.post(path,json={"snapshots":rows}).status_code==404
 

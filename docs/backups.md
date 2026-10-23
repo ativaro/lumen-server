@@ -28,6 +28,9 @@ eines Stands in der Übersicht verengt diesen bestehenden Repository-Zugang nich
 Die Webansicht erhält keine Zugangstoken. Eine Freigabe erscheint nicht als
 abgeschlossener Restore; tatsächliche Abläufe werden vom ausführenden Gerät gemeldet.
 Vault stellt in einen neuen Unterordner wieder her und überschreibt keine Originale.
+Eine mehr als 15 Minuten alte laufende Meldung erscheint als „Keine aktuelle
+Statusmeldung“, nicht als bestätigter Abbruch. Ein vollständiger Check über eine
+Wiederherstellungsfreigabe aktualisiert den Prüfzeitpunkt der geprüften Quelle.
 
 ## Speicher, Markierungen und Aufbewahrung
 

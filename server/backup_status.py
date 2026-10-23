@@ -75,7 +75,7 @@ def report(body: Report, user=Depends(device_user)):
             VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(run) DO UPDATE
             SET state=excluded.state,error=excluded.error,full_check=excluded.full_check,updated=now()
             WHERE backup_activity.device_id=excluded.device_id
-            AND backup_activity.operation=excluded.operation""",
+            AND backup_activity.operation=excluded.operation AND backup_activity.target_device IS NULL""",
             (body.run, user["device_id"], body.operation, body.state, body.full_check, body.error),
         )
         if not recorded.rowcount:
