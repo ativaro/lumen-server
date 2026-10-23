@@ -64,6 +64,7 @@ def test_rerun_is_new_idempotent_run_and_stop_fences_execution():
 
 
 def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')  # This case deliberately mocks worker.respond.
     owner, user = account()
     note = owner.post(
         "/api/documents",
@@ -105,6 +106,8 @@ def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
         lambda task, context, *args: seen.append(context) or '{"action":"answer","text":"Neu"}',
     )
     execute(fresh["id"])
+    finished = owner.get("/api/tasks/" + fresh["id"]).json()
+    assert finished["state"] == "completed", finished.get("error")
     assert "Frühere Antwort" in seen[0] and "Ursprüngliche Kopie" in seen[0]
     again = restart(owner, owner.get("/api/tasks/" + fresh["id"]).json()).json()
     assert len(owner.get("/api/tasks/" + again["id"] + "/history").json()) == 2
