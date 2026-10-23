@@ -27,15 +27,32 @@ PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || flo
 PROJECTION = """SELECT f.id,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
  p.width,p.height,p.metadata,p.processed_at,
- (SELECT v.id FROM files v WHERE v.workspace_id=f.workspace_id AND v.folder_id=f.folder_id
-  AND v.current AND NOT v.trashed AND v.purpose='user' AND v.mime='video/quicktime'
-  AND lower(v.name)=lower(regexp_replace(f.name,'[.][^.]+$','')) || '.mov'
-  AND f.mime IN ('image/jpeg','image/heic','image/heif')
-  ORDER BY v.created DESC,v.id DESC LIMIT 1) AS live_video_id,
  (p.thumbnail_id IS NOT NULL) AS ready,
  (SELECT json_build_object('id',t.id,'state',t.state,'error',t.error)
   FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' ORDER BY t.created DESC,t.id DESC LIMIT 1) AS task
  FROM files f LEFT JOIN photos p ON p.file_id=f.id"""
+
+
+def with_live_videos(db, rows):
+    for row in rows:
+        row["live_video_id"] = None
+    stills = [row for row in rows if row["mime"] in ("image/jpeg", "image/heic", "image/heif")]
+    if stills:
+        # Materialize authorized movies once; a correlated lookup rescans the folder per still.
+        pairs = db.execute("""WITH movies AS MATERIALIZED (
+          SELECT id,workspace_id,folder_id,name,created FROM files
+          WHERE folder_id=ANY(%s::uuid[]) AND current AND NOT trashed
+          AND purpose='user' AND mime='video/quicktime'
+        ) SELECT DISTINCT ON (f.id) f.id,v.id AS video_id FROM files f JOIN movies v
+          ON v.workspace_id=f.workspace_id AND v.folder_id=f.folder_id
+          AND lower(v.name)=lower(regexp_replace(f.name,'[.][^.]+$','')) || '.mov'
+        WHERE f.id=ANY(%s::uuid[]) AND f.mime IN ('image/jpeg','image/heic','image/heif')
+        ORDER BY f.id,v.created DESC,v.id DESC""",
+        ([row["folder_id"] for row in stills], [row["id"] for row in stills])).fetchall()
+        videos = {pair["id"]: pair["video_id"] for pair in pairs}
+        for row in stills:
+            row["live_video_id"] = videos.get(row["id"])
+    return rows
 
 
 def binary():
@@ -145,6 +162,7 @@ def library(
             + " ORDER BY f.created DESC,f.id DESC LIMIT %s",
             (*args, limit + 1),
         ).fetchall()
+        with_live_videos(db, rows[:limit])
     return {
         "items": rows[:limit],
         "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
@@ -289,6 +307,8 @@ def detail(identity: UUID, user=Depends(current_user)):
     original(identity, user)
     with connection(user["id"]) as db:
         row = db.execute(PROJECTION + " WHERE f.id=%s AND " + ELIGIBLE, (identity,)).fetchone()
+        if row:
+            with_live_videos(db, [row])
     if not row:
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
     return {**row, "processor_ready": ready()}
