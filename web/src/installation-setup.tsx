@@ -17,7 +17,11 @@ export function InstallationSetup({ done }: { done: () => void }) {
   const [verified, setVerified] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   async function load() {
-    try { setProgress(await api<Progress>("/installation")); setError(""); }
+    try {
+      const next = await api<Progress>("/installation");
+      setProgress(next); setError("");
+      if (next.completed) done();
+    }
     catch (e) { setError((e as Error).message); }
   }
   useEffect(() => { void load(); }, []);
