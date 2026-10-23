@@ -164,7 +164,7 @@
 }
 @media(max-width:760px) {
   .panorama .server-nav > .panorama-apps { order: 3; flex: 1 0 100%; padding: 4px 0 0; border-top: 1px solid var(--line); }
-  .panorama .server-nav > .panorama-apps button, .panorama .server-nav.navigation-expanded > .panorama-apps button { flex: 1; flex-direction: column; min-width: 0; min-height: 76px; padding: 8px 4px; font-size: 14px; }
+  .panorama .server-nav > .panorama-apps button, .panorama .server-nav.navigation-expanded > .panorama-apps button { flex: 0 0 auto; flex-direction: column; min-width: 72px; min-height: 76px; padding: 8px 4px; font-size: 14px; }
   .panorama .server-nav > .panorama-apps button:nth-child(n+5) { display: none; }
   .panorama.with-context .panorama-rail { display: none; }
   .panorama.with-context .panorama-rail.is-open { display: flex; }
