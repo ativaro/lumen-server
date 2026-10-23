@@ -1,5 +1,6 @@
 """User to-dos reuse manual project items; Code remains the execution authority."""
 from contextlib import contextmanager
+import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid5
@@ -81,8 +82,10 @@ def item(db,project_id,identity,revision=None,writing=False):
 
 
 def code_actor(db,user):
-    if user.get('desktop_app'):
+    if user.get('desktop_app') or user.get('device_kind')=='mobile':
         from .code_app_access import device
+        if user.get('device_kind')=='mobile':
+            lock(db,user,'code');lock(db,user,'tasks')
         return device(db,user)
     if user.get('device_id'):
         from .devices import require
@@ -105,6 +108,13 @@ def action_entry(db,row,user,locking=False):
     if entry['archived'] or entry['kind'] not in ('tool','automation') or entry['revision']!=row['code_revision']:
         raise HTTPException(409,'Die Code-Aktion wurde geändert. Bitte die Verknüpfung prüfen.')
     return entry,actor
+
+
+def action_input(entry,text):
+    flow=entry['definition'].get('flow') if entry['kind']=='automation' else None
+    # Typed flows resolve their reviewed, saved start sources. Only legacy flows
+    # and tools accept an ad-hoc project-task input.
+    return '' if flow and json.loads(flow).get('version')==3 else text
 
 
 def public(db,row,user,can_code=None,entries=None,reminders=None,histories=None):
@@ -234,7 +244,7 @@ def start(project_id:UUID,identity:UUID,body:Start,user=Depends(current_user)):
         key='pt:'+str(identity)+':'+str(body.request_id)
         text=f"Projekt: {project['title']} ({project_id})\nAufgabe: {row['title']}\n\n{row['notes']}"
         if entry['kind']=='automation' and entry['definition'].get('flow'):
-            run=start_entry(db,entry['id'],FlowStart(revision=entry['revision'],testing=False,input=text,idempotency_key=key),actor)
+            run=start_entry(db,entry['id'],FlowStart(revision=entry['revision'],testing=False,input=action_input(entry,text),idempotency_key=key),actor)
             kind='flow'
         else:
             run=code_library.run_entry(db,entry['id'],code_library.Run(revision=entry['revision'],input=text,idempotency_key=str(uuid5(identity,str(body.request_id)))),actor)
@@ -259,7 +269,9 @@ def result(project_id:UUID,identity:UUID,user=Depends(current_user)):
             run=public_run(db,run,actor)
         else:
             from .jobs import get_task
-            run=get_task(ref['id'],actor,transaction=db)
+            # The saved Code proof is an execution principal, not a mobile cookie.
+            reader=user if user.get('device_kind')=='mobile' else actor
+            run=get_task(ref['id'],reader,transaction=db)
         return {'kind':ref['kind'],'run':run}
 
 
@@ -272,7 +284,7 @@ def preview(project_id:UUID,identity:UUID,user=Depends(current_user)):
             from .code_block_runs import preview as code_preview,PreviewPlan
             labels=code_preview(entry['id'],PreviewPlan(revision=entry['revision']),actor)['labels']
         else:labels=[entry['definition'].get('prompt') or entry['description'] or entry['title']]
-        return {'title':entry['title'],'kind':entry['kind'],'labels':labels,'input':row['title']+'\n\n'+row['notes']}
+        return {'title':entry['title'],'kind':entry['kind'],'labels':labels,'input':action_input(entry,row['title']+'\n\n'+row['notes'])}
 
 
 @router.post('/{identity}/action/advance')
@@ -287,4 +299,4 @@ def advance(project_id:UUID,identity:UUID,body:CodeAdvance,user=Depends(current_
         db.execute('SELECT id FROM project_collections WHERE id=%s FOR SHARE',(project_id,))
         project=collections.project(db,project_id)
         if command.action!='cancel' and (project['archived'] or project['role']=='reader' or row['archived']):raise HTTPException(403,'Diese Projektaufgabe darf keinen Ablauf fortsetzen.')
-        return {'kind':'flow','run':advance_entry(db,entry['id'],ref['id'],command,actor)}
+        return {'kind':'flow','run':advance_entry(db,entry['id'],ref['id'],command,actor,request_user=user)}

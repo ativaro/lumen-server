@@ -147,6 +147,30 @@ def task_guard(db, identity):
     return True
 
 
+def cancel_block_child(db,run,identity,user):
+    """Stop this exact AI step under its saved Code proof, without reading its result.
+
+    Foreground callers retain the current app/session locks on this transaction.
+    A browser-origin run keeps the ordinary task control/reader boundary.
+    """
+    from .jobs import cancel_in_transaction,cancel_task_effect
+    if REVISION not in run['value']:
+        return cancel_in_transaction(db,identity,user)
+    run_actor(db,run,user)
+    if not task_guard(db,identity):
+        raise HTTPException(403,'Dieser Auftrag gehört nicht zum Code-Durchlauf.')
+    task=db.execute('SELECT * FROM tasks WHERE id=%s FOR UPDATE',(identity,)).fetchone()
+    step=run['value']['steps'][run['cursor']]
+    if (not task or str(task['actor_id'])!=str(run['owner_id']) or str(user['id'])!=str(run['owner_id'])
+            or str(task['tool_device_id'])!=run['value'].get('device_id')
+            or str(identity)!=step.get('task_id')
+            or not task['idempotency_key'].startswith('block:'+str(run['id'])+':')
+            or task['kind']!='text_transform' or task['tools_enabled']):
+        raise HTTPException(403,'Dieser Auftrag gehört nicht zum aktuellen Code-Schritt.')
+    cancel_task_effect(db,task)
+    task_guard(db,identity)
+
+
 def reader(db, user, *, area='tasks'):
     if area not in ('tasks','artifacts'):
         raise HTTPException(403, 'Dieser Code-Ergebnisbereich ist nicht freigegeben.')

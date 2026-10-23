@@ -9,7 +9,7 @@ from .auth import current_user
 from .db import connection
 from .code_library import record
 from .code_blocks import parse
-from .jobs import submit,TaskRequest,cancel_task
+from .jobs import submit,TaskRequest
 from .code_app_access import request as app_request,run_actor,effects,bind_plan,REVISION
 
 router=APIRouter(prefix='/api/code-library')
@@ -203,23 +203,25 @@ def action(db,run,node,step,user):
 
 @router.post('/{identity}/block-runs/{run_id}')
 def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
-    with connection(user['id']) as db,app_request(db,user) as user:
-        return advance_entry(db, identity, run_id, body, user)
+    with connection(user['id']) as db,app_request(db,user) as principal:
+        return advance_entry(db, identity, run_id, body, principal,request_user=user)
 
 
-def advance_entry(db, identity, run_id, body, user):
+def advance_entry(db, identity, run_id, body, user,*,request_user=None):
     item=record(db,identity,True)
     run=db.execute('SELECT * FROM code_block_runs WHERE id=%s AND entry_id=%s FOR UPDATE',(run_id,identity)).fetchone()
     if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
     if run['revision']!=body.revision:raise HTTPException(409,'Durchlauf inzwischen geändert. Bitte neu laden.')
     if run['value']['plan']['version']==3:
         from .code_block_runtime import advance as advance_v3
-        return public_run(db,advance_v3(db,item,run,body.action,user),user)
+        return public_run(db,advance_v3(db,item,run,body.action,user,request_user=request_user),user)
     user=run_actor(db,run,user)
     if run['state'] in TERMINAL:return run
     value=run['value'];step=value['steps'][run['cursor']];node=value['plan']['nodes'][run['cursor']]
     if body.action=='cancel':
-        if step.get('task_id'):cancel_task(UUID(step['task_id']),user)
+        if step.get('task_id'):
+            from .code_app_access import cancel_block_child
+            cancel_block_child(db,run,UUID(step['task_id']),request_user or user)
         run['state']='cancelled';return save(db,run)
     if body.action=='pause':run['state']='paused';return save(db,run)
     if item['archived'] or item['revision']!=run['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Diesen Durchlauf abbrechen und neu starten.')
