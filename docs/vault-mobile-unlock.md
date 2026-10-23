@@ -16,7 +16,7 @@ Das iPhone benötigt `vault_sync` und für Push zusätzlich `notifications`. Akt
 
 ## Prüfung
 
-`npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npx vite --config tests/vault-remote.vite.ts`, danach `tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
+`npm run test:vault`, `npm run build`; API-Tests `test_vault_remote_unlock.py`, `test_mobile_push.py` plus bestehende Vault-/Gerätefälle. Reproduzierbare Browserabnahme: `npm --prefix web exec -- vite --config tests/vault-remote.vite.ts`, danach `web/tests/vault-remote.browser.js` über Playwright CLI ausführen (`ARTIFACT_ROOT` durch den lokalen Ausgabepfad ersetzen). Sie verwendet echte Vault-/RSA-Bausteine und synthetisches Netz/Keychain, keinen echten Face-ID-Sensor. iOS-SDK-/Simulatorprüfung und reale APNs-Zustellung sind getrennte Abnahmeschritte.
 
 Apple-Primärquellen: [APNs-Verbindung und Signiertoken](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns), [Push-Anfragen](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), [APNs-Registrierung](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
 

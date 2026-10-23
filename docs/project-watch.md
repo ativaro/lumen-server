@@ -34,7 +34,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 ## Grenzen
 
-Eine Beobachtung pro Person und Arbeitsraum, 1–20 Notizen, höchstens 200
+Eine Beobachtung pro Person und Projekt, 1–20 Notizen, höchstens 200
 Projekteinträge und insgesamt 60.000 Zeichen Kontext. Die bestehenden 24
 automatischen Läufe pro Person innerhalb von 24 Stunden, Ruhezeiten und die
 Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
@@ -46,10 +46,11 @@ Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
 allgemeines persönliches Präferenzprofil. Exakte Zitate werden geprüft,
 die inhaltliche Interpretation bleibt eine Modellantwort.
 
-Weitere direkte Adapter für Inbox, Reader, Kalender und andere Apps sind in
-dieser Erweiterung nicht enthalten. Der vorhandene Notizabgleich kann bereits
-Desktopnotizen an Lumen Wissen liefern. Native Oberflächen und die installierte
-Produktivversion wurden hier nicht aktualisiert.
+Der hier beschriebene Projektbeobachter verwendet ausgewählte Servernotizen.
+Weitere proaktive Quellen haben eigene Verträge; sie erweitern diese Freigabe
+nicht automatisch. Aktuelle Desktop-Projekte und Notes öffnen dieselben Server-Apps.
+Der ältere Notizabgleich bleibt ein [Kompatibilitätsweg](note-sync.md).
+Die unten stehende Abnahme vom 08.10.2026 behauptet keinen aktuellen Installationsstand.
 
 ## Verifikation am 08.10.2026
 

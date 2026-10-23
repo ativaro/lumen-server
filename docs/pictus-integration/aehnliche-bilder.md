@@ -32,7 +32,7 @@ Fehler werden über den betreffenden Auftrag gezielt wiederholt. Ein Einzelbild
 lässt sich direkt in seinen Bilddetails vorbereiten. Strukturarme Bilder gelten
 als vorbereitet, liefern aber keine Vergleichstreffer.
 
-Arbeitsraum/RLS und aktuelle, nicht im Papierkorb liegende Originale werden vor
+Ressourcenrechte/RLS und aktuelle, nicht im Papierkorb liegende Originale werden vor
 Abfrage und Verarbeitung geprüft. Die bestehende Veröffentlichungssperre bei
 Abbruch, Versionswechsel oder Rechteentzug bleibt erhalten. Vergleichsdaten sind
 an die feste Dateiversion gebunden und stehen in ihren Vorschau-Metadaten.
@@ -57,7 +57,7 @@ Noch keine breite Erkennungsqualifikation an privaten Fotobeständen; die
 vorbereiteten Testdaten sind synthetisch. Sehr große Bestände benötigen weitere
 Vorbereitungsschritte und gegebenenfalls eine spätere Indexoptimierung.
 
-## Installierter Stand
+## Historischer installierter Stand vom 09.10.2026
 
 Am 09.10.2026 aus b4c0841 installiert: API/Worker
 `lumen-server-photos-similar:b4c0841`, Web

@@ -1,5 +1,10 @@
 # Lumen Compose PDF core
 
+This is the developer contract for the extracted PDF core and the server path
+built around it. It describes implementation and release gates, not automatic
+availability on a particular installed server. The [user-facing Compose guide](../../docs/apps.md)
+separates the generally available text workflow from PDF qualification.
+
 Source-only extraction of the existing Lumen PDF implementation. This package
 contains no API route, task submission, file publication, account access or model
 call. Native source/commit/hash provenance is recorded in `provenance.json`.

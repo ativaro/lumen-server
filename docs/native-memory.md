@@ -5,7 +5,7 @@ Standardpfad normaler Assistant-Aufträge. Frühere Abnahmen sind unten
 als historische Nachweise abgegrenzt; sie belegen keine Installation oder erneute
 Live-Modellabnahme des aktuellen Account-Kandidaten. Der nachgelagerte native
 Lerner vom 13.10.2026 wird unabhängig davon durch die persönlichen Lernschalter
-gesteuert; siehe [Server-Lernen](memory/server-native-learning.md).
+gesteuert; siehe [Server-Lernen](memory/learning.md).
 Der native Pfad normaler Assistant-Aufträge ist standardmäßig aktiv.
 `LUMEN_NATIVE_MEMORY_TOOLS=false` schaltet ausdrücklich auf die bisherige
 strukturierte Ausführung zurück. Der historische Name dieses Schalters

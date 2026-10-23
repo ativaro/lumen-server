@@ -28,7 +28,11 @@ Build 17 coalesces reloads, refreshes the visible view on foreground return and
 retains periodic fallback for older/disconnected servers and event coverage gaps.
 Notifications, Code and Vault do not gain complete event coverage. Current answer
 updates fetch the current task rather than all earlier conversation messages;
-this is not bytewise text streaming. No APNs/background delivery is introduced.
+this is not bytewise text streaming. This foreground transport itself does not
+provide APNs/background delivery. Separate optional push is now implemented in
+[notification delivery](notifications.md#gemeinsamer-kommunikationseingang-23102026)
+and [Vault requests](vault-mobile-unlock.md); it requires explicit grants and
+registration and does not provide background file synchronization.
 
 See [photo validators](mobile-photo-cache.md). Downloads reuse the existing
 authenticated Range/If-Range endpoint; this change adds no public file URLs,

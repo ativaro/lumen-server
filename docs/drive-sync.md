@@ -1,9 +1,9 @@
 # Lumen Drive und Desktopabgleich
 
 Vertragsstand 13. Oktober 2026; bisherige Laufzeitnachweise sind unten datiert. Die Server-Dateiapp heißt Lumen Drive; der native Dateimanager
-bleibt Lumen Files. Bestehende Dateirouten und IDs bleiben unverändert. Der Ausbau
-steht in `tasks/plan.md` §11 und `tasks/todo.md` S-00–S-14. Nicht abgehakte Pakete
-sind noch nicht ausgeliefert.
+bleibt Lumen Files. Bestehende Dateirouten und IDs bleiben unverändert. Der aktuelle Ressourcen- und Freigabevertrag steht in [Lumen Drive](files.md).
+Die ursprüngliche S-00–S-14-Planung ist kein Bestandteil dieses Quellarchivs;
+ihre alten Checkboxen wären kein Nachweis heutiger Verfügbarkeit.
 
 ## Aktueller Vertrag und Umstellung vorhandener Bindungen
 
@@ -58,9 +58,16 @@ Migration. Ein bestätigter Servercommit wird lokal abgeschlossen, auch wenn dan
 verbunden. Dies ist der getestete Quellenvertrag; der gemeinsame Staging- und
 Produktionsrollout wird gesondert abgenommen.
 
-## Geprüfte Quellen (S-00)
+## Historische Ausgangsprüfung und Umsetzung (06.–07.10.2026)
 
-Die aktuelle installierbare Desktop-Quelle ist `../lumen-search-qml` (Git-Remote
+Die folgenden Checkoutpfade, nativen Notes-/Projektmodule und Installationstests
+gehören zum damaligen Stand. Aktuelle Desktop-Notes und Projekte öffnen die
+Server-Apps; diese historischen Synchronisationsmodule sind keine zweite
+aktuelle Produktoberfläche. Der heutige Drive-Transport bleibt davon getrennt.
+
+### Damalige Quellen (S-00)
+
+Die damals verwendete Desktop-Quelle war `../lumen-search-qml` (Git-Remote
 ativaro/lumen, geprüfter Ausgangsstand 1a4085b). `install.sh` übernimmt
 `files/*.py`, Styles, Übersetzungen und QML. `lumen-distribution` enthält ältere
 Module und ist nicht die Quelle für diesen Ausbau. `wissen_sync.py`,

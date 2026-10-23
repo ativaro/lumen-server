@@ -5,7 +5,7 @@ Uhrzeigersinn, Prozent-Ausschnitt nach der Drehung, Helligkeit, Kontrast und
 Sättigung. „Neue Variante erstellen“ startet einen kontrollierbaren Auftrag.
 Sein Ergebnis ist eine neue PNG-Datei im Quellordner, eigenes Original mit
 Vorschauen. Ursprüngliche Bytes/Fassung bleiben unverändert. Rezept, Renderer
-und Quelle werden in photo_variants festgehalten; Arbeitsraum und Rechte werden
+und Quelle werden in photo_variants festgehalten; Quelle und Ressourcenrechte werden
 beim Start und der atomaren Veröffentlichung geprüft. Quelllöschung blockiert
 nicht wegen eines historischen Quellenverweises. Bearbeitungsschritte sind in
 der Oberfläche sichtbar. Vergleich nutzt die wirklichen Original-/Ergebnisbytes
@@ -27,7 +27,7 @@ Task-Control), echte Go-Decoder-/Bearbeitungstests mit Alpha, Drehen, Crop,
 Farbrezept und unzulässigem Profil. Der Browser erzeugte beim synthetischen
 Bergseefoto eine echte Schwarzweiß-Variante; Original und Variante im synchronen
 Vergleich sichtbar. Screenshot lumen-fotos-demo-20261008/lumen-bearbeitung-test.jpg.
-Unabhängige lesende Prüfung: Arbeitsraum im Variantenlink korrigiert. Kein Push.
+Unabhängige damalige Prüfung: interne Speicherzuordnung im Variantenlink korrigiert. Kein Push.
 
 Nachtrag: zusätzlicher Test für Abbruch und Quellversionwechsel vor Publish bestanden.
 Installiert in photos-variants:fafe0df, Migration093, API healthy.

@@ -44,4 +44,4 @@ Integrationsvorgaben (aktueller Nachweis in entdecken.md):
 4. Neuberechnung als neue Vorschläge speichern. Bestehende Namen und bestätigte
    Zuordnungen erhalten; Änderungen erst nach Bestätigung übernehmen.
 5. Rechteentzug, Abbruch, Wiederholung, falsche Treffer und getrennte private
-   Arbeitsräume nachweisen. Gesperrter Ordner bleibt ausgeschlossen.
+   Ressourcen- und Kontogrenzen nachweisen. Gesperrter Ordner bleibt ausgeschlossen.

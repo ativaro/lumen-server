@@ -24,7 +24,8 @@ eine bereits übertragene Nachricht kann nicht zurückgerufen werden.
 Erste Abnahme: synthetischer IMAP-/SMTP-Server mit echtem TLS, Header-/MIME-Grenzen,
 UID-Wechsel, fremde Konten, Gerätewiderruf, parallele Sendefreigabe und unklare
 Übertragung. UI: Konto, Posteingang, Nachricht, Entwurf, konkrete Sendefreigabe,
-DE/EN und 390/768/1440 px. Kalender/CalDAV folgen separat innerhalb des App-Epics.
+DE/EN und 390/768/1440 px. Der inzwischen vorhandene CalDAV-Weg wird im
+[Kalendervertrag](calendar-contract.md) separat beschrieben.
 
 Proton Mail benötigt eine erreichbare Proton Bridge. Die persönliche Desktop-
 Bridge wird nicht automatisch exponiert, installiert oder kopiert. Die normale

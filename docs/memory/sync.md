@@ -57,7 +57,12 @@ Einträge erneut gelöscht. Produktionsdaten und produktive Sicherungen wurden n
 angerührt. Client-Werkzeuge werden für diesen optionalen Test benötigt. Ein
 physisches Volume-/WAL-Disaster-Recovery ist damit nicht geprüft.
 
-### Connection choices and categories (2026-10-08)
+### Historical connection choices and categories (2026-10-08)
+
+The native notebook pairing below describes the then-current client. Current
+Desktop Notes uses the server app; these retained sync contracts do not create
+a second native Notes editor. Personal memory sync remains a distinct opt-in.
+
 New pairing requests preselect every supported capability. Both the browser and
 Desktop confirmation can deselect capabilities; Desktop can only reduce the
 requested set. Existing devices retain their settings. On new Desktop pairing,

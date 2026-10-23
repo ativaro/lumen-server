@@ -39,8 +39,9 @@ verbleibende Produktauswahl; eine physische Schemaablösung ist nicht behauptet.
 
 Alte Desktop-Drive-Bindungen eines ganzen Bereichs ohne konkrete Ordner-ID werden
 angehalten. Dateien, Staging und Queue bleiben erhalten. Sie dürfen nicht durch
-Entfernen und Neuanlegen ersetzt werden: Der sichere, bedienbare Migrationsweg
-muss vor einem Bestandsrollout geprüft sein. Neue konkrete Ordnerbindungen und
+Entfernen und Neuanlegen ersetzt werden. Der aktuelle bedienbare Migrationsweg
+mit Vorschau, Receipt und Konflikterhalt ist in [Drive-Abgleich](drive-sync.md)
+beschrieben; dessen Laufzeitabnahme bleibt releasegebunden. Neue konkrete Ordnerbindungen und
 bereits eindeutig gebundene Ressourcen sind davon getrennt.
 
 ## Prüfstand

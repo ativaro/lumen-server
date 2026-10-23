@@ -1,5 +1,13 @@
 # Lumen Audio Studio: gebundene Desktop-App
 
+Dieser Vertrag beschreibt die implementierten Servergrenzen der Audio-App
+und die getrennten Nachweise vom **21.10.2026**. Aktuelle Desktop-Starter öffnen
+diese gemeinsame Server-App. Die Aussage „noch kein Installationsbeleg“ unten
+gehört zum damaligen Prüfstand und ersetzt keinen späteren Releasebeleg.
+Mikrofonhardware und konkrete Modellinferenz müssen weiterhin gesondert geprüft werden.
+
+## Quellvertrag und Abnahme vom 21.10.2026
+
 Quellstand 21.10.2026. Noch kein Installations- oder Produktionsbeleg.
 
 - Die eigene App-Anmeldung heißt `audio`, nutzt `media` und öffnet `?app=media&presentation=desktop`.

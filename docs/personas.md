@@ -12,7 +12,7 @@ Sie übernimmt die Stilmerkmale der Vorlage, behält aber Namen, Auftreten und
 Anrede des Kontos. Folgefragen behalten die Auswahl; ein neues Gespräch verwendet
 wieder **Meine Persona**. Ein Wechsel gilt für den nächsten Beitrag, nicht rückwirkend.
 
-Die Einstellung gehört zum angemeldeten Konto, nicht zum gemeinsamen Arbeitsraum.
+Die Einstellung gehört zum angemeldeten Konto, nicht zu einer globalen Projekt- oder Arbeitsraumauswahl.
 Sie gilt ab der nächsten KI-Antwort auf diesem Server, einschließlich Projektaufgaben,
 Automationen und Desktop-Gesprächen im Servermodus. Eine bereits an das Modell
 gesendete Anfrage behält ihre bisherigen Anweisungen. Lokale Desktop-Personas
@@ -67,7 +67,7 @@ Eigene Stilmerkmale haben Vorrang. Standard bleibt Lotse; kein Konto wird umgest
 Desktop und Server verwenden denselben zusätzlichen Charaktertext ausschließlich
 bei Auswahl von `kate`; die bisherigen fünf Vorlagen behalten ihren Prompt.
 
-## Lokal installiert am 6. Oktober 2026
+## Historisch lokal installiert am 6. Oktober 2026
 
 Laufzeitstand `a14b493`, aus unveränderlichem Git-Export gebaut:
 `lumen-server-personas:a14b493` für API/Worker und

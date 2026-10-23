@@ -13,8 +13,11 @@ Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrec
 
 Desktop-Prüfvorschläge liegen begrenzt (30) lokal und werden in Lumen Wissen geprüft.
 Server verwendet die bestehenden unveränderlichen Vorschläge beim jeweiligen Auftrag.
-Ein zusätzlicher werkzeugloser Modelllauf startet nur nach persönlichen Gesprächen,
-nicht nach Routinen, fremden Arbeitsräumen oder Geräte-Aufträgen. Ohne funktionierendes
+Ein zusätzlicher, auf Lernwerkzeuge begrenzter Modelllauf startet nur nach
+persönlichen Gesprächen,
+nicht nach Routinen oder unpassenden gebundenen Projekt-/Code-Aufträgen. Ob ein
+Gerätegespräch lernen darf, prüft der Server anhand seines aktuellen
+Auftrags-, Konto- und Gerätevertrags; die Gerätequelle allein gewährt keine Rechte. Ohne funktionierendes
 Modell bleibt die Unterhaltung gültig, der Lernstatus zeigt einen Fehlschlag; keine
 automatische Wiederholung und kein nachträglicher Chat-Vollimport.
 

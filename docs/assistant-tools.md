@@ -2,8 +2,10 @@
 
 New interactive server conversations automatically receive a bounded tool catalogue.
 The model chooses operations from typed schemas in any language; there is no keyword
-router. The existing OpenCode structured-decision loop executes the operation in the
-server worker and returns the real result to the model. Tool descriptions are the
+router. The current native OpenCode path exposes the authorized catalogue through
+a task-bound MCP broker; the structured-decision path remains the explicit fallback.
+Both execute the same server operations and return verified results to the model.
+See [native execution](native-memory.md) for selection and isolation. Tool descriptions are the
 server-specific operating instructions. Desktop Python/Qt modules are not copied.
 
 ## Available operations
@@ -18,10 +20,10 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Routines | List schedules/history, preview cron/timezone, save a paused routine for later activation |
 | System/storage | Server CPU counters/RAM, private storage usage |
 | Devices | Discover allowed desktops, request services/update-availability checks, retrieve progress/results, Wake-on-LAN through an already configured relay |
-| Backups/Vault | Backup/check/restore timestamps and encrypted-vault version metadata; no decryption, credentials or restore |
+| Backups/Vault | Backup/check/restore timestamps, encrypted version metadata and published entry labels; secret use requires the separate explicit Vault consent below |
 | Inbox | List configured accounts; prepare an immutable mail draft requiring explicit sending approval |
 | Calendar | List accounts/calendars; prepare an immutable event requiring explicit CalDAV approval |
-| Media | List uploaded recordings; no microphone or automatic playback |
+| Media | Read the permitted library and use explicitly requested bounded media jobs; no implicit microphone or automatic playback |
 | External APIs | Existing selected, revision-bound service operations remain available in the same loop; writes retain approval/resume |
 | Language | Translation, rewriting and correction remain model abilities; dedicated document/media task paths are unchanged |
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
@@ -87,7 +89,8 @@ Both `lumen_files_search` and `lumen_drive_search` return `open_url` and
 `download_url` alongside existing metadata. The shared Drive bridge and MCP read
 use the same result. Both search tools are also available through the native
 engine MCP binding, with the same per-call capability and audience checks.
-Answers should link the file name with `[name](open_url)`.
+Answers should link the file name using the returned `open_url` value, with the
+file name as the Markdown label (not the literal text `open_url` as a URL).
 The relative `/?app=reader&file=<id>` route opens the existing Lumen Reader
 (PDF, images, text and media; unsupported formats offer a download).
 `/api/files/<id>/content` is the authenticated download, not a public share.
@@ -134,7 +137,7 @@ read/proposal flow, uncertain receipts, duplicate actions and the MCP read bound
 `tests/test_assistant_tools_live.py` is the opt-in real-model qualification with an
 isolated account and synthetic note, never a personal provider key or personal data.
 
-## Installed verification · 2026-10-06
+## Historical installed verification · 2026-10-06
 
 Release source: `69f9bc7` (includes the current task controls and personas).
 API/worker image: `lumen-server-tools:69f9bc7`; web:
@@ -166,7 +169,7 @@ reasoning did not reliably use the catalogue in qualification and are not a
 verified default for this workflow. The live tests deliberately check real calls
 and an unpredictable value; a fluent answer alone is not a passing result.
 
-## Installed weather verification · 2026-10-06
+## Historical installed weather verification · 2026-10-06
 
 API and worker run `lumen-server-weather:476017e`; the three changed Python
 modules match source hashes in both containers. HTTPS health passes. Existing

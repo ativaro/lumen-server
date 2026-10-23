@@ -18,6 +18,10 @@ Gespräche oder Entwürfe bleiben erhalten; bei Bedarf öffnet sich ein weiteres
 
 ## Technischer Weg
 
+Die im Folgenden genannten QML-/Python-Module für Panel, KDE und lokale Queue
+liegen im zugehörigen Lumen-Desktop-Repository. In diesem Server-Repository
+liegen API, Datenbank, Zustellung und serverseitige Aktionsauflösung.
+
 - Plasma `org.kde.notificationmanager.Notifications` liefert im Plasma-Prozess
   Historie und Originalaktionen. KDE bleibt Notification-Empfänger und liefert
   die gemeinsamen Ruhe-/Tonregeln; Lumen zeichnet das Popup. Kein zusätzlicher D-Bus-Daemon.
@@ -128,7 +132,7 @@ Reale Fehler-/Erfolgsfälle jeder Quelle, Sperrbildschirm,
 frische Installation/Deinstallation und separate kleine VM bleiben offene Abnahmen.
 Sie sind keine durch Unit-Tests oder zwei Profile ersetzte Hardware-/Alltagsfreigabe.
 
-## Lokaler Rückweg
+## Historischer lokaler Rückweg vom 07.10.2026
 
 Vor Installation gesicherte Dateien und Panelkonfiguration unter
 `~/.local/state/lumen/notification-release-20261007/`.

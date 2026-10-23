@@ -1,8 +1,8 @@
-# Text aus Fotos nach Lumen Wissen
+# Text aus Fotos nach Lumen Notes
 
 Stand 09.10.2026. Lokale Tesseract-Texterkennung (Deutsch/Englisch) ist als eigener
 kontrollierbarer Auftrag angebunden. In den Bilddetails lässt sich das Ergebnis
-prüfen und korrigieren. Erst „Als neue Notiz in Lumen Wissen speichern“ erstellt
+prüfen und korrigieren. Erst „Als neue Notiz in Lumen Notes speichern“ erstellt
 eine neue Notiz in der gewählten Sammlung. Quelle, feste Dateiversion und
 Erkennungszeit stehen im Text; die normale Notizoberfläche zeigt den Änderungszeitpunkt.
 Die Einzel-Freigabe für KI ist ausdrücklich aus, unabhängig von der Sammlungsregel.
@@ -14,7 +14,7 @@ begrenzten Kindprozess: zwei Threads, 1 GiB virtueller Speicher, 120 CPU-Sekunde
 Handschrift und schlechte Fotos können Erkennungsfehler liefern; die Vorschau bleibt
 editierbar. Keine automatische Erstellung oder KI-Weitergabe.
 
-Vor Verarbeitung, Veröffentlichung und Notizübernahme werden Arbeitsraum,
+Vor Verarbeitung, Veröffentlichung und Notizübernahme werden Ressourcenrechte,
 Quellversion und Dateizugriff geprüft. Derselbe Übernahmeversuch erzeugt keine
 zweite Notiz. Eine ersetzte oder entfernte Quelle wird abgewiesen.
 
@@ -38,7 +38,7 @@ nun Dateischlüssel, Größe und SHA atomar. Alte Schlüssel bleiben bis zum Com
 lesbar; Speicherquoten berücksichtigen nur den Zuwachs. Dadurch stimmen ältere
 Vorschauen nach erneuter Verarbeitung mit ihren gespeicherten Prüfsummen überein.
 
-## Installiert
+## Historischer Installationsnachweis vom 09.10.2026
 
 Kombinierter Stand acf6470 mit Web-Reader bis 921164c, API/Worker
 `lumen-server-photos-ocr:acf6470`, Web `lumen-server-web-photos-ocr:acf6470`.

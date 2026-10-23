@@ -28,7 +28,11 @@ Nutzervertrag vom 11.10.2026. Quellenänderung; noch kein persönlicher Wechsel.
   Recovery-Freigabe stellt alte Sicherungen einem anderen Gerät bereit, ohne
   das alte Gerät zu reaktivieren. Der Schlüssel bleibt beim Nutzer.
 
-## Example Org
+## Historische Entscheidung zu einem internen System (11.10.2026)
+
+Die damalige Nutzerentscheidung war: alter Serverbestand und alte Sicherungshistorie
+bleiben auf dem lokalen Server. Dies ist kein Nachweis des heutigen persönlichen
+Installations-/Datenstands.
 
 Alter Serverbestand und alte Sicherungshistorie bleiben auf dem lokalen Server.
 Produktion beginnt mit neuen Backups. Die vorhandenen lokalen Daten bleiben auf

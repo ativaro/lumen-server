@@ -21,7 +21,8 @@ ausgeführt. Ein verlorener Ergebnis-Upload bleibt als Unterbrechung erkennbar.
 
 Textausführung ist der qualifizierte Umfang. Allgemeine Desktop-Schreibaktionen,
 Browsersteuerung oder Übertragung interner LLM-Sitzungen sind kein Bestandteil
-dieser Freigabe. Dafür bleibt der separate Gerätefähigkeiten-Epic offen.
+dieses Übergabewegs. Andere freigegebene Diagnose-/Verwaltungsaktionen haben
+einen eigenen [Gerätevertrag](device-management.md).
 
 Prüfung: `pytest tests/test_handoffs.py`, nativer Qt-Test
 `files/test_server_handoff.py`; Web-Ziel/Zwischenstand und 390/768/1440px im Browser.
@@ -30,9 +31,10 @@ Die Negativtests verwenden synthetische Modellantworten. Zusätzlich besteht
 nativer Qt-Bestätigung, getrennten Ergebnissen und einem tatsächlichen
 API-Prozessneustart vor dem Memory-Abgleich (siehe `verification.md`).
 
-Die native Verbindung ist unter Einstellungen → Dateien & Speicher → Lumen Server
-zugänglich. Drei Reiter zeigen eigene private Aufträge, den gemeldeten Backup-/
-Prüf-/Restore-Stand und die zuletzt vom Desktop bestätigte Gedächtnisrevision.
+Die aktuelle Kopplung wird in den Server-/Synchronisationseinstellungen des
+Desktops verwaltet. Die frühere native Ansicht mit drei Reitern für Aufträge,
+Backupstatus und Gedächtnisrevision ist ein historischer Bedienstand; sie ist
+keine Voraussetzung für die heutigen gemeinsamen Server-Apps.
 Die Quittung wird nach dem lokalen SQLite-Commit gesendet, nicht schon beim Abruf.
 Ein veralteter Stand nach einer Inhalts- oder Rechteänderung wird abgewiesen.
 Der Server zeigt Zeitpunkt und Anzahl des bestätigten Abgleichs in der Geräteansicht.

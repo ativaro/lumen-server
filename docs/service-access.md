@@ -7,7 +7,8 @@ verwenden. Niemals KDBX-Masterpasswörter oder Desktop-Tresore automatisch über
 
 Grenzen: Browser → authentifizierte API; verschlüsselte Datenbank → Broker;
 MCP/Modell → erlaubte Operationsreferenz; Broker → ein ausdrücklich zugelassenes
-HTTPS-Ziel. Benutzer-/Workspace-Zuordnung ist Teil des verschlüsselten Inhalts.
+HTTPS-Ziel. Benutzer- und interne Speicherzuordnung sind Teil des verschlüsselten Inhalts;
+daraus entsteht keine globale Workspace-Auswahl.
 Kein Secret-Feld im lesenden API-/MCP-Schema und keine Anfragekörper in Logs.
 
 - Dienstursprünge werden unter Einstellungen → Dienstzugänge von einem Administrator freigegeben; alternativ am Host mit `LUMEN_SERVICE_ORIGINS`.
@@ -67,8 +68,9 @@ Webformular/Schreibvorschau/HTTP-202-Anzeige auf Deutsch und Englisch bei
 Web und freigegebenes Desktop-MCP können ausdrücklich gewählte Dienste an
 Serveraufträge übergeben. Routinen verwenden ausschließlich lesende Aktionen
 ihrer ausgewählten Dienstquellen. IMAP/SMTP/CalDAV sind eigene Protokolle und werden nicht als
-beliebige HTTP-Operationen ausgegeben. Persönlicher Browser-Tresor bleibt eine
-getrennte Planstufe.
+beliebige HTTP-Operationen ausgegeben. Der inzwischen vorhandene persönliche [Browser-Tresor](vault-web.md) und
+[delegierte Vault-MCP-Zugriffe](vault-mcp-sessions.md) haben eigene Freigabe- und
+Schlüsselverträge; sie werden nicht automatisch als gespeicherter Dienstzugang übernommen.
 
 ## Begrenzte Serveraufträge und Routinen
 

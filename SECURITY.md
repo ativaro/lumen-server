@@ -1,12 +1,12 @@
 # Security boundaries
 
-This private 0.1 build is intended for a trusted self-hosted deployment. It is not yet a public multi-tenant SaaS release. Do not advertise it as security-audited or universally production-ready.
+Lumen Server is currently intended for private self-hosted use by the operator and invited testers. It is not yet a public multi-tenant SaaS release. Do not advertise it as security-audited or universally production-ready.
 
-AI/account contracts below were checked against source on 13 October 2026. This document is not evidence that the combined candidate is installed or that a new external security audit has taken place.
+Documentation reconciled with the published source on 24 October 2026. This is an implementation-boundary description, not evidence of a new external security audit, complete runtime retest, or installation on any particular server.
 
 ## Enforced boundaries
 
-- HttpOnly/Secure/SameSite session cookies, origin checks on mutating browser API routes, per-session CSRF, Argon2 password hashes, login rate limits. Invitation/setup tokens are hashed, limited and single-use. Optional TOTP rejects replayed time steps; recovery revokes sessions and devices.
+- HttpOnly/Secure/SameSite session cookies, origin checks on mutating browser API routes, per-session CSRF, Argon2 password hashes, login rate limits. Invitation tokens are hashed, expire and can be consumed once. The initial setup token is kept in the private server environment and compared directly; creating the first administrator closes the initial setup route. Optional TOTP rejects replayed time steps; recovery revokes sessions and devices.
 - PostgreSQL RLS under a separate non-owner, non-bypass role governs resource access. Account-wide queries retain each resource's existing permissions; projects are collections, not a global access context. User activity, task generation, device capabilities and source rights are rechecked during AI execution. Historical SQL `workspaces`/`workspace_id` remain internal storage/ACL boundaries to preserve data and rights; they are not a model-selectable or user-selectable product context.
 - Pairing credentials are never model arguments. Bridge/MCP and backup credentials are distinct, hashed in the database and independently checked per request. A backup token cannot call MCP or read memories.
 - The `memory` device capability exposes a read mirror of confirmed personal memories through `/bridge/sync`. The separate opt-in `memory_sync` capability replicates personal memories, revisions and deletion markers through `/bridge/memories` protocol 2, including unconfirmed entries. Its public identity is the account, not a storage selector. Synchronization does not grant AI consent: incoming content changes clear confirmation, and `confirmed` is not an accepted write parameter. Neither path automatically includes shared content or ordinary notes. Notification acknowledgement uses a separate per-device cursor.
@@ -27,6 +27,19 @@ AI/account contracts below were checked against source on 13 October 2026. This 
 - Account-wide server access does not authorize copying every accessible resource to a device. Sync capabilities, selected resource targets, revision/conflict handling and AI consent remain separate contracts. Removing global selection does not silently retarget old transfer queues or widen synchronization; see the [memory sync contract](docs/memory/sync.md).
 - Network failure cannot retract data already sent to an explicitly configured model provider. Key changes do not undo earlier provider processing.
 
+## Private installer and server operation
+
+The [private installer](docs/private-install.md) checks a fixed bootstrap hash and
+a fixed package hash before execution, then pulls images by immutable digest.
+Forgejo repository access and private package access are separate permissions.
+Its temporary registry configuration is removed on exit; an operator-supplied
+`--auth-file` remains the caller's responsibility. The installer neither installs
+Docker nor qualifies arbitrary host kernels, ARM or rootless operation.
+
+The web service has no Docker socket. The older source-installation recovery and
+update tools are not interchangeable with the source-free container package;
+see [operation](deploy/README.md) before choosing a recovery path.
+
 ## Reporting and operations
 
-Report privately to the maintainer; do not place credentials, personal notes, `.env`, recovery codes or raw provider payloads in public issues. Logs intentionally retain error types and request/task identifiers rather than secrets/content. Keep PostgreSQL, uploads, encrypted backup volumes, CA material and `.env` in the administrator's own encrypted disaster-recovery plan. Test restores.
+Report privately to the maintainer; do not place credentials, personal notes, `.env`, recovery codes or raw provider payloads in public issues. Logs intentionally retain error types and request/task identifiers rather than secrets/content. Keep PostgreSQL, uploads, encrypted backup volumes, the `service-keys` volume, CA material and `.env` in the administrator's own encrypted disaster-recovery plan. Losing the service key makes the corresponding delegated credentials unreadable. Include externally stored data through its own recovery plan. Test restores.

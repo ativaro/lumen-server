@@ -58,9 +58,9 @@ Abbruch. Browserprüfung mit Antwortverlust, gezielter Wiederholung, Deutsch/Eng
 und 390/768/1440 px. Native Statusvorschau bleibt Gegenstand des vorhandenen
 HTTPS-Livetests, der nun zusätzlich eine Diagnosegruppe erstellt.
 
-Weitere geplante Schritte: gemeldete Versionen/Fähigkeiten, ausdrücklich verwaltete
-Geräte, delegierte Rollen, definierte Update-/Dienstaktionen, Gruppen und Zeitpläne.
-Dieser Schritt erteilt keine solchen weitergehenden Befugnisse.
+Weitere vorhandene Gerätefunktionen (Versionen, Gruppen, delegierte Rechte,
+Update-/Dienstaktionen und Zeitpläne) beschreibt [Geräteverwaltung](device-management.md).
+Die Diagnosefreigabe allein erteilt keine solchen weitergehenden Befugnisse.
 
 Verifikation der installierten Fassung: 19 betroffene API-/Connector-/Provider-
 Regressionstests bestanden; Browserprüfung einschließlich verlorener Antwort und

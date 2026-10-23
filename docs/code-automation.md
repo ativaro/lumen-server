@@ -6,11 +6,18 @@ A tool saves an instruction and starts a fresh existing Lumen task for each new 
 
 For a small app, describe its inputs and results, start creation, then use **App aus Auftrag übernehmen** after successful completion. The app opens with its own script support inside an opaque sandbox. Network requests, outside navigation, parent access and ambient storage are blocked. The UI keeps Lumen's normal CSP; the authenticated document endpoint adds its own CSP sandbox. Native desktop previews use the same nested document policy.
 
-An automation links an existing own routine. Configure its sources and schedule in **Routinen**. Archiving pauses the linked routine atomically; restoring does not activate it. The existing server routine system remains read-only. Native workflows retain their existing explicit step/folder approvals.
+Automations can use the current typed v3 block-run path with explicit sources,
+conditions, results and manual/scheduled starts. Saving invalidates the tested
+revision and pauses activation; a successful test is required before automatic
+starts. Existing routine-linked entries retain their compatible path. Archiving
+pauses the linked automation; restoring does not activate it. See
+[current block-run contract](code-automation-v3.md).
 
 **Als Vorlage weitergeben** shows the exact portable JSON before download. Import creates a separate draft. The versioned template contains the instruction and app HTML; it excludes source/project/service/task IDs, local directories, grants and schedules. Review authored text too: a user-written instruction can itself contain personal information.
 
-This first slice has native and server collections with explicit template transfer; it does not add automatic collection synchronization or mobile native navigation.
+Current Desktop Code opens the shared server app; this is not a second native
+collection with automatic synchronization. Mobile has its own bounded catalogue
+and preview, with device-grant restrictions documented in [mobile access](mobile-access.md).
 
 ## API
 
@@ -25,7 +32,7 @@ Session and CSRF requirements match existing APIs. The table uses account RLS; a
 
 Additive migration `109_code_library.sql` retains existing data. Rolling back application files/images leaves the collection table and definitions intact. Deployment must update the mounted Caddy policy as well as the web image; the Talos release includes separate scoped overlay patches and rollback records.
 
-## Validation
+## Historical validation and release (16.10.2026)
 
 11 native persistence/execution/Qt/installer checks; 14 focused backend catalog/project checks; actual browser human paths, ten responsive layouts and a production-header isolation test in German and English. Four old native room tests and eight old backend workspace-contract tests fail identically on the unchanged published base; they are recorded separately from this feature's acceptance. Release-specific live proofs and rollback records are in `~/.local/state/lumen-cluster/releases/20261016-code-automation/`.
 

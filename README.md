@@ -107,6 +107,8 @@ Gescannte PDFs erhalten dadurch nicht automatisch durchsuchbaren Text. OCR, pass
 
 Die Qualität und unterstützten Sprachen hängen vom gewählten Modell ab. Eine Textübersetzung erhält nicht automatisch das Layout eines ganzen PDF-Dokuments. [Textverarbeitung](docs/apps.md#translate).
 
+Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und Layoutbericht im Quellcode vorhanden. Er benötigt gesonderten Verarbeitungsspeicher und eigene Provider-/Auslieferungsprüfungen; daraus folgt noch keine allgemeine Freigabe für jeden installierten Server. [PDF-Vertrag und Grenzen](server/compose_pdf_core/README.md).
+
 ### Lumen Inbox und Kalender – Nachrichten und Termine bearbeiten
 
 Verbinde eigene IMAP-/SMTP-Konten, wähle Postfächer und lies Nachrichten. Anhänge werden bewusst heruntergeladen; externe Bilder werden nicht automatisch geladen. Lumen kann einen Antwortentwurf vorbereiten. **Gesendet wird erst nach deiner ausdrücklichen Freigabe der konkreten Vorschau.**
@@ -236,7 +238,8 @@ Die erzeugte `opencode-mcp.json` enthält einen privaten Bearer-Zugang und gehö
 
 Die Weboberfläche verwendet React/TypeScript, die API FastAPI, die Datenhaltung PostgreSQL und die Auftragsverarbeitung einen separaten Worker. OpenCode führt die freigegebenen Modellaufträge aus; Caddy stellt HTTPS bereit. Die Engine ist kontogebunden und mit Landlock/seccomp begrenzt. [Engine-Abschirmung](docs/engine-isolation.md).
 
-- [Funktions- und Prüfstand](CAPABILITIES.md)
+- [Dokumentation: Installation, Alltag, Betrieb und technische Verträge](docs/README.md)
+- [Funktionsumfang und Grenzen](CAPABILITIES.md)
 - [Herkunft und Auslieferungsbelege](PUBLICATION.md)
 - [Prüfprotokolle](docs/verification.md)
 - [Weitere App-Details](docs/apps.md)

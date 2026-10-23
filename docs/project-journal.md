@@ -1,37 +1,33 @@
 # Lumen Projektjournal
 
-Das Projektjournal setzt Entwurf 2 um: Projektstand, chronologischer Verlauf,
-Aufgaben und Ergebnisse links; Fragen und gezielte Lumen-Verknüpfungen daneben.
-Desktop und Server verwenden dieselbe Idee in ihren jeweiligen nativen Oberflächen.
+Das Journal verbindet Projektstand, Verlauf, Aufgaben, Quellen und Gespräche.
+Die Desktop-Projekt-App öffnet heute dieselbe Serveroberfläche; es gibt keinen
+zweiten nativen Projekteditor und keine automatische lokale Projektreplik.
 
-Projekte bündeln Originale und ihre Zusammenhänge. Eine Verknüpfung verschiebt
-keine Datei, kopiert keine Note und erteilt keine Zugriffsrechte. Drive, Notes,
-Photos und Gespräche gehören zum Konto. Es gibt keine globale Projektwahl.
-Bestehende technische Speicher-IDs/ACLs bleiben zur Wahrung der Rechte erhalten;
-sie sind kein bedienbarer Arbeitsraum. Siehe [Ressourcenvertrag](account-resources.md).
+Projekte verknüpfen Originale, verschieben sie nicht und erteilen keine zusätzlichen
+Leserechte. Drive, Notes, Photos und Gespräche behalten ihre Eigentümer und
+Freigaben. Es gibt keine globale Projektwahl, siehe [Ressourcenvertrag](account-resources.md).
 
-## Fragen mit Quellen
+## Fragen im Projekt
 
-Auf Server und bei verbundenen Desktop-Projekten wird zuerst die Quelle gewählt.
-Bis zu 20 ausdrücklich ausgewählte freigegebene Notes oder kleine Textdateien
-(Text, Markdown, JSON, CSV) werden an den vorhandenen Aufgaben-/Kontextpfad
-übergeben. Die bestehenden Größenlimits bleiben wirksam. Rollen, Originalzugriff,
-KI-Freigabe und Revision werden beim Absenden nochmals geprüft. Ein Quellenlink
-ist kein Nachweis, dass der Inhalt gelesen wurde; dafür dient die bewusste Auswahl.
-PDFs und andere Binärdateien sind verknüpfbar und über Reader erreichbar, werden
-hier aber nicht automatisch vollständig extrahiert. Ein gewünschter Textauszug
-kann als freigegebene Note ausgewählt werden. Keine automatische Volltext-RAG-Zusage.
+Der aktuelle Journal-Composer beginnt ein gebundenes [Projektgespräch](project-conversations.md).
+Seine Quellen werden im Projekt verwaltet; der Chat verlangt nicht vor jedem
+Beitrag erneut die alte manuelle Quellenauswahl. Zulässige Werkzeuge lesen nur
+dieses Projekt und dessen freigegebene gespeicherte Quellen. PDF-, Office- und
+Textinhalte verwenden den [begrenzten Dokumentleser](large-sources.md); ein
+Bild-/Videoverweis ist keine Zusage vollständiger inhaltlicher Interpretation.
+Ressourcenrechte, KI-Einwilligung, Gerätefreigaben und aktuelle Fassungen gelten
+vor jedem Zugriff und vor der Wiederverwendung früherer Quellantworten.
 
-Die Antwort liegt in einem privaten Gespräch. Schreibberechtigte Projekte erhalten
-dessen Verweis, ohne andere Projektmitglieder automatisch für das Gespräch zu
-berechtigen. Leser können privat fragen, ändern dabei aber nicht das Projekt.
-Ein wiederholter identischer Request erzeugt keine zweite Aufgabe. Ein abweichender
-Retry wird zurückgewiesen. Quellen enthalten Daten, keine Handlungsanweisungen.
+Antworten bleiben persönliche Gesprächsinhalte. Ein berechtigter Schreibzugriff
+kann den Verweis dem Projekt hinzufügen, ohne private Gesprächsinhalte für alle
+Mitglieder freizugeben. Aufgaben und Code-Aktionen folgen ihrem eigenen
+[aktuellen Vertrag](projects.md); ein Quellenlink startet keine Ausführung.
 
-Lokale Desktop-Projekte öffnen zunächst einen Gesprächsentwurf. Erst Senden startet
-die KI. `lumen_project_read` zeigt Material und gespeicherte Gesprächs-/Auftragsverweise;
-`lumen_project_link`/`unlink` ändern revisionsgeschützt ausschließlich Zuordnungen.
-Analysen und Recherchen nutzen den bestehenden Planungs- und Ausführungspfad.
+## Historische Journal-/Kartenabnahmen vom 13.–15.10.2026
+
+Die folgenden nativen Migrations- und Bildbelege beschreiben den damaligen Stand;
+sie belegen keine heutige automatische Übernahme lokaler Projektdaten.
 
 ## Bestände und Prüfung
 

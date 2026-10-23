@@ -5,7 +5,7 @@ wird über „Text übernehmen“ in den bearbeitbaren Quelltext kopiert; „Tex
 startet einen dauerhaften Auftrag. Sprache bewusst wählen: Deutsch, Englisch,
 Französisch, Italienisch, Spanisch, Portugiesisch, Russisch, Chinesisch, Japanisch,
 Koreanisch. Keine wortbasierten Sprachregeln oder heimliche Cloud-TTS-Anbindung.
-Die Audiofassung ist ein eigenes unveränderliches WAV-Artefakt im Arbeitsraum;
+Die Audiofassung ist ein eigenes unveränderliches WAV-Artefakt des berechtigten Auftrags;
 Wiedergabe startet durch den Nutzer, Download und Desktop-Übergabe bleiben erhalten.
 
 ## Grenzen und Voraussetzungen
@@ -15,9 +15,12 @@ Wiedergabe startet durch den Nutzer, Download und Desktop-Übergabe bleiben erha
 - Modell: Qwen3-TTS-12Hz-1.7B-Base (Apache-2.0), ggml-org-Quantisierung;
   native llama.cpp b11433 (MIT) aus gepinntem Quellarchiv. Originalhinweise und
   Inventar liegen im Repository. Keine Qwen-Python-/Transformers-Abhängigkeiten.
-- Mindestens 8 GB Host-RAM; Compose-Worker maximal 6 GB statt bisher 2 GB.
-  Das Limit reserviert keinen Speicher. Die API bleibt bei 2 GB. Ein angepasster
-  Worker unter 6 GB lehnt die Vertonung ab; sonstige Apps bleiben nutzbar.
+- Mindestens 8 GiB Host-RAM; der ausführende Worker benötigt ein Speicherlimit
+  von mindestens 6 GiB oder kein kleineres hartes Limit. Der aktuelle Compose-
+  Standard beträgt 2 GiB für den Worker und 1 GiB für die API; für Vertonung muss
+  `LUMEN_WORKER_MEMORY` ausdrücklich angepasst werden. Ein Limit reserviert
+  keinen Arbeitsspeicher. Ohne passende Ausstattung wird die Vertonung abgewiesen;
+  sonstige Apps bleiben nutzbar.
 - Maximal 18.000 Zeichen, 64 MB WAV und 30 Minuten Rechenzeit. Die native
   Vocoder-Speichernutzung verlangt kurze, begrenzte Unicode-Abschnitte. Übergänge
   können hörbar sein; kein Echtzeit-Streaming und keine wählbare Personenstimme.
@@ -32,7 +35,7 @@ Wiedergabe startet durch den Nutzer, Download und Desktop-Übergabe bleiben erha
 frische Mitgliedschaft, Generation und Lease. `lumen_speak` benötigt die
 Aufgabenfreigabe; der separate Abruf des Artefakts benötigt Artefaktrechte.
 Keine implizite Notiz-/Gedächtnis-/Dienstquelle, kein LLM-Aufruf. Eingereichter Text
-ist eine bewusste Kopie und bleibt wie andere Aufträge im Arbeitsraum erhalten.
+ist eine bewusste Kopie und bleibt beim berechtigten Auftrag erhalten.
 
 Ein nativer Kindprozess sieht nur den eigenen Arbeitsordner, Systembibliotheken
 und zwei lesbare Modell-Dateien. Landlock und seccomp sperren Netzwerk und andere
@@ -54,7 +57,7 @@ Auswahl. Erst „Gespräch starten“ öffnet das Mikrofon. Die Erkennung läuft
 der erkannte Text geht als normaler Gesprächsauftrag an den eingerichteten
 KI-Anbieter. Ausgewählte Kontexte und der bisherige Gesprächszweig werden
 übernommen. Textentwürfe bleiben erhalten. Antworten und ihre WAV-Fassungen
-bleiben als normale Aufträge/Artefakte im Arbeitsraum, die Aufnahme selbst wird
+bleiben als normale Aufträge/Artefakte des Kontos, die Aufnahme selbst wird
 wie beim Diktat gelöscht. Die Auswahl der gesprochenen Sprache steuert TTS;
 die Erkennung erkennt die Eingabesprache automatisch.
 

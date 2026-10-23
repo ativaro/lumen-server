@@ -1,4 +1,11 @@
-# Lumen Server · Betrieb
+# Lumen Server · Host-Assistent für Quellcodeinstallationen
+
+Diese Anleitung gilt für den Host-Assistenten im Git-Checkout mit dessen eigener
+Compose-Installation. Für eine neue Instanz den [privaten Containerinstaller](private-install.md)
+verwenden. Das quellfreie Containerpaket enthält diesen Python-Assistenten nicht;
+seine Datenablage ist kein automatisch unterstütztes Restore-/Update-Ziel dieser
+Werkzeuge. Die normale Web-App besitzt einen eigenen Bereich für Gerätebackups.
+
 
 Der grafische Host-Assistent bündelt **Sichern**, **Wiederherstellen**, **Update**
 und **unterbrochenes Update fortsetzen**. Er verwendet unverändert die geprüften
@@ -30,15 +37,17 @@ SSH-Tunnel erreichen; Lumen-Anmeldedaten alleine ersetzen keinen Hostzugang.
    Browsers erhalten, solange der Hostprozess läuft. Nur ein Vorgang gleichzeitig.
 
 Passwörter liegen nur während der Ausführung in einer privaten temporären Datei;
-Unterprogramme bekommen deren Pfad. Downloadtoken werden ausschließlich als
-Umgebungsvariable übergeben. Keine Geheimnisse in Argumenten, HTTP-Logs oder
+Unterprogramme bekommen deren Pfad. Der Downloadtoken für den signierten Kanal bleibt in der laufenden
+Host-Anwendung; beim eigentlichen Quellarchiv-Update erhält der Unterprozess ihn
+als `LUMEN_DOWNLOAD_TOKEN`. Dieser Weg ist vom temporären Forgejo-Lesetoken des
+neuen Containerinstallers getrennt. Keine Geheimnisse in Argumenten, HTTP-Logs oder
 Statusausgaben. Fehler werden allgemein angezeigt; anschließend Rechte, Speicher,
 aktive Aufträge und [Betriebsleitfaden](../deploy/README.md) prüfen. Nach einem
 Prozess-/Stromausfall beim Update ausdrücklich den Wiederanlauf wählen.
 
 ## Privater signierter Kanal
 
-`deploy/releases.py pack --output /private/release --signing-key /private/signing.pem`
+`python3 deploy/releases.py pack --output /private/release --signing-key /private/signing.pem`
 erzeugt ein Git-Archiv ohne `.env`, Laufzeitdaten oder unversionierte Dateien und
 `channel.json`. Voraussetzung: sauberer Arbeitsstand und ein privater Ed25519-
 Schlüssel (0600). Der Schlüssel wird **nicht** automatisch erstellt oder verteilt.
@@ -50,9 +59,12 @@ Kanalabrufe erlauben keine Weiterleitungen. Ein optionales Bearer-Token schützt
 Download; TLS-Prüfung bleibt aktiv. Signaturprüfung verwendet OpenSSL; die bestehende
 Update-Routine prüft zusätzlich den Archivhash und sichere Archivpfade.
 
-Das Werkzeug ist fertig, ein tatsächlicher Veröffentlichungsort und der produktive
-Vertrauensschlüssel sind noch nicht eingerichtet. Ohne diese Entscheidung gibt es
-keinen funktionierenden externen Bootstrap-Einzeiler. Die Signatur beweist Herkunft
-vom Schlüsselinhaber, keine abgeschlossene Lizenz- oder Funktionsabnahme.
+Der private [Container-Download auf Forgejo](private-install.md) ist verfügbar.
+Er verwendet feste Installer-/Paketprüfsummen und Image-Digests, nicht dieses
+Ed25519-Kanalformat. Für den hier beschriebenen **signierten Quellcode-Updatekanal**
+ist in diesem Repository kein verbindlicher Hosting-Endpunkt mit produktivem
+Vertrauensschlüssel vorgegeben. Ein beliebiger Kanal darf daher nicht als
+eingerichtet gelten. Eine Signatur belegt die Herkunft vom Schlüsselinhaber,
+keine Lizenz-, Funktions- oder Produktionsabnahme.
 
 Für Sicherung und Update kann im Host-Assistenten ein vorhandenes absolutes Zwischenspeicherverzeichnis auf einem anderen Datenträger gewählt werden. Ohne Angabe gilt `LUMEN_RECOVERY_SCRATCH` oder `.runtime`. Kapazität und Reserve werden vor dem Pausieren geprüft; während der Ausgabe wird vor dem Unterschreiten der Reserve abgebrochen.

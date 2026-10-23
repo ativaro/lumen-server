@@ -1,4 +1,20 @@
-# Shared memory retrieval
+# Gemeinsame Text- und Bedeutungssuche
+
+Die unterstützten Serverimages enthalten das gepinnte mehrsprachige Suchmodell
+und seine getrennte Laufzeit. `server/memory_service.py` hält es nach API-Start
+in einem eigenen Prozess bereit; API und Worker verwenden denselben privaten
+Unix-Socket. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
+geteilte Serverkapazität, nicht pro Konto zu rechnen.
+
+Bestätigte Erinnerungen und für KI freigegebene Notizen werden vor dem Ranking
+nach aktuellen Konto-, Ressourcen- und Empfängerrechten gefiltert. Indizes bleiben
+pro Konto und Inhaltsart getrennt. Das Suchmodell ersetzt weder das generative
+Antwortmodell noch Einwilligungen. Bei fehlendem oder ausgelastetem Dienst bleibt
+Textsuche verfügbar. Status und Installationsgrenzen: [Einrichtung](installation.md).
+Der Desktop verwendet die gemeinsam gehaltenen Suchmodule mit seinem lokalen
+Prozess; dies ist kein Beleg vollständiger Desktop-/Server-Abrufparität.
+
+## Historische Vergleichsmessung und erste Integration (08.10.2026)
 
 Baseline: 125 synthetic queries against 20 explicitly authored records. This is a
 small development corpus, not a production-quality or all-languages certification.

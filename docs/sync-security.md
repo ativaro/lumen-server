@@ -6,8 +6,8 @@ browser sessions. The updated app enrols its own previously stored password logi
 Older apps using generic browser password login need updating for device grants.
 No mobile connection receives desktop execution or administration permissions.
 Server routes default to deny unless mapped in `mobile_devices.py`; AI tools have
-an explicit, separately tested mobile allowlist. Existing account, workspace and
-content/AI consent checks still apply. Revocation cannot erase already downloaded
+an explicit, separately tested mobile allowlist. Existing account, resource and content/AI consent checks still apply. Historical
+`workspace_id` storage/ACL fields are compatibility data, not a selectable workspace. Revocation cannot erase already downloaded
 bytes or remove information already present in conversation history.
 
 Owners select whole data areas under Devices → Mobile → Server data. Disconnected

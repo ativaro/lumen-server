@@ -1,5 +1,13 @@
 # Freigegebener Entwurf: Bibliothek
 
+Der folgende Bericht beschreibt die freigegebene erste Bibliotheksgestaltung
+vom **08.10.2026**. Seine damals fehlenden Personen-/Projektfunktionen und
+Formatgrenzen sind kein heutiger Funktionskatalog. Aktuelle Bibliotheksidentitäten
+und Formate: [Photos-Verzeichnis](photos-verzeichnis.md), [Formate](formate.md).
+Pictus-Pfade in der Herkunftstabelle sind externe Originalquellen, keine fehlenden
+Lumen-Dateien.
+
+
 08.10.2026: Nutzer hat **Bibliothek** mit optionalen Bilddetails aus den drei
 Entwürfen freigegeben. Ausgangspunkt dieser Lieferung ist Server `42beb20`.
 

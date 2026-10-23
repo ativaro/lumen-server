@@ -1,12 +1,20 @@
 # Browser Vault implementation contract
 
-Requested: browser password manager, shared vaults, conflict-safe synchronization,
-PIN/passkey/Face ID unlock. Existing personal KDBX transport remains compatible.
+Current client: personal and shared browser vaults with conflict-safe encrypted
+version transport, passkey/PRF unlock and optional mobile-assisted unlock. Desktop
+uses the same server app in a device-bound host. There is no separate weak Lumen PIN.
+Existing encrypted KDBX transport remains compatible.
 
 ## Boundaries and acceptance
 
-- Decrypt/edit/encrypt KDBX in the browser only. No plaintext, master passwords,
-  passkey PRF outputs, entry titles, or search terms in API calls, logs or model context.
+- Decrypt/edit/encrypt KDBX in the trusted client. Master passwords, vault keys and
+  PRF outputs are not sent to the server. Published assistant metadata is a separate
+  exception: entry ID, title, kind and service origin may be stored in the account
+  catalogue. “Für Lumen nicht freigeben” hides an entry from that catalogue.
+- An explicit use request can give the dedicated connector one credential for
+  the approved action; this does not send the secret to the language model or
+  unlock the whole vault on the server. MCP session delegation has its own
+  time-limited contract: [delegated MCP sessions](vault-mcp-sessions.md).
 - Personal versions reuse the existing CAS protocol and account RLS.
 - Shared vaults have explicit members, read/edit roles and an owner. They use a
   separate shared passphrase, communicated outside Lumen. Removing a member requires
@@ -24,7 +32,7 @@ PIN/passkey/Face ID unlock. Existing personal KDBX transport remains compatible.
   JavaScript cannot guarantee zeroization of strings or defend against compromised
   same-origin scripts/browser extensions. HTTPS and trusted server code are required.
 
-## Build order and verification
+## Historical implementation sequence (06.10.2026)
 
 1. Account-authenticated opaque personal transport + isolation/CSRF tests.
 2. KDBX crypto interoperability, bounded KDF, merge/conflict preservation tests.
@@ -34,18 +42,21 @@ PIN/passkey/Face ID unlock. Existing personal KDBX transport remains compatible.
 5. Browser human-path tests with synthetic records, responsive checks, dependency
    audit/licenses, full backend tests and web build, runtime rollout with rollback.
 
-Commands: `.venv/bin/python .runtime/run-tools-tests.py tests/test_vault_sync.py`
-(add new vault tests); `cd web && npm run build`; `npm audit --omit=dev`.
+Current test entry points: `python3 -m pytest tests/test_vault_sync.py
+tests/test_vault_shared.py tests/test_vault_catalogue.py`,
+`npm --prefix web run test:vault` and `npm --prefix web run build`.
+Use the isolated development environment, never a personal vault as a fixture.
 Backend follows existing FastAPI/psycopg transactions and RLS. Frontend uses React,
 project CSS tokens and tr() translations; KDBX library and WebCrypto, no bespoke
 cipher. Tests use synthetic credentials only. Never open the user's real vault.
 
 ## Using Lumen Vault
 
-Open **Vault → Tresor** in Lumen Server. **Sicherungen** remains the adjacent tab.
-For an existing desktop vault, first enable its encrypted server synchronization;
-then unlock the personal browser vault with its master passphrase (and key file,
-if used). Creating a separate personal vault on both endpoints produces different
+Open **Vault** in Lumen Server. **Sicherungen** is a separate main-menu entry,
+not a tab in the password vault.
+For an existing local vault, an explicitly reviewed encrypted import/synchronization
+is required; opening the current desktop app alone does not import a legacy vault.
+Unlock the personal browser vault with its master passphrase (and key file, if used). Creating a separate personal vault on both endpoints produces different
 vault identities and intentionally cannot be silently merged.
 
 After unlocking, use **Geräteentsperrung einrichten**. The browser asks your OS for
@@ -88,8 +99,9 @@ on unknown package bytes. See THIRD_PARTY_NOTICES.md and licenses/web.
 No new GPL/AGPL dependency is used by this feature. Dependency notices and SBOM
 cover the shipped code; this is not an independent legal certification.
 
-The server stores only KDBX ciphertext and metadata (shared vault titles/member
-names are visible to the server). The browser is part of the trusted computing
+The vault version store holds KDBX ciphertext. Shared vault titles/member names
+and explicitly published assistant entry labels/origins are visible to the server;
+therefore the entire vault feature is not metadata-blind. The browser is part of the trusted computing
 base. HTTPS, CSP and account isolation do not protect against a malicious server
 shipping modified JavaScript, browser extensions or an already compromised device.
 This feature has not received an independent cryptographic/security audit.
@@ -97,7 +109,7 @@ This feature has not received an independent cryptographic/security audit.
 References: [WebAuthn PRF](https://www.w3.org/TR/webauthn-3/#prf-extension),
 [kdbxweb](https://github.com/keeweb/kdbxweb), [hash-wasm](https://github.com/Daninet/hash-wasm).
 
-## Verification and rollout
+## Historical verification and rollout (06.10.2026)
 
 - Full backend suite: 188 passed, 10 optional checks skipped. New tests cover browser
   account/CSRF isolation, reader/editor/owner permissions, revocation, old epochs,
@@ -141,8 +153,8 @@ kept under `.runtime/vault-release/` (not tracked).
 
 
 Storage update 061: new vault ciphertext requires explicitly configured additional
-storage; old database ciphertext remains readable until verified migration. Normal
-file objects are encrypted with the server key. Recovery now requires the object
+storage; old database ciphertext remains readable until verified migration. Additional encryption of ordinary file objects is opt-in per storage target;
+encrypted objects require the original server key. Recovery now requires the object
 catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
 not copied by the existing server recovery bundle. Do not roll back to pre-061
 images after new encrypted writes or migration. See [storage](storage.md).

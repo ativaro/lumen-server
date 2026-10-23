@@ -1,41 +1,38 @@
-# Photos-Verzeichnis (09.10.2026)
+# Photos-Bibliothek und Drive-Verzeichnis
 
-Bestätigte Bedienung: In **Einstellungen → Arbeitsraum → Photos** aktiviert die
-Arbeitsraumverwaltung Photos und wählt einen vorhandenen Drive-Ordner aus.
-Dieser und seine Unterordner sind Bibliothek und Speicherziel. Fotos außerhalb
-bleiben in Drive/Reader zugänglich; Doppelklick in Drive öffnet dort Reader.
+Unter den Photos-Einstellungen wählst du einen vorhandenen, beschreibbaren
+Drive-Ordner und aktivierst die Bibliothek. Dieser Ordner und seine Unterordner
+bestimmen den Inhalt; der physische Speicher für Originale und Vorschauen wird
+unabhängig davon unter **Einstellungen → Speicher** zugeordnet.
 
-Die Auswahl ist ein logischer Drive-Ordner. Sie ändert keinen physischen
-Speicherpfad und kopiert oder verschiebt keine vorhandenen Dateien. JPEG/PNG
-bleiben die aktuell unterstützten Bibliotheksformate. Der persönliche,
-clientseitig verschlüsselte gesperrte Ordner bleibt separat und auch bei
-deaktivierter Bibliothek erreichbar.
+Bibliotheken sind eigene Ressourcen mit `library_id`, aktuellem Verwaltungsrecht
+und Revision. Es gibt keine globale Arbeitsraum- oder Projektauswahl. Eine
+neue persönliche Bibliothek gehört zum Konto; bestehende freigegebene Bibliotheken
+behalten ihre Rechte. Ordnerwechsel/Deaktivierung verschieben oder löschen keine
+Dateien, Alben oder Bearbeitungen. Ein verschwundener Ordner erweitert die
+Bibliothek nicht auf ganz Drive. Der persönliche gesperrte Ordner bleibt getrennt.
 
-Neue bzw. bisher nicht konfigurierte Arbeitsräume zeigen die Einrichtung.
-Es wird kein Ordner erraten und kein Altbestand automatisch umsortiert.
-Ordnerwechsel/Deaktivierung bewahren Originale, Alben und Bearbeitungen.
-Ein gelöschter/fehlender Ordner erweitert niemals die Bibliothek auf ganz Drive.
+## Aktuelle Schnittstelle
 
-## Vertrag und Prüfung
+- `GET /api/photos/settings` liefert `libraries`, `can_create`, `enabled` und
+  `available`; mit `?library_id=<uuid>` eine konkret berechtigte Bibliothek.
+- `PUT /api/photos/settings` erhält `library_id` (bei Neuanlage `null`),
+  `enabled`, `folder_id` und die zuletzt gelesene `revision`. Ein alter
+  `workspace`-Parameter ist kein aktueller Bedien- oder Schreibvertrag.
+- Aktivieren benötigt einen gültigen Ordner. Fehlendes Verwaltungsrecht,
+  eine inzwischen geänderte Revision und ein fremder/ungültiger Ordner werden
+  abgewiesen. Neue Uploads und Imports prüfen das Ziel erneut vor dem Schreiben.
+- Album- und Originalrechte bleiben eigenständig. Bibliothekszugehörigkeit allein
+  erweitert keine Rechte an verknüpften Originalen.
+- Formate und aktuelle Grenzen: [Formatweg](formate.md), große Originale:
+  [Quell- und Vorschauverarbeitung](../large-sources.md).
 
-- Migration `094_photo_library.sql`: arbeitsraumbezogene Auswahl mit RLS,
-  zusammengesetztem Fremdschlüssel und Revisionsschutz. SQL-Funktion prüft
-  maximal 32 aktive Vorfahren; Katalog, Zähler, Orte, Personen, Motive,
-  Ähnlichkeit, Duplikate, Rückblicke und Varianten verwenden denselben Filter.
-- `GET/PUT /api/photos/settings?workspace=…`: Lesen für Bereichsmitglieder,
-  Ändern nur für Manager. Aktivierung ohne Ordner: 422; Konflikte: 409;
-  fremder/nicht verfügbarer Ordner: 404. PUT enthält die zuletzt gelesene Revision.
-- Foto-Detail, Vorschau und neue Aufträge prüfen die aktuelle Zugehörigkeit.
-  Worker prüfen erneut vor Veröffentlichung. Konfiguration, Ordneränderung und
-  Veröffentlichung teilen die bestehende Arbeitsraumsperre.
-- Import verwendet standardmäßig den Bibliotheksordner; nur dessen Unterordner
-  sind alternative Ziele. Duplikate außerhalb verhindern keinen Import in die
-  Bibliothek. Fortsetzen und Schreiben prüfen das Ziel erneut.
-- Uploads aus Photos verwenden die bestehende Datei-API mit `photos=true`.
-  Zielprüfung vor dem Lesen und unmittelbar vor dem Datenbank-Commit;
-  allgemeine Drive-Uploads bleiben unverändert.
-- Datei-, Ordner- und Einstellungsereignisse aktualisieren Photos. Ein
-  Konfigurationswechsel verwirft den gerenderten Bibliothekszustand.
+Quellen: `server/photo_library.py`, `web/src/photo-settings.tsx`, Migration106.
+
+## Historische Bibliotheksabnahme vom 09.10.2026
+
+Die folgende Abnahme gilt für den damaligen Bibliotheksvertrag (vor der
+Umstellung auf eigenständige Bibliothek-IDs), nicht für die alte Arbeitsraumauswahl.
 
 Automatisierte Regressionen: Rollen, fehlende/fremde Ordner, Revisionskonflikt,
 Unterordner, Verschieben aus der Bibliothek, Wechsel/Deaktivierung,

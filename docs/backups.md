@@ -12,7 +12,7 @@ sichtbaren Stand. Zeitangaben und Monatsgrenzen verwenden UTC; die Darstellung
 der Zahlen und Datumsnamen folgt der gewählten Lumen-Sprache.
 
 Das Quellgerät oder ein berechtigtes Wiederherstellungsgerät meldet den Katalog nach Sicherungen, Prüfungen und beim Öffnen der
-Standliste in Vault. Gemeldet werden ausschließlich Snapshot-ID, Zeitpunkt und,
+Standliste im lokalen Sicherungsbereich von Lumen System. Gemeldet werden ausschließlich Snapshot-ID, Zeitpunkt und,
 falls im Restic-Stand vorhanden, Datenmenge und Dateianzahl. Dateipfade, Inhalte,
 Tags, Hostnamen und Sicherungsschlüssel gehören nicht zum Katalog. Ältere Clients
 bleiben verwendbar; ohne Katalog zeigt die Ansicht die vorhandenen Gerätestände
@@ -21,13 +21,14 @@ Die Meldung hält fest, welches Gerät den Katalog geliefert hat.
 Ein Katalogausfall macht eine erfolgreiche verschlüsselte Sicherung nicht ungültig.
 
 Der Restore-Assistent führt durch Quelle, Zielgerät, Auswahlabsicht und Zugriff.
-Die eigentliche Inhaltsauswahl und Wiederherstellung erfolgen in Lumen Vault auf
-dem entsperrten Zielgerät. Für ein anderes Gerät bestätigt der Nutzer ausdrücklich
+Die eigentliche Inhaltsauswahl und Wiederherstellung erfolgen im lokalen
+Sicherungsbereich des Zielgeräts (heute Lumen System; ältere Clients nennen ihn
+Vault). Der persönliche Passworttresor ist davon getrennt. Für ein anderes Gerät bestätigt der Nutzer ausdrücklich
 eine einstündige, lesende Freigabe für die **gesamte Gerätesicherung**. Die Auswahl
 eines Stands in der Übersicht verengt diesen bestehenden Repository-Zugang nicht.
 Die Webansicht erhält keine Zugangstoken. Eine Freigabe erscheint nicht als
 abgeschlossener Restore; tatsächliche Abläufe werden vom ausführenden Gerät gemeldet.
-Vault stellt in einen neuen Unterordner wieder her und überschreibt keine Originale.
+Die lokale Wiederherstellung legt einen neuen Unterordner an und überschreibt keine Originale.
 Eine mehr als 15 Minuten alte laufende Meldung erscheint als „Keine aktuelle
 Statusmeldung“, nicht als bestätigter Abbruch. Ein vollständiger Check über eine
 Wiederherstellungsfreigabe aktualisiert den Prüfzeitpunkt der geprüften Quelle.

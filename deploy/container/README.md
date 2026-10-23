@@ -15,9 +15,17 @@ bleibt nach dem Start im Speicher; Datenbank und Auftragsdienst kommen hinzu.
 
 ## Start
 
-Archiv aus einem vertrauenswürdigen Kanal beziehen und dessen SHA-256 separat
-prüfen. Bei privaten Images vorab `docker login REGISTRY` mit dem eigenen Zugang.
-Dann entpacken, in den Ordner `lumen-server` wechseln und `./lumen` starten.
+Für die private Installation ist der [geprüfte Einzeiler](../../docs/private-install.md)
+der vorgesehene Einstieg. Er fragt den Forgejo-Lesetoken einmal ab, prüft Installer
+und Paket und meldet die Registry nur vorübergehend an. Eine vorhandene Docker-
+Anmeldung wird nicht verändert. Der Installer benötigt Bash; der Launcher im
+entpackten Paket verwendet eine POSIX-Shell.
+
+Die folgenden `./lumen`-Beispiele gelten für ein bereits vertrauenswürdig bezogenes,
+entpacktes Paket, dessen feste Registry-Images erreichbar sind. Bei diesem manuellen
+Weg Archivhash vor dem Entpacken prüfen und den Datenpfad ausdrücklich wählen.
+Der Einzeiler verwaltet das Paket unter `releases/` und erstellt einen separaten
+Starter, der den gewählten Datenpfad bereits kennt.
 Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail für ein
 öffentliches HTTPS-Zertifikat. Ohne E-Mail verwendet Lumen eine lokale CA.
 
@@ -86,14 +94,18 @@ Der lokale Datenstamm muss auch ohne optionales Speicherziel verfügbar bleiben.
 
 `./lumen status`, `./lumen logs`, `./lumen stop` und `./lumen start` verwalten nur
 diese Installation. `./lumen link` zeigt den privaten Einrichtungslink erneut.
-Bei abweichendem Datenordner jeweils `--directory /srv/lumen` ergänzen.
+Bei direktem Aufruf des Paket-Launchers den gewählten Datenordner jeweils mit
+`--directory /srv/lumen` ergänzen. Der vom Einzeiler erzeugte Starter benötigt
+diese Wiederholung nicht; sein Standardbefehl ist `status`.
 Starten/Stoppen löscht keine Daten. Das Paket bietet absichtlich keinen pauschalen
 Löschbefehl für Datenträger oder Docker-Volumes.
 
 Für Sicherungen alle privaten Installationsschlüssel, App-Dateien, HTTPS-Daten und
 einen konsistenten PostgreSQL-Export verschlüsselt sichern. Die Datenablage ist
 kein Backup. Vor Updates eine getrennte Wiederherstellungsprobe verwenden.
-Die vorhandenen geprüften Host-Werkzeuge für Recovery/Update bleiben verfügbar;
-dieses erste Containerpaket ersetzt deren administrativen Wiederherstellungsablauf
-noch nicht durch einen neuen Selbst-Updater. Kein blindes Zurücksetzen eines
+Die älteren Host-Werkzeuge `deploy/recovery.py` und `deploy/update.py` bleiben
+für Quellcodeinstallationen verfügbar. Sie sind **kein freigegebener direkter
+Restore-/Updateweg für dieses Paket**. Ein vollständiger Paket-Restore und ein
+Selbst-Updater sind noch offen; vor einem Versionswechsel einen passenden
+Wiederherstellungsweg separat prüfen. Kein blindes Zurücksetzen eines
 Images nach einer Datenbankmigration oder neuen Schreibzugriffen.

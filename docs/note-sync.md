@@ -1,4 +1,18 @@
-# Notizabgleich: privat und in gemeinsamen Bereichen
+# Notizabgleich und heutige Notes-App
+
+**Aktueller Bedienweg:** Lumen Desktop öffnet Lumen Notes als Server-App mit
+kontogebundener Sitzung. Notizen, Sammlungen und Editor werden direkt vom Server
+bereitgestellt; ein zweiter nativer Notes-Editor oder Offline-Modus wird dadurch
+nicht installiert. Siehe [Notes](wissen.md) und [Konto-/Projektmodell](account-resources.md).
+
+Die hier dokumentierten Bridge-Endpunkte bleiben als Kompatibilität für bereits
+vorhandene lokale Notizbücher und ältere Clients erhalten. Der frühere Dialog
+„Jetzt abgleichen“ ist keine Anleitung für eine neue aktuelle Desktopinstallation.
+Vorhandene lokale Daten, Checkpoints, Anhänge und Rechte dürfen bei einer Umstellung
+nicht gelöscht oder automatisch neu zugeordnet werden. Die Übernahme historischer
+lokaler Notizfassungen ist durch den aktuellen Server-App-Einstieg nicht zugesichert.
+
+## Historischer nativer Client- und Abgleichvertrag (06.–07.10.2026)
 
 Im Server zeigt [Lumen Notes](wissen.md) die abgeglichenen Ordner als Sammlungen.
 KI-Freigaben sind davon getrennt: Synchronisieren allein erlaubt Lumen noch keinen

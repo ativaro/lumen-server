@@ -1,7 +1,8 @@
 # Lumen Mobile: zusätzliche Serverbereiche
 
-Der mobile App-Katalog liegt unter `GET /api/mobile/catalog`. Er nennt nur
-unterstützte, dem aktuellen Gerät erlaubte Bereiche. Persönliche Inhalte bleiben
+Der mobile App-Katalog liegt unter `GET /api/mobile/catalog`. `supported_apps` nennt die vom Server unterstützten Bereiche; `apps` enthält
+die für das aktuelle Gerät erlaubte Teilmenge. Aktuelle mobile Oberflächen können
+unterstützte, aber nicht freigegebene Apps deshalb mit Schloss anzeigen. Persönliche Inhalte bleiben
 kontogebunden; Projekte sind ausdrücklich verknüpfte Sammlungen bestehender Quellen.
 
 Zusätzliche mobile Freigaben:

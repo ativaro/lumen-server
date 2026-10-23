@@ -1,94 +1,51 @@
-# Capability status — 0.1
+# Lumen Server · aktueller Funktionsumfang
 
-| Capability | Current implementation |
-|---|---|
-| Web shell / responsive Home | Petrol dashboard matching approved design, top navigation, local fonts/artwork, real task/device/backup status and Linux host CPU/RAM; no demo data |
-| Multiuser | Personal accounts, explicit resource permissions and independent project memberships, PostgreSQL RLS |
-| Login | Passphrases, optional TOTP, recovery codes; passkeys/SSO pending |
-| Lumen Notes | Collections from synchronized folders, empty collections, revision-checked note moves and opt-in AI permission per note enforced across tasks, routines and handoffs. Markdown synchronization with native Lumen Notes, conflict copies and tombstones; separate confirmed memories. See [Notes](docs/wissen.md). |
-| Lumen Drive | Explicit versioned upload / restore / image preview / download / search; read-only administrator-approved server/NAS mounts with visible provenance |
-| Conversations | Five recent threads with pagination, bounded follow-up context and safe Markdown tables |
-| Persistent harness | PostgreSQL queue, separate worker, cancellation, recovery status, idempotent submission |
-| Engine | Pinned OpenCode, isolated profiles; real local inference, SSE and abort verified. Anonymous free-provider access rejected; no production provider configured by this test |
-| Routines | Interval / cron / document/file events; quiet hours, 24 automatic runs/user/day, unchanged-result suppression; repeated real model evaluation and one-notification semantics verified |
-| Desktop bridge | Native browser-initiated pairing with local consent and user background service; outbound HTTPS, private memory mirror, notifications, pending handoffs. Confirmed memory is a separate native assistant source; consented artifact return and native Vault destination available |
-| Notifications | Shared private read/archive/snooze state and reminders through Web, bridge, MCP and server assistant; revision checks and device rights retained. Native desktop additionally exposes popup/game-quiet preferences. [Details](docs/notifications.md) |
-| MCP | Actual Streamable HTTP SDK transport and device-bound tools; generalized OAuth pending |
-| Backup destination | Paired server selectable in native Vault wizard; real encrypted restic backup/check/restore and append-only repository; separate keys; one-hour read-only recovery grants to another paired desktop |
-| Vault synchronization | Explicit native publication/adoption of encrypted KDBX versions, default-off device permission, CAS conflicts retained, verified local restore and persistent displaced ciphertext. Manual whole-version selection or local conservative entry union with preserved conflict copies/history and new folder hierarchies; background ciphertext sync is opt-in. Browser personal/shared vaults add local decryption, conservative automatic merge on publish, role-based sharing and passkey unlock; see docs/vault-web.md. Existing native prerelease boundaries remain |
-| Assistant tools | Typed server-native app tools for new interactive conversations: scoped reads, reviewable note/memory/mail/calendar proposals, paused routines, project drafts, authorized device diagnostics/Wake-on-LAN and live Open-Meteo weather with place lookup, local data time and attribution. Durable receipts, current device capabilities and consent checks; no shell or arbitrary host/network access. [Tool contract](docs/assistant-tools.md) |
-| Delegated service access | Separate encrypted key volume, fixed approved HTTPS operations, session/always-on unlock, immutable browser write approval and explicit device MCP capability; bounded service-scoped task loop with write approval/resume and read-only routine sources; real model reads and human-approved writes over TLS, resume and secret redaction qualified with isolated Qwen3-4B fixture; model accuracy remains provider-dependent |
-| Projects / Translate | Independent project collections with explicit resource references, versioned planning, and durable text translation, rewriting and correction through Web/API/MCP; PDF layout translation and other app ports remain open |
-| Reader | PDF.js browser rendering, page/zoom controls and version-specific saved excerpts; original PDF unchanged; OCR/layout translation remain open |
-| Inbox | Private IMAP/SMTP accounts, bounded text reading and immutable browser-approved drafts; separate opt-in MCP permission. Selectable IMAP folders and explicit bounded attachment downloads; CalDAV discovery, bounded occurrence listing and immutable browser-approved event creation/editing available |
-| Meeting / Radio | Shared app, explicit browser recording/upload/playback, bounded offline CPU transcription, real-model meeting summaries and radio scripts; ephemeral dictation in the shared composer; optional local native WAV synthesis; opt-in conversational loop with silence detection, visible listening/thinking/speaking states, interrupt/end and preserved follow-up context |
-| Household | Account records with original resource ACLs, versioned receipt links, revisions/archive and explicit timezone-aware deadline routines; separate opt-in MCP permission |
-| Companion / System | Explicit native launch confirmation; consented one-time CPU/RAM/disk/network snapshot shown in Web/API/device-bound MCP. No process/window capture or implicit remote modification |
-| Language | German / English UI with draft-preserving switch; generated content follows the selected model and task |
-| Server recovery | Consistent encrypted Restic package and empty-destination restore, verified across two fresh VMs including native KDBX restore |
+Stand der Dokumentation: 24.10.2026. Diese Übersicht beschreibt den veröffentlichten
+Quellstand und seine Grenzen. Sie ist keine Behauptung, dass jede Installation
+bereits dieselbe Version verwendet. Frühere Test- und Auslieferungsstände stehen
+in [PUBLICATION.md](PUBLICATION.md).
 
-The comprehensive [plan](tasks/plan.md) remains the target. This file describes verified delivery and limits, not a change of the user's intended destination.
+Lumen Server ist die gemeinsame Grundlage für persönliche Inhalte, Gespräche und
+Aufgaben. Er funktioniert im Browser auch ohne Desktop. Lumen Mobile und Desktop
+können mit ausdrücklich vergebenen Rechten hinzukommen. Server und Mobile bleiben
+im privaten Testbetrieb; ein öffentlicher Dienst oder eine Lizenzentscheidung
+wird hieraus nicht abgeleitet.
 
-Implementation decision: direct Psycopg plus ordered SQL migrations is sufficient for this schema. PostgreSQL is also the durable job store via Procrastinate; no Redis dependency is introduced. Service failures are correlated using task/request IDs. No production data or credentials are part of this repository.
+| Bereich | Heute verfügbar | Grenze / maßgebliche Anleitung |
+| --- | --- | --- |
+| Installation | Privater geprüfter Download, feste Container-Images, geführte Konto-, KI-, Speicher- und Geräteeinrichtung | Docker/Compose vorhanden; kein automatischer Linux-/DNS-Installer. [Installation](docs/private-install.md) |
+| Konten | Persönliche Konten, Einladungen, Passphrase, optional TOTP und Recovery-Codes | Kein allgemeiner Passkey-Login oder SSO. [Sicherheit](SECURITY.md) |
+| Oberfläche | Deutsch/Englisch, Themes und schmale Ansichten | Panorama ist der verbindliche Designstandard; keine pauschale Zusage vollständiger Umstellung jeder Altansicht. [Standard](docs/lumen-panorama/standard.md) |
+| Lumen / Gespräche | Fortsetzbare Gespräche, Dateien als Kontext, native Fachwerkzeuge, Wetter mit Ortsauflösung | Modell und konkrete Freigaben erforderlich. [Werkzeuge](docs/assistant-tools.md) |
+| Projekte | Materialien, Gespräche und Aufgaben mit eigenen Freigaben, Entwürfen und Projektbeobachtung | Kein globaler Arbeitsraum. Originalressourcen behalten ihre Rechte. [Projekte](docs/projects.md) |
+| Notes | Richtext, Sammlungen, Tags, revisionsgeschützte Änderungen und KI-Freigaben | Aktueller Desktop öffnet die Server-App; älterer Notizabgleich hat einen eigenen Vertrag. [Notes](docs/wissen.md), [älterer Abgleich](docs/note-sync.md) |
+| Gedächtnis | Bestätigte Erinnerungen, Lernoptionen, Text- und lokale Bedeutungssuche | Suchmodell erteilt keine zusätzlichen Datenrechte. [Gedächtnis](docs/memory/README.md) |
+| Drive | Versionierte Dateien, Ordner, Vorschau, Suche, Freigaben und ausgewählte Desktop-Ordner | Synchronisation ist kein Backup. [Drive](docs/drive-sync.md) |
+| Photos | Fotobibliothek aus Drive, Alben, Metadaten, Vorschauen, Analyse und gesperrter Ordner | Formate, Analysemodelle und Browser-Codecs haben eigene Grenzen. [Bibliothek](docs/pictus-integration/bibliothek.md) |
+| Reader / Compose | PDFs lesen und Stellen speichern; Texte übersetzen, umformulieren und korrigieren | Ein separater PDF-Verarbeitungsweg ist im Quellcode umgesetzt; reale Provider-/Container- und Auslieferungsprüfungen bleiben eigene Freigabeschritte. [Apps](docs/apps.md) |
+| Inbox / Kalender | IMAP/SMTP, Anhänge, Entwürfe, CalDAV und bestätigte Terminänderungen | Senden und Änderungen benötigen die jeweilige Freigabe. [Inbox](docs/inbox.md), [Kalender](docs/calendar-contract.md) |
+| Code & Automation | Werkzeuge, abgeschirmte Apps, Bausteinabläufe, manuelle und freigegebene automatische Starts | Kein beliebiger Zugriff auf Host-Shell oder Zugangsdaten. [Abläufe](docs/code-automation-v3.md) |
+| Aufträge / Routinen | Dauerhafte Queue, Abbruch, Fortschritt, Zeitpläne und Ereignisse | Rechte, Ruhezeiten, Limits und nötige Bestätigungen bleiben wirksam. [Auftragskontrolle](docs/task-control.md) |
+| Audio | Aufnahme/Upload, Transkription, Zusammenfassung, Diktat und Sprachdialog | Passende Modelle und Ressourcen erforderlich. [Audio](docs/media-contract.md) |
+| Haushalt | Verträge, Geräte, Belege, Ereignisse und Fristen | Verknüpfte Dateien behalten ihre eigenen Zugriffsrechte. [Vertrag](docs/household-contract.md) |
+| Meldungen | Gemeinsamer Lesestatus, Archivieren, Zurückstellen und Erinnerungen | Desktop-Popupregeln und mobile Zustellung sind getrennte Transportwege. [Meldungen](docs/notifications.md) |
+| Vault | Verschlüsselte persönliche/gemeinsame Tresore, Web-/Geräteentsperrung und gesonderte Secret-Freigaben | Tresorentsperrung ersetzt keine Aktionsbestätigung und keinen Serverlogin. [Vault](docs/vault-web.md) |
+| Sicherungen | Eigener Menüpunkt, verschlüsselte Gerätebackups, Katalog und begrenzte Wiederherstellungsfreigaben | Gerätesicherung und vollständige Serverwiederherstellung sind verschieden. [Sicherungen](docs/backups.md) |
+| Geräte | Desktop und Mobile, Rechteverwaltung, Trennen/verwaiste Bestände und gezielte Datenfreigaben | Verbinden kopiert nicht automatisch alle Daten. [Geräte](docs/device-disconnection.md) |
+| Diagnose / Wake-on-LAN | Freigegebene feste Diagnose- und Verwaltungsaktionen, Versand durch ein eigenes Gerät | Kein heimlicher Vollzugriff auf lokale Programme oder beliebige Befehle. [Verwaltung](docs/device-management.md) |
+| MCP / Dienste | Gerätegebundene MCP-Werkzeuge und geprüfte delegierte Dienstaktionen | Kein allgemeiner OAuth-MCP-Verzeichnisdienst. [MCP](docs/remote-mcp.md), [Dienste](docs/service-access.md) |
 
-### Native Servergespräche (erster Anschluss, 06.10.2026)
+## Daten- und Ausführungsmodell
 
-Lumen Desktop/Files/Search können Textgespräche ausdrücklich über den gekoppelten
-Server ausführen. Bridge-Verlauf, Quittungssuche nach unklarer Übermittlung,
-Folgeaufträge und Abbruch nutzen vorhandene private Serveraufträge. Der Client
-speichert zusätzliche UUID-Quittungen, keine Providerzugänge. Standard lokal;
-kein automatischer Fallback. Begrenzungen und Tests:
-[Plattformvertrag](docs/server-desktop-platform.md#gelieferter-erster-inferenz-schritt--06102026).
+Konten, Ressourcenrechte, Projekte, Gerätefähigkeiten und ausdrückliche
+KI-Freigaben sind eigenständige Grenzen. Technische historische SQL-Felder wie
+`workspace_id` bleiben an dokumentierten Übergangsstellen bestehen; daraus wird
+kein bedienbarer Arbeitsraum. [Kontobezogene Ressourcen](docs/account-resources.md).
 
-### Persönlicher Notizabgleich (06.10.2026)
+FastAPI/Psycopg und PostgreSQL verwalten Daten und Rechte. Dauerhafte Aufträge
+verwenden Procrastinate und einen getrennten Worker. OpenCode ist eine gepinnte,
+abgeschirmte Engine. Optionale Speicherziele dürfen Chat und Einstellungen nicht
+blockieren. [Architekturgrundlagen](SPEC-foundation.md), [Sicherheit](SECURITY.md).
 
-Im Server unter **Geräte** die Fähigkeit **Notizen synchronisieren** freigeben;
-in **Lumen Wissen → Einstellungen → Serverabgleich …** den persönlichen Ordner
-ausdrücklich aktivieren. Hintergrundabgleich auch bei geschlossenem Wissen über den Verbindungsdienst
-nach ausdrücklicher Aktivierung; zusätzlich manuell im Dialog. Offline-/Webänderungen, Konflikte, Löschungen,
-verlorene Bestätigungen und Rechteentzug sind geprüft; zusätzlich zwei isolierte
-installierte Desktop-Clients gegen den laufenden HTTPS-Server.
-Textnotizen mit Ordnern, optionalen verknüpften Anhängen und gemeinsamen Bereichen.
-Keine Ende-zu-Ende-Verschlüsselung oder Tresorsynchronisation durch diesen Anschluss. [Vertrag und Grenzen](docs/note-sync.md).
-
-### Verschlüsselter Vault-Hintergrundtransport · 06.10.2026
-
-Geliefert: explizit aktivierbarer Versand lokaler KDBX-Änderungen und Empfang neuer
-Serverfassungen durch den vorhandenen Desktop-Verbindungsdienst, unabhängig von
-Vault-Fenster und Entsperrstatus. Private dauerhafte Quittungen, erwarteter Serverkopf,
-Konflikterhalt und Kontobindung; Empfang ersetzt keine aktive Datei. Native Prüfung,
-Übernahme und Zusammenführen bleiben lokal nach Entsperren. Gemeinsame Tresore sind separat im Browser verfügbar; widersprüchliche Werte bleiben dort als Konfliktkopien erhalten. Der native Hintergrundtransport entschlüsselt oder übernimmt keine Einträge. Details: [Vertrag](docs/vault-sync.md).
-
-### Mehrgeräte-Diagnose · 06.10.2026
-
-Geräteübersicht: eigene Desktops bewusst auswählen, feste Statusanfrage, Ergebnis
-pro Gerät, fünf Minuten Ablaufzeit, idempotente Übermittlung und gezielte
-Wiederholung nur fehlgeschlagener/abgelaufener Ziele. Native Vorschau/Freigabe bleibt.
-Zusätzlich: gespeicherte Gruppen, Versionsmeldungen, ausdrücklich delegierte
-Geräterechte, feste Dienst-/Update-Aktionen und Zeitpläne. Keine beliebigen
-Shellbefehle. [Diagnose](docs/device-diagnostics.md), [Verwaltung](docs/device-management.md).
-
-### Wake-on-LAN über ein eigenes sendendes Gerät · 06.10.2026
-
-Geräte → Wake-on-LAN einrichten → Gerät aufwecken. Standardmäßig ausgeschaltete
-Senderfähigkeit `wake`, feste Magic Packets nur in direkt angeschlossene Netze,
-Eigentümer-/Rechteprüfung, Quittungen und getrennte Anzeige von Versand und
-Wiederverbindung. VPS benötigt keinen direkten LAN-Zugriff. Kein PXE oder harter
-Neustart. [Einrichtung, Vertrag und Tests](docs/wake-on-lan.md).
-
-### Native Gespräche, Vault-Vorschau und Hostbetrieb · 06.10.2026
-
-Native Servergespräche: weitere Gesprächsseiten/ältere Nachrichten, explizite
-UTF-8-Dateiübergabe bis 60 KB, Modell pro Auftrag und konkrete serverseitige
-Freigaben. Zwei installierte Profile mit echtem Modell/TLS geprüft.
-Vault: lokale Änderungsvorschau zählt neue Einträge und Konflikte ohne Mutation.
-[Host-Assistent](docs/host-console.md): grafischer Backup-/Restore-/Update-Ablauf
-mit optionalem signierten privaten Release-Kanal. Veröffentlichungsziel und
-produktiver Vertrauensschlüssel sind noch offen.
-
-## Desktop sync additions (7 October 2026)
-
-Opt-in notebook collection sync, paired project metadata sync and selective native
-Lumen Drive folders are implemented. Drive reuses `/api/files`, version families,
-resource rights, storage budgets and opt-in encryption. No desktop execution,
-private local paths or credentials are replicated. See [scope and verification](docs/drive-sync.md).
+Für Installation, Alltag, Entwicklung und historische Nachweise gibt es einen
+[gemeinsamen Dokumentationseinstieg](docs/README.md).

@@ -14,7 +14,10 @@ Hashlauf aufgelöst. Nach einer bewussten Versionsänderung:
 
 Der erste Hashbezug vertraut der TLS-gesicherten PyPI-Veröffentlichung; Änderungen
 müssen vor Commit geprüft werden. Node verwendet das versions-/integritätsgebundene
-`package-lock.json` mit `npm ci`; Basisimages und OpenCode sind per Digest fixiert.
+`package-lock.json` mit `npm ci`. Basisimages sind per Digest fixiert. Die Engine
+wird inzwischen durch `deploy/engine/build-engine.py` aus festgelegter OpenCode-
+Revision mit überprüften Quell-, Patch-, Bun- und SDK-Hashes gebaut; die resultierenden
+Release-Images besitzen wiederum eigene feste Digests.
 
 `sbom/source.cdx.json` ist ein gegen das CycloneDX-1.5-Schema validiertes
 **Quell-/Build-Inventar** mit Web-/Python-Paketen, Engine und Basisimages. Es enthält
@@ -24,7 +27,7 @@ JavaScript. Vollständige Betriebssystem-/Binärinventare gehören bei der spät
 Veröffentlichung fertiger Container zusätzlich zu jedem konkreten Image-Digest.
 Dieses Quellinventar ersetzt sie nicht.
 
-Prüfungen dieses Stands: alle 54 Python-Pakete mit festgelegten Hashes tatsächlich
+Historische Prüfung vom 06.10.2026: alle damals 54 Python-Pakete mit festgelegten Hashes tatsächlich
 heruntergeladen; Docker-API-Image mit erzwungenen Hashes gebaut. `pip-audit` und
 `npm audit --omit=dev` melden zum Prüfzeitpunkt keine bekannten Schwachstellen.
 Audits müssen für jeden Release wiederholt werden. Lizenztexte bleiben separat
@@ -34,7 +37,7 @@ Quellen: [PyPI-Release-Metadaten](https://docs.pypi.org/api/json/),
 [pip: sichere Installation](https://pip.pypa.io/en/stable/topics/secure-installs/),
 [npm SBOM](https://docs.npmjs.com/cli/v11/commands/npm-sbom/).
 
-## Konkrete Container-Images
+## Konkrete Container-Images und historische Inventare
 
 `scripts/sbom_images.py --syft /pfad/zu/syft` scannt die tatsächlich laufenden
 Compose-Images anhand ihrer unveränderlichen Image-ID. Es liest weder Volumes
@@ -47,8 +50,8 @@ werden, sobald dessen Ziel festgelegt ist.
 Geprüft mit [Syft 1.54.0](https://github.com/anchore/syft/releases/tag/v1.54.0),
 Linux-amd64-Archiv SHA-256
 `54a87372498168b2d033e876fd41fa4e8035b872699e525a57046e1f2f09c860`.
-Das Prüfwerkzeug gehört nicht zur Lumen-Laufzeitinstallation. Die echte Analyse
-findet 159 API-, 179 Web-, 151 DB- und 41 Rest-Pakete; CycloneDX führt zusätzlich
+Das Prüfwerkzeug gehört nicht zur Lumen-Laufzeitinstallation. Die damalige Analyse
+fand 159 API-, 179 Web-, 151 DB- und 41 Rest-Pakete; CycloneDX führt zusätzlich
 Dateikomponenten. Zählungen gelten nur für die geprüften Images.
 
 **Offene Grenze:** im OpenCode/Bun-Binary eingebettete JavaScript-Abhängigkeiten

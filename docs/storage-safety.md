@@ -11,8 +11,8 @@ No new daemon, queue, Redis, Docker socket or automatically provisioned disk.
   markers and refuse file writes when the external child is absent. Text chats
   remain in PostgreSQL even when their optional report file cannot be written;
   required file/audio/routine outputs still fail. See [mount setup](storage.md).
-- Reuse storage targets and Objects. File, application, vault and backup placements
-  are explicit; vault starts unconfigured. Local-system targets are not valid vault
+- Reuse storage targets and Objects. File, Photos, application, vault and backup placements
+  are explicit; vault starts unconfigured. Local-system targets are not valid Photos, vault
   or new backup destinations. A filesystem vault/backup root must be a different
   filesystem from LUMEN_DATA; S3 is allowed after a successful probe.
 - Existing database vault ciphertext remains readable/exportable until an admin
@@ -54,8 +54,9 @@ objects, swapped object IDs, failed mounts, parallel writes, low disk, quota exh
 failed verification, revoked members and interrupted transfers must fail closed.
 No personal credentials or vault plaintext in tests/logs. No new dependencies.
 
-Run `.venv/bin/python .runtime/run-tools-tests.py tests/test_storage.py
- tests/test_vault_sync.py tests/test_vault_shared.py tests/test_storage_safety.py --basetemp /path/on/test-data-filesystem`;
+Run `python3 -m pytest tests/test_storage.py tests/test_vault_sync.py
+ tests/test_vault_shared.py tests/test_storage_safety.py --basetemp /path/on/test-data-filesystem`
+in the isolated development environment;
 `npm --prefix web run build`; full backend suite and real browser/native tests
 before local rollout. Back up DB and immutable runtime images before deployment.
 
@@ -70,15 +71,16 @@ masking, dirty navigation, DE/EN, 320/768/1024/1440 widths and virtual PRF unloc
 Physical Face ID and a real NAS/S3 provider remain outside this local check.
 
 
-Installed locally as API/worker `lumen-server-storage:9afd587`, web
+Historical installation on 2026-10-06: API/worker `lumen-server-storage:9afd587`, web
 `lumen-server-web-storage:9afd587`. Runtime source hashes matched the immutable
 archive. HTTPS certificate verified with local CA; all services healthy. All five
 existing file objects migrated through the installed UI and read back with identical
 IDs, sizes, hashes and destinations. Old plaintext objects removed after verification.
 A checked restic-encrypted pre-change recovery snapshot remains under private
 `.runtime/storage-release/`; its key is private and not versioned. The installed
-synthetic test account was removed. Production has no additional vault target yet:
-new vault writes remain deliberately gated. No real-vendor NAS or physical Face ID
+synthetic test account was removed. At that historical deployment no additional Vault target had been configured,
+so new Vault writes remained deliberately gated. This does not describe the
+current operator configuration. No real-vendor NAS or physical Face ID
 claim; native full upload was not rerun against production because it has no
 eligible storage. Native API/CAS/revocation contracts passed against disposable
 external-storage fixtures. No Git push.

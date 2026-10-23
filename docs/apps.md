@@ -25,8 +25,17 @@ Ergebnisdatei im Web. Korrektur behält Originalsprache und Stil. Diese Aufträg
 lesen kein zusätzliches persönliches Gedächtnis ein. Qualität und Sprachen hängen
 vom gewählten Modell ab; echte Modellinferenz wurde separat qualifiziert.
 
-Layoutgetreue Dokumentübersetzung bleibt offen. Der Reader verwendet nun die
-separate Browser-Engine PDF.js; Desktop-PyMuPDF-Code wurde nicht übernommen.
+Zusätzlich ist ein typisierter PDF-Verarbeitungsweg im Quellcode vorhanden:
+`POST /api/translate/pdf` lädt eine PDF bewusst hoch, die Queue erzeugt nach
+strukturierter Modellübersetzung eine neue PDF samt Layoutbericht.
+Original-/Ergebnisvorschau und Download sind in `web/src/compose-pdf.tsx` umgesetzt.
+Das ist keine allgemeine Freigabe einer layoutgetreuen PDF-Übersetzung: echte
+Provider-Mehrfachbatches, Installation, Desktop-Grenzen und Staging-Abnahme sind
+eigene offene Releaseprüfungen. Der vorhandene Textweg bleibt davon unabhängig.
+Der PDF-Weg benötigt den separaten freigegebenen Verarbeitungsspeicher
+`LUMEN_COMPOSE_SCRATCH` und App-Speicher; kein lokaler Ersatz wird angelegt.
+Grenzen und Prüfstand: [Compose-PDF-Kern](../server/compose_pdf_core/README.md).
+Der Reader verwendet PDF.js und verändert durch das Lesen kein PDF-Layout.
 
 ## Reader
 
@@ -59,14 +68,21 @@ Das MCP-Werkzeug `lumen_desktop_open_app` verwendet dieselbe begrenzte Anfrage.
 Lumen Companion bleibt eine Desktop-App und wird auf dem Server nicht angeboten.
 Bestehende Aktionsbelege bleiben lesbar.
 
-Lumen System kann zusätzlich eine einzelne Statusmessung des ausgewählten
-Desktops anfragen. Native Vorschau mit CPU, RAM, Root-Laufwerk und Netzwerkraten;
-erst „Status teilen“ sendet die angezeigten Werte. Kein Prozessname, Fensterbild,
-Dateiname oder automatisches Monitoring. Die Webansicht zeigt den Messzeitpunkt.
+Lumen System kann zusätzlich Statusmessungen des ausgewählten Desktops anfragen:
+CPU, RAM, Root-Laufwerk und Netzwerkraten. Hat der Nutzer `system_read` und die
+lokale Systemfreigabe zuvor erteilt, misst und übermittelt der Connector diese
+Werte im Hintergrund ohne zusätzlichen Dialog. Die Freigabe lässt sich lokal
+und am Server widerrufen; sie erlaubt weder Prozess-/Dateiinhalte noch Fensterbilder.
+Eine ausdrücklich manuell geöffnete Statusvorschau besitzt den getrennten
+„Status teilen“-Weg. Ein Appstart bleibt eine eigene bestätigte Anfrage.
+Die Webansicht zeigt den Messzeitpunkt. Details: [Gerätediagnose](device-diagnostics.md).
 Gerätebindung, fünf Minuten Ablaufzeit, Ablehnen, atomare Übernahme und Widerruf
 verwenden denselben Vertrag. MCP: `lumen_desktop_system_status` und
 `lumen_desktop_request_status`; Ergebnisse bleiben auf das anfragende Gerät
-begrenzt. Dies ist eine erste Diagnosefähigkeit, keine vollständige Geräteverwaltung.
+begrenzt. Statusabfrage und bestätigter Appstart sind getrennte Operationen.
+Weitere Diagnose- und
+Verwaltungsfunktionen mit eigenen Rechten stehen in
+[Gerätediagnose](device-diagnostics.md) und [Geräteverwaltung](device-management.md).
 
 ## Inbox
 

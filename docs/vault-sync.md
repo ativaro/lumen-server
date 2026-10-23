@@ -1,4 +1,20 @@
-# Verschlüsselter Tresorabgleich: manueller erster Ablauf
+# Verschlüsselter Tresortransport und frühere native Clients
+
+**Aktueller Bedienweg:** Lumen Vault öffnet im Browser und auf dem aktuellen
+Desktop dieselbe gerätegebundene Server-App. Entschlüsselung und Bearbeitung
+finden im vertrauenswürdigen Client statt; der Servertransport speichert
+verschlüsselte KDBX-Fassungen mit Versionsprüfung. [Vault im Browser](vault-web.md)
+beschreibt den heutigen Einstieg, [Mobile-Freigabe](vault-mobile-unlock.md) den
+zusätzlichen iPhone-Weg. Gerätesicherungen haben einen [eigenen Menüpunkt](backups.md).
+
+Der native Rust-/Qt-Tresor und seine unten beschriebenen Dialoge sind ein älterer
+separater Entwicklungs-/Kompatibilitätsweg. Sie sind weder Voraussetzung noch
+zusätzlicher Offline-Modus der aktuellen Desktop-App. Bestehende verschlüsselte
+Tresore und Übernahmekopien bleiben erhalten; diese Dokumentation autorisiert
+keine automatische Migration oder Löschung. Der Server erhält durch den
+Versionsabgleich weiterhin keinen Hauptschlüssel.
+
+## Historischer nativer Abgleichvertrag vom 06.10.2026
 
 Ein persönlicher KDBX-Tresor pro Serverkonto, mehrere ausdrücklich berechtigte
 Geräte. Die neue Fähigkeit `vault_sync` ist standardmäßig aus und unabhängig von
@@ -190,8 +206,8 @@ Passkeys und Geräte-PIN/Face ID: [Bedienung und Grenzen](vault-web.md).
 
 
 Storage update 061: new vault ciphertext requires explicitly configured additional
-storage; old database ciphertext remains readable until verified migration. Normal
-file objects are encrypted with the server key. Recovery now requires the object
+storage; old database ciphertext remains readable until verified migration. Additional encryption of ordinary file objects is opt-in per storage target;
+encrypted objects require the original server key. Recovery now requires the object
 catalogue, original LUMEN_SECRET_KEY and all external targets; external targets are
 not copied by the existing server recovery bundle. Do not roll back to pre-061
 images after new encrypted writes or migration. See [storage](storage.md).

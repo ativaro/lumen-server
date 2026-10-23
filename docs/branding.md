@@ -2,7 +2,8 @@
 
 ## Halo fein für die Weboberfläche (12.10.2026)
 
-Gewählt: Variante B aus `design/web-icons-20261012`. Die Weboberfläche verwendet
+Historischer Gestaltungs-/Releasebeleg vom 12.10.2026: gewählt war Variante B
+aus der externen Entwurfsablage `design/web-icons-20261012`. Die Weboberfläche verwendet
 23 transparente Funktions-SVGs und das flache Halo-Markenzeichen unter
 `web/public/app-icons/web/`. App-Karten: 40 px, im vollständigen Katalog 48 px;
 Kopfzeile: 28 px; Markenzeichen/Drive: 32 px. Matte, für Hell/Dunkel abgestimmte
@@ -31,7 +32,9 @@ Storage-Gateway im Manifest auf sein bereits laufendes Image festgeschrieben;
 Migrations-Initcontainer auf das bereits laufende API-Image angeglichen. Vorher
 read-only nachgewiesen, dass auf beiden Datenbanken keine Migration aussteht.
 Recovery-Manifeste stimmen anschließend vollständig mit der Live-Konfiguration
-überein. Details und Rückweg: `tasks/web-halo-fine.md`.
+überein. Details und Rückweg lagen in der damaligen Entwicklungsablage
+`tasks/web-halo-fine.md` (kein Bestandteil dieses Quellarchivs). Die genannten
+Image-Digests belegen ausschließlich diese historische Auslieferung.
 
 Die folgenden Abschnitte dokumentieren die frühere plastische Halo-Familie.
 

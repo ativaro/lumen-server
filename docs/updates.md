@@ -1,4 +1,15 @@
-# Geprüftes Update mit getrennten Datenständen
+# Quellcodeinstallation aktualisieren
+
+Diese Anleitung betrifft `deploy/update.py` im bestehenden Git-Checkout und
+vollständige **Quellarchive**. Sie gilt nicht für das neue quellfreie Containerpaket:
+dessen `install.sh` ist ein fest gepinnter Erstinstaller, kein Updatebefehl.
+Das Paketarchiv enthält absichtlich weder `server/app.py` noch `deploy/Dockerfile`
+und wird von diesem Quellupdater abgewiesen. [Installationswege](../deploy/README.md).
+
+Der private Installer ist auf Forgejo verfügbar. Ein separat signierter
+Quellcode-Updatekanal mit verbindlichem Vertrauensschlüssel wird dadurch nicht
+automatisch eingerichtet. Diese beiden Auslieferungsformate nicht vermischen.
+
 
 `deploy/update.py` läuft direkt am Linux-Docker-Host (kein entfernter Docker-Kontext). Bei der Proxy-Zuweisung werden vorhandene Docker-Netze und lokale LAN-/VPN-Routen ausgeschlossen. Die Webanwendung erhält keinen Docker-Socket.
 Der Betreiber gibt ein Release-Archiv und dessen **separat vertrauenswürdig bezogene**
@@ -33,14 +44,13 @@ python3 deploy/update.py --recover
 Der Zustand steht ohne Zugangsdaten in `.runtime/update.json`. Erfolgreiche Updates
 nennen das künftig aktive Verzeichnis. Weitere Updates dort starten. Alte Volumes
 und verschlüsselte Snapshots bleiben erhalten; keine automatische Bereinigung.
-Die alte Installation nicht parallel wieder starten. Ein grafischer Host-Assistent und signierte Kanaldateien sind vorhanden.
-Der tatsächliche private Veröffentlichungsort und Vertrauensschlüssel fehlen noch;
-ohne Server-Remote wird kein vermeintlich öffentlicher Einzeiler erfunden.
+Die alte Installation nicht parallel wieder starten.
 
-## Grafischer Host-Assistent und signierte Kanaldateien · 06.10.2026
+## Optionaler signierter Quellcodekanal
 
-Der zuvor offene grafische Ablauf ist jetzt in `deploy/operator_console.py`
-vorhanden, einschließlich englischer Oberfläche und optionalem Desktopstarter.
-`deploy/releases.py` erstellt und prüft signierte private Kanaldateien. Eine echte
-Hosting-Adresse samt produktivem Vertrauensschlüssel bleibt einzurichten.
+`deploy/operator_console.py` bietet den Host-Assistenten, `deploy/releases.py`
+erstellt und prüft Ed25519-signierte Quellcode-Kanaldateien. Ein dafür verbindlicher
+Hosting-Endpunkt und produktiver Vertrauensschlüssel sind im Repository nicht
+vorgegeben. Diese Grenze gilt für den Quellcode-Updatekanal und bedeutet nicht,
+dass der private Containerinstaller fehlt.
 [Bedienung und Sicherheitsgrenzen](host-console.md).

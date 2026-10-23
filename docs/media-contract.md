@@ -57,7 +57,9 @@ geprüft. Das Audio liegt nur in einem privaten temporären Verzeichnis (Compose
 API-tmpfs); kein Dateien-, Aufgaben-, Gedächtnis- oder Ereigniseintrag entsteht.
 Abbruch, Verbindungsverlust und Zeitlimit stoppen den Kindprozess und räumen auf.
 Ein Container-Neustart entfernt auch nach hartem Prozessausfall verbliebene tmpfs-Daten.
-Der Sprachdialog mit Antwort-Wiedergabe bleibt ein eigener offener Schritt.
+Der inzwischen vorhandene [Sprachdialog mit Antwort-Wiedergabe](voice-contract.md#gespräch-im-suchfeld)
+ist ein ausdrücklich gestarteter eigener Modus. Diktieren allein sendet weiterhin
+keinen Auftrag an das LLM.
 
 Lokale Radio-Vertonung: [Vertrag und Ressourcen](voice-contract.md).
 

@@ -1,3 +1,8 @@
+# Pinned OpenCode engine build
+
+This is a developer build recipe, not the server installation entry point.
+For a server installation use the [private container installer](../../docs/private-install.md).
+
 Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff` and
 `models.dev-api.json.gz` together into the builder. Python3.12+, git and a
 Linux-x64 build host are required. No personal environment is inherited.
@@ -23,11 +28,12 @@ SDK1.32 context changes. SDK1.32's cross-origin redirect and issuer-binding
 security changes remain. The original unused SDK1.29 patch file remains in the
 upstream source archive; the registered patch targets1.32.
 
-Local qualification is recorded in the sibling `qualified-engine.json`: actual
-native redirect rejection and paginated discovery after session404 recovery,
-plus offline pagination-cache/scope checks. These are bounded checks, not the
-entire upstream test suite. The build recipe itself records source/security
-verification and does not claim to have repeated those behavioral probes.
+Historical qualification included native redirect rejection, paginated discovery
+after session404 recovery, and offline pagination-cache/scope checks. The
+per-run evidence belongs to the qualified release; there is no
+`qualified-engine.json` included in this directory. A new recipe run records
+source/security hashes and does not by itself repeat those behavioral probes
+or the entire upstream suite.
 
 Identical verified inputs in two different absolute build directories produced
 different binary bytes. The recipe records each measured output hash and does

@@ -28,10 +28,14 @@ Aktivierte Vorgängerumgebungen bleiben für einen gezielten Rückweg erhalten.
 
 Desktop nutzt den bestehenden abbrechbaren Setup-Prozess; Server nutzt seinen
 bestehenden Administrator-/Modelldownload-Pfad. Ein Dateilock verhindert parallele
-Installationen. Das Modell wird nur in einem separaten Prozess geladen und pro
-Installation gesperrt; API und Worker teilen denselben Modellordner. Bei belegtem
-Modell bleibt die Textsuche verfügbar. Der begrenzte Hintergrundaufbau läuft auch
-weiter, wenn das Zeitbudget der ersten Suche auf einer schwachen CPU abläuft.
+Installationen. Auf dem Server lädt `memory_service.py` das Modell beim API-Start einmal in
+einem getrennten, dauerhaft laufenden Prozess. API und Worker verwenden dessen
+privaten Unix-Socket; Konto- und Notiz-/Gedächtnisindizes bleiben getrennt.
+Am Desktop gilt weiterhin der separate lokale Suchprozess. Bei fehlendem,
+überlastetem oder ausgefallenem Dienst bleibt die Textsuche verfügbar.
+Ein verfügbares Modell aktiviert weder Lernen noch neue Inhaltsfreigaben.
+
+## Historische Installationsabnahme vom 08.10.2026
 
 Prüfungen: frische native Installation mit echten Downloads, Prüfsummen und
 mehrsprachigem Abruf; Server-Setup mit echten HTTP-/PostgreSQL-Rechten; Fehler/Abbruch

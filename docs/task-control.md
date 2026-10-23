@@ -15,7 +15,8 @@ Automation beendet ihre laufenden Aufträge und verhindert weitere automatische
 Starts. Bereits ausgeführte externe Schritte werden durch Stoppen nicht rückgängig.
 
 Leser können beobachten. Erneute Ausführung persönlicher Aufträge verwendet nur
-das eigene Konto; Projektaufgaben folgen den bestehenden Arbeitsraumrechten.
+das eigene Konto; Projektaufgaben benötigen Projekt- und Originalrechte; eine Projektmitgliedschaft
+erteilt keine pauschale Freigabe verknüpfter privater Inhalte.
 Doppelte Startanfragen mit derselben ID erzeugen genau einen neuen Durchlauf.
 
 ## Prüfung am 6. Oktober 2026
@@ -30,13 +31,14 @@ Ansichten mit 320, 768, 1024 und 1440 Pixeln ohne horizontalen Überlauf.
 Der Modellaufruf war für den Stop-Test kontrolliert ersetzt; Ausführung und
 Abbruchschutz liefen durch den echten Worker.
 
-## Installierte Version
+## Historischer installierter Stand vom 06.10.2026
 
 Am 6. Oktober 2026 lokal als `task-control-d79ffb7` für API, Worker und Web
 installiert; Quellstand in `main` integriert. PostgreSQL-Dump und vorherige
-Container-Images liegen unter `.runtime/task-control-before.*`. Die Migration
-ergänzt ausschließlich Felder; die vorherigen Images können mit
-`.runtime/task-control-release-d79ffb7/rollback-images.json` gestartet werden.
+Container-Images liegen unter `.runtime/task-control-before.*`. Die damalige Migration ergänzte Felder. Die damaligen Rückwegbelege liegen unter
+`.runtime/task-control-release-d79ffb7/rollback-images.json`; sie sind kein
+Rücksetzverfahren für heutige Datenbanken. Für einen aktuellen Rückweg gelten
+[Serversicherung und Wiederherstellung](server-recovery.md).
 
 Über HTTPS mit geprüftem Serverzertifikat: Auftrag über die echte Warteschlange
 abgeschlossen, neuer Durchlauf mit neuer ID und unverändertem Vorresultat,

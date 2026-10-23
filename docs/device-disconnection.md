@@ -108,7 +108,8 @@ sind nicht Teil dieser Änderung.
 API und Worker benötigen dieselbe Migration/Implementierung; Web danach oder
 gemeinsam aktualisieren. Erst anschließend den nativen Connector ausliefern.
 Die Quellen des Connectors sind in `desktop/` und im passenden Desktop-Checkout
-`lumen-search-qml/files/` gespiegelt. Der installierte Connector bleibt unverändert.
+dem zum Release gehörenden Desktop-Checkout gespiegelt. Dieser Dokumentstand
+ist kein neuer Nachweis eines installierten Connectors.
 Im Checkout vorhandene parallele Branding-/Settings-/Dashboard-Änderungen gehören
 nicht automatisch zu diesem Release. Vor Rollout einen isolierten Kandidaten
 aus dem freigegebenen Serverstand und diesem Feature erzeugen, auf Staging prüfen

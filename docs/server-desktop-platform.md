@@ -1,5 +1,23 @@
 # Lumen als verbundene Plattform
 
+## Aktuelle Aufteilung (24.10.2026)
+
+Lumen Server kann eigenständig im Browser und mit Lumen Mobile verwendet werden.
+Lumen Desktop ergänzt lokale Gespräche, Dateien und Rechnerfunktionen. Die
+Desktop-Starter für Notes, Projekte, Code, Inbox, Audio Studio und Vault öffnen
+inzwischen gemeinsame Server-Apps; sie sind keine zweiten lokalen Fachprogramme.
+Bestätigte Erinnerungen und lokale Rechnerfähigkeiten bleiben davon getrennt.
+
+Projekte verbinden ausgewählte Quellen, Gespräche und Aufgaben. Eine globale
+Arbeitsraumwahl gibt es nicht. Historische SQL-/RLS-Speicherkennungen bleiben
+für Bestandsrechte erhalten, siehe [Konten und Projekte](account-resources.md).
+Heutige Einzelverträge: [Notes](wissen.md), [Vault](vault-web.md),
+[Drive](drive-sync.md), [Geräte](device-management.md),
+[Gerätesicherung](backups.md) und [Mobile](mobile-access.md).
+Server/Mobile bleiben private Entwicklung; dieser Text verspricht keinen öffentlichen Dienst.
+
+## Historische Planung und Lieferfortschritte vom 06.10.2026
+
 Bestätigte Produktklärung vom 06.10.2026: Lumen Server ist die gemeinsame Zentrale
 für Lumen Desktops und künftige Zusammenarbeit. Web-Apps sind ein Zugang dazu;
 eine Kopie aller Desktop-Funktionen im Browser ist kein Ziel. Bereits gebaute

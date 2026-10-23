@@ -8,7 +8,8 @@ keine neue Tabelle, Queue oder Kontext-Engine.
 - Im Projekt: **Material → Fotos hinzufügen**, Dateiname suchen, Vorschau wählen,
   anheften und speichern. Foto anklicken öffnet das Original in Lumen Fotos.
 - Verknüpft werden Datei-ID und Dateiversion. Keine Kopie, kein Verschieben und
-  keine zusätzlichen Freigaben. Die Auswahl bleibt im selben Arbeitsraum.
+  keine zusätzlichen Freigaben. Projekt- und Originalrechte bleiben getrennt.
+  Eine neue Referenz muss die aktuellen erlaubten Originale verwenden.
 - Fotos bleiben visuelles Material. Weder Bildbytes noch Foto-Titel/IDs werden
   durch diese Anhänge in den Modellkontext geschrieben. Der Text-Kontextpfad
   bleibt auf die bisherigen Typen beschränkt. Bildverständnis ist weiterhin D2.
@@ -18,8 +19,9 @@ keine neue Tabelle, Queue oder Kontext-Engine.
   Aktualisierung auf eine neue Version. Alte Verweise bleiben entfernbar.
 - Lesezugriff erlaubt Vorschau/Öffnen, aber keine Materialänderung. Gesperrte
   private Fotos sind keine Drive-Fotos und tauchen nicht im Auswahldialog auf.
-- Der native Projektabgleich behält `server_attachments` einschließlich
-  `kind=photo` bei; dort wird keine neue Bildverarbeitung aktiviert.
+- Der historische native Projektabgleich behielt `server_attachments` einschließlich
+  `kind=photo` bei. Aktuelle Desktop-Projekte öffnen die Server-App; diese alte
+  Transportbeschreibung ist kein zweiter nativer Projekteditor.
 
 ## Nachweise
 
@@ -33,12 +35,14 @@ lokalen API mit synthetischen Bildern den Hin-/Rückweg, Suche, Speichern und
 Neuladen, doppelte Zuordnung, Entfernen ohne Originalverlust, DE/EN bei
 320/390/768/1440 px und Tastaturfokus nach Dialogschluss.
 
-Grenzen: JPEG/PNG wie die bestehende Bibliothek; maximal 20 Materialeinträge.
+Der Erststand wurde mit JPEG/PNG und maximal 20 Materialeinträgen geprüft.
+Die heutige Bibliothek unterstützt zusätzlich den [erweiterten Formatweg](formate.md);
+eine Materialreferenz allein erzeugt weiterhin keine automatische Bildanalyse.
 Keine bereichsübergreifende Freigabe, kein historischer Foto-Viewer, keine
 automatische Analyse. Eine fehlende Vorschau verhindert das Öffnen eines noch
 verfügbaren Originals nicht. Die Produktionsbibliothek wird für Tests nicht verändert.
 
-## Installierter Stand
+## Historischer installierter Stand vom 08.10.2026
 
 08.10.2026, nach Integration von Gedächtnis/Verbindungsoptionen `065203b`:
 

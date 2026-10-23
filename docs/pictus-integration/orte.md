@@ -14,7 +14,7 @@ Quelle: https://download.geonames.org/export/dump/cities1000.zip, abgerufen
 Aktualisierung erfolgt bewusst mit neuem geprüften Snapshot, nicht im Hintergrund.
 
 Prüfung: vier Tests für echte Zürichdaten, leeren Ozean, Datumsgrenze, Polnähe,
-fehlende Datenbank und bestehende arbeitsraumgebundene Fotoabfragen. Web-Build
+fehlende Datenbank und bestehende ressourcengebundene Fotoabfragen. Web-Build
 und Browser unter 127.0.0.1:18790: Ortsname sichtbar, Auswahl filtert das richtige
 Testfoto. Unabhängige lesende Prüfung APPROVE. Im kombinierten Image photos-variants:fafe0df installiert; echte Containerprobe Zürich erfolgreich.
 

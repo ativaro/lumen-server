@@ -1,5 +1,14 @@
 # Lumen Staging Simulator
 
+Dieses Werkzeug ist eine **lokale, bereits eingerichtete Entwicklungsfixture**,
+kein Bestandteil der normalen Lumen-Serverinstallation. Es benötigt die unten
+benannten passenden Desktopmodule und Testprofile. Historische native Notes-/
+Projektprüfungen dürfen nicht als Nachweis aktueller, inzwischen serverbasierter
+Desktop-Oberflächen ausgegeben werden. Für einen neuen Kandidaten müssen dessen
+Module und die tatsächlich benötigten Tests gezielt zugeordnet werden.
+Die dokumentierten erfolgreichen Stagingläufe gelten für den 11.10.2026.
+
+
 Lokales Steuerfenster mit zwei synthetischen Desktop-Profilen und einem eigenen
 Nicht-Admin-Konto auf `https://lumen-staging.example.com`. Der Simulator verwendet
 die vorhandenen nativen Abgleichmodule und echte HTTPS-Endpunkte. Staging ist

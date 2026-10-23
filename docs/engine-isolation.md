@@ -30,7 +30,7 @@ Skill-Unterprozesse, optional mit CLOEXEC/NONBLOCK. Normale Unix-Sockets sowie
 Datagramm-/SEQPACKET-Paare bleiben gesperrt. Dies ersetzt die frühere breite
 Socketpaar-Freigabe, die ABI ≥9 benötigte. Die Zustands- und Gegenstellenprüfungen
 sind in `tests/test_native_pipes.py` dokumentiert; die historische Talos-Abnahme
-steht unter [Server-Lernen](memory/server-native-learning.md).
+steht unter [Server-Lernen](memory/learning.md).
 
 TCP: eigener Listen-Port; ausgehend HTTPS-Port 443 und DNS 53. Andere Engine-,
 API- und Datenbankports sind gesperrt. ABI ≥ 10 begrenzt zusätzlich UDP auf DNS.

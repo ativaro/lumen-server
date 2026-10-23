@@ -34,13 +34,15 @@ Ollama Cloud / DeepSeek-v4.1-flash, synthetisches Konto mit explizit aktiviertem
 Gedächtnis. Native Skill-Ladung, Suche, vollständiges Lesen, Korrektur derselben
 ID, Vergessen-Vorschlag, Freigabe und erneute leere Suche aus frischen Sitzungen
 bestanden (60,37 Sekunden). Keine privaten Inhalte im Test. Nur diese geprüfte
-Modellkonfiguration ist damit für diesen Ablauf qualifiziert. Native Tools bleiben
-bis zur kontrollierten Laufzeitinstallation separat opt-in.
+Modellkonfiguration ist damit für diesen Ablauf qualifiziert. Das war eine Modellqualifikation des damaligen Opt-in-Pfads; der aktuelle
+Quellvertrag nutzt den oben beschriebenen nativen Standardpfad. Dies ist keine
+erneute Bestätigung einer installierten Version.
 
 Freigegebene Servernotizen verwenden nun denselben Unicode-/Hybrid-Suchkern wie
-Erinnerungen. Vor dem Ranking werden Arbeitsraum, Löschstatus und KI-Freigabe
+Erinnerungen. Vor dem Ranking werden aktuelle Ressourcenrechte, Empfängerkreis, Löschstatus und KI-Freigabe
 gefiltert, danach Freigabe und Revision erneut geprüft. Notiz- und Gedächtnisindex
-sind getrennt, teilen aber dieselbe Prozesssperre und dasselbe Modell. Änderungen
+sind getrennt; auf dem Server teilen sie den dauerhaft geladenen Suchdienst,
+am Desktop den lokalen Modellprozess. Beide Wege halten die Berechtigungsgrenzen ein. Änderungen
 oder Widerruf entfernen auch Notizvektoren. Ohne installiertes Modell bleibt die
 gemeinsame Textsuche verfügbar. Notizwerkzeuge benötigen keine zusätzliche Freigabe
 persönlicher Erinnerungen; die vorhandene explizite Notizfreigabe bleibt maßgeblich.
@@ -66,5 +68,5 @@ vorherigen Antwort im Folgeauftrag. Eine neue Anfrage liest den aktuellen Stand.
 Geprüft: 25 Server-Vertragsprüfungen (eine zusätzliche echte Modellsuche bleibt
 opt-in), 24 native Prüfungen; Browserpfad Quelle öffnen → korrigieren → geänderte
 Fassung anzeigen → vergessen. Vollständige Datenbank-Wiederherstellung siehe
-[sync.md](sync.md). Persönlicher Zwischenstand auf Desktop/Server installiert (siehe installation.md);
+[sync.md](sync.md). Historischer persönlicher Zwischenstand vom 08.10.2026 (siehe installation.md);
 Projektkontext und vollständige Abrufparität bleiben offen.

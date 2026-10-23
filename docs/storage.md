@@ -1,13 +1,15 @@
 # Lumen Server: Speicherklassen
 
-Unter **Einstellungen → Speicher** verwaltet die Serveradministration Speicherziele und vier Klassen:
+Unter **Einstellungen → Speicher** verwaltet die Serveradministration Speicherziele und fünf Klassen:
 
 - **Nutzerdateien** (`data`): neue Files-Uploads, neue Dateiversionen und bewusst gespeicherte Kopien.
+- **Photos** (`photos`): neue Fotooriginale und Vorschauen; eigener ausdrücklich
+  zugewiesener Speicher, unabhängig vom logischen Drive-Bibliotheksordner.
 - **Anwendungsdaten** (`app_data`): neue Gesprächskontextdateien, Notizanhänge und erzeugte Berichte/Audiodateien. Gedächtnis und Notiztexte bleiben in PostgreSQL.
 - **Tresore** (`vault`): verschlüsselte KDBX-Fassungen; erst nach Einrichtung eines separaten geprüften Ziels aktiv.
 - **Backups**: Restic-Repositories neu verbundener Geräte. Bereits verbundene Geräte behalten ihr Ziel, auch bei Wiederherstellung auf einem anderen Gerät.
 
-Die PostgreSQL-Datenbank, Notiztexte und temporäre Verarbeitung bleiben lokal. Das ist kein Verschieben des gesamten Server-Datenverzeichnisses. Nutzer-/App-Dateien dürfen lokal bleiben. Neue Tresore und Sicherungen benötigen ausdrücklich zusätzlichen Speicher; der bisherige lokale Restic-Dienst bleibt für Wiederherstellungen lesbar. Vorhandene Dateien werden mit `local-data`, vorhandene Geräte mit `local-backup` verknüpft. Ein neuer Standard verschiebt keine Daten. Auch ältere Versionen bleiben an ihrem ursprünglichen Ziel lesbar.
+Die PostgreSQL-Datenbank, Notiztexte und temporäre Verarbeitung bleiben lokal. Das ist kein Verschieben des gesamten Server-Datenverzeichnisses. Nutzer-/App-Dateien dürfen lokal bleiben. Neue Photos-Ziele, Tresore und Sicherungen benötigen ausdrücklich zusätzlichen Speicher; der bisherige lokale Restic-Dienst bleibt für Wiederherstellungen lesbar. Vorhandene Dateien werden mit `local-data`, vorhandene Geräte mit `local-backup` verknüpft. Ein neuer Standard verschiebt keine Daten. Auch ältere Versionen bleiben an ihrem ursprünglichen Ziel lesbar.
 
 ## Große Gerätesicherungen
 
@@ -107,10 +109,11 @@ Ein bestehender privater Bucket und ein auf diesen Bucket begrenzter Dienstzugan
 Die erlaubten Dienstadressen werden auf dem Server in `.env` freigegeben:
 
 ```dotenv
-LUMEN_STORAGE_S3_ORIGINS=https://s3.example.org,https://minio.example.org
+LUMEN_STORAGE_S3_ORIGINS=https://s3.example.org,https://objectstore.example.org
 ```
 
-Danach api/worker neu starten. In Lumen **Speicherziel hinzufügen → S3-kompatibel** wählen, Name, Adresse, Bucket, optionales Präfix, Region und beide Schlüssel eingeben. HTTPS bleibt geprüft; ein ausdrücklich freigegebener HTTP-Endpunkt ist für ein vertrauenswürdiges internes Netz möglich. Pfadbasierte S3-Adressierung wird verwendet. Rechte: GetObject, PutObject und DeleteObject unter `<Präfix>/lumen/*`; ListBucket ist für den Lumen-Betrieb nicht erforderlich. Das Ziel muss bedingtes PutObject mit `If-None-Match: *` unterstützen. Der Verbindungstest lehnt einen Dienst ab, der vorhandene Inhalte überschreibt.
+Danach api/worker mit der neuen Containerkonfiguration erneut erstellen; ein
+reiner Prozessneustart übernimmt keine geänderten Umgebungsvariablen. In Lumen **Speicherziel hinzufügen → S3-kompatibel** wählen, Name, Adresse, Bucket, optionales Präfix, Region und beide Schlüssel eingeben. HTTPS bleibt geprüft; ein ausdrücklich freigegebener HTTP-Endpunkt ist für ein vertrauenswürdiges internes Netz möglich. Pfadbasierte S3-Adressierung wird verwendet. Rechte: GetObject, PutObject und DeleteObject unter `<Präfix>/lumen/*`; ListBucket ist für den Lumen-Betrieb nicht erforderlich. Das Ziel muss bedingtes PutObject mit `If-None-Match: *` unterstützen. Der Verbindungstest lehnt einen Dienst ab, der vorhandene Inhalte überschreibt.
 
 Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und nie über die Einstellungen zurückgeliefert. Sie lassen sich am Ziel über **Zugangsschlüssel erneuern** nach einer erneuten Prüfung ersetzen. Bucket, Präfix und Zielidentität bleiben unveränderlich, damit bestehende Dateien erreichbar bleiben. Für einen anderen Speicherort ein neues Ziel anlegen.
 
@@ -118,7 +121,9 @@ Zugangsschlüssel werden mit dem bestehenden Servergeheimnis verschlüsselt und 
 
 Die externe Backup-Anbindung stellt das [Restic-REST-Protokoll](https://restic.readthedocs.io/en/stable/100_references.html#rest-backend) bereit. Der Desktop behält seine bisherigen Gerätezugangsdaten; S3-Schlüssel verlassen den Server nicht. Löschen bleibt auf Restic-Locks begrenzt, vorhandene Sicherungsblöcke können nicht überschrieben werden. `LUMEN_BACKUP_QUOTA_BYTES` gilt je Geräte-Repository, standardmäßig 100 GiB. Das logische Dateilimit pro Speicher- und Rechtezuordnung bleibt aus Kompatibilitätsgründen `LUMEN_WORKSPACE_QUOTA_BYTES` (10 GiB); es bezeichnet keinen auswählbaren Arbeitsraum und zeigt keine physische Kapazität an. Ein größeres Ziel erhöht es nicht automatisch.
 
-Direkte Datei-Uploads bleiben auf 64 MiB und Backup-Blöcke auf 128 MiB begrenzt. Größere Drive-Dateien verwenden den fortsetzbaren Upload in Abschnitten bis 4 MiB; dabei gelten weiterhin das logische Dateilimit sowie das gemeinsame Zwischen- und Zielspeicherbudget. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Kein Hintergrund-Sync und keine automatische Bestandsmigration.
+Direkte Datei-Uploads bleiben auf 64 MiB und Backup-Blöcke auf 128 MiB begrenzt. Größere Drive-Dateien verwenden den fortsetzbaren Upload in Abschnitten bis 4 MiB; dabei gelten weiterhin das logische Dateilimit sowie das gemeinsame Zwischen- und Zielspeicherbudget. S3-Lesevorgänge verwenden bis zu 8 MiB RAM und darüber temporären Speicher; die Anwendung benötigt daher weiterhin lokalen Arbeitsspeicher und temporären Platz. Die Speicherzuordnung selbst aktiviert keinen Hintergrund-Sync und keine
+automatische Bestandsmigration. Der separat eingerichtete Drive-Abgleich
+bleibt ein eigener [Vertrag](drive-sync.md).
 
 **Für Disaster Recovery gehören PostgreSQL einschließlich Objektkatalog, LUMEN_SECRET_KEY und alle verwendeten Speicherziele zusammen.** Externe NAS-Ordner/Buckets müssen separat gesichert werden. Das bestehende `deploy/recovery.py` kopiert die lokalen Docker-Volumes, nicht automatisch externe Speicherziele. Bei einem Restore müssen dieselben Ziele, Marker und Freigaben wieder verfügbar sein. Externe Objektdateien sind kein eigenständig lesbarer Restic-Dateisystemordner; der Server stellt sie anhand des Datenbankkatalogs bereit.
 
@@ -144,7 +149,7 @@ Unter Einstellungen wird die für das angemeldete Konto sichtbare Belegung getre
 
 Rollback: Erst api/worker stoppen und zur letzten Version mit Storage-Unterstützung zurückkehren. Migration 057 ist additiv; ein alter Server kann die weiterhin vorhandenen Inhalte lesen, würde App-Dateien aber wieder in Files anzeigen. Die ursprüngliche Herkunft und die neuen Nutzerkopien sollten nicht durch Löschen der Spalten verloren gehen.
 
-### Installierter Nachweis: Datentrennung (2026-10-06)
+### Historischer installierter Nachweis: Datentrennung (2026-10-06)
 
 Version `6b9f60a`: 169 Tests bestanden, 6 optionale Tests übersprungen; NAS-/S3- und Restic-Roundtrips ausgeführt. API-/Worker-Dateihashes stimmen mit dem isoliert gebauten Kandidaten überein. Die vier vorhandenen Ergebnisdateien behielten ID, Prüfsumme, Größe und Speicherziel. Im authentifizierten Browser waren sie aus Files entfernt und bei ihren Aufträgen weiter lesbar; „In Files speichern“ erzeugte eine eigene, lesbare Nutzerkopie. Speicherbelegung und die drei Speicherklassen wurden in der installierten Oberfläche geprüft. Datenbank und bisherige Images wurden vor dem Update gesichert.
 
