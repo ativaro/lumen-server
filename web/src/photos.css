@@ -27,7 +27,7 @@
 .photos-preview:has(.photo-playback.active) { min-height: 240px; }
 .photo-playback { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
 .photo-playback video { display: block; width: 100%; height: 100%; object-fit: contain; background: var(--surface); pointer-events: auto; }
-.photo-live-toggle { position: absolute; left: 12px; bottom: 12px; pointer-events: auto; }
+.photo-playback .photo-live-toggle { position: absolute; left: 12px; top: 12px; min-height: 36px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); pointer-events: auto; }
 .photo-playback [role="status"], .photo-playback-error { position: absolute; max-width: min(90%, 480px); padding: 12px; background: var(--surface); color: var(--text); border-radius: var(--radius); pointer-events: auto; }
 .photos-preview img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
 .photos-detail p, .photos-detail dt, .photos-detail small { color: var(--muted); line-height: 1.6; }
@@ -149,6 +149,7 @@
 .photo-lightbox-prev { left: 8px; }.photo-lightbox-next { right: 8px; }
 .photo-lightbox-rotate { position: absolute; bottom: 10px; display: flex; background: #102b34dc; border-radius: 8px; color: #edf6f8; }
 .photo-lightbox-rotate button { width: 42px; height: 38px; }
+.photo-lightbox-stage:has(.photo-playback.active) .photo-lightbox-rotate { display: none; }
 .photo-lightbox-unready { display: grid; justify-items: center; gap: 12px; padding: 30px; text-align: center; color: #edf6f8; }
 .photo-lightbox-failure { position: absolute; bottom: 60px; background: var(--surface); padding: 14px; max-width: calc(100% - 100px); border-radius: 9px; }
 .photo-lightbox-info { overflow: auto; border-left: 1px solid var(--line); }

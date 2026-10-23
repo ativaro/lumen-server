@@ -76,18 +76,21 @@ def test_unsupported_name_is_not_silently_accepted():
     assert normalize_mime("photo.heic", "text/html") is None
 
 
-def test_cmyk_tiff_uses_its_profile_before_rgb_conversion(tmp_path):
+@pytest.mark.parametrize('mode,profile', [('CMYK','default_cmyk'),('LA','sgray')])
+def test_tiff_uses_its_profile_before_rgb_conversion(tmp_path, mode, profile):
     script = '''from PIL import Image
 from server.photo_decode import working_image
 from pathlib import Path
 import sys
 path=Path(sys.argv[1])/'original'
-profile=Path('/usr/share/ghostscript/iccprofiles/default_cmyk.icc').read_bytes()
-Image.new('CMYK',(96,64),(0,120,180,0)).save(path,format='TIFF',icc_profile=profile)
+profile=Path('/usr/share/ghostscript/iccprofiles/'+sys.argv[3]+'.icc').read_bytes()
+mode=sys.argv[2]
+Image.new(mode,(96,64),(0,120,180,0) if mode=='CMYK' else (120,80)).save(path,format='TIFF',icc_profile=profile)
 image,metadata=working_image(path,'image/tiff')
-assert image.mode=='RGB' and image.size==(96,64)
+assert image.mode==('RGBA' if mode=='LA' else 'RGB') and image.size==(96,64)
+if mode=='LA':assert image.getchannel('A').getextrema()==(80,80)
 '''
-    result = subprocess.run([DECODER, '-c', script, str(tmp_path)], cwd=SOURCE, capture_output=True)
+    result = subprocess.run([DECODER, '-c', script, str(tmp_path), mode, profile], cwd=SOURCE, capture_output=True)
     assert result.returncode == 0, result.stderr.decode()
 
 

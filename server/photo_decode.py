@@ -58,10 +58,15 @@ def working_image(path, mime=None):
         mode = "RGBA" if ("A" in source.getbands() or "transparency" in source.info) else "RGB"
         if profile := source.info.get("icc_profile"):
             import io
-            if image.mode in ('P', 'LA'):
+            if image.mode == 'P':
                 image = image.convert(mode)
+            alpha = image.getchannel('A') if 'A' in image.getbands() else None
+            if image.mode == 'LA':
+                image = image.getchannel('L')
             image = ImageCms.profileToProfile(image, ImageCms.ImageCmsProfile(io.BytesIO(profile)),
-                                              ImageCms.createProfile("sRGB"), outputMode=mode)
+                                              ImageCms.createProfile("sRGB"), outputMode='RGB')
+            if alpha is not None:
+                image.putalpha(alpha)
         else:
             image = image.convert(mode)
     if orientation in (5, 6, 7, 8):
