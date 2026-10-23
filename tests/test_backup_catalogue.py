@@ -162,3 +162,28 @@ def test_recovery_device_can_report_lost_source_catalogue_with_provenance():
     assert len(items)==2 and all(row['device_name']=='Lost source' and row['reporter_name']=='Recovery target' for row in items)
     owner.delete('/api/backups/recovery/'+grant['id'])
     assert bridge.post(path,json={"snapshots":rows}).status_code==404
+
+
+def test_backup_metadata_does_not_block_authorized_device_purge(isolated_database):
+    owner, _ = account()
+    device, bridge = paired(owner, "Disposable metadata")
+    report(bridge, 2)
+    run={"run":str(uuid4()),"operation":"backup","state":"running"}
+    assert bridge.post('/bridge/backup-status',json=run).status_code==200
+    with connection() as db:
+        db.execute('DELETE FROM devices WHERE id=%s',(device['id'],))
+        assert db.execute('SELECT count(*) AS n FROM backup_snapshots').fetchone()['n']==0
+        assert db.execute('SELECT count(*) AS n FROM backup_activity').fetchone()['n']==0
+
+
+def test_usage_measurement_capacity_is_bounded_and_recovers():
+    from server.backup_catalogue import USAGE_SLOTS
+    owner, _ = account()
+    device, _ = paired(owner, "Capacity")
+    assert USAGE_SLOTS.acquire(blocking=False)
+    assert USAGE_SLOTS.acquire(blocking=False)
+    try:
+        assert owner.get(f"/api/backups/{device['id']}/usage").status_code==503
+    finally:
+        USAGE_SLOTS.release()
+        USAGE_SLOTS.release()

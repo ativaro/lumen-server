@@ -26,3 +26,5 @@ CREATE TABLE backup_activity (
 );
 CREATE INDEX backup_activity_device ON backup_activity(device_id,started DESC);
 REVOKE ALL ON backup_snapshots,backup_activity FROM PUBLIC,lumen_app;
+ALTER TABLE backup_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE backup_activity ENABLE ROW LEVEL SECURITY;
