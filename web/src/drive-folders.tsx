@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ChevronRight, Folder, FolderOpen } from "lucide-react";
 import { tr } from "./i18n";
 
-export type DriveFolder = { can_write: boolean; id: string; name: string; count: number; parent_id: string | null; revision: number; trashed: boolean };
+export type DriveFolder = { can_write: boolean; shared_with_me?: boolean; id: string; name: string; count: number; parent_id: string | null; revision: number; trashed: boolean };
 
 export function DriveFolders({ folders, current, select }: {
   folders: DriveFolder[]; current: string; select: (id: string) => void;

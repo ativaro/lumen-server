@@ -32,6 +32,7 @@ from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
+from .drive_sharing import router as drive_sharing_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
@@ -268,6 +269,7 @@ app.include_router(note_collections_router)
 app.include_router(project_sync_router)
 
 app.include_router(drive_folders_router)
+app.include_router(drive_sharing_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
 app.include_router(notification_delivery_router)

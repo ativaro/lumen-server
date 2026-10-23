@@ -27,4 +27,6 @@ test("projects have no global workspace or spaces alias", () => {
   assert.equal(readAppRoute(new URL("https://lumen.example/?app=spaces")).page, "missing");
   assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=projects&workspace="+id)), {page:"projects",jump:null});
   assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=projects&project="+id)), {page:"projects",jump:{id,kind:"project"}});
+  assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=files&folder="+id)), {page:"files",jump:{id,kind:"folder"}});
+  assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=conversations&folder="+id)), {page:"conversations",jump:null});
 });

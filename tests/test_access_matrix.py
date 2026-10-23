@@ -17,15 +17,15 @@ def test_private_resource_matrix_including_unrelated_admin(monkeypatch, tmp_path
         db.execute("UPDATE users SET admin=true WHERE id=ANY(%s)", ([u["id"], c["id"]],))
     workspace = str(u["workspace_id"])
     note = owner.post(
-        "/api/documents", json=dict(workspace_id=workspace, title="Private marker", body="not shared")
+        "/api/documents", json=dict(title="Private marker", body="not shared")
     ).json()
     file = owner.post(
-        "/api/files", data={"workspace": workspace}, files={"file": ("private.txt", b"private", "text/plain")}
+        "/api/files", files={"file": ("private.txt", b"private", "text/plain")}
     ).json()
     task = owner.post(
-        "/api/tasks", json=dict(workspace_id=workspace, prompt="private", idempotency_key=str(uuid4()))
+        "/api/tasks", json=dict(prompt="private", idempotency_key=str(uuid4()))
     ).json()
-    source = owner.post("/api/sources", json=dict(workspace_id=workspace, root_key="fixture")).json()
+    source = owner.post("/api/sources", json=dict(root_key="fixture")).json()
     for other in (member, admin):
         for path in (
             "/documents/" + note["id"],
@@ -38,9 +38,12 @@ def test_private_resource_matrix_including_unrelated_admin(monkeypatch, tmp_path
         ):
             assert other.get("/api" + path).status_code == 404, path
         for path in ("documents", "files", "events", "conversations", "routines", "sources", "search"):
-            assert (
-                other.get("/api/" + path, params=dict(workspace=workspace, q="Private")).status_code == 403
-            ), path
+            response = other.get("/api/" + path, params={"q":"Private"})
+            assert response.status_code == 200, (path,response.text)
+            assert response.json() == ({"items":[],"next":None} if path == "conversations" else []), path
+            # Old client parameters cannot select another account's content.
+            legacy = other.get("/api/" + path, params=dict(workspace=workspace,q="Private"))
+            assert legacy.status_code == 403 or (legacy.status_code == 200 and legacy.json() == response.json()), path
         device = other.post("/api/devices", json={"name": "Private client"}).json()
         native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
         assert native.get("/bridge/tasks/" + task["id"]).status_code == 404
@@ -57,7 +60,7 @@ def test_disabled_account_stops_running_steps_and_offline_device(monkeypatch, tm
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     task = owner.post(
         "/api/tasks",
-        json=dict(workspace_id=str(user["workspace_id"]), prompt="Revocation", idempotency_key=str(uuid4())),
+        json=dict(prompt="Revocation", idempotency_key=str(uuid4())),
     ).json()
 
     def respond(task, context, check, progress):
@@ -66,6 +69,7 @@ def test_disabled_account_stops_running_steps_and_offline_device(monkeypatch, tm
         check()
         raise AssertionError("Execution continued after revocation")
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr("server.worker.respond", respond)
     execute(task["id"])
     with connection() as db:

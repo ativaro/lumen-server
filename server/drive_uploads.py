@@ -139,6 +139,13 @@ def reconcile():
                 discard(key)
 
 
+def assert_destination(row,user):
+    metadata=row["metadata"]
+    destination=files.upload_destination(user, UUID(metadata["folder"]) if metadata.get("folder") else None, UUID(metadata["replaces"]) if metadata.get("replaces") else None)
+    if destination!=row["workspace_id"]:
+        raise HTTPException(409,"Die Freigabe des Uploadziels wurde geändert.")
+
+
 @contextmanager
 def session(key, user):
     check_device(user)
@@ -153,7 +160,7 @@ def session(key, user):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Übertragung nicht gefunden.")
-        access(user, row["workspace_id"], True)
+        assert_destination(row,user)
         yield db, row
 
 
@@ -177,7 +184,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         if previous:
             if len(previous) != 1 or previous[0]["metadata"] != metadata:
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
-            access(user, previous[0]["workspace_id"], True)
+            assert_destination(previous[0],user)
             return result(previous[0])
         destination = files.upload_destination(user, body.folder, body.replaces, legacy)
         key = identity(user, destination, request_id)
