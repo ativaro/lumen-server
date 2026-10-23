@@ -226,7 +226,7 @@ async def notify_use(identity):
                               OR EXISTS(SELECT 1 FROM shared_vault_versions v WHERE 'shared/'||v.vault_id::text=r.scope
                                 AND v.id=r.version_id AND v.current))""", (identity,),
                         )).fetchone()
-                        if not row or any(row[key]!=delivery[key] for key in ('state_revision','push_after','push_mode')):
+                        if not row:
                             return
                         if not await (await db.execute(
                             'SELECT 1 FROM lumen_mobile_push_recipients() WHERE device_id=%s AND token_cipher=%s',
@@ -300,7 +300,7 @@ async def _pending_notification(db, identity):
         """SELECT n.id,n.user_id,n.state_revision,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
         LEFT JOIN notification_preferences p ON p.user_id=n.user_id
         WHERE n.id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending AND NOT n.read AND NOT n.archived AND NOT n.resolved
-        AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND n.visible_after>clock_timestamp()-interval '24 hours'
+        AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND (n.kind='reminder' OR n.visible_after>clock_timestamp()-interval '24 hours')
         AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())""", (identity,),
     )).fetchone()
 
@@ -326,7 +326,7 @@ async def notify_notification(user_id, identity):
                 for recipient in recipients:
                     async with _hint_connection(user_id) as db:
                         row = await _pending_notification(db, identity)
-                        if not row:
+                        if not row or any(row[key]!=delivery[key] for key in ('state_revision','push_after','push_mode')):
                             return
                         if not await (await db.execute(
                             'SELECT 1 FROM lumen_mobile_notification_recipients() WHERE device_id=%s AND token_cipher=%s',

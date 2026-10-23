@@ -185,3 +185,21 @@ def test_digest_batches_once_and_does_not_acknowledge_newer_content(isolated_dat
         assert rows[0]['push_pending'] and not any(row['push_pending'] for row in rows[1:])
     asyncio.run(mobile_push.notify_notification(user['id'],ids[1]))
     assert len(records)==1
+
+
+def test_reminder_created_days_ago_still_delivers_at_its_planned_due_time(isolated_database,provider,monkeypatch):
+    from uuid import uuid4
+    owner,user=account()
+    phone=mobile(user)
+    phone.put(PUSH,json={'token':TOKEN,'revision':0}).raise_for_status()
+    value=owner.get('/api/notifications/delivery').json()
+    value.update(modes={'reminder':'immediate'},quiet_from=0,quiet_until=0)
+    owner.put('/api/notifications/delivery',json=value).raise_for_status()
+    row=owner.post('/api/notifications/reminders',json={'title':'Geplant für später','due':(datetime.now(timezone.utc)+timedelta(days=3)).isoformat(),'idempotency_key':str(uuid4())}).json()
+    records=mock_delivery(monkeypatch)
+    asyncio.run(mobile_push.notify_notification(user['id'],row['id']))
+    assert not records
+    with connection(user['id']) as db:
+        db.execute("UPDATE notifications SET created=now()-interval '3 days',visible_after=now()-interval '3 days',push_after=now()-interval '1 second',snoozed_until=now()-interval '1 second' WHERE id=%s",(row['id'],))
+    asyncio.run(mobile_push.notify_notification(user['id'],row['id']))
+    assert len(records)==1
