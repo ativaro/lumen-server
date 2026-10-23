@@ -272,3 +272,19 @@ def list_coding(identity: UUID, request: Request, entry_revision: int = Query(ge
 @bridge.get('/{identity}/coding-runs')
 def paired_list_coding(identity: UUID, request: Request, entry_revision: int = Query(ge=1), user=Depends(device_user)):
     return _runs(identity, entry_revision, user, request)
+
+
+class ManualDraft(CodingStart):
+    files: dict[str, str]
+
+
+@router.post('/{identity}/source-drafts')
+def manual_draft(identity: UUID, body: ManualDraft, request: Request, user=Depends(current_user)):
+    """Queue exactly the user-edited files through the existing diff/test/apply path."""
+    from .code_app_access import request as app_request
+    from .code_project_runs import start
+    if request.query_params:raise HTTPException(422,'Unbekannte Prüffassung.')
+    with connection(user['id']) as db, app_request(db,user):
+        run=start(db,identity,user,**body.model_dump())
+        return JSONResponse(dict(run_id=str(run['id']),task_id=str(run['task_id']),state=run['state'],
+            entry_revision=run['entry_revision'],repo_revision=run['repo_revision']),headers={'Cache-Control':'no-store'})

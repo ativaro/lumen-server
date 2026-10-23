@@ -366,7 +366,7 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
             from .memory_lifecycle import lock,forget
             lock(db,old["workspace_id"])
         row = db.execute(
-            "UPDATE documents SET deleted=true,body='',title='',memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
+            "UPDATE documents SET deleted=true,body=CASE WHEN kind='note' THEN body ELSE '' END,title=CASE WHEN kind='note' THEN title ELSE '' END,memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
             (identity, revision),
         ).fetchone()
         if not row:

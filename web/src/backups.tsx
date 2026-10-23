@@ -4,9 +4,10 @@ import { locale, tr } from "./i18n";
 import { api } from "./api";
 import { Empty, PageTitle } from "./ui";
 import "./backups.css";
+import { backupEntry } from "./backup-link";
 
 type Device = {
-  id: string; name: string; kind?: string; capabilities: string[]; revoked: boolean;
+  id: string; name: string; kind?: string; can_restore: boolean; revoked: boolean;
   backup_disposition: string; last_backup: string | null; last_check: string | null;
   last_restore: string | null; backup_state: string; backup_operation: string; backup_error: string;
 };
@@ -39,9 +40,11 @@ const states: Record<string, string> = { running: "Läuft", completed: "Abgeschl
 const errors: Record<string, string> = { quota: "Speichergrenze erreicht", storage: "Speicherdienst meldet einen Fehler", unavailable: "Sicherungsdienst nicht erreichbar", client: "Auf dem Desktop fehlgeschlagen – Details in Vault" };
 
 export function Backups({ action, embedded = false }: { embedded?: boolean; action: (fn: () => Promise<void>) => void }) {
+  const [entry] = useState(() => backupEntry(location.search));
+  const pendingEntry = useRef(entry);
   const [overview, setOverview] = useState<Overview | null>(null), [devices, setDevices] = useState<Device[]>([]), [grants, setGrants] = useState<Grant[]>([]);
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null), [selected, setSelected] = useState("");
-  const [filter, setFilter] = useState({ device: new URLSearchParams(location.search).get("source") || "", query: "", month: "", status: "", offset: 0, oldest: false });
+  const [filter, setFilter] = useState({ device: entry?.device || new URLSearchParams(location.search).get("source") || "", query: entry?.snapshot || "", month: "", status: "", offset: 0, oldest: false });
   const [tab, setTab] = useState("library"), [revision, setRevision] = useState(0), [error, setError] = useState(""), [listError, setListError] = useState(""), [loading, setLoading] = useState(true);
   const [usage, setUsage] = useState<Record<string, number>>({}), [usageError, setUsageError] = useState<Record<string, string>>({});
   const [message, setMessage] = useState(""), [label, setLabel] = useState("");
@@ -54,14 +57,14 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
   useEffect(() => {
     const controller = new AbortController();
     setError("");
-    Promise.all([api<Overview>("/backups/overview", undefined, undefined, controller.signal), api<Device[]>("/devices?include_removed=true", undefined, undefined, controller.signal), api<Grant[]>("/backups/recovery", undefined, undefined, controller.signal)])
+    Promise.all([api<Overview>("/backups/overview", undefined, undefined, controller.signal), api<Device[]>("/backups/devices", undefined, undefined, controller.signal), api<Grant[]>("/backups/recovery", undefined, undefined, controller.signal)])
       .then(([o, d, g]) => { setOverview(o); setDevices(d); setGrants(g); setPlan(current => ({ ...current, device: current.device || o.devices.find(item => item.snapshot_count > 0)?.id || o.devices[0]?.id || "" })); })
       .catch(e => { if (!controller.signal.aborted) setError(e.message); });
     let polling = false;
     const timer = setInterval(async () => {
       if (polling || document.visibilityState === "hidden" || modal.current?.open) return;
       polling = true;
-      try { const [o, d, g] = await Promise.all([api<Overview>("/backups/overview",undefined,undefined,controller.signal),api<Device[]>("/devices?include_removed=true",undefined,undefined,controller.signal),api<Grant[]>("/backups/recovery",undefined,undefined,controller.signal)]); setOverview(o); setDevices(d); setGrants(g); }
+      try { const [o, d, g] = await Promise.all([api<Overview>("/backups/overview",undefined,undefined,controller.signal),api<Device[]>("/backups/devices",undefined,undefined,controller.signal),api<Grant[]>("/backups/recovery",undefined,undefined,controller.signal)]); setOverview(o); setDevices(d); setGrants(g); }
       catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : tr("Status nicht erreichbar.")); }
       finally { polling = false; }
     },10000);
@@ -118,9 +121,20 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
   const missingDetails = !totalPoints || !!filter.device && uncatalogued.length > 0;
   const attention = devices.filter(item=>!item.revoked && (item.backup_error || ["failed","interrupted"].includes(item.backup_state))).length;
   const sourceDevice = devices.find(item => item.id === source);
-  const targets = devices.filter(item => !item.revoked && item.kind !== "mobile");
+  const targets = devices.filter(item => item.can_restore && !item.revoked && item.kind !== "mobile");
   const close = () => { if (!busy) setDialog(null); };
   const openRestore = (device: string, snapshot: Snapshot | null = null) => { setSource(device); setRestoreSnapshot(snapshot); setTarget(""); setMode("files"); setStep(1); setConfirmed(false); setMessage(""); setDialog("restore"); };
+  useEffect(() => {
+    const requested = pendingEntry.current;
+    if (!requested || !catalogue || loading || !overview) return;
+    pendingEntry.current = null;
+    const snapshot = catalogue.items.find(item => item.device_id === requested.device && item.snapshot_id === requested.snapshot);
+    if (!snapshot || !devices.some(item => item.id === requested.device)) {
+      setSelected(""); setMessage(tr("Der angeforderte Sicherungsstand ist nicht mehr verfügbar oder freigegeben.")); return;
+    }
+    setSelected(`${snapshot.device_id}/${snapshot.snapshot_id}`);
+    if (requested.preview) openRestore(snapshot.device_id, snapshot);
+  }, [catalogue, loading, overview, devices]);
   const mark = (pinned: boolean) => {
     if (!point) return;
     action(async () => { await api(`/backups/${point.device_id}/snapshots/${point.snapshot_id}/mark`, { pinned, label }); setMessage(tr(pinned === point.pinned ? "Name für den Sicherungsstand gespeichert." : pinned ? "Wichtiger Stand gespeichert. Die Markierung bleibt beim Aktualisieren erhalten." : "Markierung entfernt.")); setFilter(current=>({...current})); });

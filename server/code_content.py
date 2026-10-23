@@ -116,7 +116,7 @@ def catalog(db, user, kind, project_id=None, offset=0):
                     grant(user, row['kind'])
                     from .code_app_access import REVISION,source_access
                     if REVISION in user:
-                        if row['kind']=='url':db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],'projects'))
+                        if row['kind']=='url':db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],'projects'))
                         else:source_access(db,user,[],[dict(kind=row['kind'],id=str(row['id']),revision=row['revision'])])
             except HTTPException:
                 continue
@@ -164,7 +164,7 @@ def resolve(db, blocks, user, *, since=None, until=None, metadata_only=False, de
     projects={}
     for identity in project_ids(blocks):
         grant(user,'project_task')
-        if REVISION in user:db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],'projects'))
+        if REVISION in user:db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],'projects'))
         current=project(db,UUID(identity))
         if current['archived']:raise HTTPException(409,'Das Quellprojekt ist archiviert.')
         projects[identity]=dict(title=current['title'],revision=current['revision'])
@@ -247,7 +247,7 @@ def authorize_snapshot(db, contents, user):
     from .code_app_access import REVISION,source_access
     for identity in contents['projects']:
         grant(user,'project_task')
-        if REVISION in user:db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],'projects'))
+        if REVISION in user:db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],'projects'))
         project(db,UUID(identity))
     for group in contents['groups']:
         pid=group.get('project_id')

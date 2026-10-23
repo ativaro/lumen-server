@@ -16,6 +16,25 @@ from typing import Literal
 router = APIRouter()
 
 
+@router.get('/api/backups/devices')
+def recovery_devices(user=Depends(current_user)):
+    from .mobile_devices import lock
+    # Device administration intentionally has no broad RLS table grant. Keep its
+    # explicit owner filter, holding current mobile consent for the entire read.
+    with connection(user['id']) as permission_db:
+        lock(permission_db, user, 'backup')
+        with connection() as db:
+            return db.execute(
+                """SELECT id,name,kind,revoked,backup_disposition,last_backup,last_check,last_restore,
+                backup_operation,backup_error,
+                NOT revoked AND 'backup'=ANY(capabilities) AS can_restore,
+                CASE WHEN backup_state='running' AND backup_seen<now()-interval '15 minutes'
+                     THEN 'interrupted' ELSE backup_state END AS backup_state
+                FROM devices WHERE user_id=%s AND kind!='mobile' ORDER BY name,id""",
+                (user['id'],),
+            ).fetchall()
+
+
 class RecoveryReport(Report):
     operation: Literal["check", "restore"]
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { tr } from "./i18n";
-import { isDesktopPresentation } from "./app-routes";
+import { isDesktopPresentation, isMobilePresentation } from "./app-routes";
 import "./appearance.css";
 
 export const themes = [["glass", "Glas"], ["graphite", "Graphit"], ["atelier", "Atelier"], ["midnight", "Mitternacht"]] as const;
@@ -21,7 +21,10 @@ function stored(): Theme {
   } catch { /* A restricted browser still has a usable default. */ }
   return "graphite";
 }
-function read(): Theme { return desktopTheme() ?? stored(); }
+function read(): Theme {
+  const mobile = document.documentElement.dataset.theme;
+  return desktopTheme() ?? (isMobilePresentation() && isTheme(mobile) ? mobile : stored());
+}
 function apply(theme: Theme) { document.documentElement.dataset.theme = theme; }
 apply(read());
 function acceptsDesktopTheme() {

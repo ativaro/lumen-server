@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 
+# Persisted key retained for existing runs; the locked device row decides Mobile/Desktop.
 REVISION = 'desktop_code_revision'
 
 
@@ -25,6 +26,14 @@ def device(db, user, revision=None):
 
 @contextmanager
 def request(db, user):
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import lock
+        lock(db,user,'code');lock(db,user,'tasks')
+        principal=device(db,user)
+        yield principal
+        lock(db,user,'code');lock(db,user,'tasks')
+        device(db,principal,principal[REVISION])
+        return
     if user.get('desktop_app') != 'code':
         yield user
         return
@@ -74,7 +83,7 @@ def effects(db, user, plan):
             areas.add('notifications')
     try:
         for area in sorted(areas):
-            db.execute('SELECT lumen_lock_desktop_device(%s,%s)', (user['device_id'], area))
+            db.execute('SELECT lumen_lock_code_area(%s,%s)', (user['device_id'], area))
     except InsufficientPrivilege:
         raise HTTPException(403, 'Ein Ziel oder eine Quelle ist für dieses Code-Gerät nicht mehr freigegeben.') from None
 
@@ -88,6 +97,10 @@ def task_guard(db, identity):
             bound=task_guard(db,identity)
             db.execute('RESET ROLE')
             return bound
+    from .code_routine_runs import guard as routine_guard
+    routine_task=db.execute('SELECT * FROM tasks WHERE id=%s', (identity,)).fetchone()
+    if routine_task and routine_guard(db,routine_task):
+        return True
     if tool_guard(db,identity):
         return True
     if db.execute('SELECT lumen_lock_code_plan_task(%s) AS bound',(identity,)).fetchone()['bound']:
@@ -168,7 +181,7 @@ def bind_plan(db, task, user):
 
 def source_access(db,user,identities,attachments):
     """Lock concrete source capabilities before reading or snapshotting any content."""
-    areas={{'note':'memory','memory':'memory','project':'projects'}[row['kind']] for row in db.execute(
+    areas={{'note':'memory','memory':'memory_sync','project':'projects'}[row['kind']] for row in db.execute(
         'SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()}
     areas|={{'note':'memory','file':'artifacts','conversation':'tasks'}[ref['kind']] for ref in attachments}
     files=[ref['id'] for ref in attachments if ref['kind']=='file']
@@ -179,7 +192,7 @@ def source_access(db,user,identities,attachments):
             (files,)).fetchall()}
     try:
         for area in sorted(areas):
-            db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],area))
+            db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],area))
     except InsufficientPrivilege:
         raise HTTPException(403,'Eine gewählte Quelle ist für dieses Code-Gerät nicht freigegeben.') from None
 
@@ -193,7 +206,7 @@ def source_areas(db,user):
     for area in ('memory','artifacts','drive','photos'):
         try:
             with db.transaction():
-                db.execute('SELECT lumen_lock_desktop_device(%s,%s)',(user['device_id'],area))
+                db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],area))
                 available.add(area)
         except InsufficientPrivilege:
             pass

@@ -195,14 +195,14 @@ def create(body: Entry, user=Depends(current_user), operation_id: UUID | None = 
         return result
 
 
-def insert_entry(db,body,user,identity=None,*,legacy_import=False):
+def insert_entry(db,body,user,identity=None,*,allow_app=False):
     if identity is not None:
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-draft:'+str(identity),))
         old=db.execute('SELECT * FROM code_library WHERE id=%s',(identity,)).fetchone()
         if old:
             if any(old[key]!=value for key,value in body.model_dump().items()):raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
             return old
-    if body.kind=='app' and not legacy_import:
+    if body.kind=='app' and not allow_app:
         raise HTTPException(422,'Neue kleine Apps werden nicht mehr angelegt. Bestehende Apps bleiben verfügbar.')
     bindings(db,body,user)
     if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version') not in (2,3):
@@ -224,7 +224,7 @@ def import_entry(body: dict, user=Depends(current_user)):
         # Explicit template import preserves legacy data recovery, not normal app creation.
         with connection(user['id']) as db:
             lock(db,user,'code')
-            row=insert_entry(db,entry,user,legacy_import=True)
+            row=insert_entry(db,entry,user,allow_app=True)
             result=public(row)
             lock(db,user,'code')
             return result
@@ -456,6 +456,7 @@ def preview(identity: UUID, user=Depends(current_user)):
 @router.get('/{identity}/document', response_class=HTMLResponse)
 def app_html(identity: UUID, channel: str = '', draft: bool = False, user=Depends(current_user)):
     with connection(user['id']) as db:
+        lock(db,user,'code')
         item = record(db, identity)
         source = item['definition'].get('html', '')
         if draft:
@@ -464,6 +465,7 @@ def app_html(identity: UUID, channel: str = '', draft: bool = False, user=Depend
             source=row['value']['html']
         if item['archived'] or item['kind'] != 'app' or not source.strip():
             raise HTTPException(409, 'Diese App hat noch keinen verfügbaren Inhalt.')
+        lock(db,user,'code')
     if channel:
         from .code_app_preview import document
         try:html=document(source,channel)
@@ -474,3 +476,23 @@ def app_html(identity: UUID, channel: str = '', draft: bool = False, user=Depend
         'X-Frame-Options': 'SAMEORIGIN',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()',
     })
+
+
+@router.get('/{identity}/versions')
+def versions(identity: UUID, offset: int = Query(0,ge=0), user=Depends(current_user)):
+    with connection(user['id']) as db:
+        lock(db,user,'code');record(db,identity)
+        rows=db.execute('''SELECT revision,value->>'title' AS title,saved_at,recorded_at
+            FROM code_library_versions WHERE entry_id=%s ORDER BY revision DESC LIMIT 101 OFFSET %s''',(identity,offset)).fetchall()
+        lock(db,user,'code')
+        return dict(items=rows[:100],next=offset+100 if len(rows)>100 else None)
+
+
+@router.get('/{identity}/versions/{version}')
+def version(identity: UUID, version: int, user=Depends(current_user)):
+    with connection(user['id']) as db:
+        lock(db,user,'code');record(db,identity)
+        row=db.execute('SELECT * FROM code_library_versions WHERE entry_id=%s AND revision=%s',(identity,version)).fetchone()
+        if not row:raise HTTPException(404,'Diese gespeicherte Fassung ist nicht vorhanden.')
+        lock(db,user,'code')
+        return dict(**row['value'],id=str(identity),revision=version,saved_at=row['saved_at'],recorded_at=row['recorded_at'])

@@ -28,7 +28,8 @@ def test_drafts_are_private_separate_durable_and_revision_checked():
     assert a.get(url+'/document?draft=true&channel=invalid').status_code==422
     assert b.get(url+'/app-draft').status_code==404
     assert b.put(url+'/app-draft',json=stored).status_code==404
-    assert a.put(url+'/app-draft',json=draft).status_code==409
+    # A lost-response retry of the exact payload acknowledges the saved draft.
+    assert a.put(url+'/app-draft',json=draft).json()==stored
     assert a.post(url+'/app-commit',json={'revision':1,'draft_revision':stored['revision']}).status_code==422
     stored['value']['title']='New app';stored=a.put(url+'/app-draft',json=stored).json()
     saved=a.post(url+'/app-commit',json={'revision':1,'draft_revision':stored['revision']});assert saved.status_code==200,saved.text

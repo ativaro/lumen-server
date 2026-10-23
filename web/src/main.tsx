@@ -1,4 +1,4 @@
-import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
@@ -18,6 +18,7 @@ import { tr, useLanguage, LanguageSwitch } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Media } from "./media";
 import { Household } from "./household";
+import { CalendarView } from "./calendar";
 import { Inbox } from "./inbox";
 import { Translate } from "./translate";
 import { Projects } from "./projects";
@@ -56,6 +57,7 @@ import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "./style.css";
 import "./panorama.css";
+import "./mobile-shell.css";
 const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
@@ -253,9 +255,10 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
     </main>
   );
 }
-type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string } };
+type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string; capabilities?: string[] } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
+  const [mobile] = useState(isMobilePresentation);
   const [ownerSetup, setOwnerSetup] = useState(() => desktop ? "" : setupToken(location.hash));
   useEffect(() => {
     if (desktop) return;
@@ -306,6 +309,7 @@ function App() {
     [error, setError] = useState(""),
     [unsaved, setUnsaved] = useState(false),
     [connected, setConnected] = useState(true),
+    [mobileLive, setMobileLive] = useState<"connecting" | "connected" | "disconnected">("connecting"),
     [workerReady, setWorkerReady] = useState(true),
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
@@ -328,7 +332,7 @@ function App() {
     if (unsaved && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
     setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
-  useAccountPreferences(desktop ? undefined : profile?.user.id);
+  useAccountPreferences(desktop || mobile ? undefined : profile?.user.id);
   useEffect(() => {
     if (loading) return;
     const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
@@ -466,7 +470,69 @@ function App() {
     return () => { active = false; updates.dispose(); controller.abort(); clearInterval(timer); };
   }, [desktop, profile?.user.id]);
   useEffect(() => {
-    if (desktop) return;
+    if (!mobile || !profile) return;
+    let active = true;
+    const controller = new AbortController();
+    let photoTimer: ReturnType<typeof setTimeout> | undefined;
+    const grantKey = (value: unknown) => Array.isArray(value) && value.every(area => typeof area === "string")
+      ? JSON.stringify([...new Set(value)].sort()) : undefined;
+    const grants = grantKey(profile.user.capabilities);
+    setMobileLive("connecting");
+    const ended = () => {
+      if (!active) return;
+      active = false;
+      controller.abort();
+      setConnected(false); setProfile(null); setCsrf("");
+    };
+    const updates = refreshQueue(async () => {
+      try {
+        const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
+        if (!active) return;
+        if (value.user.id !== profile.user.id || grants === undefined || grantKey(value.user.capabilities) !== grants) { ended(); return; }
+        if (page === "tasks") {
+          const rows = await api<Task[]>("/tasks?include_dismissed=true&limit=" + taskLimit, undefined, undefined, controller.signal);
+          if (!active) return;
+          setTasks(rows); await refreshSelection(rows, controller.signal);
+        }
+        if (active) { setProfile(value); setConnected(true); }
+      } catch (e) {
+        if (!active) return;
+        if ([401, 403].includes((e as {status?: number}).status || 0)) ended();
+        else setConnected(false);
+      }
+    });
+    const refreshPhotos = () => {
+      clearTimeout(photoTimer);
+      photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
+    };
+    // Mobile uses opaque, permission-filtered invalidations, never the global feed.
+    const events = new EventSource("/api/mobile/events/stream");
+    events.addEventListener("ready", message => {
+      try {
+        if (grants === undefined || grantKey(JSON.parse((message as MessageEvent).data).areas) !== grants) { events.close(); ended(); return; }
+      } catch { events.close(); ended(); return; }
+      if (active) { setMobileLive("connected"); updates.request(); }
+    });
+    events.addEventListener("invalidate", message => {
+      try {
+        const event = JSON.parse((message as MessageEvent).data);
+        if (["photos", "drive", "tasks"].includes(event.area)) refreshPhotos();
+      } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
+      updates.request();
+    });
+    events.addEventListener("reset", () => { refreshPhotos(); updates.request(); });
+    // Stop displaying cached protected content before a new native access revision.
+    for (const name of ["permissions", "revoked"]) events.addEventListener(name, () => { events.close(); ended(); });
+    events.onerror = () => { if (active) setMobileLive("disconnected"); };
+    updates.request();
+    const timer = setInterval(updates.request, 4000);
+    return () => {
+      active = false; events.close(); updates.dispose(); controller.abort();
+      clearInterval(timer); clearTimeout(photoTimer);
+    };
+  }, [mobile, profile?.user.id, page, taskLimit]);
+  useEffect(() => {
+    if (desktop || mobile) return;
     let active = true;
     const controller = new AbortController();
     const updates = refreshQueue(() => {
@@ -535,7 +601,7 @@ function App() {
         events.close();
       };
     }
-  }, [desktop, profile?.user.id, taskLimit]);
+  }, [desktop, mobile, profile?.user.id, taskLimit]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -618,9 +684,9 @@ function App() {
         <p>{tr("Lumen wird geladen …")}</p>
       </div>
     );
-  if (desktop && (!profile || !isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page))) return <main className="auth"><section className="auth-form">
+  if ((desktop || mobile) && (!profile || desktop && (!isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page)))) return <main className="auth"><section className="auth-form">
     <Logo /><h1>Lumen</h1>
-    <p role="alert">{tr(!isDesktopApp(page) || profile ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
+    <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
     {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}
   </section></main>;
   if (!profile) return <Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />;
@@ -634,12 +700,12 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (desktop ? "embedded-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
-      {!desktop && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
+    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+      {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
-      {!desktop && <><header className="server-nav">
+      {!desktop && !mobile && <><header className="server-nav">
         <button className="panorama-menu" aria-label={tr("Apps öffnen")}
           aria-expanded={navigationOpen} aria-controls="panorama-navigation"
           onClick={() => setNavigationOpen(v => !v)}><Grid2X2 size={20}/></button>
@@ -1022,7 +1088,7 @@ function App() {
           {page === "media" && (
             <Media
               key={profile.user.id + ":" + referenceRevision}
-              embedded={desktop}
+              embedded={desktop || mobile}
               initialRecord={jump?.kind === "record" ? jump.id : undefined}
               canCreate={canCreate}
               admin={profile.user.admin}
@@ -1036,18 +1102,19 @@ function App() {
           {page === "inbox" && (
             <Inbox
               key={profile.user.id}
-              embedded={desktop}
+              embedded={desktop || mobile}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}
             />
           )}
-          {!desktop && (["projects", "household"].includes(page)) && (
+          {!desktop && !mobile && (["projects", "household"].includes(page)) && (
             <nav className="inline-actions" aria-label={tr("Projekt-Inhalte")}>
               <button aria-current={page === "projects" ? "page" : undefined} onClick={() => go("projects")}>{tr("Projekte")}</button>
               <button aria-current={page === "household" ? "page" : undefined} onClick={() => go("household")}>{tr("Geräte & Verträge")}</button>
             </nav>
           )}
+          {page === "calendar" && <CalendarView canCreate={canCreate} onDirty={setUnsaved} />}
           {page === "household" && (
             <Household
               key={profile.user.id}
@@ -1137,9 +1204,11 @@ function App() {
         </main>
         {!desktop && <footer className="statusbar">
           <span>
-            <i className={connected && workerReady ? "dot" : "dot warning"} />
+            <i className={connected && (mobile ? mobileLive === "connected" : workerReady) ? "dot" : "dot warning"} />
             {connected
-              ? workerReady
+              ? mobile
+                ? tr(mobileLive === "connected" ? "Verbunden mit deinem Server" : mobileLive === "connecting" ? "Live-Aktualisierung wird verbunden …" : "Live-Aktualisierung unterbrochen")
+                : workerReady
                 ? tr("Verbunden mit deinem Server")
                 : tr("Auftragsdienst ist nicht bereit")
               : tr("Verbindung unterbrochen")}

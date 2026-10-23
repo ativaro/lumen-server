@@ -36,6 +36,7 @@ Capability = Literal[
     "translate",
     "media",
     "drive",
+    "drive_sharing",
     "photos",
     "vault_sync",
     "wake",
@@ -137,7 +138,9 @@ def backup_disposition(identity: UUID, body: BackupDisposition, user=Depends(cur
 @router.put("/devices/{identity}/permissions")
 def permissions(identity: UUID, body: Permissions, user=Depends(current_user)):
     with connection() as db:
-        kind = db.execute('SELECT kind FROM devices WHERE id=%s AND user_id=%s FOR UPDATE', (identity, user['id'])).fetchone()
+        kind = db.execute('SELECT kind,capabilities FROM devices WHERE id=%s AND user_id=%s FOR UPDATE', (identity, user['id'])).fetchone()
+        if kind and user.get('device_kind') == 'mobile' and not set(body.capabilities) <= set(kind['capabilities']):
+            raise HTTPException(403, 'Zusätzliche Gerätefreigaben bitte mit deinem persönlichen Browserkonto bestätigen.')
         if kind and kind['kind'] == 'mobile':
             from .mobile_devices import AREAS
             if not set(body.capabilities) <= set(AREAS):

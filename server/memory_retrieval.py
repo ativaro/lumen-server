@@ -4,7 +4,8 @@ import os
 import json
 from pathlib import Path
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Literal
 from .auth import current_user, admin_user
 from .memory_core import Entry, search
 from .memory_local import availability, invalidate, RAM_MIB, MODEL_BYTES
@@ -98,21 +99,24 @@ def search_setup(user=Depends(admin_user)):
     return dict(ready=availability(home()))
 
 
-def memories(db, query, *, limit=30, offset=0, browse=False, destination=None):
-    return documents(db, query, kind='memory', limit=limit, offset=offset, browse=browse, destination=destination)
+def memories(db, query, *, limit=30, offset=0, browse=False, destination=None, category=None, diagnostics=None):
+    return documents(db, query, kind='memory', limit=limit, offset=offset, browse=browse,
+                     destination=destination, category=category, diagnostics=diagnostics)
 
 
 def notes(db, query, *, limit=50, offset=0, browse=False, destination=None):
     return documents(db, query, kind='note', limit=limit, offset=offset, browse=browse, destination=destination)
 
 
-def documents(db, query, *, kind, limit, offset=0, browse=False, destination=None):
+def documents(db, query, *, kind, limit, offset=0, browse=False, destination=None, category=None, diagnostics=None):
     if kind not in ('memory', 'note'):
         raise ValueError('Invalid retrieval kind')
     from .memory_preferences import load
 
     settings = load(db)
     if kind == "memory" and not settings["enabled"]:
+        if diagnostics is not None:
+            diagnostics['mode'] = 'disabled'
         return []
     user = db.execute("SELECT current_setting('lumen.user_id',true) AS id").fetchone()["id"]
     if not user:
@@ -153,7 +157,12 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         result = retrieve(entries, query, boundary=boundary, home=home(), cache=cache(user), project=kind)
         semantic = result["scores"] or None
         snippets = result.get("excerpts", {})
+        if diagnostics is not None:
+            diagnostics['mode'] = result.get('reason') or result.get('mode') or ('hybrid' if semantic else 'text')
     matches = search(entries, query, boundary=boundary, limit=5000, browse=browse, semantic=semantic)
+    if category:
+        metadata = {str(row['id']): row['memory_meta'] for row in rows}
+        matches = [entry for entry in matches if memory_category_matches(metadata[entry.id], category)]
     # Recheck current RLS, confirmation and revision after the model worker returns.
     fresh = db.execute(
         'SELECT id,workspace_id,title,body,revision,collection,updated FROM documents WHERE kind=%s '
@@ -177,3 +186,46 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
             row = dict(row, excerpt=snippet)
         result.append(row)
     return result
+
+
+def memory_category_matches(metadata, category):
+    kind = metadata.get('kind', 'fact')
+    if category == 'profile':
+        return kind in ('fact', 'preference', 'decision') and metadata.get('scope', 'global') == 'global'
+    if category == 'correction':
+        return metadata.get('correction') is True
+    return kind == category
+
+
+@router.get('/memory/search')
+def search_memories(
+    q: str = Query('', max_length=200),
+    category: Literal['profile', 'correction', 'solution', 'preference', 'fact', 'decision'] | None = None,
+    offset: int = Query(0, ge=0, le=5000),
+    user=Depends(current_user),
+):
+    """Human browsing and shared semantic retrieval; neither changes learning consent."""
+    from .content import documents as browse_documents, public_document
+    from .db import connection
+    from .mobile_devices import lock
+    with connection(user['id']) as db:
+        lock(db, user, 'memory_sync')
+        if not q.strip():
+            items = browse_documents(kind='memory', q='', user=user, collection=None,
+                                     ai_only=False, memory_category=category, offset=offset)
+            return dict(items=items, mode='browse', next_offset=offset + len(items) if len(items) == 100 and offset < 5000 else None)
+        diagnostics = {'mode': 'text'}
+        matches = memories(db, q, limit=51, offset=offset, category=category, diagnostics=diagnostics)
+        rows = db.execute(
+            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents "
+            "WHERE id=ANY(%s::uuid[]) AND kind='memory' AND confirmed AND NOT deleted",
+            ([row['id'] for row in matches[:50]],),
+        ).fetchall()
+        by_id = {str(row['id']): row for row in rows}
+        items = []
+        for match in matches[:50]:
+            row = by_id.get(str(match['id']))
+            if row and row['revision'] == match['revision']:
+                items.append(dict(public_document(row), **({'excerpt': match['excerpt']} if match.get('excerpt') else {})))
+        lock(db, user, 'memory_sync')
+        return dict(items=items, mode=diagnostics['mode'], next_offset=offset + 50 if len(matches) > 50 and offset < 5000 else None)

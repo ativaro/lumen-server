@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .auth import current_user
 from .db import connection
 from uuid import UUID
+from .mobile_devices import lock as lock_mobile
 
 router = APIRouter(prefix="/api/memory")
 
@@ -34,12 +35,14 @@ def load(db):
 @router.get("/preferences")
 def read(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db, user, 'memory_sync')
         return load(db)
 
 
 @router.put("/preferences")
 def update(body: Preferences, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db, user, 'memory_sync')
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("memory-preferences:" + str(user["id"]),)
         )
@@ -57,6 +60,7 @@ def update(body: Preferences, user=Depends(current_user)):
 @router.get("/learning-status")
 def learning_status(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db, user, 'memory_sync')
         row = db.execute(
             "SELECT id AS task_id,memory_learning AS state,updated FROM tasks WHERE actor_id=%s AND memory_learning!='' ORDER BY updated DESC LIMIT 1",
             (user["id"],),
@@ -74,6 +78,7 @@ def learning_status(user=Depends(current_user)):
 @router.get("/review")
 def review(include_items: bool = True, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db, user, 'memory_sync')
         counts = db.execute(
             "SELECT count(*) FILTER (WHERE confirmed) AS available,"
             "count(*) FILTER (WHERE NOT confirmed AND lumen_role(workspace_id) IN ('manager','editor')) AS pending FROM documents "
@@ -107,6 +112,7 @@ def permissions(body: Permissions, user=Depends(current_user)):
     if len({item.id for item in body.items}) != len(body.items):
         raise HTTPException(422, "Erinnerung mehrfach ausgewählt.")
     with connection(user["id"]) as db:
+        lock_mobile(db, user, 'memory_sync')
         targets = db.execute(
             "SELECT id,workspace_id FROM documents WHERE id=ANY(%s::uuid[]) AND kind='memory' AND NOT deleted AND lumen_role(workspace_id) IN ('manager','editor')",
             ([item.id for item in body.items],),

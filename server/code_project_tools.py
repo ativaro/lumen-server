@@ -222,7 +222,8 @@ def working(task_id, generation, user_id):
                     os.mkdir(side, 0o700, dir_fd=checkout)
                     child = os.open(side, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=checkout)
                     sides.append(child)
-                    with Files(child, check) as handle: handle._seed(files)
+                    with Files(child, check) as handle:
+                        handle._seed(snapshots.load(run['manual_snapshot']) if side=='after' and run.get('manual_snapshot') else files)
                 with Files(sides[0], check, readonly=True) as before, Files(sides[1], check) as after:
                     yield before, after, run
             finally:

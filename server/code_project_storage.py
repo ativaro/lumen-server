@@ -82,8 +82,8 @@ def store(db, entry_id, files):
         storage.Objects(destination).put(key, io.BytesIO(raw), encrypt=True)
         yield snapshot
         if not db.execute('''SELECT 1 FROM code_project_repos WHERE entry_id=%s AND snapshot=%s
-            UNION ALL SELECT 1 FROM code_project_runs WHERE entry_id=%s AND result_snapshot=%s LIMIT 1''',
-            (entry_id, Jsonb(snapshot), entry_id, Jsonb(snapshot))).fetchone():
+            UNION ALL SELECT 1 FROM code_project_runs WHERE entry_id=%s AND (result_snapshot=%s OR manual_snapshot=%s) LIMIT 1''',
+            (entry_id, Jsonb(snapshot), entry_id, Jsonb(snapshot), Jsonb(snapshot))).fetchone():
             raise RuntimeError('Die Code-Fassung wurde nicht veröffentlicht.')
         role = db.execute('SELECT current_role AS role').fetchone()['role']
         with db.transaction():

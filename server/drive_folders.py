@@ -7,7 +7,7 @@ from psycopg.errors import UniqueViolation
 from .auth import current_user
 from .content import access, event
 from .db import connection
-from .files import FolderName, CreateFolder
+from .files import FolderName, CreateFolder, mobile_folder_access
 from .drive_sharing import write_access
 
 router = APIRouter(prefix="/api/file-folders")
@@ -50,6 +50,7 @@ def create(body: CreateFolder, workspace, user):
     try:
         with connection(user["id"]) as db:
             rows = tree(db, workspace)
+            mobile_folder_access(db, user, workspace, body.parent_id)
             write_access(db,workspace,folder=body.parent_id)
             parent(rows, identity, body.parent_id)
             if identity in rows:
@@ -85,6 +86,8 @@ def edit(identity: UUID, body: EditFolder, user=Depends(current_user)):
     try:
         with connection(user["id"]) as db:
             rows = tree(db, workspace)
+            mobile_folder_access(db, user, workspace, identity)
+            mobile_folder_access(db, user, workspace, body.parent_id)
             write_access(db,workspace,folder=identity)
             old = db.execute("SELECT * FROM file_folders WHERE id=%s FOR UPDATE",(identity,)).fetchone()
             if not old:

@@ -10,7 +10,7 @@ from .device_lifecycle import owned
 
 router = APIRouter()
 Area = Literal[
-    "projects", "notes", "drive", "vault_sync", "memory", "memory_sync",
+    "projects", "notes", "drive", "drive_sharing", "vault_sync", "memory", "memory_sync", "backup", "device_control",
     "tasks", "artifacts", "preferences_sync", "inbox", "household", "services", "photos", "code", "notifications", "translate", "media",
 ]
 AREAS = get_args(Area)
@@ -44,6 +44,8 @@ def update(identity: UUID, body: DataAccess, user=Depends(current_user)):
             if not set(body.areas) <= set(MOBILE_AREAS):
                 raise HTTPException(422, 'Dieser Bereich ist auf mobilen Geräten nicht verfügbar.')
         current = view(row)
+        if user.get('device_kind') == 'mobile' and not set(body.areas) <= set(current['areas']):
+            raise HTTPException(403, 'Zusätzliche Gerätefreigaben bitte mit deinem persönlichen Browserkonto bestätigen.')
         # An already-applied request is safe to retry after a lost response.
         if set(current["areas"]) == set(body.areas):
             return current

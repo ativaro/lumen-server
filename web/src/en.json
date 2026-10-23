@@ -416,6 +416,8 @@
   "Verbindung unterbrochen": "Connection interrupted",
   "Verbunden auf deinem eigenen Server.": "Connected on your own server.",
   "Verbunden mit deinem Server": "Connected to your server",
+  "Live-Aktualisierung wird verbunden …": "Connecting live updates …",
+  "Live-Aktualisierung unterbrochen": "Live updates interrupted",
   "Verbundene Geräte": "Connected devices",
   "Verknüpfung: nur solange diese Version verfügbar und freigegeben ist": "Reference: only while this version is available and authorized",
   "Verlauf schließen": "Close history",

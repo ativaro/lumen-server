@@ -86,7 +86,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [preparedFeed, setPreparedFeed] = useState("");
   const [previewStatus, setPreviewStatus] = useState(""), [previewError, setPreviewError] = useState("");
-  const [scope, setScope] = useState<Scope>(saved?.scope ?? "library"), [album, setAlbum] = useState<Album | null>(saved?.album ?? null);
+  const [scope, setScope] = useState<Scope>(saved?.scope ?? (new URLSearchParams(location.search).get("photo_view") === "locked" ? "locked" : "library")), [album, setAlbum] = useState<Album | null>(saved?.album ?? null);
   const [albums, setAlbums] = useState<AlbumPage | null>(null), [counts, setCounts] = useState<Counts | null>(null);
   const [places, setPlaces] = useState<PlacePage | null>(null), [place, setPlace] = useState<Place | null>(saved?.place ?? null);
   const [modal, setModal] = useState(""), [value, setValue] = useState(""), [notice, setNotice] = useState("");

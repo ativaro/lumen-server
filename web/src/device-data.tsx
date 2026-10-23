@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { isMobilePresentation } from "./app-routes";
 
 export const dataAreas: Record<string, string> = {
-  projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien",
+  projects: "Alle Projekte", notes: "Alle Notizen", drive: "Alle Drive-Dateien", drive_sharing: "Eigene Drive-Freigaben verwalten",
+  backup: "Verschlüsselte Sicherungen", device_control: "Eigene Servergeräte verwalten",
   vault_sync: "Verschlüsselter Tresor", memory: "Bestätigtes Servergedächtnis lesen",
   memory_sync: "Persönliches Gedächtnis abgleichen", tasks: "Gespräche und Serveraufträge",
   code: "Lumen Code", notifications: "Benachrichtigungen", translate: "Lumen Compose", media: "Lumen Audio Studio",
@@ -12,7 +14,7 @@ export const dataAreas: Record<string, string> = {
 };
 type Access = { areas: string[]; revision: number; revoked: boolean };
 type Device = { id: string; name: string; revoked: boolean; kind?: string };
-const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media", "services"]);
+const mobileAreas = new Set(["notes", "memory", "memory_sync", "drive", "drive_sharing", "photos", "vault_sync", "tasks", "artifacts", "projects", "code", "notifications", "translate", "media", "services", "inbox", "household", "backup", "device_control"]);
 
 export function DeviceData({ device, devices, onChoose, onChanged }: {
   device: Device; devices: Device[]; onChoose: (id: string) => void; onChanged: () => Promise<void>;
@@ -46,6 +48,7 @@ export function DeviceData({ device, devices, onChoose, onChanged }: {
   return <section className="dw-connection" aria-label={tr("Serverdaten für dieses Gerät")}>
     <h3>{tr("Serverdaten")}</h3>
     <p>{tr("Daten bleiben in deinem Konto. Wähle ganze Bereiche, die dieses Gerät nutzen und abgleichen darf. Es gelten weiterhin deine Projektrechte.")}</p>
+    {isMobilePresentation() && <p className="dw-access-hint">{tr("Freigaben kannst du hier entziehen. Zusätzliche Bereiche bestätigst du in deinem persönlichen Browserkonto.")}</p>}
     <p className="dw-access-hint">{tr(device.kind === "mobile" ? "Mobile übernimmt die Freigaben beim nächsten Abgleich. Lokale Entwürfe bleiben erhalten. Für Server-KI gelten weiterhin die gesonderten Inhaltsfreigaben." : "Am Desktop richtest du den Datenabgleich anschließend unter Einstellungen → Server & Synchronisation ein. Lokale Inhalte werden durch diese Freigabe nicht automatisch hochgeladen. Für Server-KI gelten die gesonderten Notiz- und Gedächtnisfreigaben.")}</p>
     {retired && <>
       <p>{tr("Dieses Gerät ist getrennt. Die frühere Auswahl erteilt ihm keinen Zugriff. Lokale Kopien bleiben auf dem Gerät; Kontodaten kannst du weiteren Geräten bereitstellen.")}</p>
@@ -60,7 +63,7 @@ export function DeviceData({ device, devices, onChoose, onChanged }: {
     {data && <fieldset className="device-rights" disabled={busy || !!retired}>
       <legend>{tr(retired ? "Frühere Datenfreigaben" : "Verfügbare Datenbereiche")}</legend>
       {Object.entries(dataAreas).filter(([key]) => device.kind !== "mobile" || mobileAreas.has(key)).map(([key, label]) => <label key={key}>
-        <input type="checkbox" checked={areas.includes(key)} onChange={e => {
+        <input type="checkbox" checked={areas.includes(key)} disabled={isMobilePresentation() && !data.areas.includes(key)} onChange={e => {
           setAreas(e.target.checked ? [...areas, key] : areas.filter(a => a !== key)); setSaved(false);
         }} />{tr(label)}
       </label>)}
