@@ -99,6 +99,9 @@ def authorize(request, user):
     # This router is included under /api; FastAPI retains its local path.
     if path == '/devices/{identity}/data-access':
         path = '/api' + path
+    # The upload router is nested under Drive; scope.route keeps its local path.
+    if path in ('/uploads/{request_id}', '/uploads/{key}', '/uploads/{key}/finish') and request.url.path.startswith('/api/drive/uploads/'):
+        path = '/api/drive' + path
     method = request.method
     from .mobile_app_routes import areas
     if required_areas := areas(method, path):
