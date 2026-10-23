@@ -128,7 +128,7 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
     from .context import audience_storages
     allowed = audience_storages(db, destination)
     rows = db.execute(
-        'SELECT id,workspace_id,title,body,revision,updated,memory_meta,collection FROM documents '
+        'SELECT id,workspace_id,title,left(body,20000) AS body,revision,updated,memory_meta,collection FROM documents '
         f'WHERE kind=%s AND {permission} AND NOT deleted '
         'AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s::uuid[])) ORDER BY id LIMIT 5001',
         (kind, allowed, allowed),
