@@ -1,6 +1,8 @@
 import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
+import { setupToken } from "./setup-link";
+import { InstallationSetup } from "./installation-setup";
 import { AppIcon } from "./app-icon";
 import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
@@ -70,7 +72,7 @@ const nav = [
 function Logo() {
   return <span className="brandmark" aria-hidden="true" />;
 }
-function Auth({ done, token = "" }: { done: () => void; token?: string }) {
+function Auth({ done, token = "", setup = "" }: { done: () => void; token?: string; setup?: string }) {
   const [ready, setReady] = useState<boolean | null>(null),
     [invite, setInvite] = useState(Boolean(token)),
     [recover, setRecover] = useState(false),
@@ -83,17 +85,11 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
   }, []);
   const registering = ready === false || invite;
   return (
-    <main className="auth">
+    <main className={ready === false ? "auth panorama installation-auth" : "auth"}>
       <div className="auth-story">
         <Logo />
         <span className="eyebrow">LUMEN SERVER</span>
-        <h1>
-          {tr("Ein Zuhause.")}
-          <br />
-          {tr("Für alles,")}
-          <br />
-          {tr("was du vorhast.")}
-        </h1>
+        <h1>{ready === false ? tr("Lumen Server einrichten") : <>{tr("Ein Zuhause.")}<br/>{tr("Für alles,")}<br/>{tr("was du vorhast.")}</>}</h1>
         <p>
           {tr("Deine Ideen. Deine Geräte. Dein Lumen.")}
           <br />
@@ -110,7 +106,7 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
         <span className="eyebrow">{tr("DEIN PERSÖNLICHER BEREICH")}</span>
         <h2>
           {ready === false
-            ? tr("Willkommen zu Hause.")
+            ? tr("Dein Administratorkonto")
             : invite
               ? tr("Schön, dass du da bist.")
               : tr("Willkommen zurück.")}
@@ -154,12 +150,14 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
                 {ready === false
                   ? tr("Einrichtungsschlüssel")
                   : tr("Einladungscode")}
+                {ready === false && setup && <p role="status">{tr("Geschützter Einrichtungslink erkannt.")}</p>}
                 <input
                   name="token"
-                  defaultValue={ready === false ? "" : token}
+                  defaultValue={ready === false ? setup : token}
                   required
                   type="password"
                   autoComplete="off"
+                  hidden={ready === false && Boolean(setup)}
                 />
               </label>
               <label>
@@ -258,6 +256,18 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
 type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
+  const [ownerSetup, setOwnerSetup] = useState(() => desktop ? "" : setupToken(location.hash));
+  useEffect(() => {
+    if (desktop) return;
+    function captureSetup() {
+      const value = setupToken(location.hash);
+      if (value) setOwnerSetup(value);
+      if (new URLSearchParams(location.hash.slice(1)).has("setup")) history.replaceState(history.state, "", location.pathname + location.search);
+    }
+    captureSetup();
+    window.addEventListener("hashchange", captureSetup);
+    return () => window.removeEventListener("hashchange", captureSetup);
+  }, [desktop]);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [pendingInvitation, setPendingInvitation] = useState(() => desktop ? "" : invitationToken(location.hash));
   useEffect(() => {
@@ -613,7 +623,8 @@ function App() {
     <p role="alert">{tr(!isDesktopApp(page) || profile ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
     {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}
   </section></main>;
-  if (!profile) return <Auth key={pendingInvitation} token={pendingInvitation} done={() => { setPendingInvitation(""); void load(); }} />;
+  if (!profile) return <Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />;
+  if (!desktop && profile.installation_pending) return <InstallationSetup done={() => void load()} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
     <p>{tr("Du bist bereits angemeldet. Zum Erstellen eines weiteren Kontos zuerst abmelden oder den Einladungslink in einem privaten Browserfenster öffnen.")}</p>

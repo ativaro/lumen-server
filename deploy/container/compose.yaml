@@ -1,0 +1,116 @@
+name: ${COMPOSE_PROJECT_NAME:?}
+x-app: &app
+  image: ${LUMEN_API_IMAGE:?}
+  restart: unless-stopped
+  logging: &logs
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+  init: true
+  environment: &env
+    LUMEN_DATABASE_URL: postgresql://lumen:${LUMEN_DB_PASSWORD:?Run lumen install first}@db:5432/lumen
+    LUMEN_SECRET_KEY: ${LUMEN_SECRET_KEY:?}
+    LUMEN_SETUP_TOKEN: ${LUMEN_SETUP_TOKEN:?}
+    LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+    LUMEN_GUIDED_SETUP: ${LUMEN_GUIDED_SETUP:-1}
+    LUMEN_SERVICE_KEY_FILE: /service-keys/key
+    LUMEN_SERVICE_ORIGINS: ${LUMEN_SERVICE_ORIGINS:-}
+    LUMEN_JOB_CONCURRENCY: ${LUMEN_JOB_CONCURRENCY:-1}
+    LUMEN_SOURCE_ROOTS: ${LUMEN_SOURCE_ROOTS:-}
+    LUMEN_STORAGE_ROOTS: ${LUMEN_STORAGE_ROOTS:-}
+    LUMEN_STORAGE_S3_ORIGINS: ${LUMEN_STORAGE_S3_ORIGINS:-}
+    LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
+    LUMEN_DRIVE_STAGE_BUDGET_BYTES: ${LUMEN_DRIVE_STAGE_BUDGET_BYTES:-10737418240}
+    LUMEN_DRIVE_STAGE_RESERVE_BYTES: ${LUMEN_DRIVE_STAGE_RESERVE_BYTES:-10737418240}
+    LUMEN_DRIVE_STAGE_RESERVE_PERCENT: ${LUMEN_DRIVE_STAGE_RESERVE_PERCENT:-10}
+    LUMEN_REST_URL: http://rest:8000
+    LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
+  volumes:
+    - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
+    - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
+  networks: [private, outside]
+  depends_on:
+    db: {condition: service_healthy}
+  read_only: true
+  tmpfs: ["/tmp:mode=1777,size=256m"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  mem_limit: ${LUMEN_API_MEMORY:-1g}
+  cpus: 2
+services:
+  db:
+    image: ${LUMEN_DB_IMAGE:?}
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      POSTGRES_USER: lumen
+      POSTGRES_DB: lumen
+      POSTGRES_PASSWORD: ${LUMEN_DB_PASSWORD:?}
+    volumes:
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/db', target: /var/lib/postgresql, bind: {create_host_path: false}}
+    networks: [private]
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U lumen]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    <<: *app
+    environment:
+      <<: *env
+      FORWARDED_ALLOW_IPS: ${LUMEN_PROXY_WEB:?}
+    networks:
+      private: {}
+      outside: {}
+      proxy: {ipv4_address: "${LUMEN_PROXY_API:?}", aliases: [lumen-proxy-api]}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/status',timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+  worker:
+    <<: *app
+    environment:
+      <<: *env
+      LUMEN_VAULT_CONNECTOR_URL: http://api:8000
+    mem_limit: ${LUMEN_WORKER_MEMORY:-2g}
+    command: [python, -c, "import asyncio; from server.worker import main; asyncio.run(main())"]
+    healthcheck:
+      test: [CMD, python, -c, "from server.db import connection; db=connection(); c=db.__enter__(); r=c.execute(\"SELECT seen>now()-interval '45 seconds' AS ok FROM service_health WHERE name='worker'\").fetchone(); assert r and r['ok']"]
+      interval: 10s
+      timeout: 6s
+      retries: 12
+  rest:
+    image: ${LUMEN_REST_IMAGE:?}
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      OPTIONS: --no-auth --append-only --max-size ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
+    volumes:
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/backups', target: /data, bind: {create_host_path: false}}
+    networks: [private]
+    security_opt: [no-new-privileges:true]
+  web:
+    image: ${LUMEN_WEB_IMAGE:?}
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      LUMEN_ORIGIN: ${LUMEN_ORIGIN:-https://localhost:18443}
+      LUMEN_TLS: ${LUMEN_TLS:-internal}
+    ports: ['${LUMEN_BIND:-127.0.0.1}:${LUMEN_PORT:-18443}:${LUMEN_PORT:-18443}']
+    volumes:
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/caddy-data', target: /data, bind: {create_host_path: false}}
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/caddy-config', target: /config, bind: {create_host_path: false}}
+    networks:
+      proxy: {ipv4_address: "${LUMEN_PROXY_WEB:?}"}
+      outside: {}
+    depends_on:
+      api: {condition: service_healthy}
+    security_opt: [no-new-privileges:true]
+networks:
+  private: {internal: true}
+  outside: {}
+  proxy:
+    internal: true
+    ipam:
+      config: [{subnet: "${LUMEN_PROXY_SUBNET:?}"}]

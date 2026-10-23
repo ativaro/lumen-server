@@ -108,6 +108,8 @@ def setup(body: Register, request: Request, response: Response):
             if db.execute("SELECT 1 FROM users WHERE admin").fetchone():
                 raise HTTPException(409, "Die Einrichtung ist bereits abgeschlossen.")
             user = create_user(body.email, body.name, body.password, admin=True, db=db)
+            if os.getenv("LUMEN_GUIDED_SETUP") == "1":
+                db.execute("INSERT INTO installation_setup(user_id) VALUES(%s)", (user["id"],))
             return session_response(db, user["id"], response)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
@@ -147,7 +149,8 @@ def me(user=Depends(current_user)):
             "SELECT lumen_role(id) AS role FROM workspaces WHERE owner_id=%s AND private",
             (user["id"],),
         ).fetchall()
-    return {"user": user, "can_create": len(rows) == 1 and rows[0]["role"] in ("manager", "editor")}
+        pending = db.execute("SELECT 1 FROM installation_setup WHERE user_id=%s AND NOT completed", (user["id"],)).fetchone() if user["admin"] else None
+    return {"user": user, "can_create": len(rows) == 1 and rows[0]["role"] in ("manager", "editor"), "installation_pending": bool(pending)}
 
 
 @router.get("/people")

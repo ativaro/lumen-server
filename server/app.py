@@ -174,6 +174,8 @@ async def boundaries(request: Request, call_next):
     return response
 
 
+from .installation import router as installation_router
+app.include_router(installation_router)
 app.include_router(auth_router)
 app.include_router(mobile_login_router)
 app.include_router(mobile_push_router)

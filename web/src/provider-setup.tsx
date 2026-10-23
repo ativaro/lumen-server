@@ -30,8 +30,10 @@ const providers = [
 ];
 export function ProviderSetup({
   admin = false,
+  onVerified,
 }: {
   admin?: boolean;
+  onVerified?: (verified: boolean) => void;
 }) {
   const [origins, setOrigins] = useState<
     { origin: string; host_managed: boolean }[]
@@ -66,6 +68,7 @@ export function ProviderSetup({
       .then((cfg) => {
         if (!active) return;
         setSaved(cfg);
+        onVerified?.(Boolean(cfg.verified_at));
         setMode(
           cfg.provider === "opencode" && !cfg.has_key && !cfg.base_url
             ? "free"
@@ -204,7 +207,9 @@ export function ProviderSetup({
             );
             setKey("");
             setModel(result.model.id);
-            setSaved(await api<Connection>("/provider"));
+            const connection = await api<Connection>("/provider");
+            setSaved(connection);
+            onVerified?.(Boolean(connection.verified_at));
             setMessage(
               tr("Bereit. ") + result.model.name + tr(" hat geantwortet."),
             );

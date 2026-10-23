@@ -4542,5 +4542,21 @@
   "Live Photo wird vorbereitet …": "Preparing Live Photo …",
   "Dieses Dateiformat wird von Photos nicht unterstützt.": "This file format is not supported by Photos.",
   "Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.": "This action needs a still image. Videos can be played in Photos.",
-  "Gespeicherte Bildbearbeitung unterstützt derzeit JPEG und PNG. Das Original bleibt erhalten.": "Saved image edits currently support JPEG and PNG. The original is preserved."
+  "Gespeicherte Bildbearbeitung unterstützt derzeit JPEG und PNG. Das Original bleibt erhalten.": "Saved image edits currently support JPEG and PNG. The original is preserved.",
+  "Deine KI": "Your AI",
+  "Dein Speicher": "Your storage",
+  "Einrichtungsschritte": "Setup steps",
+  "DEIN LUMEN. DEIN SERVER.": "YOUR LUMEN. YOUR SERVER.",
+  "Einrichten und loslegen.": "Set up and get started.",
+  "Dein Administratorkonto ist bereit. Verbinde jetzt, was du verwenden möchtest.": "Your administrator account is ready. Connect what you would like to use.",
+  "Du kannst jeden Schritt später in den Einstellungen ergänzen. Dein Fortschritt bleibt auf diesem Server gespeichert.": "You can complete any step later in settings. Your progress is saved on this server.",
+  "Stand neu laden": "Reload progress",
+  "Einrichtung wird geladen …": "Loading setup …",
+  "Zusätzliche Laufwerke, NAS oder S3 verbinden. Ohne zusätzliches Speicherziel bleiben die Einstellungen erreichbar; Vault und Sicherungen benötigen dafür einen geprüften Speicher.": "Connect additional drives, NAS or S3. Settings remain available without additional storage; Vault and backups require verified storage.",
+  "Verbinde Lumen Desktop oder Lumen Mobile. Du prüfst und bestätigst die Rechte für jedes Gerät selbst.": "Connect Lumen Desktop or Lumen Mobile. You review and approve the permissions for each device.",
+  "Später einrichten": "Set up later",
+  "Lumen öffnen": "Open Lumen",
+  "Lumen Server einrichten": "Set up Lumen Server",
+  "Dein Administratorkonto": "Your administrator account",
+  "Geschützter Einrichtungslink erkannt.": "Protected setup link detected."
 }

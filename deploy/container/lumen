@@ -1,0 +1,95 @@
+#!/bin/sh
+set -eu
+umask 077
+package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+# This file is part of the trusted release; its values are fixed image digests.
+. "$package/images.env"
+action=${1:-install}
+if [ "$#" -gt 0 ]; then shift; fi
+directory="$package/instance"
+origin=https://localhost:18443
+bind=
+name=lumen-server
+email=
+interactive=true
+while [ "$#" -gt 0 ]; do
+ case "$1" in
+  --directory) directory=$2;shift 2;;
+  --origin) origin=$2;interactive=false;shift 2;;
+  --bind) bind=$2;shift 2;;
+  --name) name=$2;shift 2;;
+  --email) email=$2;shift 2;;
+  *) echo 'Lumen: Unbekannte Option.' >&2;exit 1;;
+ esac
+done
+[ "$(uname -s)" = Linux ] || { echo 'Lumen: Dieses Paket benötigt einen unterstützten Linux-Host.' >&2;exit 1; }
+docker compose version >/dev/null
+docker info >/dev/null
+endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) echo 'Lumen: Für diese Installation den lokalen Docker-Host verwenden.' >&2;exit 1;; esac
+case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) echo 'Lumen: Dieses erste Paket benötigt Docker mit den normalen Benutzerzuordnungen; Rootless wird noch nicht unterstützt.' >&2;exit 1;; esac
+engine() {
+ env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
+}
+case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) echo 'Lumen: Dieses Paket ist für Linux x86_64 qualifiziert.' >&2;exit 1;; esac
+if [ "$action" = install ] && [ ! -e "$directory/.env" ] && [ "$interactive" = true ] && [ -t 0 ]; then
+ printf 'Webadresse [%s]: ' "$origin";IFS= read -r answer;origin=${answer:-$origin}
+ printf 'Datenordner [%s]: ' "$directory";IFS= read -r answer;directory=${answer:-$directory}
+ printf 'E-Mail für öffentliches HTTPS [leer: lokales Zertifikat]: ';IFS= read -r email
+fi
+case "$directory" in /*) ;; *) directory="$PWD/$directory";; esac
+if [ -L "$directory" ]; then echo 'Lumen: Einen echten Datenordner verwenden.' >&2;exit 1;fi
+mkdir -p -- "$directory"
+directory=$(CDPATH= cd -- "$directory" && pwd -P)
+helper() {
+ mount_mode=
+ case "$1" in info|link) mount_mode=,readonly;; esac
+ engine run --rm -i --network=none --read-only --user 0:0 --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER \
+  --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/install$mount_mode" \
+  --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --entrypoint python "$LUMEN_API_IMAGE" -B -m server.container_install "$@"
+}
+compose() {
+ if [ -e "$directory/compose.override.yaml" ]; then
+  [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || { echo 'Lumen: Ungültige Betreiber-Konfiguration.' >&2;exit 1; }
+  set -- -f "$directory/compose.override.yaml" "$@"
+ fi
+ engine compose --project-directory "$directory" --env-file "$package/images.env" --env-file "$directory/.env" -f "$package/compose.yaml" "$@"
+}
+case "$action" in
+ install)
+  engine image inspect "$LUMEN_API_IMAGE" >/dev/null 2>&1 || engine pull "$LUMEN_API_IMAGE"
+  engine run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python "$LUMEN_API_IMAGE" -B -m server.container_install preflight
+  if [ ! -e "$directory/.env" ]; then
+   case "$origin" in https://localhost:*|https://localhost|https://127.0.0.1:*) bind=${bind:-127.0.0.1};; *) bind=${bind:-0.0.0.0};; esac
+   ids=$(engine network ls -q)
+   LUMEN_USED_NETWORKS=$(engine network inspect $ids --format '{{range .IPAM.Config}}{{println .Subnet}}{{end}}')
+   LUMEN_HOST_ROUTES=$(cat /proc/net/route)
+   export LUMEN_USED_NETWORKS LUMEN_HOST_ROUTES
+   helper prepare --host-dir "$directory" --origin "$origin" --bind "$bind" --name "$name" --email "$email" --uid "$(id -u)" --gid "$(id -g)"
+  fi
+  [ "$interactive" = true ] || [ "$(helper info --field origin)" = "${origin%/}" ] || { echo 'Lumen: Bestehende Webadresse verwenden; Adresswechsel benötigt eine geprüfte Migration.' >&2;exit 1; }
+  ;;
+ start|stop|status|logs|link|certificate) ;;
+ *) echo 'Lumen: install | start | stop | status | logs | link | certificate' >&2;exit 1;;
+esac
+helper check --host-dir "$directory"
+compose config --quiet
+name=$(helper info --field name)
+for container in $(engine ps -aq --filter "label=com.docker.compose.project=$name"); do
+ [ "$(engine inspect "$container" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" = "$directory" ] || { echo 'Lumen: Installationsname wird bereits von einer anderen Installation verwendet.' >&2;exit 1; }
+done
+case "$action" in
+ install)
+  compose pull
+  compose up -d --wait --wait-timeout 180
+  echo 'Lumen Server ist gestartet. Geschützter Einrichtungslink:'
+  helper link
+  echo 'Bei lokalem HTTPS vor dem Browseraufruf das öffentliche Zertifikat vertrauen: ./lumen certificate'
+  ;;
+ start) compose up -d --wait --wait-timeout 180;;
+ stop) compose stop;;
+ status) compose ps;;
+ logs) compose logs --tail=80 api worker web;;
+ link) helper link;;
+ certificate) compose exec -T web cat /data/caddy/pki/authorities/local/root.crt;;
+esac

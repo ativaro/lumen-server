@@ -42,6 +42,7 @@ export type Space = {
   private: boolean;
 };
 export type Profile = {
+  installation_pending?: boolean;
   user: {
     id: string;
     name: string;

@@ -4,6 +4,10 @@ Lumen im Browser: kontogebundene Apps, Projekte für ausgewählte Materialien, G
 
 ## Starten
 
+Für neue Installationen gibt es ein [fertiges Containerpaket mit geschützter Einrichtung im Browser](deploy/container/README.md). Der Linux-Zielhost benötigt Docker mit Compose und eine Shell; Python, Node und ein Quellcode-Build entfallen. Das Paket bindet feste Image-Digests und legt private Schlüssel und Daten nur einmal an. Zugang zum privaten Image-Registry ist erforderlich; eine öffentliche Veröffentlichung ist damit nicht verbunden.
+
+Der folgende Quellcode-Weg bleibt für Entwicklung und bestehende Installationen bestehen.
+
 Voraussetzungen: Linux, Docker Engine mit Compose, Python 3, ausgehender HTTPS-Zugriff beim Build. Die Images werden lokal gebaut; ein vorhandenes Desktop-OpenCode wird nicht benötigt.
 
 Im geklonten privaten Repository:

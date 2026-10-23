@@ -1,42 +1,125 @@
-import json
 import os
-from pathlib import Path
 import pytest
 from server.container_install import prepare, read, setup_link
 
+
 @pytest.fixture(autouse=True)
 def ownership(monkeypatch):
-    monkeypatch.setattr("server.container_install.own",lambda *_:None)
+    monkeypatch.setattr("server.container_install.own", lambda *_: None)
 
 
 def test_prepare_preserves_keys_and_existing_data_on_repeated_start(tmp_path):
-    state=tmp_path/'instance';state.mkdir()
-    options=dict(origin='https://localhost:18449',bind='127.0.0.1',name='lumen-fresh',uid=os.getuid(),gid=os.getgid())
-    first=prepare(state,**options)
-    secret=(state/'.env').read_bytes()
-    assert (state/'.env').stat().st_mode&0o777==0o600
-    assert first['origin']==options['origin']
-    (state/'app/retained').write_text('keep')
-    assert prepare(state,**options)==first
-    assert (state/'.env').read_bytes()==secret and (state/'app/retained').read_text()=='keep'
-    assert 'LUMEN_SETUP_TOKEN=' in secret.decode()
-    assert setup_link(state).startswith(options['origin']+'/#setup=')
-    assert read(state)['name']=='lumen-fresh'
-    with pytest.raises(ValueError,match='bereits'):
-        prepare(state,**{**options,'origin':'https://other.example'})
-    assert (state/'.env').read_bytes()==secret
+    state = tmp_path / "instance"
+    state.mkdir()
+    options = dict(
+        origin="https://localhost:18449",
+        bind="127.0.0.1",
+        name="lumen-fresh",
+        uid=os.getuid(),
+        gid=os.getgid(),
+    )
+    first = prepare(state, **options)
+    secret = (state / ".env").read_bytes()
+    assert (state / ".env").stat().st_mode & 0o777 == 0o600
+    assert first["origin"] == options["origin"]
+    (state / "app/retained").write_text("keep")
+    assert prepare(state, **options) == first
+    assert (state / ".env").read_bytes() == secret and (state / "app/retained").read_text() == "keep"
+    assert "LUMEN_SETUP_TOKEN=" in secret.decode()
+    assert setup_link(state).startswith(options["origin"] + "/#setup=")
+    assert read(state)["name"] == "lumen-fresh"
+    with pytest.raises(ValueError, match="bereits"):
+        prepare(state, **{**options, "origin": "https://other.example"})
+    assert (state / ".env").read_bytes() == secret
 
 
-@pytest.mark.parametrize('origin',['http://example.org','https://host/path','https://user:pw@host','https://host/#x','https://host\nBAD=x','https://host?x=1'])
-def test_prepare_rejects_unsafe_origin_without_writing(tmp_path,origin):
-    with pytest.raises(ValueError):prepare(tmp_path,origin=origin,bind='127.0.0.1',name='lumen',uid=os.getuid(),gid=os.getgid())
-    assert not (tmp_path/'.env').exists()
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://example.org",
+        "https://host/path",
+        "https://user:pw@host",
+        "https://host/#x",
+        "https://host\nBAD=x",
+        "https://host?x=1",
+    ],
+)
+def test_prepare_rejects_unsafe_origin_without_writing(tmp_path, origin):
+    with pytest.raises(ValueError):
+        prepare(tmp_path, origin=origin, bind="127.0.0.1", name="lumen", uid=os.getuid(), gid=os.getgid())
+    assert not (tmp_path / ".env").exists()
 
 
 def test_prepare_rejects_foreign_or_linked_state(tmp_path):
-    (tmp_path/'foreign').write_text('keep')
-    with pytest.raises(ValueError):prepare(tmp_path,origin='https://localhost:18449',bind='127.0.0.1',name='lumen',uid=os.getuid(),gid=os.getgid())
-    (tmp_path/'foreign').unlink()
-    outside=tmp_path/'outside';outside.mkdir();link=tmp_path/'instance';link.symlink_to(outside,target_is_directory=True)
-    with pytest.raises(ValueError):prepare(link,origin='https://localhost:18449',bind='127.0.0.1',name='lumen',uid=os.getuid(),gid=os.getgid())
-    assert not (outside/'.env').exists()
+    (tmp_path / "foreign").write_text("keep")
+    with pytest.raises(ValueError):
+        prepare(
+            tmp_path,
+            origin="https://localhost:18449",
+            bind="127.0.0.1",
+            name="lumen",
+            uid=os.getuid(),
+            gid=os.getgid(),
+        )
+    (tmp_path / "foreign").unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = tmp_path / "instance"
+    link.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError):
+        prepare(
+            link,
+            origin="https://localhost:18449",
+            bind="127.0.0.1",
+            name="lumen",
+            uid=os.getuid(),
+            gid=os.getgid(),
+        )
+    assert not (outside / ".env").exists()
+
+
+def test_derived_config_recovers_but_changed_or_moved_state_fails(tmp_path):
+    from server.container_install import check
+
+    options = dict(
+        origin="https://localhost:18449", bind="127.0.0.1", name="lumen", uid=os.getuid(), gid=os.getgid()
+    )
+    prepare(tmp_path, **options)
+    expected = (tmp_path / ".env").read_bytes()
+    (tmp_path / ".env").unlink()
+    check(tmp_path, str(tmp_path))
+    assert (tmp_path / ".env").read_bytes() == expected
+    with pytest.raises(ValueError, match="verschoben"):
+        check(tmp_path, str(tmp_path / "copy"))
+    (tmp_path / ".env").write_bytes(expected + b"CHANGED=1\n")
+    with pytest.raises(ValueError, match="geändert"):
+        check(tmp_path, str(tmp_path))
+
+
+def test_internal_network_avoids_docker_and_host_routes(monkeypatch):
+    from server.container_install import proxy_network
+
+    monkeypatch.setenv("LUMEN_USED_NETWORKS", "172.16.1.0/24\nfd00::/64")
+    monkeypatch.setenv(
+        "LUMEN_HOST_ROUTES",
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth0 000210AC 00000000 0001 0 0 0 00FFFFFF",
+    )
+    choices = iter([0, 1, 0, 2, 1, 3])
+    monkeypatch.setattr("server.container_install.secrets.randbelow", lambda _: next(choices))
+    assert proxy_network() == "172.17.3.0/29"
+
+
+def test_child_symlink_is_never_followed_on_restart(tmp_path):
+    from server.container_install import check
+
+    options = dict(
+        origin="https://localhost:18449", bind="127.0.0.1", name="lumen", uid=os.getuid(), gid=os.getgid()
+    )
+    prepare(tmp_path, **options)
+    (tmp_path / "app").rmdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "app").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="Datenverzeichnis"):
+        check(tmp_path, str(tmp_path))
+    assert not list(outside.iterdir())

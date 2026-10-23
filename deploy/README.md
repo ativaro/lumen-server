@@ -2,6 +2,8 @@
 
 ## Lokaler Start
 
+Für neue Installationen ist das [fertige Containerpaket](container/README.md) vorgesehen: Docker und Compose genügen, der Zielhost baut keine Images. Der folgende Quellcode-Weg bleibt für Entwicklung und bestehende Installationen erhalten.
+
 `./install.sh` erzeugt `.env` mit Modus 0600 und startet die Compose-Dienste. Bestehende Schlüssel und Daten werden nicht ersetzt. Standard: HTTPS auf `127.0.0.1:18443`; Datenbank und Restic-Dienst haben keine Host-Portfreigabe. Der API-Eingang ist ausschließlich über Caddy erreichbar.
 
 Für eine VM `--origin https://HOST:PORT --bind IP` angeben. Ohne `--email` erstellt Caddy eine lokale CA. Deren **öffentliches** Root-Zertifikat auf Clients vertrauen bzw. dem Connector per `--ca-file` übergeben. Niemals `root.key` verteilen. Bei einer öffentlichen Domain `--email` für ACME verwenden; Port 443 muss passend erreichbar sein. Ein vorhandener Reverse Proxy benötigt dieselbe kanonische `LUMEN_ORIGIN` und darf keine zweite, ungeschützte API veröffentlichen.
@@ -11,7 +13,7 @@ Für eine VM `--origin https://HOST:PORT --bind IP` angeben. Ohne `--email` erst
 1. Webadresse öffnen, Einrichtungsschlüssel aus `.env` verwenden und erstes Konto anlegen.
 2. In Einstellungen einen zweiten Faktor einrichten; Recovery-Codes separat verwahren.
 3. KI-Anbieter und Modell einstellen. Modell-ID hat die Form `anbieter/modell`. OpenCode wird beim Imagebau gepinnt und mit SHA-256 überprüft.
-4. Weitere Benutzer einladen. Private Arbeitsräume können nicht geteilt werden; dafür separate Arbeitsräume anlegen.
+4. Weitere Benutzer einladen. Persönliche Inhalte bleiben kontogebunden; Materialien werden gezielt über Projekte und ihre Zugriffsrechte geteilt.
 5. Geräte koppeln und eine Sicherung/Restore-Probe mit Testdaten durchführen.
 
 Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich mit `LUMEN_PROVIDER_ORIGINS` freigeben (kommagetrennte reine HTTPS-Ursprünge). Keine lokalen Metadaten-/Adminadressen freigeben.
