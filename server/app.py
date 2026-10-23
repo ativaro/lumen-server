@@ -54,6 +54,7 @@ from .pairing import router as pairing_router
 from .system import router as system_router
 from .backup_recovery import router as recovery_router
 from .backup_status import router as backup_status_router
+from .backup_catalogue import router as backup_catalogue_router
 from .events import router as events_router
 from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
@@ -197,6 +198,7 @@ app.include_router(pairing_router)
 app.include_router(system_router)
 app.include_router(recovery_router)
 app.include_router(backup_status_router)
+app.include_router(backup_catalogue_router)
 app.include_router(events_router)
 
 

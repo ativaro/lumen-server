@@ -67,6 +67,16 @@ def report(body: Report, user=Depends(device_user)):
                     user["device_id"],
                 ),
             )
+        db.execute(
+            """INSERT INTO backup_activity(run,device_id,operation,state,full_check,error)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(run) DO UPDATE
+            SET state=excluded.state,error=excluded.error,updated=now()
+            WHERE backup_activity.device_id=excluded.device_id
+            AND backup_activity.operation=excluded.operation""",
+            (body.run, user["device_id"], body.operation, body.state, body.full_check, body.error),
+        )
+        if body.state == "completed" and body.operation == "check" and body.full_check:
+            db.execute("UPDATE backup_snapshots SET checked_at=now() WHERE device_id=%s", (user["device_id"],))
     return {"ok": True, "source": "device-reported"}
 
 
