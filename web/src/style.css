@@ -606,19 +606,9 @@ code {
 .secret-once strong {
   font-size: 13px;
 }
-.backup-intro {
-  display: flex;
-  gap: 25px;
-  align-items: center;
-  background: var(--soft);
-}
-.backup-intro > svg {
-  color: var(--muted);
-}
-.backup-intro p {
-  font-size: 14px;
-  margin-top: 9px;
-}
+
+
+
 .file-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
@@ -909,15 +899,9 @@ code {
   .auth-form h2 {
     font-size: 28px;
   }
-  .backup-intro {
-    align-items: flex-start;
-  }
-  .backup-intro > svg {
-    width: 35px;
-  }
-  .backup-intro h2 {
-    font-size: 19px;
-  }
+
+
+
 }
 @media (prefers-reduced-motion: reduce) {
   * {
