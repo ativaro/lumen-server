@@ -13,7 +13,8 @@ Der Wizard zeigt auch Lösungen/automatische Übernahme und den Ressourcenhinwei
 
 Qualifizierte erste Plattform: Linux x86_64 mit AVX2 und CPython 3.14, wie das
 gepinnt ausgelieferte Serverimage. Andere Plattformen behalten die Textsuche.
-Zusätzlich rund 500 MiB Arbeitsspeicher während der Suche; 128 MB Modelldateien,
+Server: dauerhaft rund 500 MiB Arbeitsspeicher für ein gemeinsames Modell.
+Desktop: zusätzlich während einer lokalen Suche; 128 MB Modelldateien,
 Laufzeitpakete und bis zu 256 MiB Index. Die Einrichtung verlangt 1 GiB freien
 Speicher. Der frische Testdownload belegte einschließlich Python-Paketen 317 MiB.
 

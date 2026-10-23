@@ -47,40 +47,40 @@ def test_setup_does_not_try_to_modify_ready_read_only_bundle(tmp_path, monkeypat
     assert retrieval.search_setup(user={"id": "synthetic", "admin": True}) == {"ready": True}
 
 
-def test_bundled_worker_keeps_model_lock_on_data_volume(tmp_path):
-    import json
+def test_bundled_resident_keeps_model_lock_on_data_volume(tmp_path):
     import os
     import subprocess
     import sys
+    import time
+    from server.memory_service import status
 
     code = """
-import sys,types
+import sys
 from pathlib import Path
-from server import memory_local
-memory_local.BUNDLED_HOME=Path(sys.argv[1])
+from server import memory_service
 class Encoder:
  def __init__(self,*args):pass
-class Index:
- def __init__(self,*args):pass
- def advance(self,*args,**kwargs):return 0
- def status(self):return dict(mode='hybrid',ready=0,total=0)
- def scores(self,*args):return {},{}
- def close(self):pass
-sys.modules['memory_embedding']=types.SimpleNamespace(Encoder=Encoder)
-memory_local.Index=Index
-memory_local.worker()
+memory_service.Encoder=Encoder
+memory_service.run(Path(sys.argv[1]),Path(sys.argv[2]))
 """
     bundle = tmp_path / "bundle"
-    bundle.mkdir()
+    bundle.mkdir(mode=0o500)
     data = tmp_path / "data"
-    result = subprocess.run(
-        [sys.executable, "-c", code, str(bundle), str(tmp_path / "index")],
-        input=json.dumps(dict(entries=[], query="test")),
-        capture_output=True,
-        text=True,
+    data.mkdir()
+    process = subprocess.Popen(
+        [sys.executable, "-c", code, str(bundle), str(data)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         env={**os.environ, "LUMEN_DATA": str(data)},
-        timeout=10,
     )
-    assert result.returncode == 0, result.stderr
-    assert (data / "memory-search/model.lock").is_file()
-    assert not (bundle / "model.lock").exists()
+    try:
+        deadline = time.monotonic() + 5
+        while not status(data).get("loaded") and time.monotonic() < deadline:
+            assert process.poll() is None, process.stderr.read().decode()
+            time.sleep(0.02)
+        assert status(data)["loaded"]
+        assert (data / "memory-search/model.lock").is_file()
+        assert not (bundle / "model.lock").exists()
+    finally:
+        process.terminate()
+        process.communicate(timeout=5)
