@@ -12,32 +12,8 @@ export type Notice = { id:number; task_id:string|null; title:string; body:string
 export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'; id:string };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
-type Preferences = { proactive_push:boolean; revision:number };
-
 export function NotificationPreferences() {
-  const [value,setValue]=useState<Preferences|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
-  useEffect(()=>{
-    const controller=new AbortController();
-    api<Preferences>("/notifications/preferences",undefined,undefined,controller.signal).then(setValue).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
-    return ()=>controller.abort();
-  },[]);
-  async function change(enabled:boolean) {
-    if(!value)return;
-    setBusy(true);setError("");
-    try {setValue(await api<Preferences>("/notifications/preferences",{revision:value.revision,proactive_push:enabled},"PUT"));}
-    catch(e) {setError((e as Error).message);try {setValue(await api<Preferences>("/notifications/preferences"));} catch {setValue(null);}}
-    finally {setBusy(false);}
-  }
-  return <div className="form-panel">
-    <h3>{tr("Proaktive Hinweise")}</h3>
-    <p>{tr("Neue relevante Funde erscheinen in Lumen Notification. Unveränderte Funde bleiben still; die Ruhezeiten deiner Routine gelten weiter.")}</p>
-    <label className="check"><input type="checkbox" checked={value?.proactive_push??false} disabled={!value||busy}
-      onChange={e=>void change(e.target.checked)}/>{tr("Proaktive Hinweise zusätzlich aufs Handy senden")}</label>
-    <p className="muted">{tr("Dafür müssen Push-Mitteilungen in Lumen Mobile aktiviert sein. Auf dem Sperrbildschirm erscheint nur ein allgemeiner Hinweis; die Inhalte bleiben in Lumen.")}</p>
-    <NotificationDelivery/>
-    {busy && <p role="status">{tr("Wird gespeichert …")}</p>}
-    {error && <p role="alert" className="error">{error}</p>}
-  </div>;
+  return <div className="form-panel"><h3>{tr('Lumen Notification')}</h3><NotificationDelivery/></div>;
 }
 
 export function NotificationBell({ open }: { open:()=>void }) {

@@ -38,7 +38,12 @@ def settings(db,user):
 @router.get('')
 def get(user=Depends(current_user)):
     authorize(user)
-    with connection(user['id']) as db:return settings(db,user)
+    with connection(user['id']) as db:
+        value=settings(db,user)
+        legacy=db.execute('SELECT proactive_push FROM notification_preferences WHERE user_id=%s',(user['id'],)).fetchone()
+        if legacy and legacy['proactive_push'] and 'suggestion' not in value.modes:
+            value=value.model_copy(update={'modes':{**value.modes,'suggestion':'immediate'}})
+        return value
 
 
 @router.put('')
