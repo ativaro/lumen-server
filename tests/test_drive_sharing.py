@@ -271,3 +271,24 @@ def test_editor_resumable_upload_rechecks_downgrade(monkeypatch,tmp_path,isolate
     assert editor.post(path+"/finish").status_code==403
     assert editor.put(path,params={"offset":len(data)},content=b"x").status_code==403
     assert not any(f["name"]=="Not published.txt" for f in owner.get("/api/drive/inventory").json()["items"])
+
+
+@pytest.mark.parametrize('role',['reader','editor'])
+def test_revocation_stops_an_already_streaming_download(monkeypatch,tmp_path,isolated_database,role):
+    import asyncio,io
+    from server import files
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,who=account();_,recipient=account()
+    data=b'current grant '*30000
+    file=immutable_file(uuid4(),who['workspace_id'],who,'Large.txt',data,mime='text/plain')
+    share=grant(owner,file,recipient,role=role)
+    source=io.BytesIO(data);monkeypatch.setattr(files,'open_content',lambda _:source)
+    response=files._download(file['id'],False,recipient,None)
+    async def consume():
+        assert len(await anext(response.body_iterator))==128*1024
+        assert owner.delete(endpoint('file',file['id'])+'/'+share['id'],params={'revision':1}).status_code==200
+        with pytest.raises(HTTPException) as denied:
+            await anext(response.body_iterator)
+        assert denied.value.status_code==404
+    asyncio.run(consume())
+    assert source.closed

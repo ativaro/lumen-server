@@ -10,6 +10,7 @@ CREATE TABLE drive_shares (
  UNIQUE(resource_kind,resource_id,recipient_id)
 );
 CREATE INDEX drive_shares_recipient ON drive_shares(recipient_id,resource_kind,resource_id);
+CREATE INDEX drive_shared_folder_files ON files(folder_id,workspace_id) WHERE purpose='user';
 
 CREATE FUNCTION lumen_drive_can_share(kind text, resource uuid) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
@@ -45,10 +46,12 @@ CREATE FUNCTION lumen_drive_shared_families(writable boolean DEFAULT false) RETU
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $$
  WITH incoming AS MATERIALIZED (SELECT * FROM drive_shares WHERE recipient_id=lumen_uid() AND (NOT writable OR role='editor')),
  folders AS MATERIALIZED (SELECT * FROM lumen_drive_shared_folders(writable))
- SELECT f.family FROM files f JOIN workspaces w ON w.id=f.workspace_id
- WHERE EXISTS(SELECT 1 FROM incoming) AND (writable OR f.current) AND f.purpose='user' AND (writable OR NOT f.trashed) AND (
-  EXISTS(SELECT 1 FROM incoming s WHERE s.resource_kind='file' AND s.resource_id=f.family AND s.owner_id=w.owner_id)
-  OR EXISTS(SELECT 1 FROM folders d WHERE d.id=f.folder_id AND d.workspace_id=f.workspace_id))
+ SELECT f.family FROM incoming s JOIN files f ON s.resource_kind='file' AND s.resource_id=f.family
+ JOIN workspaces w ON w.id=f.workspace_id AND w.owner_id=s.owner_id
+ WHERE (writable OR f.current) AND f.purpose='user' AND (writable OR NOT f.trashed)
+ UNION
+ SELECT f.family FROM folders d JOIN files f ON f.folder_id=d.id AND f.workspace_id=d.workspace_id
+ WHERE (writable OR f.current) AND f.purpose='user' AND (writable OR NOT f.trashed)
 $$;
 
 REVOKE ALL ON FUNCTION lumen_drive_can_share(text,uuid),lumen_drive_shared_folders(boolean),lumen_drive_shared_families(boolean) FROM PUBLIC;

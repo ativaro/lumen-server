@@ -4317,5 +4317,6 @@
   "Weitere Antwortaktionen": "More answer actions",
   "Zugriffsrecht": "Permission",
   "Nur bestehende Konten auf diesem Server.": "Existing accounts on this server only.",
-  "Bearbeiten erlaubt Änderungen, neue Versionen und bei Ordnern auch Uploads.": "Editing allows changes, new versions and uploads to folders."
+  "Bearbeiten erlaubt Änderungen, neue Versionen und bei Ordnern auch Uploads.": "Editing allows changes, new versions and uploads to folders.",
+  "Übergeordneten Ordner beibehalten": "Keep current parent folder"
 }
