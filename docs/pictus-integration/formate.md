@@ -34,7 +34,28 @@ und Originaldateiversionen bleiben erhalten.
 
 ## Fortschritt
 
-- [ ] Bildformate durchgängig und geprüft
-- [ ] Video und Live Photos durchgängig und geprüft
+- [x] Bildformate durchgängig und geprüft
+- [x] Video und Live Photos durchgängig und geprüft
 - [ ] Browser-/Panorama-Abnahme
 - [ ] Staging/Installation und Rückweg dokumentiert
+
+## Geprüfte Grenzen
+
+Zusätzliche Bildformate werden für die Anzeige in sRGB/SDR normalisiert. Bei
+Animationen und mehrseitigen Dateien erscheint das erste/primäre Bild; das
+unveränderte Original bleibt herunterladbar. Die gespeicherte Bildbearbeitung
+bleibt auf JPEG/PNG begrenzt. Der Ende-zu-Ende-verschlüsselte Ordner behält seinen
+bisherigen rein lokalen JPEG/PNG/WebP-Weg und sendet dafür keinen Klartext an
+den Server.
+
+Video erhält ein Poster und eine H.264/AAC-MP4-Wiedergabe bis 1920×1080;
+begrenzter Offlineprozess, 128 MiB Ausgabe und höchstens 840 Sekunden
+Transcoding. Container-Endungen garantieren nicht jeden enthaltenen Codec.
+Live Photos verbinden JPEG/HEIC/HEIF mit gleichnamigem MOV im selben
+berechtigten Ordner, unabhängig von der Importreihenfolge.
+
+Vor der Auslieferung geprüft: 116 Photos- und 14 Drive-Freigabetests nach dem
+Rebase, zusätzliche Graustufen-/Alpha-Regression, kompletter Ordnerimport mit
+23 echten Dateien, acht reale CC0-Kamerafamilien, native Videowiedergabe im
+Browser und isolierter Qt-WebEngine. UI in vier Themes und bei 320–1440 px;
+Staging-Abnahme und Installation sind im externen Standbeleg nachzuweisen.
