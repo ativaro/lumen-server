@@ -30,9 +30,10 @@ if __name__ == "__main__":
             from .sandbox import restrict
             restrict(root, binary, 0, network=False)
         resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
-        if mode == "codec" and binary not in ("/usr/bin/convert", "/usr/bin/djxl", "/usr/bin/ffmpeg", "/usr/bin/ffprobe"):
-            sys.exit(126)
-        limit = (128 if mode == "codec" else 64 if mode in ("edit", "ocr") else 8) * 1024**2
+        limit = 64 if mode in ('edit','ocr') else 8
+        if mode == 'codec':
+            limit = 512 if binary in ('/usr/bin/convert','/usr/bin/djxl') else 128
+        limit *= 1024**2
         current = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
         if current != resource.RLIM_INFINITY:
             limit = min(limit, current)

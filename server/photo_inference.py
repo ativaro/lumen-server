@@ -31,7 +31,7 @@ def run(directory, models, parent):
     )
     resource.setrlimit(resource.RLIMIT_AS, (6 * 1024**3, 6 * 1024**3))
     resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024**2, 512 * 1024**2))
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     for name, expected in MODEL_FILES.items():

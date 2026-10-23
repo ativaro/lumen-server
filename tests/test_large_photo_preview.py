@@ -66,6 +66,23 @@ def test_48mp_original_over_64_mib_builds_bounded_previews_without_mutation(tmp_
     assert not (directory / 'variant.png').exists()
 
 
+def test_detailed_23mp_jxl_can_decode_intermediate_over_64_mib(tmp_path):
+    system_python('from PIL import Image;import os,sys;'
+                  'Image.frombytes("RGB",(4800,4800),os.urandom(4800*4800*3)).save(sys.argv[1])',tmp_path/'input.png')
+    subprocess.run(['cjxl',str(tmp_path/'input.png'),str(tmp_path/'original'),
+                    '--effort=1','--distance=1','--num_threads=2'],check=True,capture_output=True,timeout=60)
+    before = digest(tmp_path/'original')
+    python = os.environ.get('LUMEN_PHOTO_AI_PYTHON','/usr/bin/python')
+    result = subprocess.run([python,'-m','server.photo_decode',str(tmp_path),str(os.getpid()),'image/jxl'],
+                            cwd=SOURCE,capture_output=True,text=True,timeout=90)
+    assert result.returncode==0,result.stderr
+    assert (tmp_path/'jxl-source.png').stat().st_size>64*1024**2
+    data=json.loads((tmp_path/'preview-source.json').read_text())
+    assert (data['width'],data['height'])==(4800,4800)
+    assert dimensions(tmp_path/'preview-source.png')[0]**2<=8000000
+    assert digest(tmp_path/'original')==before
+
+
 def test_huge_malformed_dimensions_fail_in_bounded_child_without_published_output(tmp_path):
     directory = tmp_path / 'invalid-photo'
     directory.mkdir()

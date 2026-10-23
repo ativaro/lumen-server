@@ -93,7 +93,8 @@ def run(directory, parent, mime=None):
     )
     resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
     resource.setrlimit(resource.RLIMIT_CPU, (60, 60))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
+    # Native HEIF/JXL decoders emit full pixels before the bounded working raster.
+    resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024**2, 512 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     Image.MAX_IMAGE_PIXELS = None
     if mime not in RAW_MIMES and mime not in ("image/jxl", "image/heic", "image/heif"):
@@ -101,6 +102,7 @@ def run(directory, parent, mime=None):
             if source.format in ("JPEG", "PNG") and source.width * source.height <= 8000000:
                 return
     image, metadata = working_image(Path(directory) / "original", mime)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
     image.save(Path(directory) / "preview-source.png", format="PNG")
     (Path(directory) / "preview-source.json").write_text(json.dumps(metadata))
 
