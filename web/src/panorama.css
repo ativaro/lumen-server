@@ -8,6 +8,12 @@
 .panorama .panorama-menu { display: none; }
 .panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
+/* Collection apps use the browser window; reading and dialog widths stay local. */
+.panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects]) .content { max-width: none; }
+@media (min-width: 1101px) {
+  .panorama:not(.embedded-app)[data-page=photos] .photos-layout.has-selection { grid-template-columns: minmax(0, 1fr) minmax(270px, min(34%, 420px)); }
+}
+.panorama:not(.embedded-app)[data-page=projects] .lpj-overview p { max-width: 78ch; }
 .panorama-rail { display: flex; flex-direction: column; gap: 24px; min-width: 0; padding: 20px 12px; background: var(--window); border-right: 1px solid var(--line); }
 .panorama-apps, .panorama-local, .panorama-rail-footer { display: grid; gap: 5px; }
 .panorama-rail button { justify-content: flex-start; text-align: left; gap: 10px; min-height: 40px; width: 100%; padding: 9px 11px; font-size: 13px; border-radius: calc(var(--radius) * .7); }
