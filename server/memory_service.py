@@ -38,7 +38,12 @@ def directory(data, create=False):
     if create:
         path.mkdir(parents=True, mode=0o700, exist_ok=True)
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+    # Setgid inherited from a data volume grants no additional access.
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) & ~stat.S_ISGID != 0o700
+    ):
         raise ValueError("Search IPC directory must be private and owned")
     return path
 

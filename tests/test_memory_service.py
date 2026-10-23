@@ -18,9 +18,11 @@ from server.memory_local import invalidate
 
 
 @pytest.fixture
-def daemon():
+def daemon(request):
     with tempfile.TemporaryDirectory(prefix="lm-") as directory:
         data = Path(directory)
+        if getattr(request, "param", False):
+            data.chmod(0o2700)
         home = data / "bundle"
         for name in ("env/bin/python", "model/model.onnx", "model/tokenizer.json"):
             path = home / name
@@ -61,6 +63,7 @@ s.run(Path(sys.argv[1]),Path(sys.argv[2]))
             process.communicate(timeout=5)
 
 
+@pytest.mark.parametrize("daemon", [False, True], indirect=True)
 def test_reuses_one_model_for_accounts_and_cannot_restore_revoked_vectors(daemon, monkeypatch):
     data, home, process = daemon
     monkeypatch.setenv("LUMEN_DATA", str(data))
@@ -237,3 +240,11 @@ def test_pending_snapshot_expires_before_accept_even_with_queued_status_requests
     finally:
         for fd in locks:
             os.close(fd)
+
+
+def test_group_readable_ipc_directory_is_rejected_before_loading_model(tmp_path):
+    path = tmp_path / "memory-search"
+    path.mkdir()
+    path.chmod(0o750)
+    with pytest.raises(ValueError, match="private and owned"):
+        service.run(tmp_path / "model", tmp_path)
