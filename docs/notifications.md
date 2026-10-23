@@ -216,6 +216,16 @@ einer echten ausstehenden Aktion erzeugt. Der Assistent darf weder eine Freigabe
 noch normale Gesprächsantworten oder einzelne Werkzeugschritte als Meldungen wiederholen.
 Native MCP-Aktionsfreigaben bleiben erforderlich. Native Meldungen können über die
 bestehende gekoppelte Server-Werkzeugauswahl mit ihrem Server-Auftragskontext entstehen.
+Interne Assistentenmeldungen prüfen den aktiven Auftrag einschließlich Generation,
+Lease, App-Provenienz und aktueller Gerätefreigaben in derselben Schreibtransaktion;
+sie verwenden keinen Browser-Lesecookie als Ausführungsnachweis. Der Mitteilungsweg
+ist Lumens eigener Posteingang. Handy-Push benötigt zusätzlich die Registrierung
+des iPhones und passende Zustellregeln; eine angelegte Meldung bestätigt keine Anzeige.
+Das Werkzeug meldet `eligible_mobile_devices` ohne Gerätekennungen oder Push-Tokens
+zurück. Null bedeutet, dass aktuell kein berechtigtes Handy für Push registriert ist;
+`push_pending` ist lediglich die vorgemerkte Zustellung, keine Empfangsbestätigung.
+`delivery_mode` nennt die wirksame persönliche Zustellregel (`inbox`, `immediate`
+oder `digest`); die Einstellung wird vom Werkzeug nicht verändert.
 
 Migrationsreste: `workspace_id` ist weiterhin eine interne Speicher-/ACL-Zuordnung;
 Migration145 erhält Besitzer, Daten und Rechte. Daraus entsteht keine Arbeitsraum-Auswahl.
