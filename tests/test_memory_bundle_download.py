@@ -29,5 +29,6 @@ def test_unsupported_bundle_does_not_install_or_download(tmp_path, monkeypatch):
         raise AssertionError("No setup on unsupported platform")
 
     monkeypatch.setattr(fetch, "install", forbidden)
-    fetch.bundle(tmp_path / "bundle")
+    with pytest.raises(RuntimeError, match="AVX2 build host"):
+        fetch.bundle(tmp_path / "bundle")
     assert not list((tmp_path / "bundle").iterdir())

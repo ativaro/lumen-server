@@ -87,6 +87,8 @@ Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
 auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
 Suchmodell. Fehlende, beschäftigte oder fehlerhafte Umgebungen behalten Textsuche.
 Gedächtniseinstellungen und KI-Freigaben werden dadurch nicht aktiviert.
+Das Standardimage wird auf einem unterstützten Linux-x86_64-AVX2-Buildhost gebaut;
+andernfalls bricht der Build ab, statt ein unvollständiges Suchpaket auszuliefern.
 Die Datenbank liefert
 aktuell zugängliche und für KI freigegebene Quellen; bei geteilten Antworten
 werden ungeeignete Kandidaten vor Ranking und Seitennavigation ausgeschlossen.

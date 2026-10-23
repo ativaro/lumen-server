@@ -34,8 +34,7 @@ def bundle(destination):
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     if not supported():
-        print("Search runtime unsupported on this platform; text search remains available.")
-        return
+        raise RuntimeError("Search bundle requires a supported Linux x86_64 AVX2 build host")
     install(
         destination, run=lambda command: subprocess.run(command, check=True), download=download, report=print
     )
