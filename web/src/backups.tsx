@@ -113,7 +113,7 @@ export function Backups({ action, embedded = false }: { embedded?: boolean; acti
   const totalPoints = overview?.months.reduce((total, item) => total + item.count, 0) || 0;
   const lastCheck = devices.map(item => item.last_check).filter((value): value is string => !!value).sort().at(-1) || null;
   const uncatalogued = devices.filter(item => item.kind !== "mobile" && item.backup_disposition !== "delete"
-    && !overview?.devices.find(entry=>entry.id===item.id)?.snapshot_count && (!filter.device || item.id===filter.device)
+    && repositoryDevices.some(entry=>entry.id===item.id) && !overview?.devices.find(entry=>entry.id===item.id)?.snapshot_count && (!filter.device || item.id===filter.device)
     && (!filter.query || item.name.toLocaleLowerCase(locale()).includes(filter.query.toLocaleLowerCase(locale()))));
   const missingDetails = !totalPoints || !!filter.device && uncatalogued.length > 0;
   const attention = devices.filter(item=>!item.revoked && (item.backup_error || ["failed","interrupted"].includes(item.backup_state))).length;
