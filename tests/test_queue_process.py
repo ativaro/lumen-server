@@ -20,6 +20,7 @@ def wait_for(check, seconds=15):
 
 
 def test_real_queue_crash_restart_periodic_and_duplicate(isolated_database, tmp_path, monkeypatch):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")  # The child deliberately mocks worker.respond.
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("LUMEN_JOB_CONCURRENCY", "2")  # This contract exercises concurrent users.
     a, _ = account()

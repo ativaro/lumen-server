@@ -312,7 +312,8 @@ def execute(task_id, generation=1):
                 artifact = None
                 try:
                     with db.transaction():
-                        artifact = result_artifact(db, task, result, audio=audio)
+                        if not task.get("photo_background"):
+                            artifact = result_artifact(db, task, result, audio=audio)
                 except HTTPException as error:
                     # A chat answer is already in PostgreSQL; its extra file is optional.
                     if task["kind"] != "assistant" or task.get("routine_id") or audio is not None or error.status_code not in (503, 507):
@@ -357,7 +358,7 @@ def execute(task_id, generation=1):
             if changed:
                 event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
                 desktop_app_tasks.lock(db, task_id)
-        if changed:
+        if changed and not task.get("photo_background"):
             from .proposals import finish as finish_proposals
             try:finish_proposals(task)
             except Exception:logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
@@ -400,7 +401,7 @@ def execute(task_id, generation=1):
                 "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",
                 (message[:300], task_id, generation),
             ).fetchone()
-            if failed:
+            if failed and not task.get("photo_background"):
                 from .notifications import publish
                 publish(db, task['actor_id'], task['workspace_id'], 'Lumen konnte den Auftrag nicht abschließen',
                         message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
@@ -465,17 +466,18 @@ def recover_expired(db):
     cleanup_finished(db)
 
 
-def _queue_receipt(db, task_id, generation):
+def _queue_receipt(db, task_id, generation, queue_name="default"):
     key = f"{task_id}:{generation}"
     matched = False
     for job in db.execute(
-        """SELECT task_name,queueing_lock,args FROM procrastinate_jobs
+        """SELECT task_name,queue_name,queueing_lock,args FROM procrastinate_jobs
         WHERE status='todo' AND queueing_lock IN (%s,%s) ORDER BY id FOR UPDATE""",
         (key, task_id),
     ).fetchall():
         args = job["args"]
         known = (
             job["task_name"] == "lumen.execute"
+            and job.get("queue_name", "default") == queue_name
             and isinstance(args, dict)
             and args.get("task_id") == task_id
             and set(args) <= {"task_id", "generation"}
@@ -495,19 +497,21 @@ def _enqueue(db, row):
     try:
         desktop_app_tasks.worker_lock(db, task_id)
         with db.transaction():
-            if not db.execute("SELECT 1 FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone():
+            task = db.execute("SELECT 1,photo_background FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
+            if not task:
                 return
-            receipt = _queue_receipt(db, task_id, generation)
+            queue_name = "photo-previews" if task.get("photo_background") else "default"
+            receipt = _queue_receipt(db, task_id, generation, queue_name)
             if receipt is None:
                 try:
                     # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
                     with db.transaction():
                         _dispatch_queue.configure_task(
-                            "lumen.execute", connection=db, queueing_lock=f"{task_id}:{generation}"
+                            "lumen.execute", connection=db, queue=queue_name, queueing_lock=f"{task_id}:{generation}"
                         ).defer(task_id=task_id, generation=generation)
                     receipt = True
                 except procrastinate.exceptions.AlreadyEnqueued:
-                    receipt = _queue_receipt(db, task_id, generation)
+                    receipt = _queue_receipt(db, task_id, generation, queue_name)
             if receipt is not True:
                 logging.warning(
                     "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation
@@ -533,9 +537,11 @@ async def dispatch():
                 """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
                 WHERE NOT o.queued AND t.state='queued'
                 AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
-                  WHERE active.actor_id=t.actor_id AND sent.queued AND active.state IN ('queued','running'))
+                  WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
+                  AND sent.queued AND active.state IN ('queued','running'))
                 AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
-                  WHERE earlier.actor_id=t.actor_id AND NOT waiting.queued AND earlier.state='queued'
+                  WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
+                  AND NOT waiting.queued AND earlier.state='queued'
                   AND (earlier.created,earlier.id)<(t.created,t.id))
                 ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
             ).fetchall()
@@ -555,6 +561,9 @@ async def dispatch():
             from .code_block_triggers import tick as block_tick
 
             await asyncio.to_thread(block_tick)
+            from .photo_previews import tick as photo_tick
+
+            await asyncio.to_thread(photo_tick)
         except ImportError:
             pass
         storage_tick += 1
@@ -572,10 +581,22 @@ async def main():
             exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
         if not exists:
             await queue.schema_manager.apply_schema_async()
-        await asyncio.gather(
-            dispatch(),
-            queue.run_worker_async(concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1"))))),
-        )
+        running = [
+            asyncio.create_task(dispatch()),
+            asyncio.create_task(queue.run_worker_async(queues=["default"],
+                concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))))),
+            asyncio.create_task(queue.run_worker_async(queues=["photo-previews"], concurrency=1,
+                install_signal_handlers=False)),
+        ]
+        try:
+            # One signal owner; cancelling the sibling worker waits for its graceful stop.
+            done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
 
 
 if __name__ == "__main__":

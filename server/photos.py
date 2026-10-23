@@ -331,29 +331,30 @@ def preview_task(db, identity, *, active_only=False):
     ).fetchone()
 
 
-@router.post("/{identity}/prepare")
-def prepare(identity: UUID, body: Prepare, user=Depends(current_user)):
+def submit_preview(db, photo, user, *, key, background=False, active_only=False, reuse=True):
     from .jobs import NewTask, submit
 
+    task = preview_task(db, photo["id"], active_only=active_only) if reuse else None
+    return task or submit(NewTask(
+        workspace_id=photo["workspace_id"], kind="photo_process",
+        prompt="Fotovorschau erstellen: " + photo["name"], media_file=photo["id"],
+        idempotency_key=key, photo_background=background,
+    ), user, transaction=db)
+
+
+@router.post("/{identity}/prepare")
+def prepare(identity: UUID, body: Prepare, user=Depends(current_user)):
     with connection(user["id"]) as db:
         photo = processing_original(db, identity, user, body.revision)
         if db.execute("SELECT 1 FROM photos WHERE file_id=%s", (identity,)).fetchone():
             return {"ready": True, "task": None}
-        task = preview_task(db, identity)
-        if not task:
-            task = submit(NewTask(
-                workspace_id=photo["workspace_id"],
-                kind="photo_process",
-                prompt="Fotovorschau erstellen: " + photo["name"],
-                media_file=identity,
-                idempotency_key="photo-prepare-v1:" + str(identity),
-            ), user, transaction=db)
+        task = submit_preview(db, photo, user, key="photo-prepare-v1:" + str(identity))
         return {"ready": False, "task": {key: task[key] for key in ("id", "state", "error")}}
 
 
 @router.post("/{identity}/process")
 def start(identity: UUID, body: Process, user=Depends(current_user)):
-    from .jobs import NewTask, submit, get_task, public_task
+    from .jobs import get_task, public_task
     from .desktop_app_tasks import check_reader, read_result
 
     with connection(user["id"]) as db:
@@ -363,19 +364,7 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
             "SELECT 1 FROM tasks WHERE actor_id=%s AND idempotency_key=%s",
             (user["id"], "photo:" + str(body.request_id)),
         ).fetchone()
-        task = None if replay else preview_task(db, identity, active_only=True)
-        if not task:
-            task = submit(
-                NewTask(
-                    workspace_id=photo["workspace_id"],
-                    kind="photo_process",
-                    prompt="Fotovorschau erstellen: " + photo["name"],
-                    media_file=identity,
-                    idempotency_key="photo:" + str(body.request_id),
-                ),
-                user,
-                transaction=db,
-            )
+        task = submit_preview(db, photo, user, key="photo:" + str(body.request_id), active_only=True, reuse=not replay)
         result = public_task(get_task(task['id'], user, transaction=db))
         read_result(db, task['id'], user)
         return result

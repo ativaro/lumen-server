@@ -54,6 +54,7 @@ class TaskRequest(BaseModel):
 class NewTask(TaskRequest):
     # Legacy ACL binding for resolved internal jobs, never a public request field.
     workspace_id: UUID
+    photo_background: bool = False
 
 
 def resolve_task(body: TaskRequest, user):
@@ -75,7 +76,7 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    return {key: value for key, value in row.items() if key not in ("workspace_id", "workspace_title")}
+    return {key: value for key, value in row.items() if key not in ("workspace_id", "workspace_title", "photo_background")}
 
 
 def check_private_sources(kind, workspace_id, user_id):
@@ -91,15 +92,15 @@ def check_private_sources(kind, workspace_id, user_id):
 
 def check_limits(db, user_id, workspace_id):
     active = db.execute(
-        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
+        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
         (user_id,),
     ).fetchone()["n"]
     workspace_active = db.execute(
-        "SELECT count(*) AS n FROM tasks WHERE workspace_id=%s AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
+        "SELECT count(*) AS n FROM tasks WHERE workspace_id=%s AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
         (workspace_id,),
     ).fetchone()["n"]
     recent = db.execute(
-        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND created>now()-interval '1 hour'",
+        "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND NOT photo_background AND created>now()-interval '1 hour'",
         (user_id,),
     ).fetchone()["n"]
     if (
@@ -114,6 +115,8 @@ def check_limits(db, user_id, workspace_id):
 
 def _request(body, user):
     body = resolve_task(body, user)
+    if body.photo_background and (body.kind != "photo_process" or body.target != "server"):
+        raise HTTPException(422, "Hintergrundaufträge sind ausschließlich lokale Fotovorschauen.")
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
         from .mobile_devices import task_sources, AUDIO_KINDS
@@ -243,6 +246,8 @@ def _request(body, user):
         ):
             raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
     request = body.model_dump(mode="json", exclude_none=True)
+    if not body.photo_background:
+        request.pop("photo_background")  # Keep existing interactive idempotency receipts valid.
     if body.photo_recipe:
         request["photo_recipe"] = body.photo_recipe.stored()
     if body.kind not in ("transcription", "speech"):
@@ -297,7 +302,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 (body.photo_import_id,),
             ).fetchone():
                 raise HTTPException(409, "Dieser Import läuft bereits.")
-        check_limits(db, user["id"], body.workspace_id)
+        if not body.photo_background:
+            check_limits(db, user["id"], body.workspace_id)
         if body.kind in ("radio_script", "meeting_summary"):
             from .routines import validate_sources
 
@@ -332,8 +338,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
 
         services = references(db, body.service_ids, user, body.workspace_id)
         row = db.execute(
-            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe)
-          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
+            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
             (
                 identity,
                 body.workspace_id,
@@ -357,6 +363,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 user.get("device_id"),
                 body.photo_import_id,
                 Jsonb(body.photo_recipe.stored()) if body.photo_recipe else None,
+                body.photo_background,
+                body.photo_background,
             ),
         ).fetchone()
         if not row:
@@ -418,7 +426,7 @@ def tasks(
             selection = selection.replace("t.*", "t.id,t.title,t.state,t.kind,t.revision,t.conversation_id", 1)
         items, after = [], None
         while len(items) < limit:
-            condition = "WHERE (%s OR NOT t.dismissed) AND NOT (t.kind = ANY(%s::text[]))"
+            condition = "WHERE NOT t.photo_background AND (%s OR NOT t.dismissed) AND NOT (t.kind = ANY(%s::text[]))"
             params = [include_dismissed, hidden_kinds]
             if user.get('desktop_app') == 'compose':
                 condition += " AND t.actor_id=%s AND t.kind='text_transform' AND t.target='server' AND NOT t.tools_enabled"

@@ -29,6 +29,31 @@ Bibliothek nicht auf ganz Drive. Der persönliche gesperrte Ordner bleibt getren
 
 Quellen: `server/photo_library.py`, `web/src/photo-settings.tsx`, Migration106.
 
+## Automatische Vorschauen
+
+Der Worker bereitet bestehende und neu hinzugefügte Bilder aktivierter
+Bibliotheken automatisch vor, auch ohne geöffneten Browser oder verbundenen
+Client. Eine eigene Warteschlange verarbeitet höchstens ein Bild gleichzeitig;
+höchstens zwei Aufträge sind vorgemerkt, einer je Konto. Gespräche behalten ihre
+eigene Warteschlange und Auftragsgrenzen. Die Galerie liest nur den Fortschritt
+und zeigt fertige Vorschauen automatisch an.
+
+Originale, Bibliotheksgrenzen, Zugriffsrechte und Speicherquoten bleiben erhalten.
+Gesperrte Fotos, Videos und deaktivierte Bibliotheken werden nicht automatisch
+vorbereitet. Analyse, OCR und Bearbeitung bleiben ausdrücklich gestartete
+Aktionen. Ein fehlgeschlagenes Bild wird nicht endlos wiederholt; über
+„Vorschau erstellen“ kann es erneut versucht werden.
+
+Die bestehenden Bildantworten bleiben `200`/`304`; `ready` und `processed_at`
+kennzeichnen verfügbare Vorschauen. Der Browser verwendet weiterhin seinen
+vorhandenen Cachevertrag. Die automatische Vorbereitung benötigt dieselbe
+Bildverarbeitung und denselben zugeordneten Speicher wie manuelle Vorschauen.
+Für Wartungsarbeiten unterbindet `LUMEN_PHOTO_PREVIEWS=false` nach einem
+Workerneustart neue automatische Aufträge; bestehende Aufträge laufen weiter.
+Ohne diese Einstellung ist die Vorbereitung aktiviert.
+
+Quellen: `server/photo_previews.py`, `server/worker.py`, Migration153.
+
 ## Historische Bibliotheksabnahme vom 09.10.2026
 
 Die folgende Abnahme gilt für den damaligen Bibliotheksvertrag (vor der

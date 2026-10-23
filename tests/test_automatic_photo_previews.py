@@ -1,0 +1,318 @@
+"""Durable library previews without a gallery, interactive budgets, or AI work."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+
+from server import jobs, worker
+from server.db import connection
+from test_auth import account
+from test_photos import png, upload
+
+
+@pytest.fixture(autouse=True)
+def private_database(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+
+
+def tick():
+    from server.photo_previews import tick
+    tick()
+
+
+def attempts(photo=None):
+    with connection() as db:
+        return db.execute(
+            "SELECT * FROM tasks WHERE photo_background" + (" AND media_file=%s" if photo else "") + " ORDER BY created,id",
+            (photo["id"],) if photo else (),
+        ).fetchall()
+
+
+def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypatch):
+    client, user = account()
+    first = upload(client, user["workspace_id"])
+    second = upload(client, user["workspace_id"], "Next.png")
+    learned = []
+    monkeypatch.setattr("server.memory_learner.learn", lambda task: learned.append(task["id"]))
+    monkeypatch.setattr("server.proposals.finish", lambda task: learned.append(task["id"]))
+    tick()
+    queued = attempts()
+    assert len(queued) == 1 and queued[0]["dismissed"] and queued[0]["kind"] == "photo_process"
+    for _ in range(2):
+        worker.execute(str(queued[-1]["id"]))
+        tick()
+        queued = attempts()
+    assert len(queued) == 2
+    assert not learned
+    for photo in (first, second):
+        response = client.get("/api/photos/" + photo["id"])
+        assert response.status_code == 200 and response.json()["ready"] and response.json()["processed_at"]
+        assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"\xff\xd8")
+        assert client.get("/api/files/" + photo["id"] + "/content").content == png()
+    assert all(t["artifact_id"] is None and t["state"] == "completed" for t in attempts())
+    assert client.get("/api/tasks", params={"include_dismissed": True}).json() == []
+    later = upload(client, user["workspace_id"], "Later.png")
+    tick()
+    assert len(attempts(later)) == 1
+
+
+def test_disabled_library_backfills_only_after_activation(monkeypatch):
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    with connection() as db:
+        db.execute("UPDATE photo_libraries SET enabled=false")
+    tick()
+    assert not attempts()
+    with connection() as db:
+        db.execute("UPDATE photo_libraries SET enabled=true")
+    monkeypatch.setattr("server.photos.ready", lambda: False)
+    tick()
+    assert not attempts()
+    monkeypatch.setattr("server.photos.ready", lambda: True)
+    tick()
+    assert len(attempts(photo)) == 1
+
+
+def test_operator_hold_leaves_existing_library_untouched_until_enabled(monkeypatch):
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    monkeypatch.setenv("LUMEN_PHOTO_PREVIEWS", "false")
+    tick()
+    assert not attempts()
+    monkeypatch.delenv("LUMEN_PHOTO_PREVIEWS")
+    tick()
+    assert len(attempts(photo)) == 1
+
+
+def test_failed_image_is_not_retried_and_other_images_continue(monkeypatch):
+    client, user = account()
+    broken = upload(client, user["workspace_id"], "Broken.png", data=b"invalid png")
+    good = upload(client, user["workspace_id"], "Good.png")
+    tick()
+    assert str(attempts()[0]["media_file"]) == broken["id"]
+    worker.execute(str(attempts()[0]["id"]))
+    assert attempts(broken)[0]["state"] == "failed"
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM notifications WHERE task_id=%s", (attempts(broken)[0]["id"],)).fetchone()
+    tick()
+    worker.execute(str(attempts(good)[0]["id"]))
+    tick()
+    assert len(attempts()) == 2 and len(attempts(broken)) == 1
+    detail = client.get("/api/photos/" + broken["id"]).json()
+    assert detail["task"]["state"] == "failed"
+    retry = client.post("/api/photos/" + broken["id"] + "/process", json={"request_id": str(uuid4())})
+    assert retry.status_code == 200 and not retry.json().get("photo_background", False)
+
+
+def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
+    client, user = account()
+    upload(client, user["workspace_id"])
+    monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "1")
+    monkeypatch.setenv("LUMEN_WORKSPACE_PENDING_TASKS", "1")
+    monkeypatch.setenv("LUMEN_USER_TASKS_PER_HOUR", "1")
+    tick()
+    assert len(attempts()) == 1
+    body = {"kind": "summary", "prompt": "A real user question", "idempotency_key": str(uuid4())}
+    assert client.post("/api/tasks", json=body).status_code == 200
+    assert client.post("/api/tasks", json={**body, "idempotency_key": str(uuid4())}).status_code == 429
+    assert client.post("/api/tasks", json={**body, "photo_background": True}).status_code == 422
+
+
+def test_user_tasks_keep_the_existing_request_hash():
+    client, user = account()
+    body = jobs.NewTask(workspace_id=user["workspace_id"], prompt="Question", idempotency_key=str(uuid4()))
+    request = body.model_dump(mode="json", exclude_none=True, exclude={"photo_background"})
+    for field in ("speech_language", "service_ids", "attachments"):
+        request.pop(field)
+    expected = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+    assert jobs._request(body, user)[1] == expected
+    created = client.post("/api/tasks", json={"prompt": body.prompt, "idempotency_key": body.idempotency_key})
+    assert created.status_code == 200 and "photo_background" not in created.json()
+    assert client.post("/api/tasks", json={"prompt": body.prompt, "idempotency_key": body.idempotency_key}).json()["id"] == created.json()["id"]
+
+
+def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
+    from test_worker_enqueue_db import dispatch_once
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    tick()
+    automatic = attempts(photo)[0]
+    ordinary = client.post("/api/tasks", json={"kind": "summary", "prompt": "User task", "idempotency_key": str(uuid4())}).json()
+    with connection() as db:
+        db.execute(worker.queue.schema_manager.get_schema())
+    dispatch_once(monkeypatch)
+    with connection() as db:
+        queued = db.execute("SELECT queue_name,args FROM procrastinate_jobs ORDER BY id").fetchall()
+        ack = db.execute("SELECT count(*) AS n FROM outbox WHERE queued").fetchone()["n"]
+    assert ack == 2
+    assert {(r["queue_name"], r["args"]["task_id"]) for r in queued} == {
+        ("photo-previews", str(automatic["id"])), ("default", ordinary["id"]),
+    }
+
+
+def test_tick_has_global_and_per_user_bounds():
+    photos = []
+    for _ in range(3):
+        client, user = account()
+        photos.append(upload(client, user["workspace_id"]))
+        upload(client, user["workspace_id"], "Second.png")
+    tick()
+    assert len(attempts()) == 2 and len({t["actor_id"] for t in attempts()}) == 2
+    tick()
+    assert len(attempts()) == 2
+
+
+@pytest.mark.parametrize("change", ["trashed", "replaced", "locked", "video", "outside", "inactive", "reader"])
+def test_tick_excludes_ineligible_originals(change):
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    with connection() as db:
+        if change == "trashed":
+            db.execute("UPDATE files SET trashed=true WHERE id=%s", (photo["id"],))
+        elif change == "replaced":
+            db.execute("UPDATE files SET current=false WHERE id=%s", (photo["id"],))
+        elif change == "locked":
+            db.execute("UPDATE files SET purpose='photo_locked' WHERE id=%s", (photo["id"],))
+        elif change == "video":
+            db.execute("UPDATE files SET mime='video/mp4' WHERE id=%s", (photo["id"],))
+        elif change == "outside":
+            db.execute("UPDATE files SET folder_id=NULL WHERE id=%s", (photo["id"],))
+        elif change == "inactive":
+            db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
+        else:
+            db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user["id"],))
+    tick()
+    assert not attempts()
+
+
+def test_tick_deduplicates_manual_jobs_and_honors_the_scheduler_lock():
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    with connection() as db:
+        db.execute("SELECT pg_advisory_xact_lock(86249053)")
+        tick()
+        assert not attempts()
+    manual = client.post("/api/photos/" + photo["id"] + "/process", json={"request_id": str(uuid4())})
+    assert manual.status_code == 200
+    tick()
+    assert not attempts()
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE media_file=%s", (photo["id"],)).fetchone()["n"] == 1
+
+
+def test_background_queue_receipt_cannot_acknowledge_a_default_queue_job():
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    tick()
+    task = attempts(photo)[0]
+    with connection() as db:
+        db.execute(worker.queue.schema_manager.get_schema())
+        worker._dispatch_queue.configure_task("lumen.execute", connection=db,
+            queue="default", queueing_lock=str(task["id"]) + ":1").defer(task_id=str(task["id"]), generation=1)
+        worker._enqueue(db, {"task_id": task["id"], "generation": 1})
+        assert not db.execute("SELECT queued FROM outbox WHERE task_id=%s", (task["id"],)).fetchone()["queued"]
+
+
+def test_ui_race_and_tick_share_one_preview_attempt():
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    barrier = Barrier(2)
+    def background():
+        barrier.wait(timeout=5)
+        tick()
+    def ui():
+        barrier.wait(timeout=5)
+        result = client.post("/api/photos/" + photo["id"] + "/prepare", json={"revision": photo["revision"]})
+        assert result.status_code == 200, result.text
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(background), pool.submit(ui)]
+        for future in futures:
+            future.result(timeout=15)
+    with connection() as db:
+        assert db.execute("SELECT count(*) AS n FROM tasks WHERE media_file=%s", (photo["id"],)).fetchone()["n"] == 1
+
+
+def test_background_preview_fails_closed_when_library_is_revoked():
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    tick()
+    task = attempts(photo)[0]
+    with connection() as db:
+        db.execute("UPDATE photo_libraries SET enabled=false")
+    worker.execute(str(task["id"]))
+    assert attempts(photo)[0]["state"] == "failed"
+    with connection() as db:
+        assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
+
+
+def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path):
+    from test_queue_process import wait_for
+
+    client, user = account()
+    photo = upload(client, user["workspace_id"])
+    began, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
+    code = """import asyncio,sys,time
+from pathlib import Path
+from server import photo_jobs,worker
+real_process=photo_jobs.process
+def process(task,check,progress):
+ Path(sys.argv[1]).touch()
+ while not Path(sys.argv[2]).exists():
+  check()
+  time.sleep(0.05)
+ return real_process(task,check,progress)
+photo_jobs.process=process
+worker.respond=lambda task,context,check,progress:'{"action":"answer","text":"Synthetic user answer"}'
+asyncio.run(worker.main())
+"""
+    env = {**os.environ, "LUMEN_NATIVE_MEMORY_TOOLS": "false", "LUMEN_PHOTO_PREVIEWS": "true", "LUMEN_JOB_CONCURRENCY": "1"}
+    with (tmp_path / "worker.log").open("wb") as output:
+        process = subprocess.Popen([sys.executable, "-c", code, str(began), str(release)],
+            cwd=Path(__file__).parents[1], env=env, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            # No Photos request, /prepare, /process, or browser stays open after upload.
+            wait_for(began.exists)
+            background = attempts(photo)[0]
+            assert background["state"] == "running"
+            ordinary = client.post("/api/tasks", json={"prompt": "Synthetic user question", "idempotency_key": str(uuid4())})
+            assert ordinary.status_code == 200, ordinary.text
+            ordinary_id = ordinary.json()["id"]
+
+            def user_finished():
+                with connection() as db:
+                    task = db.execute("SELECT state,error FROM tasks WHERE id=%s", (ordinary_id,)).fetchone()
+                assert task["state"] not in ("failed", "interrupted", "cancelled"), task
+                return task["state"] == "completed"
+
+            wait_for(user_finished)
+            assert attempts(photo)[0]["state"] == "running"
+            with connection() as db:
+                routed = db.execute("SELECT queue_name,args FROM procrastinate_jobs ORDER BY id").fetchall()
+                assert {(r["queue_name"], r["args"]["task_id"]) for r in routed} == {
+                    ("default", ordinary_id), ("photo-previews", str(background["id"])),
+                }
+            process.terminate()
+            release.touch()
+            assert process.wait(timeout=20) == 0
+            with connection() as db:
+                ready = db.execute("SELECT * FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
+                assert ready and ready["thumbnail_id"] and ready["preview_id"] and ready["processed_at"]
+                assert db.execute("SELECT state FROM tasks WHERE id=%s", (background["id"],)).fetchone()["state"] == "completed"
+                assert {r["status"] for r in db.execute("SELECT status FROM procrastinate_jobs").fetchall()} == {"succeeded"}
+            assert client.get("/api/photos/" + photo["id"] + "/thumbnail").content.startswith(b"\xff\xd8")
+        finally:
+            release.touch()
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)

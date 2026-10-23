@@ -58,7 +58,7 @@ class DB:
             self.state.queued |= self.pending_ack
 
     def execute(self, sql, args=()):
-        if "SELECT 1 FROM tasks WHERE id=" in sql:
+        if "FROM tasks WHERE id=" in sql:
             return Rows([{'found': 1}] if args[1] == self.state.generation else [])
         if "FROM outbox o" in sql:
             return Rows([] if self.state.queued else [{"task_id": "A", "generation": self.state.generation}])
