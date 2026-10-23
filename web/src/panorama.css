@@ -73,10 +73,6 @@
 .panorama .vault-tabs button[aria-pressed=true] { color: var(--on-accent); }
 .panorama .vault-columns { background: var(--surface); }
 .panorama .vault-sidebar { background: transparent; }
-.panorama .backup-intro { display: flex; align-items: flex-start; gap: 18px; }
-.panorama .backup-intro > svg { width: 26px; height: 26px; color: var(--accent); }
-.panorama .backup-intro p { font-size: 13px; }
-.panorama[data-page=backups] .list-row { flex-wrap: wrap; gap: 18px; }
 .panorama .photos { --photo-surface: var(--surface); }
 .panorama .photos .panel { background: var(--surface); }
 .panorama .lf-shell { background: var(--surface); border-color: var(--line); border-radius: var(--radius); }

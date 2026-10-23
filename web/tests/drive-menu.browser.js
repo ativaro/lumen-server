@@ -50,6 +50,7 @@ async page => {
     if(p==='/api/drive/inventory') return route.fulfill({json:{items:files,folders,next:null}});
     if(p==='/api/files-storage') return route.fulfill({json:{used:2000,limit:100000,files:2000,application:0}});
     if(p==='/api/photos/settings') return route.fulfill({json:{libraries:[{id:'photos',folder_id:'pictures',enabled:true,available:true,can_manage:true,revision:1}],can_create:true}});
+    if(p.startsWith('/api/drive/shares/')) return route.fulfill({json:{owner:{id:'drive-fixture',name:'Synthetic Drive'},can_manage:true,revision:3,members:[],inherited:[]}});
     if(p==='/api/file-destinations') return route.fulfill({json:folders});
     if(p==='/api/files') return route.fulfill({json:files});
     if(files.some(f=>p==='/api/files/'+f.id)) return route.fulfill({json:files.find(f=>p==='/api/files/'+f.id)});

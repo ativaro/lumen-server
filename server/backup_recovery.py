@@ -9,8 +9,71 @@ from .db import connection
 from .devices import device_user
 from .engine import cipher
 from .identity import digest
+from .backup_status import Report
+from .backup_catalogue import CatalogueReport, store_catalogue
+from typing import Literal
 
 router = APIRouter()
+
+
+class RecoveryReport(Report):
+    operation: Literal["check", "restore"]
+
+
+@router.post("/bridge/backup-recovery/{identity}/catalogue")
+def recovery_catalogue(identity: UUID, body: CatalogueReport, user=Depends(device_user)):
+    with connection() as db:
+        grant = db.execute(
+            """SELECT source_device FROM backup_recovery WHERE id=%s AND user_id=%s
+            AND target_device=%s AND NOT revoked AND expires>now() FOR SHARE""",
+            (identity, user["id"], user["device_id"]),
+        ).fetchone()
+        if not grant:
+            raise HTTPException(404, "Wiederherstellungsfreigabe nicht verfügbar.")
+        store_catalogue(db, user["id"], grant["source_device"], user["device_id"], body)
+    return {"ok": True, "reported": len(body.snapshots), "source": "recovery-device-reported"}
+
+
+@router.post("/bridge/backup-recovery/{identity}/status")
+def recovery_status(identity: UUID, body: RecoveryReport, user=Depends(device_user)):
+    if body.phase and not (body.operation == "check" and body.full_check and body.state == "running"):
+        raise HTTPException(400, "Ungültige Prüfphase.")
+    with connection() as db:
+        grant = db.execute(
+            """SELECT r.source_device,r.target_device FROM backup_recovery r
+            JOIN devices d ON d.id=r.source_device
+            WHERE r.id=%s AND r.user_id=%s AND r.target_device=%s
+            AND NOT r.revoked AND r.expires>now() AND d.backup_disposition!='delete' FOR SHARE OF r""",
+            (identity, user["id"], user["device_id"]),
+        ).fetchone()
+        if not grant:
+            raise HTTPException(404, "Wiederherstellungsfreigabe nicht verfügbar.")
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("backup-activity:" + str(body.run),))
+        existing = db.execute("SELECT * FROM backup_activity WHERE run=%s", (body.run,)).fetchone()
+        if existing:
+            if existing["device_id"] != grant["source_device"] or existing["target_device"] != grant["target_device"] or existing["operation"] != body.operation:
+                raise HTTPException(409, "Veraltete Statusmeldung.")
+            if existing["state"] != "running":
+                if existing["state"] == body.state:
+                    return {"ok": True, "source": "device-reported"}
+                raise HTTPException(409, "Dieser Wiederherstellungslauf ist bereits abgeschlossen.")
+            db.execute("UPDATE backup_activity SET state=%s,error=%s,full_check=%s,updated=now() WHERE run=%s", (body.state, body.error, body.full_check, body.run))
+        else:
+            if body.state != "running":
+                raise HTTPException(409, "Wiederherstellungslauf zuerst starten.")
+            db.execute(
+                "INSERT INTO backup_activity(run,device_id,target_device,operation,state,full_check,error) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (body.run, grant["source_device"], grant["target_device"], body.operation, body.state, body.full_check, body.error),
+            )
+        if body.phase == "verify":
+            db.execute("UPDATE backup_activity SET verification_started=coalesce(verification_started,clock_timestamp()) WHERE run=%s", (body.run,))
+        if body.state == "completed" and body.operation == "restore":
+            db.execute("UPDATE devices SET last_restore=now() WHERE id=%s", (grant["target_device"],))
+        if body.state == "completed" and body.operation == "check" and body.full_check:
+            db.execute("UPDATE devices SET last_check=now() WHERE id=%s", (grant["source_device"],))
+            db.execute("""UPDATE backup_snapshots SET checked_at=now() WHERE device_id=%s
+                       AND reported_at <= (SELECT verification_started FROM backup_activity WHERE run=%s)""", (grant["source_device"], body.run))
+    return {"ok": True, "source": "device-reported"}
 
 
 class RecoveryGrant(BaseModel):

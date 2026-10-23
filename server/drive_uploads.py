@@ -139,8 +139,15 @@ def reconcile():
                 discard(key)
 
 
+def assert_destination(row,user):
+    metadata=row["metadata"]
+    destination=files.upload_destination(user, UUID(metadata["folder"]) if metadata.get("folder") else None, UUID(metadata["replaces"]) if metadata.get("replaces") else None)
+    if destination!=row["workspace_id"]:
+        raise HTTPException(409,"Die Freigabe des Uploadziels wurde geändert.")
+
+
 @contextmanager
-def session(key, user):
+def session(key, user, *, destination_write=True):
     check_device(user)
     with connection() as db:
         if not db.execute(
@@ -153,7 +160,8 @@ def session(key, user):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Übertragung nicht gefunden.")
-        access(user, row["workspace_id"], True)
+        if destination_write:
+            assert_destination(row,user)
         yield db, row
 
 
@@ -177,7 +185,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         if previous:
             if len(previous) != 1 or previous[0]["metadata"] != metadata:
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
-            access(user, previous[0]["workspace_id"], True)
+            assert_destination(previous[0],user)
             return result(previous[0])
         destination = files.upload_destination(user, body.folder, body.replaces, legacy)
         key = identity(user, destination, request_id)
@@ -300,7 +308,7 @@ def cancel(key: UUID, request: Request, user=Depends(upload_user)):
     legacy = legacy_query_scope(request, user, True)
     if legacy is not None:
         key = identity(user, legacy, key)
-    with session(key, user) as (db, row):
+    with session(key, user, destination_write=False) as (db, row):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))
     return {"cancelled": True, "completed": row["completed"]}

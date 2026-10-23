@@ -51,6 +51,7 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
         calls.append(context)
         return '{"action":"answer","text":"Done"}'
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr("server.worker.respond", respond)
     execute(referenced["id"])
     assert a.get("/api/tasks/" + referenced["id"]).json()["state"] == "failed" and not calls
@@ -145,6 +146,7 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
 def parent_context(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setattr(
         "server.worker.respond",
         lambda task, context, check, progress: '{"action":"answer","text":"Parent ready"}',

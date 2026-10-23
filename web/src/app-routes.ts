@@ -40,12 +40,12 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
+  const folder = page === "files" ? query.get("folder") : null;
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" ? query.get("project") : null;
-  return { page, jump: page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };
-}
+  return { page, jump: folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean) {
@@ -63,6 +63,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     url.searchParams.set("app", route.page);
     url.searchParams.delete("workspace");
     url.searchParams.delete("file");
+    url.searchParams.delete("folder");
+    if (route.page === "files" && route.jump?.kind === "folder") url.searchParams.set("folder",route.jump.id);
     url.searchParams.delete("entry");
     url.searchParams.delete("note");
     if(route.page === "note" && route.jump?.kind === "note") url.searchParams.set("note",route.jump.id);

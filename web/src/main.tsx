@@ -970,6 +970,7 @@ function App() {
               canCreate={canCreate}
               action={action}
               initialId={jump?.kind === "file" ? jump.id : undefined}
+              initialFolder={jump?.kind === "folder" ? jump.id : undefined}
               openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
               summarize={(attachment) => {
                 if (!go("conversations")) return;

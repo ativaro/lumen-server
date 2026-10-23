@@ -28,7 +28,8 @@ def inventory(user, after=None, limit=200):
             "SELECT coalesce(max(id),0) n FROM events"
         ).fetchone()["n"]
         rows = db.execute(
-            """SELECT f.*, lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,
+            """SELECT f.*, (coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) OR f.family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write,
+            NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=f.workspace_id AND w.owner_id=lumen_uid()) AS shared_with_me,
             EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=%s) AS favorite
             FROM files f WHERE purpose='user' AND current AND family>%s
             AND (NOT %s OR NOT lumen_photo_contains(f.workspace_id,f.folder_id)) ORDER BY family LIMIT %s""",
@@ -36,7 +37,7 @@ def inventory(user, after=None, limit=200):
         ).fetchall()
         folders = (
             db.execute(
-                "SELECT *, lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM file_folders WHERE (NOT %s OR NOT lumen_photo_contains(workspace_id,id)) ORDER BY id LIMIT 100001", (hide_photos,)
+                "SELECT f.*, (coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) OR f.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write, NOT EXISTS(SELECT 1 FROM workspaces w WHERE w.id=f.workspace_id AND w.owner_id=lumen_uid()) AS shared_with_me FROM file_folders f WHERE (NOT %s OR NOT lumen_photo_contains(workspace_id,id)) ORDER BY id LIMIT 100001", (hide_photos,)
             ).fetchall()
             if after is None
             else []
@@ -55,8 +56,13 @@ def account_stamp(db, user):
     grants = db.execute("SELECT id,lumen_role(id) AS role FROM workspaces ORDER BY id").fetchall()
     for grant in grants:
         db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(grant["id"]),))
+    shares = db.execute("SELECT id FROM drive_shares WHERE recipient_id=lumen_uid() ORDER BY id").fetchall()
+    families = db.execute("SELECT family FROM lumen_drive_shared_families() ORDER BY family").fetchall() if shares else []
+    folders = db.execute("SELECT id FROM lumen_drive_shared_folders() ORDER BY id").fetchall() if shares else []
+    # A move out of a shared subtree must invalidate cached desktop inventories too.
     return hashlib.sha256(json.dumps([str(user["id"]),
-        [(str(g["id"]), g["role"]) for g in grants], sorted(user.get("capabilities", []))]).encode()).hexdigest()
+        [(str(g["id"]), g["role"]) for g in grants], sorted(user.get("capabilities", [])),
+        [str(s["id"]) for s in shares], [str(f["family"]) for f in families], [str(f["id"]) for f in folders]]).encode()).hexdigest()
 
 
 @web_router.get("/inventory")
@@ -116,8 +122,8 @@ def changes(request: Request, cursor: str = Query(max_length=150), user=Depends(
                     family.add(UUID(str(key)))
             elif item["kind"].startswith("folder."):
                 folders.add(UUID(payload["id"]))
-        rows = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM files WHERE purpose='user' AND current AND family=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,folder_id))", (list(family), hide_photos)).fetchall()
-        dirs = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM file_folders WHERE id=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))", (list(folders), hide_photos)).fetchall()
+        rows = db.execute("SELECT *,(coalesce(lumen_role(workspace_id) IN ('manager','editor'),false) OR family IN(SELECT family FROM lumen_drive_shared_families(true))) AS can_write FROM files WHERE purpose='user' AND current AND family=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,folder_id))", (list(family), hide_photos)).fetchall()
+        dirs = db.execute("SELECT *,(coalesce(lumen_role(workspace_id) IN ('manager','editor'),false) OR id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write FROM file_folders WHERE id=ANY(%s) AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))", (list(folders), hide_photos)).fetchall()
     return dict(items=[files.public_file(r) for r in rows], folders=[files.public_file(r) for r in dirs], cursor=f"3:{stamp}:{page[-1]['id'] if page else high}", more=len(events) > 200)
 
 
@@ -140,7 +146,9 @@ def edit_folder(identity: UUID, body: drive_folders.EditFolder, user=Depends(dev
 def edit_file(identity: UUID, body: files.FileEdit, user=Depends(device_user)):
     require(user, "drive")
     row = files.file_record(identity, user)
-    access(user, row["workspace_id"], True)
+    from .drive_sharing import write_access
+    with connection(user["id"]) as db:
+        write_access(db,row["workspace_id"],file=identity)
     # Retries of an already applied mutation don't create another revision.
     if (
         row["current"]

@@ -65,6 +65,24 @@ def ensure_audience(db, storage_ids, destination):
         raise HTTPException(403, "Eine Quelle ist nicht für alle Leser dieses Gesprächs freigegeben. Bitte ein persönliches Gespräch verwenden.")
 
 
+
+def personal_file_audience(db, destination):
+    # Object grants may feed a private answer, never a conversation with other readers.
+    return destination is not None and bool(db.execute("""SELECT 1 FROM workspaces w
+        WHERE w.id=%s AND w.owner_id=lumen_uid() AND lumen_role(w.id) IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM memberships m WHERE m.workspace_id=w.id AND m.user_id!=lumen_uid())""", (destination,)).fetchone())
+
+
+def file_audience_storages(db, destination):
+    return None if personal_file_audience(db, destination) else audience_storages(db, destination)
+
+
+def ensure_file_audience(db, row, destination):
+    if row.get("purpose") == "user" and personal_file_audience(db, destination):
+        return
+    ensure_audience(db, [row["workspace_id"]], destination)
+
+
 def read(db, ref, *, metadata_only=False, destination=None, offset=0):
     if ref['kind'] == 'conversation':
         return conversation(db, ref, metadata_only=metadata_only, destination=destination)
@@ -94,7 +112,7 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0):
     row = db.execute("SELECT * FROM files WHERE id=%s AND NOT trashed", (ref["id"],)).fetchone()
     if not row:
         raise HTTPException(404, "Die Kontextdatei ist nicht mehr freigegeben.")
-    ensure_audience(db, [row["workspace_id"]], destination)
+    ensure_file_audience(db, row, destination)
     if row["version"] != ref["revision"]:
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
     from .resource_text import capability, read_portion
@@ -112,10 +130,10 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0):
         with tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
             verified_copy(source, pinned, row, directory)
             value=read_portion(pinned,supported['format'],offset)
-        current=db.execute('SELECT version,sha256,size,workspace_id FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
+        current=db.execute('SELECT version,sha256,size,workspace_id,purpose FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
         if not current or any(current[key]!=row[key] for key in ('version','sha256','size','workspace_id')):
             raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
-        ensure_audience(db,[current['workspace_id']],destination)
+        ensure_file_audience(db,current,destination)
         result=dict(title=row['name'],revision=row['version'],**value)
         result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'],offset=offset,end_offset=offset+len(value['text']))
         return result

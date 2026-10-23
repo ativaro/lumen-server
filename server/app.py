@@ -32,6 +32,7 @@ from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
+from .drive_sharing import router as drive_sharing_router
 from .drive_sync import router as drive_sync_router, web_router as drive_web_router
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
@@ -58,6 +59,7 @@ from .pairing import router as pairing_router
 from .system import router as system_router
 from .backup_recovery import router as recovery_router
 from .backup_status import router as backup_status_router
+from .backup_catalogue import router as backup_catalogue_router
 from .events import router as events_router
 from .proposals import router as proposals_router
 from .desktop_actions import router as desktop_actions_router
@@ -217,6 +219,7 @@ app.include_router(pairing_router)
 app.include_router(system_router)
 app.include_router(recovery_router)
 app.include_router(backup_status_router)
+app.include_router(backup_catalogue_router)
 app.include_router(events_router)
 
 
@@ -270,6 +273,7 @@ app.include_router(note_collections_router)
 app.include_router(project_sync_router)
 
 app.include_router(drive_folders_router)
+app.include_router(drive_sharing_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
 app.include_router(notification_delivery_router)

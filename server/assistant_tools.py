@@ -29,8 +29,8 @@ RESOURCE_TOOLS = {
     "lumen_household_list": "household", "lumen_media_list": "file", "lumen_drive_folders": "folder",
 }
 RESOURCE_QUERIES = {
-    "file": "SELECT id,workspace_id FROM files WHERE id=ANY(%s::uuid[]) AND NOT trashed",
-    "drive_file": "SELECT id,workspace_id,version FROM files WHERE id=ANY(%s::uuid[]) AND purpose='user' AND current AND NOT trashed",
+    "file": "SELECT id,workspace_id,purpose FROM files WHERE id=ANY(%s::uuid[]) AND NOT trashed",
+    "drive_file": "SELECT id,workspace_id,version,purpose FROM files WHERE id=ANY(%s::uuid[]) AND purpose='user' AND current AND NOT trashed",
     "task": "SELECT id,workspace_id FROM tasks WHERE id=ANY(%s::uuid[]) AND NOT dismissed",
     "routine": "SELECT id,workspace_id FROM routines WHERE id=ANY(%s::uuid[])",
     "household": "SELECT id,workspace_id FROM household WHERE id=ANY(%s::uuid[])",
@@ -39,7 +39,7 @@ RESOURCE_QUERIES = {
 
 
 def resource_sources(db, kind, identities, destination, *, user=None):
-    from .context import ensure_audience
+    from .context import ensure_audience, ensure_file_audience, personal_file_audience
     if kind == "drive_file":
         if user is None:
             raise HTTPException(403, "Drive-Zugriff muss mit der aktuellen Identität geprüft werden.")
@@ -49,7 +49,11 @@ def resource_sources(db, kind, identities, destination, *, user=None):
     rows = db.execute(RESOURCE_QUERIES[kind], (identities,)).fetchall()
     if {str(row["id"]) for row in rows} != {str(identity) for identity in identities}:
         raise HTTPException(403, "Eine verwendete Quelle ist nicht mehr freigegeben.")
-    ensure_audience(db, [row["workspace_id"] for row in rows], destination)
+    if kind in ("file", "drive_file"):
+        for row in rows:
+            ensure_file_audience(db, row, destination)
+    elif kind != "folder" or not personal_file_audience(db, destination):
+        ensure_audience(db, [row["workspace_id"] for row in rows], destination)
     return rows
 
 
@@ -379,9 +383,9 @@ def lumen_files_versions(task, user, call_id, id: UUID):
     """List versions of a server file across accessible content. Does not restore, overwrite or download anything."""
     from .files import file_record, versions
 
-    from .context import ensure_audience
+    from .context import ensure_file_audience
     with connection(user["id"]) as db:
-        ensure_audience(db, [file_record(id, user)["workspace_id"]], task["workspace_id"])
+        ensure_file_audience(db, file_record(id, user), task["workspace_id"])
     return versions(id, user)
 
 

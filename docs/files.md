@@ -1,31 +1,71 @@
-# Lumen Drive — Klarraum
+# Lumen Drive
 
-Files uses the dark Klarraum layout: navigation and folders on the left, searchable file list or grid in the centre, and a persistent preview/details inspector on the right. All displayed data comes from the current workspace; no demonstration files or simulated buttons are shipped.
+Die Server-Oberfläche folgt Panorama und den gemeinsamen Theme-Tokens. Navigation
+und aufklappbare Ordner stehen links, Dateien in der Mitte, Vorschau und
+Eigenschaften rechts beziehungsweise auf schmalen Ansichten im Dialog.
 
-## Available
+Drive enthält Nutzerdateien. Gesprächskontext, Gedächtnis, Notizanhänge und
+Auftragsergebnisse bleiben in ihren Apps. **In Drive speichern** erstellt bei
+Ergebnissen eine unabhängige Kopie. Bestehende berechtigte App-Verweise bleiben
+erhalten. [Speicherklassen und Herkunft](storage.md#sichtbarkeit-und-belegung).
 
-- Single-file uploads/drop (64 MB), downloads, name search, sorting, list/grid views and multi-selection.
-- Workspace folders (one level), file rename/move with conflict checks, per-user favorites, recoverable trash. The All files view includes files in folders. Trash does not revoke existing member access to immutable file versions or references and does not free storage.
-- Explicit replacement uploads and older-version restoration preserve previous bytes. Metadata revisions reject stale edits; duplicate active names are checked within the destination folder. Restoring trash never overwrites another file.
-- Actual image/text preview; double-click or **Open in Lumen Reader** opens the selected file. Reader supports PDF with pages/zoom/version-bound marks, raster images, UTF-8 text/Markdown (up to 2 MB), and browser-supported audio/video. It returns to the same file in Drive. HTML/SVG remain escaped text; Markdown does not load embedded images. Office/binary formats have an explicit download fallback. Versions and recorded file activity appear in the inspector. Text/Markdown/JSON/CSV up to 60 KB can be attached to a new Lumen draft; the user sends it explicitly.
-- Sharing shows existing workspace members/roles and copies an authenticated link to that exact downloadable version. It does not grant access, invite anyone or change workspace permissions. Public links, per-file invitations and desktop offline sync are not implemented here.
-- Server directory browsing remains available in its own navigation section. Storage reports include every version and trashed file. At most 1,000 active and 1,000 trashed current files are listed, with an explicit limit notice.
+## Mit anderen Lumen-Nutzern teilen
 
-Folders are currently created and used as destinations; nested folders and folder deletion/renaming are not part of this slice. This is a file manager, not a collaborative Office editor.
+Dateiaktionen → **Teilen**, oder einen Ordner öffnen → **Ordner teilen**.
+Der Eigentümer gibt die E-Mail eines bestehenden aktiven Kontos auf demselben
+Server ein. Das Recht ist **Ansehen und herunterladen** oder **Bearbeiten**.
+Öffentliche Links und Einladungen an neue Konten werden damit nicht vergeben.
 
-## Checks
+Empfänger finden die Inhalte unter **Mit mir geteilt**. Ordnerfreigaben umfassen
+Unterordner und künftig hinzugefügte Dateien. Private Elternordner, benachbarte
+Dateien und andere Lumen-Daten bleiben verborgen. Eigene Dateien bleiben unter
+**Meine Dateien**. Freigegebene Dateien bleiben beim Eigentümer gespeichert.
 
-`pytest -q tests/test_files_organization.py tests/test_file_versions.py tests/test_access_matrix.py tests/test_reader.py tests/test_task_context.py tests/test_artifacts_events.py tests/test_sources.py`
+Der Eigentümer entfernt direkte Freigaben im Teilen-Dialog. Geerbter Zugriff
+wird mit dem jeweiligen Ordner angezeigt und dort verwaltet. Das Entfernen einer
+direkten Dateifreigabe hebt einen zusätzlich geerbten Ordnerzugriff nicht auf.
+Der Link kopiert die Adresse der gewählten Datei beziehungsweise des Ordners;
+er erteilt selbst keine Rechte. Anmeldung und aktuelle Freigabe sind erforderlich.
 
-The organization regression covers reader/stranger isolation, personal favorites, stale edits, foreign-folder rejection, rename/move across versions, trash recovery/name conflicts and storage accounting.
+Bearbeiten erlaubt Umbenennen, neue Dateiversionen und den Papierkorb. In
+freigegebenen Ordnern können Empfänger außerdem Dateien und Unterordner anlegen
+und Inhalte innerhalb beschreibbarer Ordner desselben Eigentümers verschieben.
+Private Eltern- und Nachbarordner bleiben verborgen. Nur der Eigentümer verwaltet
+die Freigaben und ändert das Recht. Änderungen der Rechte und laufende Uploads
+prüfen die aktuelle Freigabe; veraltete Freigabekennungen werden abgewiesen.
 
-Reader routing check: `node --experimental-strip-types --test scripts/test_file_view.ts`. Authenticated metadata/media-preview boundaries are covered by `tests/test_reader.py`.
+Dateifreigaben beziehen sich auf die Dateifamilie und bleiben bei neuen Versionen
+erhalten. Entzug, Papierkorb oder ein Verschieben aus dem freigegebenen Ordner
+beenden den daraus stammenden Zugriff. Desktop-Abgleich verwirft dabei veraltete
+Bestandscursor. Bereits heruntergeladene Kopien können nicht zurückgerufen werden.
 
+## Bestehende Funktionen
 
-Files enthält nur Nutzerdateien. Gesprächskontext, Notizanhänge und automatische Auftragsergebnisse gehören zu den jeweiligen Apps. Bei Auftragsergebnissen und im Reader legt **In Drive speichern** eine unabhängige Kopie an. Bestehende berechtigte App-Verweise funktionieren weiter. Gedächtnis wird in **Lumen Wissen → Gedächtnis** verwaltet und dort exportiert. Details zu Herkunft, Altbeständen und Speicherzielen: [Speicherklassen](storage.md#sichtbarkeit-und-belegung).
+Upload und Drag-and-drop, Suche, Liste/Raster, Mehrfachauswahl, Favoriten,
+geschachtelte Ordner, Umbenennen und Verschieben, wiederherstellbarer Papierkorb,
+Versionen und Eigenschaften bleiben erhalten. Reader und Lumen-Kontext prüfen
+die Rechte an der konkreten Datei. Empfangene Quellen können persönliche
+Lumen-Antworten speisen. Gespräche mit zusätzlichen Lesern erben diese Freigabe
+nicht. Server-Verzeichnisse bleiben ein eigener Weg.
 
+## Technische Kompatibilität
 
-## Naming compatibility
+Es gibt keine globale Arbeitsraum-Auswahl. Die vorhandenen SQL-Speichergrenzen
+`workspace_id`/`memberships` bleiben für Bestandsdaten und bestehende Rechte
+erhalten. Neue Freigaben in `drive_shares` erzeugen keine Mitgliedschaft.
+Die zusätzlichen RLS-Rechte gelten ausschließlich für normale Nutzerdateien
+und freigegebene Ordner. Editorrechte geben keinen Zugriff auf andere App-Daten
+oder die Freigabeverwaltung. Nur persönliche angemeldete Nutzer können Freigaben vergeben; Modell-
+und Gerätewerkzeuge können diesen Zugriff nicht eigenständig erweitern.
 
-The server app is now Lumen Drive. Existing `/api/files` routes, file identifiers
-and links are unchanged. The native desktop file manager remains Lumen Files.
+Bestehende `/api/files`- und `/bridge/drive`-Routen sowie Datei-IDs bleiben gültig.
+Die Server-App heißt Lumen Drive; der native Dateimanager heißt Lumen Files.
+
+## Prüfung
+
+`tests/test_drive_sharing.py` prüft Einzeldateien, Ordnervererbung, bestehende und
+künftige Unterordner, Nicht-Eigentümer, Versionswechsel, Favoriten, Rechteentzug,
+geschlossene Downloads, Editorrechte, Abstufung während eines Uploads und Native-Cursor. Such-/Transportverträge bleiben unter
+`test_drive_search.py` und `test_drive_sync.py`. Die Browserfälle in
+`web/tests/drive-sharing.browser.js` prüfen Eigentümer/Empfänger, Konflikte,
+Tastaturfokus, geschützte Ordnerlinks und vier Themes in schmalen/breiten Ansichten.
