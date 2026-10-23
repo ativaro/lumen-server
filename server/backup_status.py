@@ -16,11 +16,14 @@ class Report(BaseModel):
     state: Literal["running", "completed", "failed", "cancelled"]
     error: Literal["", "unavailable", "quota", "storage", "client"] = ""
     full_check: bool = False
+    phase: Literal["", "verify"] = ""
 
 
 @router.post("/backup-status")
 def report(body: Report, user=Depends(device_user)):
     require(user, "backup")
+    if body.phase and not (body.operation == "check" and body.full_check and body.state == "running"):
+        raise HTTPException(400, "Ungültige Prüfphase.")
     with connection() as db:
         device = db.execute(
             "SELECT backup_run,backup_state,backup_seen,backup_operation,backup_error FROM devices WHERE id=%s FOR UPDATE",
@@ -67,6 +70,21 @@ def report(body: Report, user=Depends(device_user)):
                     user["device_id"],
                 ),
             )
+        recorded = db.execute(
+            """INSERT INTO backup_activity(run,device_id,operation,state,full_check,error)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(run) DO UPDATE
+            SET state=excluded.state,error=excluded.error,full_check=excluded.full_check,updated=now()
+            WHERE backup_activity.device_id=excluded.device_id
+            AND backup_activity.operation=excluded.operation""",
+            (body.run, user["device_id"], body.operation, body.state, body.full_check, body.error),
+        )
+        if not recorded.rowcount:
+            raise HTTPException(409, "Veraltete Statusmeldung.")
+        if body.phase == "verify":
+            db.execute("UPDATE backup_activity SET verification_started=coalesce(verification_started,clock_timestamp()) WHERE run=%s", (body.run,))
+        if body.state == "completed" and body.operation == "check" and body.full_check:
+            db.execute("""UPDATE backup_snapshots SET checked_at=now() WHERE device_id=%s
+                       AND reported_at <= (SELECT verification_started FROM backup_activity WHERE run=%s)""", (user["device_id"], body.run))
     return {"ok": True, "source": "device-reported"}
 
 

@@ -1,0 +1,189 @@
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+import httpx
+
+from server.db import connection
+from test_auth import account
+from test_backup_recovery import paired
+
+
+def report(bridge, count=1):
+    rows = [{"snapshot_id": f"{i:064x}",
+             "captured_at": (datetime.now(timezone.utc) - timedelta(days=i)).isoformat(),
+             "logical_bytes": 1000 + i, "files": 10 + i} for i in range(count)]
+    result = bridge.post("/bridge/backup-catalogue", json={"snapshots": rows})
+    assert result.status_code == 200, result.text
+    return rows
+
+
+def test_catalogue_owner_pagination_marks_and_no_plaintext():
+    owner, _ = account()
+    outsider, _ = account()
+    device, bridge = paired(owner, "Backup desktop")
+    rows = report(bridge, 17)
+    assert outsider.get("/api/backups/catalogue").json()["total"] == 0
+    page = owner.get("/api/backups/catalogue?limit=6&offset=6").json()
+    assert page["total"] == 17 and len(page["items"]) == 6
+    assert page["items"][0]["snapshot_id"] == rows[6]["snapshot_id"]
+    path = f"/api/backups/{device['id']}/snapshots/{rows[0]['snapshot_id']}/mark"
+    assert outsider.post(path, json={"pinned": True}).status_code == 404
+    assert owner.post(path, json={"pinned": True, "label": "Vor Update"}).status_code == 200
+    report(bridge, 1)
+    marked = owner.get("/api/backups/catalogue?pinned=true&query=Update").json()
+    assert marked["total"] == 1 and marked["items"][0]["label"] == "Vor Update"
+    text = owner.get("/api/backups/catalogue").text
+    assert "backup_token" not in text and "token_cipher" not in text
+    assert owner.get("/api/backups/catalogue?query=%").json()["total"] == 0
+    assert owner.get("/api/backups/catalogue?limit=101").status_code == 422
+    with connection() as db:
+        assert not db.execute("SELECT has_table_privilege('lumen_app','backup_snapshots','SELECT') AS allowed").fetchone()["allowed"]
+    with connection() as db:
+        db.execute("UPDATE devices SET backup_disposition='delete' WHERE id=%s", (device["id"],))
+    assert bridge.post("/bridge/backup-catalogue", json={"snapshots": rows[:1]}).status_code == 409
+    assert owner.get("/api/backups/catalogue").json()["total"] == 0
+
+
+def test_full_checks_and_history_remain_distinct_from_backup_completion():
+    owner, _ = account()
+    outsider, _ = account()
+    device, bridge = paired(owner, "Checks")
+    report(bridge, 3)
+    run = {"run": str(uuid4()), "operation": "backup", "state": "running"}
+    assert bridge.post("/bridge/backup-status", json=run).status_code == 200
+    assert bridge.post("/bridge/backup-status", json={**run, "state": "completed"}).status_code == 200
+    assert owner.get("/api/backups/catalogue?checked=true").json()["total"] == 0
+    run = {"run": str(uuid4()), "operation": "check", "state": "running", "full_check": True}
+    assert bridge.post("/bridge/backup-status", json=run).status_code == 200
+    assert bridge.post("/bridge/backup-status", json={**run, "phase": "verify"}).status_code == 200
+    report(bridge, 4)
+    assert bridge.post("/bridge/backup-status", json={**run, "state": "completed"}).status_code == 200
+    assert owner.get("/api/backups/catalogue?checked=true").json()["total"] == 3
+    result = owner.get("/api/backups/overview").json()
+    assert result["devices"][0]["snapshot_count"] == 4
+    assert result["devices"][0]["stored_bytes"] is None
+    assert len(result["history"]) == 2
+    assert {r["operation"] for r in result["history"]} == {"backup", "check"}
+    assert outsider.get("/api/backups/overview").json()["history"] == []
+    report(bridge, 4)
+    assert owner.get("/api/backups/catalogue?checked=false").json()["total"] == 1
+
+
+def test_catalogue_validates_metadata_and_device_capability():
+    owner, _ = account()
+    device, bridge = paired(owner, "Validation")
+    good = report(bridge)[0]
+    for change in [
+        {"snapshot_id": "../outside"}, {"logical_bytes": -1}, {"logical_bytes": True},
+        {"captured_at": "2050-01-01T00:00:00Z"}, {"captured_at": "2026-01-01T00:00:00"},
+        {"paths": ["/private/path"]},
+    ]:
+        assert bridge.post("/bridge/backup-catalogue", json={"snapshots": [{**good, **change}]}).status_code == 422
+    assert bridge.post("/bridge/backup-catalogue", json={"snapshots": [good] * 501}).status_code == 422
+    with connection() as db:
+        db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'backup') WHERE id=%s", (device["id"],))
+    assert bridge.post("/bridge/backup-catalogue", json={"snapshots": [good]}).status_code == 403
+
+
+def test_retention_preview_preserves_pins_and_latest_without_deleting():
+    owner, _ = account()
+    outsider, _ = account()
+    device, bridge = paired(owner, "Retention")
+    rows = report(bridge, 90)
+    path = f"/api/backups/{device['id']}"
+    owner.post(path + f"/snapshots/{rows[-1]['snapshot_id']}/mark", json={"pinned": True})
+    small = owner.get(path + "/retention-preview?days=14&weeks=0&months=0").json()
+    big = owner.get(path + "/retention-preview?days=60&weeks=0&months=0").json()
+    assert small["kept"] == 15 and small["pinned"] == 1
+    assert big["kept"] > small["kept"]
+    assert small["read_only"] and small["reclaimable_bytes"] is None
+    assert all(r["snapshot_id"] not in (rows[0]["snapshot_id"],rows[-1]["snapshot_id"]) for r in small["candidates"])
+    assert owner.get("/api/backups/catalogue").json()["total"] == 90
+    assert outsider.get(path + "/retention-preview").status_code == 404
+
+
+def test_legacy_usage_is_owner_scoped_bounded_and_never_guessed(monkeypatch):
+    owner, _ = account()
+    outsider, _ = account()
+    device, _ = paired(owner, "Storage")
+    original = httpx.AsyncClient
+    calls = []
+    async def storage(request):
+        calls.append(request.url.path)
+        if request.method == "HEAD":
+            return httpx.Response(200, headers={"Content-Length": "100"})
+        return httpx.Response(200, json=[{"name": "a"*64,"size": 200}])
+    monkeypatch.setattr("server.backup_catalogue.httpx.AsyncClient", lambda **kw: original(**kw,transport=httpx.MockTransport(storage)))
+    path = f"/api/backups/{device['id']}/usage"
+    assert outsider.get(path).status_code == 404 and calls == []
+    result = owner.get(path)
+    assert result.status_code == 200 and result.json()["stored_bytes"] == 1100
+    assert len(calls) == 6
+    async def unavailable(request):
+        return httpx.Response(500, text="private internal backend details")
+    monkeypatch.setattr("server.backup_catalogue.httpx.AsyncClient", lambda **kw: original(**kw,transport=httpx.MockTransport(unavailable)))
+    error = owner.get(path)
+    assert error.status_code == 503 and "private" not in error.text
+
+
+def test_recovery_history_requires_the_granted_target_and_actual_run():
+    owner, _ = account()
+    source, _ = paired(owner, "Source")
+    target, bridge = paired(owner, "Target")
+    other, wrong = paired(owner, "Other target")
+    grant = owner.post(f"/api/backups/{source['id']}/recovery", json={"target_device": target["id"]}).json()
+    path = f"/bridge/backup-recovery/{grant['id']}/status"
+    run = {"run": str(uuid4()), "operation": "restore", "state": "running"}
+    assert wrong.post(path, json=run).status_code == 404
+    assert bridge.post(path, json={**run,"state":"completed"}).status_code == 409
+    assert bridge.post(path, json=run).status_code == 200
+    assert bridge.post(path, json={**run,"state":"completed"}).status_code == 200
+    assert bridge.post(path, json={**run,"state":"completed"}).status_code == 200
+    history = owner.get('/api/backups/overview').json()["history"]
+    assert len(history) == 1 and history[0]["device_name"] == 'Source' and history[0]["target_name"] == 'Target'
+    assert history[0]["state"] == 'completed'
+    assert bridge.post(path,json={**run,"operation":"backup"}).status_code == 422
+    owner.delete(f"/api/backups/recovery/{grant['id']}")
+    assert bridge.post(path, json={**run,"run":str(uuid4())}).status_code == 404
+
+
+def test_recovery_device_can_report_lost_source_catalogue_with_provenance():
+    owner, _ = account()
+    source, source_bridge = paired(owner, "Lost source")
+    target, bridge = paired(owner, "Recovery target")
+    other, wrong = paired(owner, "Other target")
+    rows = report(source_bridge, 2)
+    with connection() as db:
+        db.execute('DELETE FROM backup_snapshots WHERE device_id=%s',(source['id'],))
+    grant = owner.post(f"/api/backups/{source['id']}/recovery",json={"target_device":target['id']}).json()
+    path=f"/bridge/backup-recovery/{grant['id']}/catalogue"
+    assert wrong.post(path,json={"snapshots":rows}).status_code==404
+    assert bridge.post(path,json={"snapshots":rows}).status_code==200
+    items=owner.get('/api/backups/catalogue').json()['items']
+    assert len(items)==2 and all(row['device_name']=='Lost source' and row['reporter_name']=='Recovery target' for row in items)
+    owner.delete('/api/backups/recovery/'+grant['id'])
+    assert bridge.post(path,json={"snapshots":rows}).status_code==404
+
+
+def test_backup_metadata_does_not_block_authorized_device_purge(isolated_database):
+    owner, _ = account()
+    device, bridge = paired(owner, "Disposable metadata")
+    report(bridge, 2)
+    run={"run":str(uuid4()),"operation":"backup","state":"running"}
+    assert bridge.post('/bridge/backup-status',json=run).status_code==200
+    with connection() as db:
+        db.execute('DELETE FROM devices WHERE id=%s',(device['id'],))
+        assert db.execute('SELECT count(*) AS n FROM backup_snapshots').fetchone()['n']==0
+        assert db.execute('SELECT count(*) AS n FROM backup_activity').fetchone()['n']==0
+
+
+def test_usage_measurement_capacity_is_bounded_and_recovers():
+    from server.backup_catalogue import USAGE_SLOTS
+    owner, _ = account()
+    device, _ = paired(owner, "Capacity")
+    assert USAGE_SLOTS.acquire(blocking=False)
+    assert USAGE_SLOTS.acquire(blocking=False)
+    try:
+        assert owner.get(f"/api/backups/{device['id']}/usage").status_code==503
+    finally:
+        USAGE_SLOTS.release()
+        USAGE_SLOTS.release()
