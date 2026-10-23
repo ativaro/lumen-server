@@ -7,7 +7,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from .auth import current_user, admin_user
 from .memory_core import Entry, search
-from .memory_local import availability, invalidate, retrieve, RAM_MIB, MODEL_BYTES, BUNDLED_HOME
+from .memory_local import availability, invalidate, RAM_MIB, MODEL_BYTES
+from .memory_service import BUNDLED_HOME, retrieve, status
 
 router = APIRouter(prefix="/api")
 
@@ -45,7 +46,8 @@ def search_status(user=Depends(current_user)):
     import sqlite3
     from contextlib import closing
 
-    mode = "ready" if availability(home()) else "not_installed"
+    loaded = bool(status().get('loaded'))
+    mode = ("ready" if loaded else "unavailable") if availability(home()) else "not_installed"
     ready = total = 0
     if mode == "ready":
         try:
@@ -66,7 +68,7 @@ def search_status(user=Depends(current_user)):
         except (OSError, ValueError, sqlite3.Error):
             mode = "unavailable"
     from .memory_install import supported
-    return dict(mode=mode, ready=ready, total=total, ram_mib=RAM_MIB, model_bytes=MODEL_BYTES,
+    return dict(mode=mode, ready=ready, total=total, ram_mib=RAM_MIB, model_bytes=MODEL_BYTES, model_loaded=loaded,
                 can_install=bool(user.get('admin')) and supported())
 
 

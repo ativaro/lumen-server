@@ -28,7 +28,7 @@ export function MemorySearchStatus() {
   const labels: Record<string, string> = {
     loading: "Suchstatus wird geprüft …",
     not_installed: "Textsuche · Bedeutungsmodell noch nicht installiert",
-    ready: "Bedeutungssuche verfügbar · wird bei Bedarf geladen",
+    ready: "Bedeutungssuche bereit · Modell bleibt geladen",
     hybrid: "Bedeutungssuche bereit · Text- und Bedeutungstreffer werden kombiniert",
     indexing: "Suchindex wird aufgebaut · Textsuche bleibt verfügbar",
     unavailable: "Textsuche · Bedeutungssuche derzeit nicht verfügbar",
@@ -46,7 +46,7 @@ export function MemorySearchStatus() {
   }
   return <aside className="knowledge-memory-resources" aria-label={tr("Ressourcen des Gedächtnisses")}>
     <strong>{tr("Lokale Bedeutungssuche")}</strong>
-    <p>{tr("Zusätzlich ca. 500 MiB RAM während der Nutzung und einmalig ca. 128 MB Modelldaten plus Laufzeitpakete. Der Server teilt sich ein Suchmodell für alle Nutzer. Ohne Modell bleibt die Textsuche verfügbar.")}</p>
+    <p>{tr("Das Suchmodell benötigt dauerhaft ca. 500 MiB RAM, gemeinsam für alle Nutzer. Unterstützte Serverpakete enthalten bereits ca. 128 MB Modelldaten plus Laufzeitpakete. Ohne verfügbares Modell bleibt die Textsuche erhalten.")}</p>
     <small role="status">{tr(labels[mode] ?? labels.unknown)}</small>
     {canInstall && mode === "not_installed" && <>
       <p>{tr("Mindestens 1 GiB freier Speicher für die Einrichtung. Die Installation ändert keine Gedächtnisfreigaben.")}</p>

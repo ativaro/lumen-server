@@ -81,12 +81,22 @@ es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
 Die Werkzeuge verwenden `server/memory_retrieval.py`: begrenzte Textsuche mit
 Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
 das geprüfte Modell samt getrennter Laufzeit bereits unter `/opt/lumen-memory` mit;
-beim Serverstart wird weder ein Modell geladen noch etwas heruntergeladen.
+beim API-Start wird ein gemeinsamer lokaler Modellprozess gestartet und überwacht.
+Es gibt dabei keinen Download. Das Modell bleibt zwischen Anfragen geladen;
+API und Worker nutzen denselben privaten Unix-Socket unter dem Datenverzeichnis.
+Bei Prozessausfall startet die API-Aufsicht das Modell erneut.
 Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
 `LUMEN_MEMORY_HOME` behalten Vorrang. Der Modell-Lock liegt bei Nutzung des Pakets
 auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
-Suchmodell. Fehlende, beschäftigte oder fehlerhafte Umgebungen behalten Textsuche.
+Suchmodell. Pro Anfrage gelten Frame-/Zeit-/Quellenlimits. Der Modellprozess
+erhält keine Datenbankzugänge. Autorisierte Snapshots werden ausschließlich im
+Aufrufer unter dem bestehenden ACL-Lock vorbereitet; der Dienst prüft vor jedem
+Indexschritt Revision und Digest. Widerruf entwertet damit auch wartende Arbeit.
+Ein begrenzter Hintergrundabschnitt setzt den Index fort; Suchanfragen haben
+Vorrang. Fehlende oder fehlerhafte Dienste behalten Textsuche.
 Gedächtniseinstellungen und KI-Freigaben werden dadurch nicht aktiviert.
+Die gemeinsame Desktop-Implementierung `memory_local.py` bleibt unverändert;
+der dauerhafte Serverprozess liegt separat in `memory_service.py`.
 Das Standardimage wird auf einem unterstützten Linux-x86_64-AVX2-Buildhost gebaut;
 andernfalls bricht der Build ab, statt ein unvollständiges Suchpaket auszuliefern.
 Die Datenbank liefert
@@ -178,3 +188,18 @@ und `.runtime/native-memory-applied-en.png`.
 
 Kein Modelltraining, keine selbstgeschriebenen Skills durch das Modell, kein
 eigener KV-Cache und keine automatische Ausweitung auf andere Apps oder Rechte.
+
+## Verwendung der serverseitigen Bedeutungssuche
+
+`memory_retrieval.documents()` führt KI-Suchen nach freigegebenen Notizen und
+bestätigten Erinnerungen zusammen. `assistant_tools.lumen_notes_search` und
+`lumen_memory_list` verwenden sie über native Werkzeuge, MCP-Serverkatalog und
+mobile Aufträge. Der strukturierte Worker-Recall verwendet denselben Adapter,
+wie auch `/bridge/knowledge-context` für gekoppelte Desktops. Leere Anfragen
+blättern ohne Bedeutungsbewertung. Bestehende Geräte-/Bereichsrechte gelten.
+
+Normale Suchfelder in Notizlisten (`/api/documents`), globale Dokument-/Dateinamen-
+Suche (`/api/search`) und Projekt-/Ressourcenlisten (`project_collections.py`)
+bleiben Textsuche. Der Dienst fügt keine semantische Datei-/Projektindexierung
+hinzu. Die lokale Offline-Suche des Desktops verwendet weiterhin dessen eigenen
+Suchprozess; sie wird durch diesen Serverdienst nicht umgestellt.

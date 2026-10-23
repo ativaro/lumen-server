@@ -189,6 +189,7 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
     import json
     from server import worker
 
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     space = str(user["workspace_id"])

@@ -41,30 +41,37 @@ def test_real_semantic_recall_correction_and_forget(isolated_database, tmp_path,
     (home/'model').symlink_to(Path(model).resolve(), target_is_directory=True)
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path/'data'))
     monkeypatch.setenv('LUMEN_MEMORY_HOME', str(home))
-    client, user = account()
-    note = client.post('/api/documents', json=dict(kind='memory',
-        title='Antwortlänge',body='Ich bevorzuge kurze Antworten.',confirmed=True)).json()
-    with connection(user['id']) as db:
-        rows = memories(db,'I like concise answers.')
-        assert [str(r['id']) for r in rows] == [note['id']]
-    assert client.get('/api/memory/search-status').json()['mode']=='hybrid'
-    changed = client.patch('/api/documents/'+note['id'],json=dict(title='Antwortlänge',
-        body='Ich bevorzuge ausführliche Antworten.',revision=1,confirmed=True))
-    assert changed.status_code==200
-    for path in cache(user['id']).glob('*.sqlite3'):
-        index=Index(path)
-        assert index.status()['total']==0
-        index.close()
-    with connection(user['id']) as db:
-        rows = memories(db,'I like detailed answers.')
-        assert rows[0]['revision']==2 and 'ausführliche' in rows[0]['body']
-    assert client.delete('/api/documents/'+note['id'],params={'revision':2}).status_code==200
-    for path in cache(user['id']).glob('*.sqlite3'):
-        index=Index(path)
-        assert index.status()['total']==0
-        index.close()
-    with connection(user['id']) as db:
-        assert not memories(db,'I like detailed answers.')
+    import time
+    from server.memory_service import resident, status
+    with resident(home):
+        deadline = time.monotonic()+5
+        while not status().get('loaded') and time.monotonic()<deadline:
+            time.sleep(.02)
+        assert status()['loaded']
+        client, user = account()
+        note = client.post('/api/documents', json=dict(kind='memory',
+            title='Antwortlänge',body='Ich bevorzuge kurze Antworten.',confirmed=True)).json()
+        with connection(user['id']) as db:
+            rows = memories(db,'I like concise answers.')
+            assert [str(r['id']) for r in rows] == [note['id']]
+        assert client.get('/api/memory/search-status').json()['mode']=='hybrid'
+        changed = client.patch('/api/documents/'+note['id'],json=dict(title='Antwortlänge',
+            body='Ich bevorzuge ausführliche Antworten.',revision=1,confirmed=True))
+        assert changed.status_code==200
+        for path in cache(user['id']).glob('*.sqlite3'):
+            index=Index(path)
+            assert index.status()['total']==0
+            index.close()
+        with connection(user['id']) as db:
+            rows = memories(db,'I like detailed answers.')
+            assert rows[0]['revision']==2 and 'ausführliche' in rows[0]['body']
+        assert client.delete('/api/documents/'+note['id'],params={'revision':2}).status_code==200
+        for path in cache(user['id']).glob('*.sqlite3'):
+            index=Index(path)
+            assert index.status()['total']==0
+            index.close()
+        with connection(user['id']) as db:
+            assert not memories(db,'I like detailed answers.')
 
 
 def test_note_search_uses_shared_ranking_and_rechecks_consent(isolated_database, monkeypatch):
