@@ -270,6 +270,8 @@ def test_editor_resumable_upload_rechecks_downgrade(monkeypatch,tmp_path,isolate
     assert downgraded.status_code==200,downgraded.text
     assert editor.post(path+"/finish").status_code==403
     assert editor.put(path,params={"offset":len(data)},content=b"x").status_code==403
+    assert owner.delete(path).status_code==404
+    assert editor.delete(path).status_code==200
     assert not any(f["name"]=="Not published.txt" for f in owner.get("/api/drive/inventory").json()["items"])
 
 

@@ -147,7 +147,7 @@ def assert_destination(row,user):
 
 
 @contextmanager
-def session(key, user):
+def session(key, user, *, destination_write=True):
     check_device(user)
     with connection() as db:
         if not db.execute(
@@ -160,7 +160,8 @@ def session(key, user):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Übertragung nicht gefunden.")
-        assert_destination(row,user)
+        if destination_write:
+            assert_destination(row,user)
         yield db, row
 
 
@@ -307,7 +308,7 @@ def cancel(key: UUID, request: Request, user=Depends(upload_user)):
     legacy = legacy_query_scope(request, user, True)
     if legacy is not None:
         key = identity(user, legacy, key)
-    with session(key, user) as (db, row):
+    with session(key, user, destination_write=False) as (db, row):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))
     return {"cancelled": True, "completed": row["completed"]}
