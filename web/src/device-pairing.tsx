@@ -10,12 +10,14 @@ const initialRights = Object.keys(deviceRights).filter(key => !(key in dataAreas
 export function DevicePairing({
   onClose,
   onConnected,
+  device,
 }: {
   onClose: () => void;
   onConnected: (id?: string) => Promise<void>;
+  device?: { id: string; name: string; capabilities: string[] };
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [rights, setRights] = useState(initialRights),
+  const [rights, setRights] = useState(device?.capabilities ?? initialRights),
     [pairing, setPairing] = useState<Pairing | null>(null),
     [pairBusy, setPairBusy] = useState(false),
     [error, setError] = useState("");
@@ -71,7 +73,7 @@ export function DevicePairing({
       }}
     >
       <div className="dw-dialog-heading">
-        <h2>{tr("Gerät hinzufügen")}</h2>
+        <h2>{tr(device ? "Verbindung wiederherstellen" : "Gerät hinzufügen")}</h2>
         <button
           aria-label={tr("Schließen")}
           disabled={pairBusy}
@@ -85,6 +87,7 @@ export function DevicePairing({
           "Verbinde deinen Desktop und bestätige Server, Konto und Fähigkeiten einmal in Lumen.",
         )}
       </p>
+      {device && <p className="dw-access-hint">{device.name} · {device.id.slice(0, 8)}<br/>{tr("Der bisherige Eintrag, seine Zuordnungen und Sicherungen bleiben erhalten. Erst nach der Bestätigung am Desktop wird der alte Zugang ersetzt.")}</p>}
       {!pairing ||
       (pairing.state !== "pending" && pairing.state !== "connected") ? (
         <form
@@ -98,6 +101,7 @@ export function DevicePairing({
                 name,
                 capabilities: rights,
                 protocol: 1,
+                target_device_id: device?.id,
               });
               setPairing({
                 id: r.id,
@@ -132,7 +136,7 @@ export function DevicePairing({
               name="name"
               required
               maxLength={90}
-              defaultValue={tr("Mein Desktop")}
+              defaultValue={device?.name ?? tr("Mein Desktop")}
             />
           </label>
           <div className="dw-pair-trust">

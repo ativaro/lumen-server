@@ -7,7 +7,7 @@ import "./mobile-login.css";
 
 type Ticket = { id: string; token: string; expires: string };
 type State = { state: "waiting" | "claimed" | "approved" | "connected"; check_code: string | null };
-export function MobileLogin() {
+export function MobileLogin({ device, onConnected }: { device?: { id: string; name: string }; onConnected?: () => Promise<void> } = {}) {
   const completed = useRef(new Set<string>());
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [status, setStatus] = useState<State>({ state: "waiting", check_code: null });
@@ -31,7 +31,7 @@ export function MobileLogin() {
         if (stopped) return;
         if (next.state === "connected") completed.current.add(ticket.id);
         setStatus(next);
-        if (next.state === "connected") { await loadSessions(); return; }
+        if (next.state === "connected") { await loadSessions(); await onConnected?.(); return; }
         timer = setTimeout(poll, 1500);
       } catch (e: any) {
         if (!stopped) { setError(e.message); setTicket(null); }
@@ -62,8 +62,9 @@ export function MobileLogin() {
   }
   return <section className="panel form-panel mobile-login">
     <div className="mobile-login-heading"><Smartphone size={24}/><div><h2>{tr("Lumen Mobile verbinden")}</h2><p>{tr("Mit dem iPhone anmelden, ohne dein Passwort abzutippen.")}</p></div></div>
+    {device && <p>{device.name} · {device.id.slice(0, 8)}<br/>{tr("Der bestehende Geräteeintrag und seine Freigaben bleiben erhalten. Nach deiner Bestätigung wird die bisherige Anmeldung beendet.")}</p>}
     {!ticket && <button className="primary" disabled={busy} onClick={() => run(async () => {
-      const value = await api<Ticket>("/auth/mobile", {});
+      const value = await api<Ticket>("/auth/mobile", { target_device_id: device?.id });
       setRemaining(120); setStatus({ state: "waiting", check_code: null }); setTicket(value);
     })}><QrCode size={18}/>{tr("iPhone verbinden")}</button>}
     {ticket && <div className="mobile-login-pairing" aria-live="polite">

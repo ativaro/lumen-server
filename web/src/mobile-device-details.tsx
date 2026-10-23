@@ -29,7 +29,7 @@ export function MobileDeviceDetails({ device, onChanged }: {
       <p className="muted">{tr("Diese Anmeldung ermöglicht den Zugriff auf deine Serverdaten in Lumen Mobile. Ob das Gerät gerade online ist, wird nicht erfasst.")}</p>
       <div className="dw-info-line"><span>{tr("Angemeldet seit")}</span><strong>{date(device.created)}</strong></div>
       {device.expires && <div className="dw-info-line"><span>{tr("Sitzung gültig bis")}</span><strong>{date(device.expires)}</strong></div>}
-      <p className="muted">{tr("Diese Geräteverbindung behält ihre Datenfreigaben bis zum Trennen. Eine neue Anmeldung kann einen neuen Eintrag erzeugen. Das Telefonmodell wird nicht erfasst.")}</p>
+      <p className="muted">{tr("Nutze Verbindung wiederherstellen, um dieses Gerät mit denselben Freigaben neu anzumelden. Das Telefonmodell wird nicht erfasst.")}</p>
       {error && <p role="alert">{error}</p>}
       {device.revoked ? <p>{tr("Dieses Gerät hat keinen weiteren Zugriff. Seine lokalen Daten und deine Kontodaten bleiben erhalten.")}</p> : confirming ? <div className="dw-offline" role="region" aria-label={tr("Mobile Verbindung trennen")}>
         <h3>{tr("Mobile Verbindung trennen?")}</h3>

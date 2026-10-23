@@ -10,6 +10,10 @@
   margin: 0 0 30px;
   font-size: 14px;
 }
+.dw-connection-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 24px; }
+.dw-connection-actions button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.dw-existing-devices { border-bottom: 1px solid var(--line); padding-bottom: 24px; margin-bottom: 24px; }
+.dw-existing-devices select { width: 100%; min-width: 0; }
 .dw-split {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);

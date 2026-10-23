@@ -27,7 +27,8 @@ def test_disconnect_preserves_visible_device_and_scopes_retry():
     row = client.get("/api/devices").json()[0]
     assert row["revoked"] and row["disconnected_at"] and row["backup_disposition"] == "undecided"
     assert client.delete(path + "?remove=true").status_code == 200
-    assert client.get("/api/devices").json()[0]["id"] == device["id"]
+    assert client.get("/api/devices").json() == []
+    assert client.get("/api/devices?include_removed=true").json()[0]["id"] == device["id"]
     backup = TestClient(app, headers={"Authorization": "Bearer " + device["backup_token"]})
     assert backup.post("/bridge/disconnect").status_code == 401
 

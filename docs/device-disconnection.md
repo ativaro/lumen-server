@@ -1,7 +1,6 @@
 # Lumen Geräteverbindung trennen
 
-Implementierung vom 11.10.2026; noch kein Rollout auf den persönlichen Desktop,
-lokales Docker oder Talos Staging/Produktion. Persönliche Geräte wurden nicht getrennt.
+Erweitert am 23.10.2026. Auslieferung und Abnahme sind im jeweiligen Releasebeleg dokumentiert. Persönliche Geräte werden nicht für Tests getrennt.
 
 ## Bedienung
 
@@ -11,8 +10,7 @@ Synchronisation, Sicherungen, Servergespräche/Ergebnisse, Benachrichtigungen,
 Geräteverwaltung und weitere Dienste, soweit freigegeben.
 
 „Trennen und Daten behalten“ widerruft Geräte- und Backupzugriff. Das Gerät bleibt
-unter „Getrennt / verwaist“ sichtbar, auch nach Neuladen und auch bei früher als
-entfernt markierten Geräten. Bloße Nichterreichbarkeit macht ein Gerät nicht verwaist.
+unter „Getrennt / verwaist“ sichtbar, auch nach Neuladen. Ausdrücklich entfernte Geräte bleiben ausgeblendet. Bloße Nichterreichbarkeit macht ein Gerät nicht verwaist.
 Serveraufträge und serverseitige Automationen werden nicht pauschal abgebrochen.
 
 Der native Verbindungsdialog bietet denselben Einstieg. Er holt die Vorschau vom
@@ -21,6 +19,29 @@ Bestätigung. Keine bestätigte Antwort bedeutet keinen behaupteten Erfolg.
 Nach verlorener Antwort ist die Wiederholung sicher; ein inzwischen anderes
 Verbindungsprofil wird nicht getrennt. Alte Server ohne diesen Endpunkt müssen
 zuerst aktualisiert werden. Offline gibt es keinen stillen lokalen Trenn-Fallback.
+
+## Wiederverbinden und Entfernen
+
+Unter **Einstellungen → Persönlich → Geräte** stehen für Desktop und Mobile
+„Verbindung wiederherstellen“ und „Gerät entfernen“ bereit. Auch „Gerät hinzufügen“
+bietet die bisherigen Einträge zur Auswahl. Namen werden nie automatisch zusammengeführt.
+
+- Wiederverbinden verlangt dieselbe Bestätigung am Desktop bzw. QR-Prüfnummer
+  für Mobile wie eine neue Kopplung. Bis dahin bleibt ein bisher aktiver Zugang gültig.
+- Der Eigentümer wählt die bestehende ID ausdrücklich aus. Zuordnungen,
+  Sicherungen und Freigaben bleiben erhalten; Desktop-Freigaben können im Dialog
+  angepasst werden. Beim Abschluss werden alte Schlüssel bzw. mobile Sitzungen ersetzt.
+- Entfernen fordert eine Bestätigung, widerruft den Zugang und blendet den Eintrag
+  aus. Sicherungen und Kontodaten werden dabei nicht gelöscht.
+- Entfernte Geräte sind kein Wiederverbindungsziel. Bei bereits beauftragter
+  Sicherungslöschung ist eine neue Desktop-Kennung erforderlich.
+
+`POST /api/device-pairings` und `POST /api/auth/mobile` akzeptieren optional
+`target_device_id`. Migration `142_device_reconnect.sql` bindet die kurzlebige
+Anfrage an Gerät und Berechtigungsrevision. Fremde, entfernte oder inzwischen
+geänderte Ziele werden abgewiesen. Überholte Anfragen und doppelte Bestätigungen
+können keinen weiteren Eintrag erzeugen. Mobile QR-Links und Desktop-Links behalten
+ihr Format; die Zielzuordnung liegt ausschließlich auf dem Server.
 
 ## Datenentscheidung
 
@@ -35,7 +56,7 @@ zuerst aktualisiert werden. Offline gibt es keinen stillen lokalen Trenn-Fallbac
   ausstehend“ sichtbar. Neue Backups oder Recovery-Freigaben sind gesperrt.
 
 Lokale Originaldateien, der lokale Tresor sowie Notizen, Gedächtnis, Projekte,
-Drive-Dateien und Tresore im Konto/Arbeitsraum bleiben erhalten. Ein Gerät ist
+Drive-Dateien und Tresore im Konto oder Projekt bleiben erhalten. Ein Gerät ist
 nicht ihr alleiniger Eigentümer. Inhaltliche Löschungen erfolgen in den jeweiligen
 Fachansichten, nicht pauschal über eine Geräteverbindung.
 
@@ -53,7 +74,9 @@ Für historische Trennungen ohne Nachweis wird kein Zeitpunkt erfunden.
 `GET /api/devices/{id}/disconnection` liefert die Vorschau nur an den Eigentümer.
 `POST /api/devices/{id}/backup-disposition` nimmt `retain` oder `delete` entgegen;
 Löschen verlangt `confirm_name`. `DELETE /api/devices/{id}` bewahrt den Eintrag;
-der alte Parameter `remove=true` versteckt ihn nicht mehr.
+`remove=true` entzieht zusätzlich alle Sitzungen und blendet den Eintrag aus.
+Die Gerätezeile und ihre Sicherungszuordnungen bleiben erhalten; die Sicherungsansicht
+liest diese Einträge weiterhin ausdrücklich mit `include_removed=true`.
 `GET /bridge/disconnect` prüft die aktuellen Geräterechte; `POST /bridge/disconnect`
 beendet nur die eigene Verbindung. Ein widerrufener Token kann ausschließlich
 diese Bestätigung wiederholen, keine Daten lesen oder die Aufbewahrung ändern.

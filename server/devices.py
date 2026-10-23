@@ -1,4 +1,4 @@
-"""Explicitly paired devices only receive their owner's private workspace."""
+"""Explicitly paired devices only receive their owner's permitted account data."""
 
 import secrets
 from uuid import UUID, uuid4
@@ -59,7 +59,7 @@ class Device(Permissions):
 @router.get("/devices")
 def devices(user=Depends(current_user), include_removed: bool = False):
     with connection() as db:
-        db.execute("UPDATE devices d SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=%s AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())", (user['id'],))
+        db.execute("UPDATE devices d SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE d.user_id=%s AND d.kind='mobile' AND NOT d.revoked AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.device_id=d.id AND s.expires>now())", (user['id'],))
         return db.execute(
             """SELECT d.id,d.name,d.kind,d.capabilities,d.protocol,d.revoked,d.disconnected_at,d.backup_disposition,d.wake_profile,d.inventory,d.inventory_seen,d.last_seen,d.last_backup,d.created,d.backup_operation,d.backup_error,d.last_check,d.last_restore,d.backup_seen,d.memory_synced_at,d.memory_synced_count,
             (SELECT a.result FROM desktop_actions a WHERE a.device_id=d.id AND a.user_id=d.user_id
@@ -76,20 +76,29 @@ def pair(body: Device, user=Depends(current_user)):
         return issue_device(db, user["id"], body.name, body.capabilities)
 
 
-def issue_device(db, user_id, name, capabilities=None):
-    identity = uuid4()
+def issue_device(db, user_id, name, capabilities=None, target_device_id=None, target_revision=None):
+    identity = target_device_id or uuid4()
     token = secrets.token_urlsafe(48)
     backup_token = secrets.token_urlsafe(48)
     user = db.execute("SELECT active FROM users WHERE id=%s FOR UPDATE", (user_id,)).fetchone()
     if not user or not user["active"]:
         raise HTTPException(403, "Dieses Konto ist nicht aktiv.")
+    if target_device_id:
+        from .device_lifecycle import reconnect_target
+        reconnect_target(db, identity, user_id, 'desktop', target_revision)
     if (
         db.execute(
-            "SELECT count(*) AS n FROM devices WHERE user_id=%s AND NOT revoked", (user_id,)
+            "SELECT count(*) AS n FROM devices WHERE user_id=%s AND NOT revoked AND id!=%s", (user_id, identity)
         ).fetchone()["n"]
         >= 20
     ):
         raise HTTPException(409, "Maximal 20 aktive Geräte pro Konto.")
+    if target_device_id:
+        db.execute('DELETE FROM sessions WHERE device_id=%s', (identity,))
+        db.execute('''UPDATE devices SET name=%s,token_hash=%s,backup_hash=%s,capabilities=%s,
+            revoked=false,disconnected_at=NULL,last_seen=NULL,permissions_revision=permissions_revision+1
+            WHERE id=%s''', (name, digest(token), digest(backup_token), capabilities, identity))
+        return {'id': identity, 'token': token, 'backup_token': backup_token}
     db.execute(
         "INSERT INTO devices(id,user_id,name,token_hash,backup_hash,capabilities,backup_target) VALUES (%s,%s,%s,%s,%s,%s,(SELECT target_id FROM storage_classes WHERE name='backup'))",
         (
@@ -108,7 +117,7 @@ def issue_device(db, user_id, name, capabilities=None):
 def revoke(identity: UUID, user=Depends(current_user), remove: bool = False):
     from .device_lifecycle import disconnect
 
-    return disconnect(identity, user["id"])
+    return disconnect(identity, user["id"], remove=remove)
 
 
 @router.get("/devices/{identity}/disconnection")

@@ -34,6 +34,10 @@ class Revocation(BaseModel):
     token: str = Field(pattern=r'^[A-Za-z0-9_-]{43}$')
 
 
+class MobilePairing(BaseModel):
+    target_device_id: UUID | None = None
+
+
 @router.post('/revocation')
 def revocation(user=Depends(current_user)):
     if user.get('device_kind') != 'mobile':
@@ -50,7 +54,7 @@ def revoke_receipt(body: Revocation, request: Request):
     with connection() as db:
         row = db.execute('SELECT device_id FROM sessions WHERE revoke_hash=%s FOR UPDATE', (digest(body.token),)).fetchone()
         if row:
-            db.execute('UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s', (row['device_id'],))
+            db.execute('UPDATE devices SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s', (row['device_id'],))
             db.execute('DELETE FROM sessions WHERE device_id=%s', (row['device_id'],))
     return {'ok':True}
 
@@ -66,22 +70,29 @@ def enrol(user=Depends(current_user)):
 
 
 @router.post("")
-def create(request: Request, user=Depends(current_user)):
+def create(request: Request, body: MobilePairing | None = None, user=Depends(current_user)):
     limit(request, "mobile:" + str(user["id"]))
     identity, token = uuid4(), secrets.token_urlsafe(32)
     with connection() as db:
+        target = None
+        if body and body.target_device_id:
+            from .device_lifecycle import reconnect_target
+            target = reconnect_target(db, body.target_device_id, user['id'], 'mobile')
+            db.execute('DELETE FROM mobile_logins WHERE target_device_id=%s AND NOT consumed', (target['id'],))
         db.execute("DELETE FROM mobile_logins WHERE expires<now() OR parent_hash=%s",
                    (digest(request.cookies["lumen_session"]),))
         row = db.execute(
-            """INSERT INTO mobile_logins(id,user_id,parent_hash,token_hash,check_code,expires)
-            VALUES(%s,%s,%s,%s,%s,now()+interval '2 minutes') RETURNING expires""",
+            """INSERT INTO mobile_logins(id,user_id,parent_hash,token_hash,check_code,expires,target_device_id,target_revision)
+            VALUES(%s,%s,%s,%s,%s,now()+interval '2 minutes',%s,%s) RETURNING expires""",
             (identity, user["id"], digest(request.cookies["lumen_session"]), digest(token),
-             f"{secrets.randbelow(1000000):06d}"),
+             f"{secrets.randbelow(1000000):06d}", target['id'] if target else None,
+             target['permissions_revision'] if target else None),
         ).fetchone()
     return {"id": identity, "token": token, "expires": row["expires"]}
 
 
 def pending(db, token_hash):
+    db.execute('SELECT id FROM users WHERE id=(SELECT user_id FROM mobile_logins WHERE token_hash=%s) FOR UPDATE', (token_hash,))
     row = db.execute(
         """SELECT m.* FROM mobile_logins m JOIN sessions s ON s.token_hash=m.parent_hash
         JOIN users u ON u.id=m.user_id WHERE m.token_hash=%s AND m.expires>now()
@@ -116,7 +127,7 @@ def exchange(body: Claim, response: Response):
             return {"pending": True}
         result = session_response(db, row["user_id"], response)
         from .mobile_devices import bind
-        result['revoke_token'] = bind(db, row['user_id'], result['csrf'], row['id'])
+        result['revoke_token'] = bind(db, row['user_id'], result['csrf'], row['id'], row['target_device_id'], row['target_revision'])
         db.execute("UPDATE mobile_logins SET consumed=true WHERE id=%s", (row["id"],))
         return result
 
@@ -135,15 +146,16 @@ def owned(db, identity, request, user):
 @router.get("/sessions")
 def sessions(user=Depends(current_user)):
     with connection() as db:
-        return db.execute("SELECT mobile_id AS id,created,expires FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL AND expires>now() ORDER BY expires DESC", (user["id"],)).fetchall()
+        return db.execute("SELECT device_id AS id,created,expires FROM sessions WHERE user_id=%s AND mobile_id IS NOT NULL AND expires>now() ORDER BY expires DESC", (user["id"],)).fetchall()
 
 
 @router.delete("/sessions/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection() as db:
-        db.execute("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (identity, user['id']))
-        db.execute("DELETE FROM sessions WHERE user_id=%s AND mobile_id=%s", (user["id"], identity))
-    return {"ok": True}
+        db.execute("UPDATE devices SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (identity, user['id']))
+        db.execute("DELETE FROM sessions WHERE user_id=%s AND device_id=%s", (user['id'], identity))
+        db.execute("DELETE FROM mobile_push_tokens WHERE user_id=%s AND device_id=%s", (user['id'], identity))
+    return {'ok': True}
 
 
 @router.get("/{identity}")
@@ -170,6 +182,7 @@ def cancel(identity: UUID, request: Request, user=Depends(current_user)):
         row = db.execute("DELETE FROM mobile_logins WHERE id=%s AND user_id=%s AND parent_hash=%s RETURNING id",
                          (identity, user["id"], digest(request.cookies["lumen_session"]))).fetchone()
         if row:
-            db.execute("UPDATE devices SET revoked=true,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (identity, user['id']))
-            db.execute("DELETE FROM sessions WHERE mobile_id=%s AND user_id=%s", (identity, user["id"]))
+            sessions = db.execute("DELETE FROM sessions WHERE mobile_id=%s AND user_id=%s RETURNING device_id", (identity, user['id'])).fetchall()
+            for session in sessions:
+                db.execute("UPDATE devices SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s AND user_id=%s AND kind='mobile'", (session['device_id'], user['id']))
     return {"ok": True}

@@ -19,11 +19,22 @@ class Confirmation(BaseModel):
     code: str = Field(min_length=40, max_length=100)
 
 
+class PairingRequest(Device):
+    target_device_id: UUID | None = None
+
+
 @router.post("/api/device-pairings")
-def start(body: Device, user=Depends(current_user)):
+def start(body: PairingRequest, user=Depends(current_user)):
     identity, code = uuid4(), secrets.token_urlsafe(32)
     with connection() as db:
         db.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (user["id"],))
+        target = None
+        if body.target_device_id:
+            from .device_lifecycle import reconnect_target
+            target = reconnect_target(db, body.target_device_id, user['id'], 'desktop')
+            if 'capabilities' not in body.model_fields_set:
+                body.capabilities = target['capabilities']
+            db.execute("UPDATE device_pairings SET state='declined' WHERE target_device_id=%s AND state='pending'", (target['id'],))
         db.execute("DELETE FROM device_pairings WHERE expires<now()-interval '1 day'")
         pending = db.execute(
             "SELECT count(*) AS n FROM device_pairings WHERE user_id=%s AND state='pending' AND expires>now()",
@@ -32,8 +43,9 @@ def start(body: Device, user=Depends(current_user)):
         if pending >= 5:
             raise HTTPException(429, "Es sind bereits fünf Verbindungsanfragen offen. Bitte kurz warten.")
         db.execute(
-            "INSERT INTO device_pairings(id,user_id,name,code_hash,capabilities) VALUES (%s,%s,%s,%s,%s)",
-            (identity, user["id"], body.name, digest(code), body.capabilities),
+            "INSERT INTO device_pairings(id,user_id,name,code_hash,capabilities,target_device_id,target_revision) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (identity, user["id"], body.name, digest(code), body.capabilities,
+             body.target_device_id, target['permissions_revision'] if target else None),
         )
     return {"id": identity, "code": code, "expires_seconds": 300}
 
@@ -65,6 +77,8 @@ def cancel(identity: UUID, user=Depends(current_user)):
 
 
 def pending(db, body):
+    # Pairing creation and confirmation take the owner lock before the ticket lock.
+    db.execute('SELECT id FROM users WHERE id=(SELECT user_id FROM device_pairings WHERE id=%s) FOR UPDATE', (body.id,))
     row = db.execute(
         """SELECT p.*,u.name AS account,u.email FROM device_pairings p JOIN users u ON u.id=p.user_id
         WHERE p.id=%s AND p.code_hash=%s AND p.state='pending' AND p.expires>now() AND u.active FOR UPDATE OF p""",
@@ -100,7 +114,7 @@ def approve(body: Confirmation):
         if not set(rights) <= set(row["capabilities"]):
             raise HTTPException(403, "Nicht angefragte Fähigkeiten können nicht freigegeben werden.")
         row["capabilities"] = rights
-        device = issue_device(db, row["user_id"], row["name"], rights)
+        device = issue_device(db, row["user_id"], row["name"], rights, row['target_device_id'], row['target_revision'])
         db.execute(
             "UPDATE device_pairings SET state='connected',device_id=%s WHERE id=%s", (device["id"], body.id)
         )

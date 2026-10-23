@@ -22,6 +22,20 @@ def owned(db, identity, user_id, *, lock=False):
     return row
 
 
+def reconnect_target(db, identity, user_id, kind, revision=None):
+    db.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (user_id,))
+    row = owned(db, identity, user_id, lock=True)
+    if row['removed']:
+        raise HTTPException(404, 'Gerät nicht gefunden.')
+    if row['kind'] != kind:
+        raise HTTPException(409, 'Bitte die passende Geräteart zum Wiederverbinden wählen.')
+    if revision is not None and row['permissions_revision'] != revision:
+        raise HTTPException(409, 'Die Verbindung wurde inzwischen geändert. Bitte erneut starten.')
+    if kind == 'desktop' and row['backup_disposition'] == 'delete':
+        raise HTTPException(409, 'Für diese Gerätekennung ist eine Sicherungslöschung beauftragt. Bitte als neues Gerät verbinden.')
+    return row
+
+
 def overview(identity, user_id):
     with connection() as db:
         row = owned(db, identity, user_id)
@@ -67,14 +81,18 @@ def overview(identity, user_id):
     )
 
 
-def disconnect(identity, user_id):
+def disconnect(identity, user_id, remove=False):
     with connection() as db:
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("backup:" + str(identity),))
         owned(db, identity, user_id, lock=True)
         db.execute(
-            "UPDATE devices SET revoked=true,removed=false,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s",
-            (identity,),
+            """UPDATE devices SET revoked=true,removed=removed OR %s,
+            permissions_revision=permissions_revision+CASE WHEN NOT revoked OR (%s AND NOT removed) THEN 1 ELSE 0 END,
+            disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s""",
+            (remove, remove, identity),
         )
+        db.execute('DELETE FROM sessions WHERE device_id=%s', (identity,))
+        db.execute('DELETE FROM mobile_push_tokens WHERE device_id=%s', (identity,))
     return {"ok": True, "device_id": str(identity)}
 
 

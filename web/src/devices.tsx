@@ -27,6 +27,7 @@ import { MobileLogin } from "./mobile-login";
 import { MobileDeviceDetails } from "./mobile-device-details";
 import { DevicePairing } from "./device-pairing";
 import { DeviceLifecycle } from "./device-lifecycle";
+import { DeviceConnectionActions } from "./device-connection-actions";
 import { DeviceData } from "./device-data";
 import { gib } from "./native-apps";
 import { ActionPanel, actionLabels, actionOperation, actionTitle } from "./action-panel";
@@ -123,6 +124,8 @@ export function Devices({
     [error, setError] = useState(""),
     [loaded, setLoaded] = useState(false);
   const [modal, setModal] = useState<"add" | "pair" | "mobile" | "fleet" | null>(null);
+  const [reconnecting, setReconnecting] = useState<Device | null>(null);
+  function reconnect(d: Device) { setReconnecting(d); setModal(d.kind === 'mobile' ? 'mobile' : 'pair'); }
   const [command, setCommand] = useState<Command | null>(null),
     [sending, setSending] = useState(false);
   const commandLock = useRef(false),
@@ -135,7 +138,7 @@ export function Devices({
   const id = device?.id;
   const load = useCallback(async () => {
     const [d, m] = await Promise.all([
-      api<Device[]>("/devices?include_removed=true"),
+      api<Device[]>("/devices"),
       api<any[]>("/managed-devices"),
     ]);
     setRows(d);
@@ -393,7 +396,7 @@ export function Devices({
           <button className="secondary" onClick={() => setModal("fleet")}>
             {tr("Mehrere Geräte")}
           </button>
-          <button className="primary" onClick={() => setModal("add")}>
+          <button className="primary" onClick={() => { setReconnecting(null); setModal("add"); }}>
             <Plus size={18} />
             {tr("Gerät hinzufügen")}
           </button>
@@ -492,6 +495,7 @@ export function Devices({
             </div>
           </aside>
           <section className="dw-detail" aria-label={tr("Gerätedetails")}>
+            <DeviceConnectionActions key={device.id} device={device} onReconnect={() => reconnect(device)} onChanged={load}/>
             {device.kind === "mobile" ? <><MobileDeviceDetails key={device.id} device={device} onChanged={load} /><DeviceData key={"data-" + device.id} device={device} devices={rows} onChanged={load} onChoose={setSelected} /></> : <>
             <div className="dw-device-hero">
               <div className="dw-device-icon">
@@ -852,6 +856,7 @@ export function Devices({
       )}
       {modal === "pair" && (
         <DevicePairing
+          device={reconnecting ?? undefined}
           onClose={() => setModal(null)}
           onConnected={async (next) => {
             if (next) choose(next);
@@ -860,11 +865,17 @@ export function Devices({
         />
       )}
       {(modal === "add" || modal === "mobile") && <dialog ref={dialog} className="dw-dialog" aria-label={tr("Gerät hinzufügen")} onCancel={() => setModal(null)}>
-        <div className="dw-dialog-heading"><h2>{tr(modal === "mobile" ? "Lumen Mobile verbinden" : "Gerät hinzufügen")}</h2><button aria-label={tr("Schließen")} onClick={() => { setModal(null); void load().catch(e => setError(e.message)); }}><X size={22}/></button></div>
-        {modal === "mobile" ? <MobileLogin /> : <div className="dw-add-options">
+        <div className="dw-dialog-heading"><h2>{tr(reconnecting ? "Verbindung wiederherstellen" : modal === "mobile" ? "Lumen Mobile verbinden" : "Gerät hinzufügen")}</h2><button aria-label={tr("Schließen")} onClick={() => { setModal(null); void load().catch(e => setError(e.message)); }}><X size={22}/></button></div>
+        {modal === "mobile" ? <MobileLogin device={reconnecting ?? undefined} onConnected={load} /> : <>
+        {!!rows.length && <div className="dw-existing-devices"><h3>{tr("Schon einmal verbunden?")}</h3><p className="muted">{tr("Wähle den bisherigen Eintrag, damit kein Duplikat entsteht. Die neue Verbindung ersetzt den alten Zugang.")}</p>
+          <label>{tr("Bestehendes Gerät wiederverbinden")}<select value="" onChange={e => { const d = rows.find(d => d.id === e.target.value); if (d) reconnect(d); }}>
+            <option value="" disabled>{tr("Gerät auswählen …")}</option>
+            {rows.map(d => <option key={d.id} value={d.id}>{d.name} · {d.kind === 'mobile' ? 'Mobile' : 'Desktop'} · {stamp(d.created)} · {d.id.slice(0, 8)}</option>)}
+          </select></label></div>}
+        <div className="dw-add-options">
           <button className="dw-action" onClick={() => setModal("pair")}><Monitor size={24}/><span><strong>Lumen Desktop</strong><small>{tr("Computer verbinden")}</small></span></button>
           <button className="dw-action" onClick={() => setModal("mobile")}><Smartphone size={24}/><span><strong>Lumen Mobile</strong><small>{tr("Mit QR-Code anmelden")}</small></span></button>
-        </div>}
+        </div></>}
       </dialog>}
       {modal === "fleet" && (
         <dialog

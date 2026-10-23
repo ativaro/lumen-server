@@ -46,16 +46,26 @@ def tool_areas(name):
     return TOOL_AREAS[name]
 
 
-def bind(db, user_id, csrf, identity=None):
+def bind(db, user_id, csrf, identity=None, target_device_id=None, target_revision=None):
     identity = identity or uuid4()
+    device_id = target_device_id or identity
     db.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (user_id,))
-    if db.execute("SELECT count(*) n FROM devices WHERE user_id=%s AND NOT revoked", (user_id,)).fetchone()['n'] >= 20:
+    if target_device_id:
+        from .device_lifecycle import reconnect_target
+        reconnect_target(db, device_id, user_id, 'mobile', target_revision)
+    if db.execute("SELECT count(*) n FROM devices WHERE user_id=%s AND NOT revoked AND id!=%s", (user_id,device_id)).fetchone()['n'] >= 20:
         raise HTTPException(409, 'Zuerst eine nicht mehr benötigte Geräteverbindung trennen.')
-    db.execute("INSERT INTO devices(id,user_id,name,token_hash,capabilities,kind) VALUES(%s,%s,'Lumen Mobile',%s,%s,'mobile')",
-               (identity, user_id, 'mobile-session:' + str(identity), list(AREAS)))
+    if target_device_id:
+        db.execute('DELETE FROM sessions WHERE device_id=%s', (device_id,))
+        db.execute('DELETE FROM mobile_push_tokens WHERE device_id=%s', (device_id,))
+        db.execute('''UPDATE devices SET revoked=false,disconnected_at=NULL,last_seen=NULL,
+            permissions_revision=permissions_revision+1 WHERE id=%s''', (device_id,))
+    else:
+        db.execute("INSERT INTO devices(id,user_id,name,token_hash,capabilities,kind) VALUES(%s,%s,'Lumen Mobile',%s,%s,'mobile')",
+                   (identity, user_id, 'mobile-session:' + str(identity), list(AREAS)))
     revoke = secrets.token_urlsafe(32)
     db.execute('UPDATE sessions SET device_id=%s,mobile_id=%s,revoke_hash=%s WHERE user_id=%s AND csrf=%s',
-               (identity, identity, digest(revoke), user_id, csrf))
+               (device_id, identity, digest(revoke), user_id, csrf))
     return revoke
 
 
