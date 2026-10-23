@@ -299,6 +299,7 @@ function App() {
     [error, setError] = useState(""),
     [unsaved, setUnsaved] = useState(false),
     [connected, setConnected] = useState(true),
+    [mobileLive, setMobileLive] = useState<"connecting" | "connected" | "disconnected">("connecting"),
     [workerReady, setWorkerReady] = useState(true),
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
@@ -459,7 +460,62 @@ function App() {
     return () => { active = false; updates.dispose(); controller.abort(); clearInterval(timer); };
   }, [desktop, profile?.user.id]);
   useEffect(() => {
-    if (desktop) return;
+    if (!mobile || !profile) return;
+    let active = true;
+    const controller = new AbortController();
+    let photoTimer: ReturnType<typeof setTimeout> | undefined;
+    setMobileLive("connecting");
+    const ended = () => {
+      if (!active) return;
+      active = false;
+      setConnected(false); setProfile(null); setCsrf("");
+    };
+    const updates = refreshQueue(async () => {
+      try {
+        const value = await api<AppProfile>("/me", undefined, undefined, controller.signal);
+        if (!active) return;
+        if (value.user.id !== profile.user.id) { ended(); return; }
+        if (page === "tasks") {
+          const rows = await api<Task[]>("/tasks?include_dismissed=true&limit=" + taskLimit, undefined, undefined, controller.signal);
+          if (!active) return;
+          setTasks(rows); await refreshSelection(rows, controller.signal);
+        }
+        if (active) { setProfile(value); setConnected(true); }
+      } catch (e) {
+        if (!active) return;
+        if ([401, 403].includes((e as {status?: number}).status || 0)) ended();
+        else setConnected(false);
+      }
+    });
+    const refreshPhotos = () => {
+      clearTimeout(photoTimer);
+      photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
+    };
+    // Mobile uses opaque, permission-filtered invalidations, never the global feed.
+    const events = new EventSource("/api/mobile/events/stream");
+    events.addEventListener("ready", () => {
+      if (active) { setMobileLive("connected"); updates.request(); }
+    });
+    events.addEventListener("invalidate", message => {
+      try {
+        const event = JSON.parse((message as MessageEvent).data);
+        if (["photos", "drive", "tasks"].includes(event.area)) refreshPhotos();
+      } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
+      updates.request();
+    });
+    events.addEventListener("reset", () => { refreshPhotos(); updates.request(); });
+    // Stop displaying cached protected content before a new native access revision.
+    for (const name of ["permissions", "revoked"]) events.addEventListener(name, () => { events.close(); ended(); });
+    events.onerror = () => { if (active) setMobileLive("disconnected"); };
+    updates.request();
+    const timer = setInterval(updates.request, 4000);
+    return () => {
+      active = false; events.close(); updates.dispose(); controller.abort();
+      clearInterval(timer); clearTimeout(photoTimer);
+    };
+  }, [mobile, profile?.user.id, page, taskLimit]);
+  useEffect(() => {
+    if (desktop || mobile) return;
     let active = true;
     const controller = new AbortController();
     const updates = refreshQueue(() => {
@@ -528,7 +584,7 @@ function App() {
         events.close();
       };
     }
-  }, [desktop, profile?.user.id, taskLimit]);
+  }, [desktop, mobile, profile?.user.id, taskLimit]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -611,9 +667,9 @@ function App() {
         <p>{tr("Lumen wird geladen …")}</p>
       </div>
     );
-  if (desktop && (!profile || !isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page))) return <main className="auth"><section className="auth-form">
+  if ((desktop || mobile) && (!profile || desktop && (!isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page)))) return <main className="auth"><section className="auth-form">
     <Logo /><h1>Lumen</h1>
-    <p role="alert">{tr(!isDesktopApp(page) || profile ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
+    <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
     {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}
   </section></main>;
   if (!profile) return <Auth key={pendingInvitation} token={pendingInvitation} done={() => { setPendingInvitation(""); void load(); }} />;
@@ -1130,9 +1186,11 @@ function App() {
         </main>
         {!desktop && <footer className="statusbar">
           <span>
-            <i className={connected && workerReady ? "dot" : "dot warning"} />
+            <i className={connected && (mobile ? mobileLive === "connected" : workerReady) ? "dot" : "dot warning"} />
             {connected
-              ? workerReady
+              ? mobile
+                ? tr(mobileLive === "connected" ? "Verbunden mit deinem Server" : mobileLive === "connecting" ? "Live-Aktualisierung wird verbunden …" : "Live-Aktualisierung unterbrochen")
+                : workerReady
                 ? tr("Verbunden mit deinem Server")
                 : tr("Auftragsdienst ist nicht bereit")
               : tr("Verbindung unterbrochen")}
