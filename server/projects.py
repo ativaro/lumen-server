@@ -1,6 +1,7 @@
 """Project planning belongs to collections; resources retain their own permissions."""
 
 from typing import Literal
+from datetime import date
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -63,6 +64,7 @@ class EditItem(BaseModel):
     attachments: list[ContextRef | PhotoRef] = Field(default_factory=list, max_length=20)
     depends: list[UUID] = Field(default_factory=list, max_length=50)
     done: bool = False
+    due: date | None = None
     operation: Literal["analysis", "research"] = "analysis"
     interval_minutes: int = Field(default=1440, ge=60, le=525600)
 
@@ -238,7 +240,7 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
         active(item, items)
         runs = latest_runs(db, project_id)
         idle(identity, runs)
-        if item["kind"] in ("project", "initiative") and (body.depends or body.done):
+        if item["kind"] in ("project", "initiative") and (body.depends or body.done or body.due):
             raise HTTPException(400, "Nur Aufgaben haben Abhängigkeiten und einen Erledigt-Status.")
         if body.done and item["kind"] != "manual":
             raise HTTPException(400, "Nur manuelle Aufgaben werden von Hand erledigt.")
@@ -278,7 +280,7 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
             db.execute("UPDATE project_collections SET title=%s,notes=%s,revision=revision+1,updated=now() WHERE id=%s", (body.title, body.notes, project_id))
         row = db.execute(
             """UPDATE project_items SET title=%s,notes=%s,goal=%s,attachments=%s,depends=%s,
-            done=%s,operation=%s,interval_minutes=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
+            done=%s,due=%s,operation=%s,interval_minutes=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
             (
                 body.title,
                 body.notes,
@@ -286,6 +288,7 @@ def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(cur
                 Jsonb(attachments),
                 depends,
                 body.done,
+                body.due if 'due' in body.model_fields_set else item.get('due'),
                 body.operation,
                 body.interval_minutes,
                 identity,

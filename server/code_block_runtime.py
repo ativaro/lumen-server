@@ -27,6 +27,10 @@ def start(db,item,body,user,*,plan=None,event=None,revisions=None):
     if REVISION in user:value[REVISION]=user[REVISION]
     value['project_events']=sources.project_events(db,plan)
     value['project_metadata']=sources.project_metadata(db,plan)
+    if 'blocks' in sources.config(plan['nodes'][0]):
+        from .code_content import baseline,resolve
+        chosen=sources.config(plan['nodes'][0])
+        value['contents']=resolve(db,chosen['blocks'],user,since=baseline(db,item['id'],item['revision']),zone=chosen.get('trigger',{}).get('timezone','Europe/Zurich'))
     if event and event['kind']=='project' and event['observed']['metadata_signature'] not in value['project_metadata'].values():raise HTTPException(409,'Der Projektstatus wurde nach dem Auslösen geändert. Bitte erneut prüfen.')
     return db.execute('INSERT INTO code_block_runs(id,owner_id,entry_id,entry_revision,idempotency_key,testing,value) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *',(uuid4(),user['id'],item['id'],item['revision'],body.idempotency_key,body.testing,Jsonb(value))).fetchone()
 
@@ -37,7 +41,7 @@ def fence(db,item,run,user):
     trigger_fence(db,run)
     from .code_app_access import run_actor
     principal=run_actor(db,run,user)
-    sources.check(db,run['value']['plan'],principal,revisions=run['value'].get('project_revisions'),events=run['value'].get('project_events'),metadata=run['value'].get('project_metadata'))
+    sources.check(db,run['value']['plan'],principal,revisions=run['value'].get('project_revisions'),events=run['value'].get('project_events'),metadata=run['value'].get('project_metadata'),contents=run['value'].get('contents'))
     return principal
 
 
@@ -63,7 +67,7 @@ def ai_result(raw,check):
 
 def effect(db,run,node,previous,user):
     kind=node['kind'];value=run['value'];text=previous.get('text','');output=copy.deepcopy(previous)
-    if kind=='manual':return sources.input_value(db,node,user,revisions=value.get('project_revisions'))
+    if kind=='manual':return sources.input_value(db,node,user,revisions=value.get('project_revisions'),contents=value.get('contents'))
     if kind=='read_file':return {**output,**sources.file_value(db,config(node))}
     if kind in ('condition','choose'):return route(run,node,previous)
     if kind=='for_each':return enter(run,node,previous)
@@ -81,7 +85,7 @@ def effect(db,run,node,previous,user):
     token=uuid5(run['id'],effect_key(node,previous))
     if kind in ('save_note','save_file','notify'):
         from .content import personal_storage
-        sources.check(db,value['plan'],user,destination=personal_storage(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'))
+        sources.check(db,value['plan'],user,destination=personal_storage(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'),contents=value.get('contents'))
     if kind=='save_note':
         from .content import create_document,DocumentRequest
         row=create_document(DocumentRequest(operation_id=token,title=(node['config'] or node['title'])[:200],body=text,ai_allowed=False),user)
@@ -95,7 +99,7 @@ def effect(db,run,node,previous,user):
         output['effect']=dict(kind=kind,id=str(token))
     elif kind in ('create_task','project_note'):
         from .project_collections import project,changed
-        target=config(node);identity=UUID(target['project_id']);sources.project_audience(db,value['plan'],identity)
+        target=config(node);identity=UUID(target['project_id']);sources.project_audience(db,value['plan'],identity,value.get('contents'))
         own_metadata=None
         if str(identity) in value['project_metadata']:
             own_metadata=sources.project_state(db,identity)
@@ -129,6 +133,11 @@ def effect(db,run,node,previous,user):
         if str(identity) in value['project_events']:value['project_events'][str(identity)]=sources.project_event(db,identity)
         from .code_block_triggers import ignore_own_project_change
         ignore_own_project_change(db,run,identity,updated['revision'])
+        if value.get('contents') and str(identity) in value['contents']['projects']:
+            from .code_content import resolve
+            old=value['contents']
+            guard=resolve(db,config(value['plan']['nodes'][0])['blocks'],user,since=old['since'],until=old['until'],zone=old['zone'],metadata_only=True)
+            value['contents']={**guard,'text':old['text']}
     else:raise HTTPException(422,'Baustein nicht unterstützt.')
     return output
 

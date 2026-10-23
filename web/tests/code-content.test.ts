@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import {validateContents,contentValid,contentPhrase,dueWindow,type ContentBlock} from '../src/code-content.ts';
+import {newSentence,sentenceError,sourceWithTrigger} from '../src/code-sentence-plan.ts';
+const id='10000000-0000-4000-8000-000000000001';
+const blocks:ContentBlock[]=[{kind:'tasks',scope:'due',project_id:id},{kind:'conversations',scope:'new',ids:[id]},{kind:'sources',scope:'selected',refs:[{kind:'note',id}]}];
+validateContents(blocks);
+assert.equal(contentValid(blocks[0]),true);
+assert.equal(contentValid({kind:'sources',scope:'selected',refs:[]}),false);
+assert.equal(contentValid({kind:'text',text:'  '}),false);
+assert.match(contentPhrase(blocks[1],{kind:'conversations',project_id:null,items:[{id,title:'Planung mit Küchenstudio'}]}),/neuen Beiträge.*Planung mit Küchenstudio/);
+for(const bad of [[],[{kind:'tasks',scope:'no'}],[{kind:'text',text:'\0'}],[{kind:'tasks',scope:'open',path:'/tmp'}],[{kind:'sources',scope:'selected',refs:[{id,kind:'note',revision:1}]}]])assert.throws(()=>validateContents(bad));
+const plan=newSentence();plan.nodes[0].config=JSON.stringify({kind:'text',blocks});plan.nodes.push({id:'2'.repeat(32),kind:'notify',title:'Melden',config:''});
+assert.equal(sentenceError(plan),'');
+const next=sourceWithTrigger({kind:'text',blocks},{kind:'project'});
+assert.deepEqual(next.blocks,blocks);
+assert.equal(next.kind,'project');
+assert.equal(sourceWithTrigger(next,null).kind,'text');
+console.log('Content contracts, selection summaries and trigger independence passed');
+
+assert.deepEqual(dueWindow('Pacific/Honolulu',new Date('2026-10-23T04:00:00Z')),['2026-10-22','2026-10-29']);
+assert.deepEqual(dueWindow('Asia/Tokyo',new Date('2026-10-23T04:00:00Z')),['2026-10-23','2026-10-30']);

@@ -89,9 +89,31 @@ class Advance(BaseModel):
 
 @router.get('/{identity}/block-runs')
 def listing(identity:UUID,user=Depends(current_user)):
-    with connection(user['id']) as db:
+    with connection(user['id']) as db,app_request(db,user) as user:
         record(db,identity)
-        return db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND (state NOT IN ('completed','cancelled') OR id IN (SELECT id FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC",(identity,identity)).fetchall()
+        runs=db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND (state NOT IN ('completed','cancelled') OR id IN (SELECT id FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC",(identity,identity)).fetchall()
+        return [public_run(db,run,user) for run in runs]
+
+
+def public_run(db,run,user):
+    if run['value'].get('contents'):
+        from .code_content import authorize_snapshot
+        from psycopg.errors import InsufficientPrivilege
+        try:
+            with db.transaction():
+                authorize_snapshot(db,run['value']['contents'],user)
+                origin=run_actor(db,run,user)
+                authorize_snapshot(db,run['value']['contents'],origin)
+                from .code_block_sources import references
+                from .code_app_access import source_access
+                from .context import read
+                refs=references(run['value']['plan'])
+                for principal in (user,origin):
+                    if REVISION in principal:source_access(db,principal,[],refs)
+                    for ref in refs:read(db,ref,metadata_only=True)
+        except (HTTPException,InsufficientPrivilege):
+            return {**run,'value':dict(redacted=True,text='',initial='',steps=[],plan=dict(version=3,nodes=[]))}
+    return run
 
 
 @router.post('/{identity}/block-runs')
@@ -101,7 +123,7 @@ def start(identity:UUID,body:Start,user=Depends(current_user)):
         replay=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND idempotency_key=%s',(identity,body.idempotency_key)).fetchone()
         if replay:
             if replay['testing']!=body.testing or replay['value']['initial']!=body.input or replay['entry_revision']!=body.revision:raise HTTPException(409,'Durchlauf-ID wurde bereits anders verwendet.')
-            return replay
+            return public_run(db,replay,user)
         if item['kind']!='automation' or item['archived'] or item['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert oder nicht verfügbar.')
         if json.loads(item['definition'].get('flow','{}')).get('version')==3:
             from .code_block_runtime import start as start_v3
@@ -181,7 +203,7 @@ def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
         if run['revision']!=body.revision:raise HTTPException(409,'Durchlauf inzwischen geändert. Bitte neu laden.')
         if run['value']['plan']['version']==3:
             from .code_block_runtime import advance as advance_v3
-            return advance_v3(db,item,run,body.action,user)
+            return public_run(db,advance_v3(db,item,run,body.action,user),user)
         user=run_actor(db,run,user)
         if run['state'] in TERMINAL:return run
         value=run['value'];step=value['steps'][run['cursor']];node=value['plan']['nodes'][run['cursor']]
@@ -323,7 +345,12 @@ def preview(identity:UUID,body:PreviewPlan,user=Depends(current_user)):
             from .code_block_sources import configured as configured_v3,labels as labels_v3
             try:plan=configured_v3(parse(item['definition']['flow']))
             except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
-            return dict(labels=labels_v3(db,plan,user),writes=False)
+            from .code_block_v3 import config
+            source=config(plan['nodes'][0]);contents=None
+            if source.get('blocks'):
+                from .code_content import baseline,resolve
+                contents=resolve(db,source['blocks'],user,since=baseline(db,item['id'],item['revision']),metadata_only=True,zone=source.get('trigger',{}).get('timezone','Europe/Zurich'))
+            return dict(labels=labels_v3(db,plan,user,contents),writes=False)
         try:plan=configured(parse(item['definition'].get('flow','')))
         except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
         check_sources(db,plan,user);labels=[]

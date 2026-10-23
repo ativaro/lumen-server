@@ -1,3 +1,4 @@
+import {validateContents} from './code-content.ts';
 export type Node={id:string;kind:string;title:string;config:string};
 export type SentencePlan={version:2|3;nodes:Node[]};
 export type Project={id:string;title:string};
@@ -26,7 +27,8 @@ export function sourceWithKind(value:Record<string,any>,kind:string):Record<stri
  return next;
 }
 export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
- const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):{...value};
+ const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
+ if(value.blocks)next.blocks=structuredClone(value.blocks);
  if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
  return next;
 }
@@ -55,7 +57,8 @@ function reference(v:any){if(!objectValue(v)||!['id','kind','revision'].every(k=
 function projectReference(v:any){if(!objectValue(v)||Object.keys(v).some(k=>!['project_id','revision'].includes(k))||'project_id' in v&&(typeof v.project_id!=='string'||v.project_id!==''&&!uuid(v.project_id))||'revision' in v&&(!Number.isInteger(v.revision)||v.revision<0))throw Error('Ungültige Projektreferenz.');}
 function source(v:any){
  const allowed:Record<string,string[]>={text:['text'],file:['ref'],message:['text','sender','subject','has_attachment'],calendar:['text','subject'],project:['project_id','revision']};
- if(!objectValue(v)||!allowed[v.kind]||Object.keys(v).some(k=>!['kind','trigger',...allowed[v.kind]].includes(k)))throw Error('Eine verfügbare Eingabequelle wählen.');
+ if(!objectValue(v)||!allowed[v.kind]||Object.keys(v).some(k=>!['kind','trigger','blocks',...allowed[v.kind]].includes(k)))throw Error('Eine verfügbare Eingabequelle wählen.');
+ if('blocks' in v)validateContents(v.blocks);
  for(const k of allowed[v.kind])if(k in v){if(k==='ref'){if(v.ref!==null)reference(v.ref);}else if(k==='has_attachment'){if(typeof v[k]!=='boolean')throw Error('Ungültige Eingabe.');}else if(!['project_id','revision'].includes(k)&&(typeof v[k]!=='string'||[...v[k]].length>8000||v[k].includes('\0')))throw Error('Ungültige Eingabe.');}
  if(v.kind==='project')projectReference(Object.fromEntries(['project_id','revision'].filter(k=>k in v).map(k=>[k,v[k]])));
  if('trigger' in v){const t=v.trigger;if(!objectValue(t))throw Error('Ungültige Auslöserfelder.');
