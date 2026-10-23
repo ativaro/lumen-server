@@ -5,7 +5,7 @@ from fastapi import HTTPException
 from .db import connection
 from .identity import digest
 
-AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media', 'services')
+AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'drive_sharing', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media', 'services', 'inbox', 'household', 'backup', 'device_control')
 TOOL_AREAS = {
     'lumen_app_diagnose': ('tasks',),
     'lumen_media_list': ('media',),
@@ -96,7 +96,15 @@ def object_id(request):
 
 def authorize(request, user):
     path = getattr(request.scope.get('route'), 'path', '')
+    # This router is included under /api; FastAPI retains its local path.
+    if path == '/devices/{identity}/data-access':
+        path = '/api' + path
     method = request.method
+    from .mobile_app_routes import areas
+    if required_areas := areas(method, path):
+        for name in required_areas:
+            area(user, name)
+        return
     if (method, path) in {('GET','/api/me'), ('POST','/api/auth/logout'), ('POST','/api/auth/mobile/revocation'), ('GET','/api/mobile/catalog'), ('GET','/api/mobile/events/stream')}:
         return
     if path == '/api/mobile/push' and method in ('GET', 'PUT', 'DELETE'):
@@ -132,7 +140,9 @@ def authorize(request, user):
         required = 'drive' if 'drive' in user['capabilities'] else 'photos'
     elif (method, path) == ('GET','/api/drive/inventory'):
         required = 'drive'
-    elif path in ('/api/files/{identity}', '/api/files/{identity}/content', '/api/files/{identity}/favorite'):
+    elif path in ('/api/files/{identity}', '/api/files/{identity}/content', '/api/files/{identity}/favorite',
+                  '/api/files/{identity}/access', '/api/files/{identity}/activity',
+                  '/api/files/{identity}/versions', '/api/files/{identity}/restore', '/api/files/{identity}/save'):
         with connection(user['id']) as db:
             row = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s', (object_id(request),)).fetchone()
         if not row:
@@ -210,11 +220,17 @@ def task_sources(db, task):
         return
     kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
     required = {'translate'} if task.get('kind') == 'text_transform' else {'media'} if task.get('kind') in AUDIO_KINDS else set()
+    if task.get('kind') == 'text_transform' and task.get('id'):
+        # Only an immutable server-created Code proof replaces the Translate grant.
+        # A caller-supplied kind or idempotency prefix is never sufficient.
+        bound = db.execute('SELECT lumen_lock_code_plan_task(%s) AS valid', (task['id'],)).fetchone()['valid']
+        if bound:
+            required = {'code', 'tasks'}
     required |= {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
-    areas={'note':'notes','file':'drive','conversation':'tasks'}
+    areas={'note':'notes','file':None,'conversation':'tasks'}
     if any(a['kind'] not in areas for a in task['attachments']):
         raise HTTPException(403,'Unbekannte Kontextart für dieses mobile Gerät.')
-    required |= {areas[a['kind']] for a in task['attachments']}
+    required |= {areas[a['kind']] for a in task['attachments'] if areas[a['kind']] is not None}
     from .context import read
     for ref in task['attachments']:
         if ref['kind']=='conversation' and ref['mode']=='reference':read(db,ref,metadata_only=True,destination=task.get('workspace_id'))
@@ -222,7 +238,13 @@ def task_sources(db, task):
     if task.get('media_file'):
         files.append(task['media_file'])
     if files:
-        rows = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
-        required |= {file_area(r) for r in rows}
+        rows = db.execute('SELECT id,version,trashed,purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
+        visible = {str(row['id']): row for row in rows if not row['trashed']}
+        if set(map(str,files)) != set(visible):
+            raise HTTPException(403, 'Eine Kontextdatei ist nicht mehr freigegeben.')
+        for ref in task['attachments']:
+            if ref['kind']=='file' and visible[str(ref['id'])]['version']!=ref['revision']:
+                raise HTTPException(409, 'Die gewählte Kontextdatei wurde geändert. Bitte erneut auswählen.')
+        required |= {file_area(r) for r in visible.values()}
     if not required <= scopes:
         raise HTTPException(403, 'Kontext ist für dieses mobile Gerät nicht freigegeben.')

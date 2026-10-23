@@ -1,4 +1,4 @@
-import { desktopSessionApp, isDesktopApp, isDesktopPresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { AppIcon } from "./app-icon";
@@ -16,6 +16,7 @@ import { tr, useLanguage, LanguageSwitch } from "./i18n";
 import { NativeSystem } from "./native-apps";
 import { Media } from "./media";
 import { Household } from "./household";
+import { CalendarView } from "./calendar";
 import { Inbox } from "./inbox";
 import { Translate } from "./translate";
 import { Projects } from "./projects";
@@ -54,6 +55,7 @@ import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css";
 import "./style.css";
 import "./panorama.css";
+import "./mobile-shell.css";
 const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
 const nav = [
@@ -258,6 +260,7 @@ function Auth({ done, token = "" }: { done: () => void; token?: string }) {
 type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
+  const [mobile] = useState(isMobilePresentation);
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [pendingInvitation, setPendingInvitation] = useState(() => desktop ? "" : invitationToken(location.hash));
   useEffect(() => {
@@ -318,7 +321,7 @@ function App() {
     if (unsaved && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
     setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
-  useAccountPreferences(desktop ? undefined : profile?.user.id);
+  useAccountPreferences(desktop || mobile ? undefined : profile?.user.id);
   useEffect(() => {
     if (loading) return;
     const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
@@ -623,12 +626,12 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (desktop ? "embedded-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
-      {!desktop && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
+    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+      {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
       </a>
-      {!desktop && <><header className="server-nav">
+      {!desktop && !mobile && <><header className="server-nav">
         <button className="panorama-menu" aria-label={tr("Apps öffnen")}
           aria-expanded={navigationOpen} aria-controls="panorama-navigation"
           onClick={() => setNavigationOpen(v => !v)}><Grid2X2 size={20}/></button>
@@ -1011,7 +1014,7 @@ function App() {
           {page === "media" && (
             <Media
               key={profile.user.id + ":" + referenceRevision}
-              embedded={desktop}
+              embedded={desktop || mobile}
               initialRecord={jump?.kind === "record" ? jump.id : undefined}
               canCreate={canCreate}
               admin={profile.user.admin}
@@ -1025,18 +1028,19 @@ function App() {
           {page === "inbox" && (
             <Inbox
               key={profile.user.id}
-              embedded={desktop}
+              embedded={desktop || mobile}
               canCreate={canCreate}
               admin={profile.user.admin}
               onDirty={setUnsaved}
             />
           )}
-          {!desktop && (["projects", "household"].includes(page)) && (
+          {!desktop && !mobile && (["projects", "household"].includes(page)) && (
             <nav className="inline-actions" aria-label={tr("Projekt-Inhalte")}>
               <button aria-current={page === "projects" ? "page" : undefined} onClick={() => go("projects")}>{tr("Projekte")}</button>
               <button aria-current={page === "household" ? "page" : undefined} onClick={() => go("household")}>{tr("Geräte & Verträge")}</button>
             </nav>
           )}
+          {page === "calendar" && <CalendarView canCreate={canCreate} onDirty={setUnsaved} />}
           {page === "household" && (
             <Household
               key={profile.user.id}

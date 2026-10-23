@@ -358,3 +358,15 @@ def findings(identity: UUID, user=Depends(current_user)):
             ORDER BY due NULLS LAST,key""",
             (identity,),
         ).fetchall()
+
+
+class ManualRun(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    revision: int = Field(ge=1)
+    idempotency_key: UUID
+
+
+@router.post('/routines/{identity}/runs')
+def manual_run(identity: UUID, body: ManualRun, user=Depends(current_user)):
+    from .code_routine_runs import start
+    return start(identity, body, user)

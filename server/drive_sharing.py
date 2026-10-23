@@ -30,15 +30,33 @@ def target(db, kind, identity, *, locked=False):
     return row, row["family"] if kind == "file" else row["id"]
 
 
+def personal_manager(user):
+    if user.get('task_id'):
+        return False
+    if not user.get('device_id'):
+        return True
+    return user.get('device_kind') == 'mobile' and {'drive', 'drive_sharing'} <= set(user.get('capabilities', []))
+
+
+def mobile_access(db, user, kind, row):
+    from .files import mobile_folder_access
+    mobile_folder_access(db, user, row['workspace_id'], row['id'] if kind == 'folder' else row['folder_id'])
+
+
 def manager(db, kind, identity, revision, user):
-    if user.get("device_id") or user.get("task_id"):
+    if not personal_manager(user):
         raise HTTPException(403, "Freigaben nur persönlich in Lumen Drive ändern.")
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import lock
+        lock(db, user, 'drive'); lock(db, user, 'drive_sharing')
     row, resource = target(db, kind, identity)
+    mobile_access(db, user, kind, row)
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["workspace_id"]),))
     row, resource = target(db, kind, identity)
     if not db.execute("SELECT lumen_drive_can_share(%s,%s) AS allowed", (kind,resource)).fetchone()["allowed"]:
         raise HTTPException(403, "Nur der Eigentümer kann diese Freigaben ändern.")
     row, resource = target(db, kind, identity, locked=True)
+    mobile_access(db, user, kind, row)
     if row["revision"] != revision or (kind == "file" and not row["current"]):
         raise HTTPException(409, "Datei oder Ordner inzwischen geändert. Bitte neu laden.")
     return row, resource
@@ -46,8 +64,10 @@ def manager(db, kind, identity, revision, user):
 
 def view(db, kind, identity, user):
     row, resource = target(db, kind, identity)
+    mobile_access(db, user, kind, row)
     db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["workspace_id"]),))
     row, resource = target(db, kind, identity)
+    mobile_access(db, user, kind, row)
     direct = db.execute("SELECT id,recipient_id,created,role FROM drive_shares WHERE resource_kind=%s AND resource_id=%s ORDER BY created,id", (kind,resource)).fetchall()
     parent = row.get("folder_id") if kind == "file" else row["parent_id"]
     inherited = db.execute("""WITH RECURSIVE parents AS (
@@ -64,7 +84,7 @@ def view(db, kind, identity, user):
     def member(grant):
         return dict(id=grant["id"],recipient=names[grant["recipient_id"]],created=grant["created"],role=grant["role"])
     allowed = db.execute("SELECT lumen_drive_can_share(%s,%s) AS allowed", (kind,resource)).fetchone()["allowed"]
-    return dict(owner=owner,can_manage=allowed and not user.get("device_id") and not user.get("task_id"),revision=row["revision"],
+    return dict(owner=owner,can_manage=allowed and personal_manager(user),revision=row["revision"],
                 members=[member(s) for s in direct],inherited=[dict(member(s),folder={"id":s["folder_id"],"name":s["folder_name"]}) for s in inherited])
 
 

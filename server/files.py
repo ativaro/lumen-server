@@ -23,6 +23,18 @@ from .storage import Objects, target as storage_target, _register_publication, _
 router = APIRouter(prefix="/api")
 
 
+def hide_photos(user):
+    return user.get('device_kind') == 'mobile' and 'photos' not in user.get('capabilities', [])
+
+
+def mobile_folder_access(db, user, workspace, folder):
+    if user.get('device_kind') != 'mobile':
+        return
+    from .mobile_devices import lock
+    photo = db.execute('SELECT lumen_photo_contains(%s,%s) AS photo', (workspace, folder)).fetchone()['photo']
+    lock(db, user, 'photos' if photo else 'drive')
+
+
 def storage():
     root = Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "files"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -46,8 +58,9 @@ def files(
             AND (%s::text IS NULL OR name=%s)
             AND (%s::uuid IS NULL OR folder_id=%s)
             AND (NOT %s OR folder_id IS NOT DISTINCT FROM %s::uuid)
+            AND (NOT %s OR NOT lumen_photo_contains(f.workspace_id,f.folder_id))
             ORDER BY updated DESC LIMIT 1000""",
-            (user["id"], workspace, workspace, trash, name, name, folder, folder, destination, folder),
+            (user["id"], workspace, workspace, trash, name, name, folder, folder, destination, folder, hide_photos(user)),
         ).fetchall()
 
     return [public_file(row) for row in rows]
@@ -62,8 +75,8 @@ def search(user, query="", offset=0, *, destination=None):
         rows = db.execute(
             """SELECT id,name,mime,size,version,folder_id,updated FROM files
             WHERE current AND NOT trashed AND purpose='user' AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s))
-            AND name ILIKE %s ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
-            (allowed, allowed, pattern, offset),
+            AND name ILIKE %s AND (NOT %s OR NOT lumen_photo_contains(workspace_id,folder_id)) ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
+            (allowed, allowed, pattern, hide_photos(user), offset),
         ).fetchall()
 
     return [
@@ -127,7 +140,7 @@ def upload_destination(user, folder=None, replaces=None, legacy=None):
             raise HTTPException(404,"Die zu ersetzende Datei ist nicht verfügbar.")
         scope=previous["workspace_id"] if previous else None
         if folder and (not previous or folder!=previous["folder_id"]):
-            row=db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed",(folder,)).fetchone()
+            row=db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))",(folder,hide_photos(user))).fetchone()
             if not row:
                 raise HTTPException(404,"Zielordner nicht gefunden.")
             if scope is not None and row["workspace_id"]!=scope:
@@ -155,7 +168,8 @@ def list_folders(user, *, destination=None):
         allowed = file_audience_storages(db, destination)
         rows = db.execute("""SELECT d.*,(coalesce(lumen_role(d.workspace_id) IN ('manager','editor'),false) OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
             (SELECT count(*) FROM files f WHERE f.folder_id=d.id AND f.purpose='user' AND f.current AND NOT f.trashed) AS count
-            FROM file_folders d WHERE NOT trashed AND (%s::uuid[] IS NULL OR d.workspace_id=ANY(%s)) ORDER BY name,id""", (allowed,allowed)).fetchall()
+            FROM file_folders d WHERE NOT trashed AND (%s::uuid[] IS NULL OR d.workspace_id=ANY(%s))
+            AND (NOT %s OR NOT lumen_photo_contains(d.workspace_id,d.id)) ORDER BY name,id""", (allowed,allowed,hide_photos(user))).fetchall()
     return [public_file(row) for row in rows]
 
 
@@ -164,15 +178,17 @@ def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: 
     with connection(user["id"]) as db:
         scopes = set()
         if library:
+            if hide_photos(user):
+                raise HTTPException(403, 'Photos ist für dieses Gerät nicht freigegeben.')
             from .photo_library import library_record
             scopes.add(library_record(db, library)["workspace_id"])
         for identity in set(file):
-            row = db.execute("SELECT workspace_id FROM files WHERE id=%s AND purpose='user' AND current", (identity,)).fetchone()
+            row = db.execute("SELECT workspace_id FROM files WHERE id=%s AND purpose='user' AND current AND (NOT %s OR NOT lumen_photo_contains(workspace_id,folder_id))", (identity,hide_photos(user))).fetchone()
             if not row:
                 raise HTTPException(404, "Datei nicht verfügbar.")
             scopes.add(row["workspace_id"])
         if folder:
-            row = db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed", (folder,)).fetchone()
+            row = db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))", (folder,hide_photos(user))).fetchone()
             if not row:
                 raise HTTPException(404, "Ordner nicht verfügbar.")
             scopes.add(row["workspace_id"])
@@ -180,7 +196,8 @@ def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: 
             return []
         scope = next(iter(scopes), None)
         rows = db.execute("""SELECT *,true AS can_write FROM file_folders WHERE NOT trashed
-            AND lumen_drive_folder_write(workspace_id,id) AND (%s::uuid IS NULL OR workspace_id=%s) ORDER BY name,id""", (scope, scope)).fetchall()
+            AND lumen_drive_folder_write(workspace_id,id) AND (%s::uuid IS NULL OR workspace_id=%s)
+            AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id)) ORDER BY name,id""", (scope, scope,hide_photos(user))).fetchall()
     return [public_file(row) for row in rows]
 
 
@@ -271,6 +288,8 @@ def edit_file(identity: UUID, body: FileEdit, user=Depends(current_user)):
                 raise HTTPException(409, "Die Datei wurde inzwischen geändert. Bitte neu laden.")
             if body.folder_id != row["folder_id"]:
                 write_access(db,row["workspace_id"],folder=body.folder_id)
+                mobile_folder_access(db, user, row['workspace_id'], body.folder_id)
+            mobile_folder_access(db, user, row['workspace_id'], row['folder_id'])
             check_folder(db,row["workspace_id"],body.folder_id,existing=body.folder_id==row["folder_id"])
             db.execute(
                 """UPDATE files SET name=%s,folder_id=%s,trashed=%s,revision=revision+1,updated=now()

@@ -1,6 +1,7 @@
 """Explicit task context: revision-bound references or user-confirmed snapshots."""
 
 import hashlib
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
@@ -16,8 +17,50 @@ from .code_app_access import request as code_request,source_access,source_areas,
 from . import audio_app_access
 
 
+@contextmanager
 def app_request(db, user):
-    return audio_app_access.request(db, user) if user.get("desktop_app") == "audio" else code_request(db, user)
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import lock
+        lock(db, user, 'tasks')
+        yield user
+        lock(db, user, 'tasks')
+        return
+    with (audio_app_access.request(db, user) if user.get("desktop_app") == "audio" else code_request(db, user)) as actor:
+        yield actor
+
+
+def mobile_source_access(db, user, ref):
+    if user.get('device_kind') != 'mobile':
+        return
+    from .mobile_devices import lock, file_area
+    if ref['kind'] == 'file':
+        row = db.execute("SELECT purpose,version,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s AND current AND NOT trashed", (ref['id'],)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Die Kontextdatei ist nicht mehr freigegeben.')
+        with db.transaction():
+            lock(db, user, file_area(row))
+            if row['purpose'] != 'user':
+                from .files import _read_file
+                _read_file(db, UUID(ref['id']), user)
+        if row['version'] != ref['revision']:
+            raise HTTPException(409, 'Die Dateiversion stimmt nicht überein.')
+    else:
+        with db.transaction():
+            lock(db, user, {'note': 'notes', 'conversation': 'tasks'}[ref['kind']])
+
+
+def mobile_source_areas(db, user):
+    from .mobile_devices import lock
+    areas = {'tasks'}
+    for name in ('notes', 'drive', 'photos', 'artifacts'):
+        try:
+            with db.transaction():
+                lock(db, user, name)
+                areas.add(name)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+    return areas
 
 
 def restricted(user):
@@ -237,10 +280,14 @@ def text(db, refs, *, destination=None):
 @router.post("/context/preview")
 def preview(body: ContextRef, offset: int=Query(0,ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db,app_request(db,user) as user:
+        ref = body.model_dump(mode='json')
+        mobile_source_access(db, user, ref)
         if restricted(user):
-            source_access(db,user,[],[body.model_dump(mode='json')])
-            if body.kind=='file':source_metadata(db,body.model_dump(mode='json'),current_user_file=True)
-        return {**body.model_dump(mode="json"), **read(db, body.model_dump(mode="json"), offset=offset)}
+            source_access(db,user,[],[ref])
+            if body.kind=='file':source_metadata(db,ref,current_user_file=True)
+        value = {**ref, **read(db, ref, offset=offset)}
+        mobile_source_access(db, user, ref)
+        return value
 
 
 
@@ -248,8 +295,11 @@ def preview(body: ContextRef, offset: int=Query(0,ge=0), user=Depends(current_us
 def source_capability(body: ContextRef,user=Depends(current_user)):
     ref=body.model_dump(mode='json')
     with connection(user['id']) as db,app_request(db,user) as user:
+        mobile_source_access(db, user, ref)
         if restricted(user):source_access(db,user,[],[ref])
-        return source_metadata(db,ref,current_user_file=restricted(user))
+        value = source_metadata(db,ref,current_user_file=restricted(user))
+        mobile_source_access(db, user, ref)
+        return value
 
 
 def source_metadata(db,ref,*,current_user_file=False):
@@ -268,20 +318,27 @@ def source_metadata(db,ref,*,current_user_file=False):
 @router.get('/context/sources')
 def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
     with connection(user['id']) as db,app_request(db,user) as user:
-        areas=audio_app_access.source_areas(db,user) if audio_app_access.REVISION in user else source_areas(db,user)
-        notes=areas is None or 'memory' in areas
-        drive=areas is None or {'artifacts','drive'}<=areas
-        photos=areas is None or {'artifacts','photos'}<=areas
+        mobile = user.get('device_kind') == 'mobile'
+        areas=mobile_source_areas(db,user) if mobile else audio_app_access.source_areas(db,user) if audio_app_access.REVISION in user else source_areas(db,user)
+        notes=areas is None or ('notes' if mobile else 'memory') in areas
+        drive=areas is None or ('drive' in areas if mobile else {'artifacts','drive'}<=areas)
+        photos=areas is None or ('photos' in areas if mobile else {'artifacts','photos'}<=areas)
+        artifacts=mobile and 'artifacts' in areas
         rows=db.execute("""SELECT * FROM (
           SELECT id,title,'note' AS kind,revision,updated FROM documents WHERE %s AND kind='note' AND ai_allowed AND NOT deleted
-          UNION ALL SELECT id,name,'file',version,updated FROM files WHERE purpose='user' AND current AND NOT trashed
-            AND CASE WHEN lumen_photo_contains(workspace_id,folder_id) THEN %s ELSE %s END
+          UNION ALL SELECT id,name,'file',version,updated FROM files WHERE current AND NOT trashed
+            AND ((purpose='user' AND CASE WHEN lumen_photo_contains(workspace_id,folder_id) THEN %s ELSE %s END)
+                 OR (purpose='task_result' AND %s))
           UNION ALL SELECT id,title,'conversation',context_revision,updated FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed
-        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,offset)).fetchall()
+        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,artifacts,offset)).fetchall()
         items=[]
         for row in rows[:100]:
             ref=dict(id=str(row['id']),kind=row['kind'],revision=row['revision'],mode='reference')
-            try:items.append(source_metadata(db,ref))
+            try:
+                mobile_source_access(db, user, ref)
+                value = source_metadata(db,ref)
+                mobile_source_access(db, user, ref)
+                items.append(value)
             except HTTPException as error:
                 if error.status_code not in (403,404):
                     items.append(dict(**ref,title=row['title'],supported=False,readable=None,format=row['kind'],limits={},reason=str(error.detail)))

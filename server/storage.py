@@ -698,6 +698,7 @@ def _code_references(db, keys):
                 SELECT snapshot AS value FROM code_project_repos
                 UNION ALL SELECT base_snapshot FROM code_project_runs
                 UNION ALL SELECT result_snapshot FROM code_project_runs WHERE result_snapshot IS NOT NULL
+                UNION ALL SELECT manual_snapshot FROM code_project_runs WHERE manual_snapshot IS NOT NULL
             ) SELECT p.target_id,p.key,
                 coalesce(bool_or(jsonb_typeof(value) IS DISTINCT FROM 'object'
                   OR jsonb_typeof(value->'storage_target') IS DISTINCT FROM 'string'

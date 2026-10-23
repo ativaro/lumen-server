@@ -1,0 +1,18 @@
+/* Native Mobile owns navigation; existing editors retain their state and actions. */
+.shell.mobile-app { min-height: 100dvh; display: block; background: var(--window); }
+.mobile-app > .main { display: block; min-height: 0; }
+.mobile-app > .main > aside,
+.mobile-app .panorama-overflow,
+.mobile-app .panorama-rail-footer { display: none; }
+.mobile-app > .main > .content { width: 100%; max-width: none; margin: 0; padding: 20px 16px 32px; }
+.mobile-app .page-title { align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.mobile-app h1, .mobile-app h2 { overflow-wrap: anywhere; }
+.mobile-app input, .mobile-app textarea, .mobile-app select { font-size: 16px; }
+.mobile-app button, .mobile-app summary { min-height: 44px; }
+.mobile-app .photos { min-width: 0; }
+@media (max-width: 600px) {
+  .mobile-app .modal, .mobile-app dialog { max-width: calc(100vw - 24px); }
+  .mobile-app .inline-actions { flex-wrap: wrap; }
+  .mobile-app .photos-layout { display: block; }
+  .mobile-app .photos-sidebar { position: static; width: auto; }
+}

@@ -298,3 +298,5 @@ app.include_router(knowledge_context_router)
 
 from .mobile_catalog import router as mobile_catalog_router
 app.include_router(mobile_catalog_router)
+from .note_versions import router as note_versions_router
+app.include_router(note_versions_router)

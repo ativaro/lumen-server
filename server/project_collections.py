@@ -59,10 +59,38 @@ def paired(user=Depends(device_user)):
     return user
 
 
-def grant(user, kind):
+def grant(user, kind, *, db=None, identity=None):
+    if user.get('device_kind') == 'mobile' and db is not None and identity is not None and kind in ('file', 'folder'):
+        from .mobile_devices import lock, file_area
+        if kind == 'file':
+            row=db.execute("""SELECT f.purpose,lumen_photo_contains(f.workspace_id,f.folder_id) AS photo
+                FROM files a JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+                WHERE a.id=%s AND NOT a.trashed AND f.current AND NOT f.trashed""",(identity,)).fetchone()
+            if not row:raise HTTPException(404,'Die Projektdatei ist nicht mehr freigegeben.')
+            area=file_area(row)
+        else:
+            row=db.execute('SELECT lumen_photo_contains(workspace_id,id) AS photo FROM file_folders WHERE id=%s AND NOT trashed',(identity,)).fetchone()
+            if not row:raise HTTPException(404,'Der Projektordner ist nicht mehr freigegeben.')
+            area='photos' if row['photo'] else 'drive'
+        with db.transaction():
+            lock(db,user,area)
+        return
     if "device_id" in user:
         require(user, {"file": "drive", "photo": "photos", "note": "notes", "conversation": "tasks",
                        "task": "tasks", "project_task": "projects", "folder": "drive", "url": "projects"}[kind])
+
+
+def mobile_file_areas(db,user):
+    from .mobile_devices import lock
+    areas=set()
+    for area in ('drive','photos'):
+        try:
+            with db.transaction():
+                lock(db,user,area)
+                areas.add(area)
+        except HTTPException as error:
+            if error.status_code!=403:raise
+    return areas
 
 
 def project(db, identity, write=False, revision=None):
@@ -107,14 +135,18 @@ def file_link_anchor(db, project_id, source_id, *, historical=False):
 
 
 def linked_resources(db, identity, user):
+    if user.get('device_kind')=='mobile':
+        from .mobile_devices import lock
+        lock(db,user,'projects')
     result = {"notes": [], "files": [], "tasks": []}
     seen_files = set()
     for link in db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind IN ('note','file','task','conversation')", (identity,)).fetchall():
         try:
-            grant(user, link["kind"])
+            grant(user, link["kind"], db=db, identity=link["resource_id"])
+            value = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
+            if value:grant(user,link['kind'],db=db,identity=value['id'])
         except HTTPException:
             continue
-        value = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
         if value:
             if link["kind"] == "file":
                 if value['id'] not in seen_files:
@@ -232,13 +264,17 @@ def paired_read(identity: UUID, offset: int = Query(0, ge=0, le=5000), user=Depe
 @router.get("/{identity}")
 def read(identity: UUID, offset: int = Query(0, ge=0, le=5000), user=Depends(current_user)):
     with connection(user["id"]) as db:
+        if user.get('device_kind')=='mobile':
+            from .mobile_devices import lock
+            lock(db,user,'projects')
         item = project(db, identity)
         links = db.execute("SELECT kind,resource_id,created FROM project_collection_links WHERE project_id=%s ORDER BY created,kind,resource_id LIMIT 51 OFFSET %s", (identity, offset)).fetchall()
         result = []
         for link in links[:50]:
             try:
-                grant(user, link["kind"])
+                grant(user, link["kind"], db=db, identity=link["resource_id"])
                 target = file_link_resource(db, link['resource_id']) if link['kind'] == 'file' else resource(db, link["kind"], link["resource_id"])
+                if target:grant(user,link['kind'],db=db,identity=target['id'])
             except HTTPException:
                 target = None
             result.append(dict(link, available=target is not None, resource=target))
@@ -304,9 +340,11 @@ def change_link(identity, body, user, remove=False):
         if remove:
             db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s", (identity, body.kind, body.resource_id))
         else:
-            grant(user, body.kind)
-            if resource(db, body.kind, body.resource_id) is None:
+            grant(user, body.kind, db=db, identity=body.resource_id)
+            target=resource(db, body.kind, body.resource_id)
+            if target is None:
                 raise HTTPException(404, "Inhalt nicht verfügbar oder nicht freigegeben.")
+            grant(user,body.kind,db=db,identity=target['id'])
             if body.kind != 'file' or not file_link_anchor(db, identity, body.resource_id):
                 db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (identity, body.kind, body.resource_id))
         row = db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *", (identity,)).fetchone()
@@ -320,7 +358,8 @@ def paired_resources(kind: Kind, query: str = Query("", max_length=200), offset:
 
 @router.get("/resources/search")
 def resources(kind: Kind, query: str = Query("", max_length=200), offset: int = Query(0, ge=0, le=5000), user=Depends(current_user), category: Literal["all", "results"] = "all"):
-    grant(user, kind)
+    mobile_files=user.get('device_kind')=='mobile' and kind in ('file','folder')
+    if not mobile_files:grant(user, kind)
     if category == "results" and kind not in ("task", "project_task"):
         raise HTTPException(422, "Analysen und Recherchen benötigen eine Aufgabe.")
     selections = {
@@ -334,8 +373,24 @@ def resources(kind: Kind, query: str = Query("", max_length=200), offset: int = 
     }
     result_filter = " AND task_kind IN ('analysis','research','summary','photo_analyze')" if category == "results" else ""
     with connection(user["id"]) as db:
-        rows = db.execute("SELECT * FROM (" + selections[kind] + ") resources WHERE strpos(lower(title),lower(%s))>0" + result_filter + " ORDER BY updated DESC,id LIMIT 51 OFFSET %s", (query, offset)).fetchall()
-    return dict(items=[dict(row, kind=kind) for row in rows[:50]], next_offset=offset + 50 if len(rows) > 50 else None)
+        if user.get('device_kind')=='mobile':
+            from .mobile_devices import lock
+            lock(db,user,'projects')
+        parameters=[]
+        if mobile_files:
+            areas=mobile_file_areas(db,user)
+            if not areas:raise HTTPException(403,'Dateien sind für dieses mobile Gerät nicht freigegeben.')
+            selections[kind]+=" AND CASE WHEN lumen_photo_contains(workspace_id,"+('folder_id' if kind=='file' else 'id')+") THEN %s ELSE %s END"
+            parameters=[ 'photos' in areas, 'drive' in areas ]
+        rows = db.execute("SELECT * FROM (" + selections[kind] + ") resources WHERE strpos(lower(title),lower(%s))>0" + result_filter + " ORDER BY updated DESC,id LIMIT 51 OFFSET %s", (*parameters, query, offset)).fetchall()
+        items=[]
+        for row in rows[:50]:
+            try:
+                grant(user,kind,db=db,identity=row['id'])
+                items.append(dict(row,kind=kind))
+            except HTTPException as error:
+                if error.status_code not in (403,404):raise
+    return dict(items=items, next_offset=offset + 50 if len(rows) > 50 else None)
 
 
 def visible_item(db, item, user):
@@ -343,7 +398,7 @@ def visible_item(db, item, user):
     for ref in item["attachments"]:
         kind = "file" if ref["kind"] == "photo" else ref["kind"]
         try:
-            grant(user, ref['kind'])
+            grant(user, ref['kind'], db=db, identity=ref['id'])
             if kind == 'conversation':
                 from .context import source_metadata
                 source = source_metadata(db, {key: ref[key] for key in ('id','kind','revision','mode')})
@@ -463,7 +518,7 @@ def capture(identity: UUID, body: Capture, user=Depends(current_user)):
         notes=(current['notes']+'\n\n' if current['notes'] else '')+text
         if len(notes)>12000:raise HTTPException(413,'Der Projektinhalt überschreitet 12.000 Zeichen. Einen kleineren Text auswählen.')
         for ref in body.files:
-            grant(user,'file')
+            grant(user,'file',db=db,identity=ref.id)
             value=resource(db,'file',ref.id)
             if not value or value['revision']!=ref.revision:raise HTTPException(409,'Eine bestätigte Drive-Datei wurde geändert oder entzogen.')
             if not file_link_anchor(db,identity,ref.id):
@@ -486,11 +541,16 @@ def question_sources(identity: UUID, offset: int = Query(0, ge=0, le=5000), user
 
 def question_source_page(db,identity,offset,user):
     from .context import FOLDER_TREE
+    if user.get('device_kind')=='mobile':
+        from .mobile_devices import lock
+        lock(db,user,'projects')
     current = project(db, identity)
     folders = project_folders(db, identity)
     try:
-        grant(user, 'file')
-        can_read_files = True
+        if user.get('device_kind')=='mobile':can_read_files=bool(mobile_file_areas(db,user))
+        else:
+            grant(user, 'file')
+            can_read_files = True
     except HTTPException:
         can_read_files = False
     links = db.execute(FOLDER_TREE+"""SELECT * FROM (
@@ -508,7 +568,7 @@ def question_source_page(db,identity,offset,user):
     for link in links[:50]:
         value = None
         try:
-            grant(user, link["kind"])
+            grant(user, link["kind"], db=db, identity=link["id"])
             if link['kind']=='conversation':
                 value=db.execute("SELECT id,title,context_revision AS revision FROM tasks WHERE id=%s AND kind='assistant' AND state='completed' AND NOT dismissed",(link['id'],)).fetchone()
             else:value = resource(db, link["kind"], link["id"])
@@ -588,7 +648,7 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
         if not replay and current["revision"] != body.revision:
             raise HTTPException(409, "Projekt inzwischen geändert. Bitte Quellen neu laden.")
         for ref in body.sources:
-            grant(actor, ref.kind)
+            grant(actor, ref.kind, db=db, identity=ref.id)
             if ref.kind=='file':
                 source=resource(db,'file',ref.id)
                 if not source or source['revision']!=ref.revision:

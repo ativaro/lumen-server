@@ -48,12 +48,14 @@ def initialize(db, identity, user, files, *, entry_revision):
                           (identity, user['id'], Jsonb(snapshot))).fetchone()
 
 
-def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key):
+def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key, files=None):
     from .jobs import TaskRequest, submit
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 20000
             or not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 80):
         raise HTTPException(422, 'Ungültiger Coding-Auftrag.')
-    request_hash = hashlib.sha256(json.dumps([prompt, entry_revision, repo_revision], separators=(',', ':')).encode()).hexdigest()
+    request_parts = [prompt, entry_revision, repo_revision]
+    if files is not None:request_parts.append(hashlib.sha256(snapshots.encode(files)).hexdigest())
+    request_hash = hashlib.sha256(json.dumps(request_parts, separators=(',', ':')).encode()).hexdigest()
     from .code_project_results import current_reader
     current_reader(db, user, result=True)
     revision = None
@@ -88,9 +90,13 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     delegated = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
     task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
     db.execute('UPDATE tasks SET tools_enabled=true WHERE id=%s', (task['id'],))
-    run = db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-        (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']))).fetchone()
+    def insert(manual=None):
+        return db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot,manual_snapshot)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+            (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']), Jsonb(manual) if manual is not None else None)).fetchone()
+    if files is None:run=insert()
+    else:
+        with snapshots.store(db,identity,files) as manual:run=insert(manual)
     try:
         db.execute('SELECT lumen_bind_code_project_origin(%s,%s,%s,%s)',
                    (run['id'], user.get('device_id'), revision, user.get('csrf')))
