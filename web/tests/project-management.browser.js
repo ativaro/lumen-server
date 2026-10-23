@@ -2,7 +2,8 @@ async page => {
   const assert = (value, message) => { if (!value) throw Error(message); };
   page.setDefaultTimeout(8000);
   await page.unrouteAll({behavior:'wait'});
-  const origin = 'http://127.0.0.1:18582';
+  const origin = new URL(page.url()).origin;
+  page.removeAllListeners('dialog');page.removeAllListeners('pageerror');
   const phase = 'after';
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   const id = '10000000-0000-4000-8000-000000000001';
@@ -18,7 +19,7 @@ async page => {
     const request=route.request(), path=new URL(request.url()).pathname, method=request.method(); let data=[];
     if (method !== 'GET') writes.push({path,body:request.postDataJSON()});
     if (path === '/api/events/stream') return route.fulfill({contentType:'text/event-stream',body:': fixture\n\n'});
-    if (path === '/api/me') data={user:{id:'fixture',name:'Alex',email:'projects@test.invalid',csrf:'fixture',admin:true},workspaces:[]};
+    if (path === '/api/me') data={user:{id:'fixture',name:'Alex',email:'projects@test.invalid',csrf:'fixture',admin:true},can_create:true};
     if (path === '/api/conversations') data={items:[],next:null};
     if (path === '/api/project-collections') data={items:[project],next_offset:null};
     if (path === '/api/project-collections/'+id) {
@@ -30,7 +31,8 @@ async page => {
       } else data={project,links:[],next_offset:null};
     }
     if (path === '/api/projects/'+id) data={project:{...blank,...project,kind:'project',parent_id:null},role:'manager',items:[initiative,task],notes:[],files:[],tasks:[]};
-    if (path === '/api/projects/'+id+'/items/'+task.id+'/archive') {
+    if(path==='/api/project-collections/'+id+'/tasks')data={items:task.archived===(new URL(request.url()).searchParams.get('trashed')==='true')?[task]:[]};
+    if (path === '/api/project-collections/'+id+'/tasks/'+task.id+'/archive') {
       const body=request.postDataJSON();
       if (body.revision !== task.revision) return route.fulfill({status:409,json:{detail:'Eintrag inzwischen geändert.'}});
       Object.assign(task,body,{revision:task.revision+1});data=task;
@@ -90,16 +92,12 @@ async page => {
   await page.getByLabel('Sprache / Language',{exact:true}).selectOption('de');
   await page.setViewportSize({width:1440,height:960});
   if (phase === 'after') {
-  await page.getByRole('button',{name:'Planung und Projektmaterial',exact:true}).click();
-  await page.getByRole('button',{name:/^Unterlagen vergleichen/}).click();
-  const detail=page.getByRole('region',{name:'Projektdetails',exact:true});
-  await detail.getByRole('button',{name:'In den Papierkorb',exact:true}).click();
-  await page.getByRole('dialog',{name:'Lumen Projekte · Papierkorb',exact:true}).getByRole('button',{name:'In den Papierkorb',exact:true}).click();
-  await detail.getByRole('button',{name:'Wiederherstellen',exact:true}).waitFor();
+  await page.locator('.lpj-tabs').getByRole('button',{name:'Aufgaben',exact:true}).click();
+  const detail=page.getByRole('complementary',{name:'Aufgabe bearbeiten',exact:true});
+  await detail.getByRole('button',{name:'In Papierkorb',exact:true}).click();
   assert(task.archived&&!initiative.archived,'Task trash changed parent');
+  await page.getByRole('button',{name:'Papierkorb',exact:true}).click();
   await detail.getByRole('button',{name:'Wiederherstellen',exact:true}).click();
-  await page.getByRole('dialog',{name:'Lumen Projekte · Wiederherstellen',exact:true}).getByRole('button',{name:'Wiederherstellen',exact:true}).click();
-  await detail.getByRole('button',{name:'In den Papierkorb',exact:true}).waitFor();
   assert(!task.archived,'Task restore failed');
   }
   assert(!errors.length,errors.join('\n'));

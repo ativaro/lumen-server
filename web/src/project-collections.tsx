@@ -19,11 +19,10 @@ type Detail = { project: Project; links: ProjectReference[]; next_offset: number
 type Page<T> = { items: T[]; next_offset: number | null };
 const names: Record<ResourceKind, string> = { file: "Datei", note: "Notiz", conversation: "Gespräch", task: "Auftrag", project_task: "Geplante Aufgabe", folder:"Drive-Ordner", url:"Weblink" };
 
-export function ProjectCollections({ initialId, onSelect, onDirty, openResource, openPlanning, openQuestion, beforeQuestion=()=>true }: {
+export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, openResource, openQuestion, beforeQuestion=()=>true }: {
   openQuestion: (task:Task)=>void;
   beforeQuestion?:()=>boolean;
-  openPlanning: (project: Project) => void;
-  initialId?: string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
+  initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
@@ -32,7 +31,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
   const [trash, setTrash] = useState<Project | null>(null);
   const [question,setQuestion] = useState("");
-  const [view,setView] = useState<JournalView>("journal");
+  const [view,setView] = useState<JournalView>(initialTask?"tasks":"journal");
+  const [taskFocus,setTaskFocus]=useState(initialTask),[tasksDirty,setTasksDirty]=useState(false);
   const [members,setMembers] = useState(false),[membersDirty,setMembersDirty] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]), [next, setNext] = useState<number | null>(null);
   const [selected, setSelected] = useState(initialId || ""), [data, setData] = useState<Detail | null>(null);
@@ -52,8 +52,8 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   const editable = writable && !data?.project.archived;
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || chatDirty || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, chatDirty, question, membersDirty, picking, kind, webLink, onDirty]);
-  useEffect(() => { setQuestion(""); setChat(null); setView("journal"); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected]);
+  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, membersDirty, picking, kind, webLink, onDirty]);
+  useEffect(() => { setQuestion(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
   useEffect(()=>{
     if(!folder){folderDialog.current?.close();return;}
     folderDialog.current?.showModal();setFolderFiles([]);setFolderNext(null);
@@ -155,6 +155,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     setPicking(false); setRefresh(x => x + 1);
   }
   function openReference(ref: ProjectReference) {
+    if(ref.kind==="project_task"&&ref.resource?.kind==="manual"){if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setTaskFocus(ref.resource_id);setView("tasks");return;}
     if (!ref.available || !ref.resource || embedded&&!["project_task","conversation"].includes(ref.kind)) return;
     if(embedded&&ref.kind==="conversation") { void action(async()=>setChat(await api<Task>("/conversations/"+ref.resource_id))); }
     else if (ref.kind === "folder") setFolder(ref.resource);
@@ -179,7 +180,7 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
   function closeEditor() { if (!busy && confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setDraft(null); }
 
   function selectProject(id: string) {
-    if ((question.trim()||chatDirty) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
+    if ((question.trim()||chatDirty||tasksDirty) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setSelected(id); onSelect(id); setError("");
   }
   const visible = projects.filter(p => p.archived === archived);
@@ -187,10 +188,10 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
     ? new Date(value).toLocaleDateString(locale(), { day:"2-digit", month:"2-digit", year:"numeric" }) : "";
 
   return <div className="lp-page lpc-page">
-    <PageTitle title={tr("Lumen Projekte")} eyebrow={tr("ALLES, WAS ZUSAMMENGEHÖRT")}>
-      <button className="primary" disabled={busy} onClick={() => { setCreating(true); setDraft({ id: crypto.randomUUID(), title: "", notes: "", revision: 1, archived: false, role: "manager" }); }}><Plus size={17}/>{tr("Neues Projekt")}</button>
+    {!selected&&<><PageTitle title={tr("Lumen Projekte")} eyebrow={tr("ALLES, WAS ZUSAMMENGEHÖRT")}>
+      <button className="primary" disabled={busy||tasksDirty} onClick={() => { setCreating(true); setDraft({ id: crypto.randomUUID(), title: "", notes: "", revision: 1, archived: false, role: "manager" }); }}><Plus size={17}/>{tr("Neues Projekt")}</button>
     </PageTitle>
-    <p className="lp-subtitle">{tr("Ein Ort für deine Quellen, Gespräche und nächsten Schritte.")}</p>
+    <p className="lp-subtitle">{tr("Ein Ort für deine Quellen, Gespräche und nächsten Schritte.")}</p></>}
     {error && <p role="alert" className="error">{error}<button onClick={() => { setError(""); setRefresh(x => x + 1); }}>{tr("Erneut laden")}</button></p>}
     {!selected ? <section className="lpc-overview" aria-label={tr("Projektübersicht")}>
       <div className="lpc-toolbar">
@@ -218,10 +219,9 @@ export function ProjectCollections({ initialId, onSelect, onDirty, openResource,
       <button className="lpc-back" onClick={() => selectProject("")}><ArrowLeft size={17}/>{tr("Alle Projekte")}</button>
       <article aria-label={tr("Projektinhalt")}>
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
-          <button onClick={() => openPlanning(data.project)}>{tr("Planung und Projektmaterial")}</button>
-          {data.project.role === "manager" && <button onClick={() => setMembers(true)}>{tr("Projektmitglieder")}</button>}
           {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
-            busy={busy} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={setView}
+            busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={next=>{if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
+            members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={()=>{const request=detailRequest.current;void api<Detail>("/project-collections/"+data.project.id).then(fresh=>{if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);}).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});}}
             ask={() => void sendQuestion()}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}

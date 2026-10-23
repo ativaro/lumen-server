@@ -9,7 +9,7 @@ import { Empty, PageTitle } from "./ui";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string;
   created:string; updated?:string; kind?:string; origin?:NoticeOrigin; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
-export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'; id:string };
+export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'; id:string; item_id?:string };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {

@@ -300,7 +300,7 @@ function App() {
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
     >([]),
-    [jump, setJump] = useState<{ id: string; kind: string; run?:string } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useEffect(() => {
@@ -951,7 +951,7 @@ function App() {
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
-              setJump({id:origin.id,kind:origin.kind});
+              setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
           }}/>}
 
@@ -1059,8 +1059,7 @@ function App() {
             />
           </div>}
           {page === "projects" && <>
-            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
-              openPlanning={project => { if (!unsaved || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setPlannedProjectTask({project}); }}
+            {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
               openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
               openResource={async (kind: ResourceKind, id: string) => {

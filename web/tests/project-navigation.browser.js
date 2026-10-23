@@ -1,7 +1,7 @@
 async page=>{
  const cases=[];
  for(const scenario of ["success","error","unmount"]){
- const origin='http://127.0.0.1:18582';
+ const origin=new URL(page.url()).origin;
  await page.unrouteAll({behavior:'wait'});
  const now='2026-10-19T10:00:00Z', ids=['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002'];
  const projects=ids.map((id,i)=>({id,title:'Review '+(i?'B':'A'),notes:'Synthetic source preserved',revision:1,archived:false,role:'manager',updated:now}));
@@ -33,12 +33,12 @@ async page=>{
  await page.getByRole('dialog',{name:'Lumen Projekte · Papierkorb',exact:true}).getByRole('button',{name:'In den Papierkorb',exact:true}).click();await request;
  await page.goBack();await page.goBack();
  await page.waitForFunction(()=>new URL(location.href).searchParams.get('project')==='10000000-0000-4000-8000-000000000002');
- await page.waitForFunction(()=>document.querySelector('article[aria-label="Projektinhalt"] h2')?.textContent==='Review B');
- const before={url:page.url(),heading:await article.locator('h2').textContent()};
+ await page.waitForFunction(()=>document.querySelector('article[aria-label="Projektinhalt"] h1')?.textContent==='Review B');
+ const before={url:page.url(),heading:await article.locator('h1').textContent()};
  if(scenario==='unmount'){await page.goBack();await page.goBack();await page.waitForFunction(()=>new URL(location.href).searchParams.get('app')==='conversations');}
  const response=page.waitForResponse(result=>result.request().method()==='PUT'&&new URL(result.url()).pathname.endsWith(ids[0]));
  release();await response;await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
- const after={url:page.url(),heading:scenario==='unmount'?null:await article.locator('h2').textContent()};
+ const after={url:page.url(),heading:scenario==='unmount'?null:await article.locator('h1').textContent()};
  if(scenario==='unmount'){if(new URL(after.url).searchParams.get('app')!=='conversations')throw Error('Late response navigated after unmount');}
  else if(new URL(after.url).searchParams.get('project')!==ids[1]||after.heading!=='Review B')throw Error('Late response changed project selection');
  if(await page.getByText('Previous A failed',{exact:true}).count())throw Error('Late error leaked into the next project');
