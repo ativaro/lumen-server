@@ -35,7 +35,7 @@ def list_entries(user,query='',offset=0):
 def read(user,identity):
     principal(user);item=entry(user,identity)
     from .code_block_runs import listing as runs
-    history=runs(identity,user)
+    history=runs(identity,user=user)
     result={**public(item),'url':'/?app=code&entry='+str(identity),'runs':[dict(id=run['id'],revision=run['revision'],entry_revision=run['entry_revision'],state=run['state'],cursor=run['cursor'],testing=run['testing'],errors=[dict(node_id=node['id'],error=step['error'][:240]) for node,step in zip(run['value']['plan']['nodes'],run['value']['steps']) if step['state']=='failed']) for run in history]}
     if item['definition'].get('flow') and parse(item['definition']['flow']).get('version')==3:
         from .code_block_triggers import status

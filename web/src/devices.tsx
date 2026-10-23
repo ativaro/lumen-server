@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
+import { isMobilePresentation } from "./app-routes";
 import { PageTitle, Empty } from "./ui";
 import { DeviceRights } from "./device-rights";
 import { DeviceManagement, DeviceManagers } from "./device-management";
@@ -396,15 +397,16 @@ export function Devices({
           <button className="secondary" onClick={() => setModal("fleet")}>
             {tr("Mehrere Geräte")}
           </button>
-          <button className="primary" onClick={() => { setReconnecting(null); setModal("add"); }}>
+          {!isMobilePresentation() && <button className="primary" onClick={() => { setReconnecting(null); setModal("add"); }}>
             <Plus size={18} />
             {tr("Gerät hinzufügen")}
-          </button>
+          </button>}
         </div>
       </PageTitle>
       <p className="dw-subtitle">
         {tr("Verbunden bleiben. Von hier aus handeln.")}
       </p>
+      {isMobilePresentation() && <p className="dw-access-hint">{tr("Für neue Geräte oder zusätzliche Freigaben wähle im App-Menü „Im Browser anmelden“. Vorhandene Verbindungen kannst du hier prüfen, trennen und wiederherstellen.")}</p>}
       {error && (
         <p className="dw-notice" role="alert">
           {error}

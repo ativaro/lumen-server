@@ -17,9 +17,12 @@ const passkeyContext = (id: string, user: string) => `lumen.photos.passkey.v1:${
 export default function LockedPhotos({ user, writable=false, incoming=[], moved, cancelIncoming }: {
   user: string; writable?: boolean; incoming?: Photo[]; moved?: (id:string)=>void; cancelIncoming?:()=>void;
 }) {
+  // WKWebView passkeys need associated domains for every configured server.
+  // The native shell supplies a system-browser handoff; recovery needs only WebCrypto.
+  const embedded = new URLSearchParams(location.search).get("presentation") === "mobile";
   const [config,setConfig]=useState<Config | null | undefined>(undefined), [unlocked,setUnlocked]=useState(false);
   const [setup,setSetup]=useState<Setup | null>(null), [confirmation,setConfirmation]=useState(""), [recovery,setRecovery]=useState("");
-  const [showRecovery,setShowRecovery]=useState(false), [busy,setBusy]=useState(false), [error,setError]=useState("");
+  const [showRecovery,setShowRecovery]=useState(embedded), [busy,setBusy]=useState(false), [error,setError]=useState("");
   const [cards,setCards]=useState<Card[]>([]), [next,setNext]=useState<string | null>(null), [cursor,setCursor]=useState<string | null>(null);
   const [history,setHistory]=useState<(string | null)[]>([]), [trash,setTrash]=useState(false), [revision,setRevision]=useState(0);
   const [opened,setOpened]=useState<{ meta:PhotoMeta; url:string } | null>(null), [progress,setProgress]=useState("");
@@ -82,6 +85,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     staged.current?.raw.fill(0);staged.current=value;setSetup(value);lastInput.current=Date.now();
   }
   async function passkey(raw:Uint8Array,id:string,signal:AbortSignal) {
+    if(embedded)throw Error(tr("Passkeys bitte im Browser einrichten. Einen bestehenden Ordner kannst du hier mit deinem Wiederherstellungsschlüssel öffnen."));
     const context=passkeyContext(id,user);
     try {
       await enroll(context,"photo:"+id,{password:b64(raw),keyFile:""},signal,"Photos");
@@ -212,28 +216,29 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   function saveRecovery(){if(!setup)return;const url=makeURL(new Blob([`Photos · ${setup.id}\n${setup.code}\n`],{type:"text/plain"}));const a=document.createElement("a");a.href=url;a.download="Photos-Wiederherstellung.txt";a.click();setTimeout(()=>revoke(url),1000);}
   const secure=window.isSecureContext&&!!crypto.subtle;
   const passkeyHost=!/^\d+\.\d+\.\d+\.\d+$/.test(location.hostname)&&!location.hostname.includes(":");
+  const passkeyAvailable=passkeyHost&&!embedded;
   return <section className="photo-locked">
     <header className="photos-section-title"><div><h2>{tr("Gesperrter Ordner")}</h2><p>{tr("Nur für dich. Fotos, Dateinamen und Vorschauen werden im Browser verschlüsselt.")}</p></div>{unlocked&&<button onClick={lock}><LockKeyhole size={18}/>{tr("Jetzt sperren")}</button>}</header>
     {!!incoming.length&&<div className="photo-lock-panel"><p>{incoming.length} {tr("Fotos zum Verschieben ausgewählt.")}</p><p>{tr("Nach dem Entsperren werden die Originale verschlüsselt übertragen und aus Drive entfernt. Albenzuordnungen, Favoriten, Bildnotizen und Analyseergebnisse werden entfernt. Separate Kopien, Notizen und Backups bleiben unverändert.")}</p><div className="inline-actions"><button className="primary" disabled={busy||!unlocked} onClick={()=>void moveIn()}>{tr("Ausgewählte Fotos verschieben")}</button><button disabled={busy} onClick={cancelIncoming}>{tr("Abbrechen")}</button></div></div>}
     {!passkeyHost&&<p role="alert">{tr("Passkeys benötigen einen Hostnamen über HTTPS oder localhost. Mit einer IP-Adresse ist nur die Wiederherstellung möglich.")}</p>}
     {!secure ? <p role="alert">{tr("Für den gesperrten Ordner ist HTTPS oder localhost erforderlich.")}</p> : config===undefined ? <p role="status">{tr("Wird geladen …")}</p> : !config ? <div className="photo-lock-panel">
       <LockKeyhole size={32}/><h3>{tr("Dein privater Fotoordner")}</h3><p>{tr("Du brauchst einen Passkey mit sicherer Schlüsselableitung und deinen Wiederherstellungsschlüssel. Lumen kann verlorene Schlüssel nicht zurücksetzen.")}</p>
-      {!setup ? <button className="primary" disabled={!passkeyHost} onClick={beginSetup}>{tr("Gesperrten Ordner einrichten")}</button> : <>
+      {!setup ? <button className="primary" disabled={!passkeyAvailable} onClick={beginSetup}>{tr("Gesperrten Ordner einrichten")}</button> : <>
         <p>{tr("Bewahre diesen Schlüssel außerhalb von Lumen sicher auf. Er kann deinen Fotoordner ohne Passkey öffnen.")}</p><code className="photo-recovery-code">{setup.code}</code>
         <button onClick={saveRecovery}>{tr("Wiederherstellungsschlüssel herunterladen")}</button>
         <label>{tr("Wiederherstellungsschlüssel bestätigen")}<input autoComplete="off" spellCheck={false} aria-describedby="photo-recovery-confirm-hint" value={confirmation} onChange={e=>setConfirmation(e.target.value)}/></label>
         <p id="photo-recovery-confirm-hint">{tr("Füge den vollständigen Schlüssel ein oder gib seine letzten 8 Zeichen ein.")}</p>
         <button className="primary" disabled={busy||!confirmsRecovery(confirmation,setup.code)} onClick={finishSetup}><KeyRound size={18}/>{tr("Passkey einrichten")}</button><button disabled={busy} onClick={lock}>{tr("Abbrechen")}</button>
       </>}
-    </div> : !unlocked ? <div className="photo-lock-panel"><LockKeyhole size={32}/><h3>{tr("Deine Fotos sind gesperrt")}</h3><button className="primary" disabled={busy||!passkeyHost} onClick={()=>unlock()}><KeyRound size={18}/>{tr("Mit Passkey entsperren")}</button><button disabled={busy} onClick={()=>setShowRecovery(v=>!v)}>{tr("Wiederherstellungsschlüssel verwenden")}</button>
+    </div> : !unlocked ? <div className="photo-lock-panel"><LockKeyhole size={32}/><h3>{tr("Deine Fotos sind gesperrt")}</h3>{!embedded&&<button className="primary" disabled={busy||!passkeyAvailable} onClick={()=>unlock()}><KeyRound size={18}/>{tr("Mit Passkey entsperren")}</button>}<button disabled={busy} onClick={()=>setShowRecovery(v=>!v)}>{tr("Wiederherstellungsschlüssel verwenden")}</button>
       {showRecovery&&<form onSubmit={e=>{e.preventDefault();void unlock(true);}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" value={recovery} onChange={e=>setRecovery(e.target.value)} required/></label><button disabled={busy||!recovery.trim()}>{tr("Entsperren")}</button></form>}
     </div> : <>
       <p className="photos-intro">{tr("Automatische Sperre beim Verlassen der Ansicht, beim Wechsel des Browser-Tabs und nach 5 Minuten ohne Eingabe.")}</p>
       <div className="photos-actions"><input ref={fileInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>void upload(e.target.files)}/><button disabled={busy} onClick={()=>fileInput.current?.click()}><Plus size={18}/>{tr("Geschützte Fotos hinzufügen")}</button>
         <button disabled={busy} onClick={()=>{setTrash(v=>!v);setCursor(null);setHistory([]);}}><Trash2 size={18}/>{tr(trash ? "Geschützte Fotos anzeigen" : "Geschützten Papierkorb öffnen")}</button>
-        <button disabled={busy} onClick={()=>{setShowRecovery(v=>!v);setRecovery("");}}>{tr("Passkey ersetzen")}</button></div>
+        {!embedded&&<button disabled={busy} onClick={()=>{setShowRecovery(v=>!v);setRecovery("");}}>{tr("Passkey ersetzen")}</button>}</div>
       <p className="photo-lock-hint">{tr("JPEG, PNG und WebP bis 64 MiB. Dateien von deinem Gerät werden verschlüsselt hochgeladen. Bereits in Drive gespeicherte Kopien bleiben dort unverändert.")}</p>
-      {showRecovery&&<form className="photo-lock-panel" onSubmit={e=>{e.preventDefault();void run(async(signal,version)=>{const raw=await recover(config.recovery,recovery,config.id);try{const wrapper=await passkey(raw,config.id,signal);const updated=await api<Config>(path,{revision:config.revision,passkey:wrapper},"PATCH",signal);if(version===generation.current){setConfig(updated);setRecovery("");setShowRecovery(false);}}finally{raw.fill(0);}});}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" required value={recovery} onChange={e=>setRecovery(e.target.value)}/></label><button disabled={busy||!recovery}>{tr("Neuen Passkey einrichten")}</button></form>}
+      {showRecovery&&!embedded&&<form className="photo-lock-panel" onSubmit={e=>{e.preventDefault();void run(async(signal,version)=>{const raw=await recover(config.recovery,recovery,config.id);try{const wrapper=await passkey(raw,config.id,signal);const updated=await api<Config>(path,{revision:config.revision,passkey:wrapper},"PATCH",signal);if(version===generation.current){setConfig(updated);setRecovery("");setShowRecovery(false);}}finally{raw.fill(0);}});}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" required value={recovery} onChange={e=>setRecovery(e.target.value)}/></label><button disabled={busy||!recovery}>{tr("Neuen Passkey einrichten")}</button></form>}
       {returning&&<div className="photo-lock-panel" role="group" aria-label={tr("Zurück in Photos")}><strong>{returning.meta.name}</strong><label>{tr("Dateiname in Photos")}<input value={returnName} maxLength={200} disabled={busy||restored.current.has(returning.id)} onChange={e=>setReturnName(e.target.value)}/></label><p>{tr("Das Bild wird entschlüsselt im Photos-Verzeichnis dieses Projekts gespeichert und ist dort für dessen Mitglieder sichtbar. Die geschützte Fassung kommt in den geschützten Papierkorb.")}</p><button disabled={busy||!returnName.trim()} onClick={()=>void moveOut(returning)}>{tr("Jetzt zurück in Photos verschieben")}</button><button disabled={busy} onClick={()=>setReturning(null)}>{tr("Abbrechen")}</button></div>}
       {progress&&<p role="status">{progress}</p>}
       {!busy&&!cards.length&&<p>{tr(trash ? "Der geschützte Papierkorb ist leer." : "Noch keine geschützten Fotos.")}</p>}

@@ -23,6 +23,9 @@ permit('projects', 'PATCH', '/api/projects/{project_id}/items/{identity}/archive
 permit('projects', 'POST', '/api/projects/{project_id}/items/{identity}/runs', extra=('tasks',))
 permit('notes', 'GET', '/api/notes/trash', '/api/notes/{identity}/versions', '/api/notes/{identity}/versions/{revision}')
 permit('notes', 'POST', '/api/notes/{identity}/restore')
+permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
+       '/api/memory/review', '/api/memory/learning-status')
+permit('memory_sync', 'POST', '/api/memory/permissions')
 permit('drive', 'GET', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
        '/api/drive/shares/{kind}/{identity}', '/api/drive/uploads/{key}')
 permit('drive', 'POST', '/api/file-folders',
@@ -39,6 +42,9 @@ permit('code', 'POST', '/api/code-library', '/api/code-library/{identity}/runs',
        '/api/code-library/{identity}/coding-runs/{run_id}/apply',
        '/api/code-library/{identity}/tool-test', extra=('tasks',))
 permit('code', 'PUT', '/api/code-library/{identity}')
+permit('code', 'GET', '/api/code-library/content/catalog')
+permit('code', 'GET', '/api/code-library/app-drafts/{operation_id}')
+permit('code', 'POST', '/api/code-library/content/preview', extra=('tasks',))
 permit('code', 'GET', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/sources',
        '/api/code-library/{identity}/coding-runs', '/api/code-library/{identity}/coding-runs/{run_id}',
        '/api/code-library/{identity}/block-trigger')
@@ -82,7 +88,7 @@ permit('inbox', 'POST', '/api/inbox/drafts', '/api/inbox/drafts/{identity}/appro
 permit('inbox', 'PATCH', '/api/inbox/tasks/{identity}')
 permit('household', 'GET', '/api/household')
 permit('household', 'PUT', '/api/household/{identity}')
-permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/{device}/usage',
+permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',
        '/api/backups/{device}/retention-preview', '/api/backups/recovery')
 permit('backup', 'POST', '/api/backups/{device}/snapshots/{snapshot}/mark', '/api/backups/{source}/recovery')
 permit('backup', 'DELETE', '/api/backups/recovery/{identity}')
@@ -91,7 +97,19 @@ permit('device_control', 'GET', '/api/devices', '/api/managed-devices', '/api/de
 permit('device_control', 'POST', '/api/device-management', '/api/devices/{identity}/backup-disposition')
 permit('device_control', 'DELETE', '/api/devices/{identity}')
 permit('device_control', 'PUT', '/api/devices/{identity}/data-access', '/api/devices/{identity}/permissions')
+permit('device_control', 'GET', '/api/desktop-actions', '/api/desktop-actions/{identity}',
+       '/api/device-diagnostics/{identity}', '/api/device-pairings/{identity}', '/api/device-schedules')
+permit('device_control', 'POST', '/api/device-diagnostics', '/api/device-pairings',
+       '/api/devices/{identity}/wake', '/api/desktop-actions/{identity}/dismiss')
+permit('device_control', 'PUT DELETE', '/api/devices/{identity}/wake')
+permit('device_control', 'PUT DELETE', '/api/device-schedules/{identity}')
+permit('device_control', 'DELETE', '/api/device-pairings/{identity}', '/api/auth/mobile/sessions/{identity}')
 
 
 def areas(method, path):
     return ROUTES.get((method, path))
+
+permit('code', 'GET', '/api/code-library/{identity}/versions', '/api/code-library/{identity}/versions/{version}')
+permit('code', 'POST', '/api/code-library/app-drafts', '/api/code-library/{identity}/app-commit')
+permit('code', 'GET PUT DELETE', '/api/code-library/{identity}/app-draft')
+permit('code', 'POST', '/api/code-library/{identity}/app-change', extra=('tasks',))

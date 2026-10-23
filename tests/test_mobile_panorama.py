@@ -76,6 +76,21 @@ def test_mobile_can_withdraw_but_never_grant_itself_more_access():
     assert mobile.put(path, json=dict(areas=['device_control'], revision=revision)).status_code == 200
 
 
+def test_mobile_reconnect_preserves_existing_device_and_cannot_expand_rights():
+    from test_backup_recovery import paired
+    owner, _, mobile, identity = paired_mobile()
+    desktop, _ = paired(owner, 'Panorama desktop')
+    assert owner.put('/api/devices/' + desktop['id'] + '/permissions', json=dict(capabilities=['desktop', 'tasks', 'drive'])).status_code == 200
+    grants(owner, identity, ['device_control'])
+    body = dict(name='Panorama desktop', target_device_id=desktop['id'])
+    ticket = mobile.post('/api/device-pairings', json=body)
+    assert ticket.status_code == 200, ticket.text
+    assert mobile.get('/api/device-pairings/' + ticket.json()['id']).status_code == 200
+    assert mobile.post('/api/device-pairings', json=dict(name='New unapproved device')).status_code == 403
+    assert mobile.post('/api/device-pairings', json=dict(body, capabilities=['desktop', 'tasks', 'drive', 'vault_sync'])).status_code == 403
+    assert mobile.delete('/api/device-pairings/' + ticket.json()['id']).status_code == 200
+
+
 def test_mobile_file_catalogues_respect_photos_grant(mobile_storage):
     from test_photos import upload
     owner, user, mobile, identity = paired_mobile()
@@ -86,7 +101,7 @@ def test_mobile_file_catalogues_respect_photos_grant(mobile_storage):
     assert photo['id'] not in {r['id'] for r in mobile.get('/api/files').json()}
     assert photo['folder_id'] not in {r['id'] for r in mobile.get('/api/file-folders').json()}
     assert photo['folder_id'] not in {r['id'] for r in mobile.get('/api/file-destinations').json()}
-    assert mobile.post('/api/file-folders', json=dict(name='Hidden child', parent_id=photo['folder_id'])).status_code == 404
+    assert mobile.post('/api/file-folders', json=dict(name='Hidden child', parent_id=photo['folder_id'])).status_code == 403
     share = '/api/drive/shares/file/' + photo['id']
     assert mobile.get(share).status_code == 403
     assert mobile.post(share, json=dict(email=recipient['email'], revision=1)).status_code == 403

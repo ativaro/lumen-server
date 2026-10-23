@@ -18,8 +18,10 @@ def test_mobile_catalog_and_activity_use_explicit_current_rights():
     assert mobile.get('/api/devices').status_code == 403
     assert mobile.get('/api/auth/mobile/sessions').status_code == 403
 
-def test_read_modules_do_not_allow_code_or_project_edits():
+def test_modules_do_not_allow_edits_without_their_explicit_grant():
     owner, user, mobile, identity = paired_mobile()
+    path = '/api/devices/' + identity + '/data-access'
+    assert owner.put(path, json=dict(areas=['notes'], revision=owner.get(path).json()['revision'])).status_code == 200
     for route in ('/api/code-library','/api/project-collections'):
         assert mobile.post(route,json={}).status_code == 403,route
     assert mobile.post('/api/tasks/'+str(uuid4())+'/cancel',json={}).status_code == 403
@@ -105,8 +107,9 @@ def test_translate_does_not_offer_unusable_jobs_without_task_permission():
 
 def test_small_app_has_mobile_viewport_without_widening_sandbox():
     from html.parser import HTMLParser
+    from test_code_library import make
     owner, user, mobile, _ = paired_mobile()
-    saved=owner.post('/api/code-library',json=dict(kind='app',title='Small app',definition=dict(html='<button>Run</button>'))).json()
+    saved=make(owner,kind='app',title='Small app',definition=dict(html='<button>Run</button>'))
     response=mobile.get('/api/code-library/'+saved['id']+'/document')
     assert response.status_code==200
     class Page(HTMLParser):

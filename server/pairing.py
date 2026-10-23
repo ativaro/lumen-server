@@ -34,7 +34,11 @@ def start(body: PairingRequest, user=Depends(current_user)):
             target = reconnect_target(db, body.target_device_id, user['id'], 'desktop')
             if 'capabilities' not in body.model_fields_set:
                 body.capabilities = target['capabilities']
+            if user.get('device_kind') == 'mobile' and not set(body.capabilities) <= set(target['capabilities']):
+                raise HTTPException(403, 'Zusätzliche Gerätefreigaben bitte mit deinem persönlichen Browserkonto bestätigen.')
             db.execute("UPDATE device_pairings SET state='declined' WHERE target_device_id=%s AND state='pending'", (target['id'],))
+        elif user.get('device_kind') == 'mobile':
+            raise HTTPException(403, 'Neue Geräte bitte mit deinem persönlichen Browserkonto verbinden. Bestehende Verbindungen kannst du hier wiederherstellen.')
         db.execute("DELETE FROM device_pairings WHERE expires<now()-interval '1 day'")
         pending = db.execute(
             "SELECT count(*) AS n FROM device_pairings WHERE user_id=%s AND state='pending' AND expires>now()",

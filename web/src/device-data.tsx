@@ -63,7 +63,7 @@ export function DeviceData({ device, devices, onChoose, onChanged }: {
     {data && <fieldset className="device-rights" disabled={busy || !!retired}>
       <legend>{tr(retired ? "Frühere Datenfreigaben" : "Verfügbare Datenbereiche")}</legend>
       {Object.entries(dataAreas).filter(([key]) => device.kind !== "mobile" || mobileAreas.has(key)).map(([key, label]) => <label key={key}>
-        <input type="checkbox" checked={areas.includes(key)} onChange={e => {
+        <input type="checkbox" checked={areas.includes(key)} disabled={isMobilePresentation() && !data.areas.includes(key)} onChange={e => {
           setAreas(e.target.checked ? [...areas, key] : areas.filter(a => a !== key)); setSaved(false);
         }} />{tr(label)}
       </label>)}

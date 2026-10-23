@@ -11,7 +11,7 @@ Für eine VM `--origin https://HOST:PORT --bind IP` angeben. Ohne `--email` erst
 1. Webadresse öffnen, Einrichtungsschlüssel aus `.env` verwenden und erstes Konto anlegen.
 2. In Einstellungen einen zweiten Faktor einrichten; Recovery-Codes separat verwahren.
 3. KI-Anbieter und Modell einstellen. Modell-ID hat die Form `anbieter/modell`. OpenCode wird beim Imagebau gepinnt und mit SHA-256 überprüft.
-4. Weitere Benutzer einladen. Private Arbeitsräume können nicht geteilt werden; dafür separate Arbeitsräume anlegen.
+4. Weitere Benutzer einladen. Materialien, Gespräche und Aufgaben über Projekte zusammenführen; die Projektmitglieder und deren Lese- oder Bearbeitungsrechte bewusst festlegen.
 5. Geräte koppeln und eine Sicherung/Restore-Probe mit Testdaten durchführen.
 
 Für Ollama Cloud: Anbieter-ID `ollama-cloud`, passende Modell-ID `ollama-cloud/MODELL`, Basis-URL `https://ollama.com/v1` und eigener API-Schlüssel. Weitere kompatible API-Ursprünge muss die Administration ausdrücklich mit `LUMEN_PROVIDER_ORIGINS` freigeben (kommagetrennte reine HTTPS-Ursprünge). Keine lokalen Metadaten-/Adminadressen freigeben.

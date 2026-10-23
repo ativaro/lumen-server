@@ -140,9 +140,10 @@ def upload_destination(user, folder=None, replaces=None, legacy=None):
             raise HTTPException(404,"Die zu ersetzende Datei ist nicht verfügbar.")
         scope=previous["workspace_id"] if previous else None
         if folder and (not previous or folder!=previous["folder_id"]):
-            row=db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed AND (NOT %s OR NOT lumen_photo_contains(workspace_id,id))",(folder,hide_photos(user))).fetchone()
+            row=db.execute("SELECT workspace_id FROM file_folders WHERE id=%s AND NOT trashed",(folder,)).fetchone()
             if not row:
                 raise HTTPException(404,"Zielordner nicht gefunden.")
+            mobile_folder_access(db, user, row['workspace_id'], folder)
             if scope is not None and row["workspace_id"]!=scope:
                 raise HTTPException(409,"Die Datei und der Zielordner sind unterschiedlich freigegeben.")
             scope=row["workspace_id"]
