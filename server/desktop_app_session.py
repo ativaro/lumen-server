@@ -221,6 +221,7 @@ def authorize(request, user):
     if app == 'code' and (request.method, path) in {
         ('POST', '/api/code-library'), ('POST', '/api/code-library/import'), ('PUT', '/api/code-library/{identity}'),
         ('POST', '/api/code-library/clock-preview'),
+        ('POST', '/api/code-library/content/preview'),
         ('POST', '/api/code-library/{identity}/block-runs'),
         ('POST', '/api/code-library/{identity}/block-runs/{run_id}'),
         ('PATCH', '/api/code-library/{identity}/block-trigger'),
@@ -269,6 +270,7 @@ def authorize(request, user):
                          '/api/tasks/{identity}/tools', '/api/tasks/{identity}/events',
                          '/api/tasks/{identity}/history'},
             'code': {'/api/code-library', '/api/code-library/capabilities', '/api/code-library/{identity}', '/api/code-library/{identity}/template',
+                     '/api/code-library/content/catalog',
                      '/api/context/sources',
                      '/api/code-library/{identity}/tool-usages',
                      '/api/code-library/{identity}/block-trigger',

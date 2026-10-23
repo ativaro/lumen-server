@@ -64,8 +64,11 @@ def source(value):
     fields = {'text': {'text'}, 'message': {'text', 'sender', 'subject', 'has_attachment'},
               'calendar': {'text', 'subject'}, 'file': {'ref'},
               'project': {'project_id', 'revision'}}[kind]
-    if set(value) - fields - {'kind', 'trigger'}:
+    if set(value) - fields - {'kind', 'trigger', 'blocks'}:
         raise ValueError('Unbekannte Eingabefelder.')
+    if 'blocks' in value:
+        from .code_content import validate as content_blocks
+        content_blocks(value['blocks'])
     for key in fields & value.keys():
         item = value[key]
         if key == 'ref':

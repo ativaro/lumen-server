@@ -243,6 +243,47 @@ def capabilities(user=Depends(current_user)):
     return catalog()
 
 
+@router.get('/content/catalog')
+def content_catalog(kind: Literal['projects','tasks','conversations','sources'], project_id: UUID | None = None,
+                    offset: int = Query(0,ge=0,le=5000), user=Depends(current_user)):
+    from .code_app_access import request
+    from .code_content import catalog
+    with connection(user['id']) as db, request(db,user) as principal:
+        lock(db,principal,'code')
+        return catalog(db,principal,kind,project_id,offset)
+
+
+class ContentPreview(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    blocks: list[dict] = Field(min_length=1,max_length=6)
+    entry_id: UUID | None = None
+    revision: int | None = Field(default=None,ge=1)
+    timezone: str = Field(default='Europe/Zurich',min_length=1,max_length=80)
+
+    @model_validator(mode='after')
+    def checked(self):
+        from .code_content import validate
+        from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
+        validate(self.blocks)
+        try:ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError,ValueError):raise ValueError('Ungültige Zeitzone.') from None
+        return self
+
+
+@router.post('/content/preview')
+def content_preview(body: ContentPreview,user=Depends(current_user)):
+    from .code_app_access import request
+    from .code_content import baseline,resolve
+    with connection(user['id']) as db, request(db,user) as principal:
+        lock(db,principal,'code');since=None
+        if body.entry_id:
+            row=record(db,body.entry_id)
+            if row['revision']!=body.revision:raise HTTPException(409,'Ablauf inzwischen geändert. Bitte neu laden.')
+            since=baseline(db,row['id'],row['revision'])
+        value=resolve(db,body.blocks,principal,since=since,metadata_only=True,zone=body.timezone)
+        return dict(groups=value['groups'],projects=value['projects'],since=value['since'],until=value['until'],writes=False)
+
+
 @router.get('/example-{name}/document', response_class=HTMLResponse)
 def example(name: str, user=Depends(current_user)):
     import json

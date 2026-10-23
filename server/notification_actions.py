@@ -127,10 +127,14 @@ def run_source(identity:int,user=Depends(current_user)):
     authorize(user)
     if user.get('device_id'):require(user,'code')
     from .code_library import record
-    with connection(user['id']) as db:
+    from .code_app_access import request as app_request
+    from .code_block_runs import public_run
+    with connection(user['id']) as db,app_request(db,user) as user:
         row=owned(db,identity,user)
         if row['origin'].get('kind')!='code_run':raise HTTPException(404,'Kein Durchlauf zugeordnet.')
-        run=db.execute("SELECT id,entry_id,state,updated,value->>'text' AS result FROM code_block_runs WHERE id=%s AND owner_id=%s",(UUID(row['origin']['id']),user['id'])).fetchone()
+        run=db.execute("SELECT * FROM code_block_runs WHERE id=%s AND owner_id=%s",(UUID(row['origin']['id']),user['id'])).fetchone()
         if not run:raise HTTPException(404,'Durchlauf nicht mehr vorhanden.')
         record(db,run['entry_id'])
-        return run
+        checked=public_run(db,run,user)
+        if checked['value'].get('redacted'):raise HTTPException(403,'Die Quellen dieses Ergebnisses sind nicht mehr freigegeben.')
+        return {key:run[key] for key in ('id','entry_id','state','updated')} | {'result':checked['value'].get('text','')}

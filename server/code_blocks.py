@@ -94,6 +94,18 @@ def capabilities():
         limits=dict(nodes=60,nesting=3,condition_depth=4,conditions_per_group=8,plan_utf8_bytes=30000,condition_utf8_bytes=12000,input_text=8000,loop_items=MAX_LOOP_ITEMS,executions=MAX_EXECUTIONS,delay_seconds=3600,automated_runs_per_day=24),
         legacy_version2=dict(kinds=sorted(LEGACY_KINDS),preserved=True))
     contract['start_config_examples']={}
+    contract['content_blocks']=dict(config_key='blocks',max_blocks=6,
+        examples=[dict(kind='tasks',project_id='explicit-project-UUID',scope='open',ids=[]),
+                  dict(kind='tasks',project_id='explicit-project-UUID',scope='due',ids=[]),
+                  dict(kind='conversations',project_id=None,scope='new',ids=['explicit-conversation-UUID']),
+                  dict(kind='sources',project_id=None,scope='selected',refs=[dict(kind='note',id='explicit-note-UUID')]),
+                  dict(kind='changes',project_id='explicit-project-UUID',scope='new'),dict(kind='text',text='User input')],
+        rules=['Optional manual.config.blocks replaces the old single input text while preserving its independent trigger.',
+               'Resolve current authorized versions on every run; a project narrows selection but never grants source access.',
+               'tasks scopes open/due/selected; due requires an actual due date within the next seven days; selected requires ids.',
+               'conversations scopes all/new and explicit conversation IDs; sources accepts explicit note/file/url references.',
+               'changes/new uses the last successful real run of this saved revision; tests do not consume changes; first run includes the current state.',
+               'Web links provide the stored address only. No implicit network fetch. IDs must come from normal discovery tools; never guess them.'])
     for name,trigger in contract['triggers'].items():
         starts=[]
         for value in contract['source_config_examples'].values():

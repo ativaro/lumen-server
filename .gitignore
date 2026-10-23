@@ -17,3 +17,5 @@ output/
 *.tsbuildinfo
 
 web/public/pdfjs/
+
+web/tests/.code-content-capabilities.json

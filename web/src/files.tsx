@@ -7,10 +7,10 @@ import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
 import { Sources } from "./sources";
 import type { Attachment } from "./context-picker";
 import { sourceCapability, type SourceCapability } from "./context-source";
+import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import "./files.css";
 
 type FileRow = { can_write: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
-type FolderRow = { can_write: boolean; id: string; name: string; count: number; parent_id: string | null; revision: number; trashed: boolean };
 type Inventory = {items: FileRow[]; folders: FolderRow[]; next: string | null};
 type Member = { id: string; name: string; role: string };
 type Activity = { kind: string; created: string };
@@ -104,7 +104,6 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
     return () => c.abort();
   }, [modal, selected?.id, currentFolder?.id, checked.join(",")]);
 
-  const activeFolders = folders.filter(f => !f.trashed);
   function folderPath(folder: FolderRow): string {
     const parts = [folder.name]; let parent = folder.parent_id;
     for (let n = 0; parent && n < 32; n++) { const row = folders.find(f => f.id === parent); if (!row) break; parts.unshift(row.name); parent = row.parent_id; }
@@ -292,8 +291,8 @@ export function Files({ initialId, openReader, openPhotos, summarize }: {
       <aside className="lf-nav"><button className="primary" disabled={busy || !writable || scope === "sources" || scope === "trash"} onClick={() => picker.current?.click()}><Upload size={17}/>{tr("Hochladen")}</button><input ref={picker} type="file" hidden disabled={busy || !writable} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void run(() => receive(file)); }}/>
         <nav aria-label={tr("Dateibereiche")}>{[["all", "Meine Dateien", Folder], ["recent", "Zuletzt geändert", Clock], ["favorites", "Favoriten", Star], ["trash", "Papierkorb", Trash2], ["sources", "Server-Verzeichnisse", Server]].map(([id, name, Icon]) => { const I = Icon as typeof Folder; return <button key={id as string} className={scope === id ? "active" : ""} onClick={() => changeScope(id as string)}><I size={17}/>{tr(name as string)}{id === "trash" && <small>{trash.length}</small>}</button>; })}</nav>
         <div className="lf-navlabel">{tr("ORDNER")}<button aria-label={tr("Neuer Ordner")} disabled={!writable || busy} onClick={() => show("folder")}><FolderPlus size={15}/></button></div>
-        {activeFolders.sort((a,b) => folderPath(a).localeCompare(folderPath(b))).map(f => <button title={folderPath(f)} className={scope === f.id ? "lf-folderlink active" : "lf-folderlink"} key={f.id} onClick={() => changeScope(f.id)}><Folder size={15}/><span style={{paddingLeft: Math.min(72, (folderPath(f).split(" / ").length - 1) * 12)}}>{f.name}</span><small>{f.count}</small></button>)}
-        {!folders.length && loaded && <p className="lf-small">{tr("Noch keine Ordner.")}</p>}
+        <DriveFolders folders={folders} current={scope} select={changeScope}/>
+        {!folders.some(folder => !folder.trashed) && loaded && <p className="lf-small">{tr("Noch keine Ordner.")}</p>}
         <div className="lf-storage"><Server size={16}/>{tr("Belegter Speicher")}<p>{bytes(usage.used)}</p><small>{bytes(usage.files)} {tr("Dateien")} · {bytes(usage.application)} {tr("Anwendungsdaten")}</small><small>{tr("Einschließlich Versionen und Papierkorb.")}</small></div>
       </aside>
       <div className="lf-main" onDragOver={e => { if (writable && !busy) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (!writable || busy || scope === "trash" || scope === "sources") return; if (e.dataTransfer.files.length !== 1) { setError(tr("Bitte jeweils eine Datei ablegen.")); return; } void run(() => receive(e.dataTransfer.files[0])); }}>

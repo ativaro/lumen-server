@@ -62,6 +62,8 @@ def effects(db, user, plan):
     areas=set()
     for node in plan['nodes']:
         kind = node['kind']
+        if kind=='manual' and plan['version']==3 and any(b['kind'] in ('tasks','changes') or b.get('project_id') for b in config(node).get('blocks',[])):
+            areas.add('projects')
         if kind in ('project_note', 'create_task') or kind == 'manual' and plan['version']==3 and config(node)['kind'] == 'project':
             areas.add('projects')
         elif kind == 'save_note':

@@ -23,6 +23,10 @@ def references(plan):
 
 def configured(plan):
     value=source_shape(config(plan['nodes'][0]))
+    if 'blocks' in value:
+        for block in value['blocks']:
+            if block['kind']=='text' and not block['text'].strip() or block['kind']=='sources' and not block.get('refs') or block['kind']=='conversations' and not block.get('ids') or block['kind']=='tasks' and block['scope']=='selected' and not block.get('ids'):
+                raise ValueError('Bitte den Inhalt jedes Bausteins auswählen.')
     if value['kind']=='file' and not value.get('ref'):raise ValueError('Bitte eine Quelle auswählen.')
     if value.get('trigger',{}).get('kind')=='folder' and not value['trigger']['folder_id']:raise ValueError('Bitte einen Drive-Ordner auswählen.')
     if value['kind']=='project' and (not value.get('project_id') or not value.get('revision')):raise ValueError('Bitte eine Projektfassung auswählen.')
@@ -107,11 +111,15 @@ def device_grants(user,plan):
     for area in sorted(areas):require(user,area)
 
 
-def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=None):
+def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=None,contents=None):
     from .code_app_access import effects
     effects(db,user,plan)
     device_grants(user,plan)
     source=config(plan['nodes'][0]);folder=folder_binding(db,source)
+    if 'blocks' in source:
+        from .code_content import resolve
+        current=resolve(db,source['blocks'],user,since=contents['since'] if contents else None,until=contents['until'] if contents else None,metadata_only=True,destination=destination,zone=contents['zone'] if contents else source.get('trigger',{}).get('timezone','Europe/Zurich'))
+        if contents and current['signature']!=contents['signature']:raise HTTPException(409,'Die ausgewählten Inhalte wurden während des Durchlaufs geändert. Bitte erneut prüfen.')
     if folder:folder_file(db,folder,source['ref'])
     for ref in references(plan):read(db,ref,metadata_only=True,destination=destination)
     projects={}
@@ -133,9 +141,22 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
     if metadata is not None and project_metadata(db,plan)!=metadata:raise HTTPException(409,'Der Aufgabenstatus im ausgewählten Projekt wurde nach dem Start geändert. Bitte neu prüfen.')
 
 
-def input_value(db,node,user,*,revisions=None):
+def input_value(db,node,user,*,revisions=None,contents=None):
     value=config(node);kind=value['kind'];now=datetime.now(ZoneInfo(value.get('trigger',{}).get('timezone','Europe/Zurich')))
     result=dict(weekday=now.weekday(),hour=now.hour,success=True)
+    if 'blocks' in value:
+        if contents is None:
+            from .code_content import resolve
+            contents=resolve(db,value['blocks'],user)
+        if kind=='project':
+            current=project_value(db,value,revisions=revisions)
+            result.update(project_id=str(current['id']),project_status=project_state(db,current['id'])['status'])
+        elif kind=='file':
+            ref=value['ref'];meta=read(db,ref,metadata_only=True)
+            result.update(filename=meta['title'],extension=PurePath(meta['title']).suffix.lower().lstrip('.'))
+            row=db.execute('SELECT size FROM files WHERE id=%s AND NOT trashed',(UUID(ref['id']),)).fetchone()
+            result['size']=row['size'] if row else 0
+        return {**result,'text':contents['text'],'content_signature':contents['signature'],'content_sources':contents['groups'],'source_projects':contents['projects']}
     if kind=='file':return {**result,**file_value(db,value['ref'])}
     if kind=='project':
         current=project_value(db,value,revisions=revisions)
@@ -155,27 +176,37 @@ def file_value(db,ref):
     return result
 
 
-def project_audience(db,plan,target):
+def project_audience(db,plan,target,contents=None):
     recipients=db.execute('SELECT user_id FROM project_collection_members WHERE project_id=%s UNION SELECT owner_id AS user_id FROM project_collections WHERE id=%s',(target,target)).fetchall()
-    for ref in references(plan):
+    for ref in references(plan)+([r for r in contents['refs'] if r['kind']!='url'] if contents else []):
         table={'note':'documents','file':'files','conversation':'tasks'}[ref['kind']]
         row=db.execute('SELECT workspace_id FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
         if not row:raise HTTPException(403,'Quelle nicht mehr freigegeben.')
         for member in recipients:
             if not db.execute('SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s',(row['workspace_id'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
     source=config(plan['nodes'][0])
+    if contents:
+        for member in recipients:
+            for identity in contents['projects']:
+                if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(identity),member['user_id'],UUID(identity),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')
+            for ref in contents['refs']:
+                if ref['kind']=='url' and not db.execute('SELECT 1 FROM project_web_links w JOIN memberships m ON m.workspace_id=w.workspace_id WHERE w.id=%s AND m.user_id=%s',(UUID(ref['id']),member['user_id'])).fetchone():raise HTTPException(403,'Die Webadresse ist nicht für alle Zielprojektmitglieder freigegeben.')
     if source['kind']=='project':
         for member in recipients:
             if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(source['project_id']),member['user_id'],UUID(source['project_id']),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')
 
 
-def labels(db,plan,user):
-    check(db,plan,user);result=[]
+def labels(db,plan,user,contents=None):
+    check(db,plan,user,contents=contents);result=[]
     for node in plan['nodes']:
         kind=node['kind'];label=node['config']
         if kind=='manual':
             value=config(node)
-            if value['kind']=='file':label=read(db,value['ref'],metadata_only=True)['title']+' · v'+str(value['ref']['revision'])
+            if 'blocks' in value:
+                from .code_content import resolve
+                result_value=contents or resolve(db,value['blocks'],user,metadata_only=True,zone=value.get('trigger',{}).get('timezone','Europe/Zurich'))
+                label='\n'.join(group['kind']+': '+', '.join(x.get('title','Eigener Text') for x in group['items']) for group in result_value['groups'])
+            elif value['kind']=='file':label=read(db,value['ref'],metadata_only=True)['title']+' · v'+str(value['ref']['revision'])
             elif value['kind']=='project':label=project_value(db,value)['title']+' · v'+str(value['revision'])
         elif kind=='read_file':
             ref=config(node);label=read(db,ref,metadata_only=True)['title']+' · v'+str(ref['revision'])

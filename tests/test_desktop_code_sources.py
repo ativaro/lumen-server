@@ -30,7 +30,7 @@ def test_note_picker_capability_preview_and_real_tool_execution_share_one_refere
     assert preview.status_code==200 and 'LUMEN-TOOL-572' in preview.json()['text'],preview.text
     response=run(code,entry,attachments=[chosen]);assert response.status_code==200,response.text
     contexts=[]
-    monkeypatch.setattr('server.worker.respond',lambda task,context,*args:(contexts.append(context) or '{"action":"answer","text":"Lumen Quelle geprüft"}'))
+    monkeypatch.setattr('server.engine.respond',lambda task,context,*args:(contexts.append(context) or 'Lumen Quelle geprüft'))
     execute(UUID(response.json()['id']))
     result=code.get('/api/tasks/'+response.json()['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
@@ -63,7 +63,7 @@ def test_note_consent_and_revision_remain_live_after_selection(monkeypatch):
     with connection(user['id']) as db:db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s',(source['id'],))
     assert all(row['id']!=source['id'] for row in items(code))
     assert code.post('/api/context/preview',json=chosen).status_code==403
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model after selected source consent is withdrawn'))
+    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after selected source consent is withdrawn'))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         result=db.execute('SELECT state,result FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
@@ -78,7 +78,7 @@ def test_revoked_and_regranted_picker_device_does_not_revive_selected_tool(monke
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
     revoke_and_regrant(owner,device)
     assert code.get('/api/context/sources').status_code==403
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model after original picker authority changed'))
+    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after original picker authority changed'))
     execute(UUID(response.json()['id']))
     with connection(user['id']) as db:
         result=db.execute('SELECT state,result FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
@@ -145,12 +145,12 @@ def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_
     with connection(user['id']) as db:
         assert db.execute("SELECT body FROM documents WHERE title='Lumen file result'").fetchone()['body']=='LUMEN-SOURCE-739'
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
-    contexts=[];monkeypatch.setattr('server.worker.respond',lambda task,context,*args:(contexts.append(context) or '{"action":"answer","text":"Lumen Datei gelesen"}'))
+    contexts=[];monkeypatch.setattr('server.engine.respond',lambda task,context,*args:(contexts.append(context) or 'Lumen Datei gelesen'))
     execute(UUID(response.json()['id']));assert contexts and 'LUMEN-SOURCE-739' in contexts[0]
     blocked=run(code,tool(code),attachments=[chosen]);assert blocked.status_code==200,blocked.text
     path='/api/devices/'+device['id']+'/data-access';before=owner.get(path).json()
     owner.put(path,json={'areas':['code','tasks','artifacts','notes'],'revision':before['revision']}).raise_for_status()
-    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
+    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
     execute(UUID(blocked.json()['id']))
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(blocked.json()['id'],)).fetchone()['state']=='cancelled'

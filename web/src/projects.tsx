@@ -39,6 +39,7 @@ export type Item = {
   attachments: (Attachment | PhotoRef)[];
   depends: string[];
   done: boolean;
+  due?: string | null;
   archived: boolean;
   revision: number;
   state?: string;
@@ -496,6 +497,7 @@ export function Projects({
                         onChange={(e) => change({ notes: e.target.value })}
                       />
                     </label>
+                    {isTask && <label>{tr("Fällig am · optional")}<input type="date" value={draft.due || ""} onChange={e => change({due:e.target.value || null})}/></label>}
                     {!isTask && (
                       <label>
                         {tr("Ziel")}
