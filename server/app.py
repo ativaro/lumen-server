@@ -88,6 +88,8 @@ from .persona import router as persona_router
 from .sync_preferences import router as sync_preferences_router
 from .assistant_tools import router as assistant_tools_router
 from .notifications import router as notification_router
+from .notification_actions import router as notification_action_router
+from .notification_delivery import router as notification_delivery_router
 from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
 from .memory_preferences import router as memory_preferences_router
@@ -265,7 +267,9 @@ app.include_router(project_sync_router)
 app.include_router(drive_folders_router)
 app.include_router(drive_sync_router)
 app.include_router(drive_web_router)
+app.include_router(notification_delivery_router)
 app.include_router(notification_router)
+app.include_router(notification_action_router)
 app.include_router(photo_locked_router)
 app.include_router(photo_timeline_router)
 app.include_router(photo_organize_router)

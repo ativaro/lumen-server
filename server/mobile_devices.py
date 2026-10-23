@@ -12,6 +12,7 @@ TOOL_AREAS = {
     'lumen_media_script': ('media',), 'lumen_media_transcribe': ('media', 'drive'), 'lumen_media_speak': ('media',),
     'lumen_projects_list': ('projects',), 'lumen_project_read': ('projects',),
     'lumen_project_source_read': ('projects',), 'lumen_project_resources': ('projects',), 'lumen_notifications_list': ('notifications',),
+    'lumen_notification_state': ('notifications',), 'lumen_notification_send': ('notifications',),
     'lumen_web_read': ('tasks',), 'lumen_wait': ('tasks',), 'lumen_weather_places': ('tasks',),
     'lumen_weather_forecast': ('tasks',), 'lumen_tasks_list': ('tasks',),
     'lumen_notes_search': ('notes',), 'lumen_notes_read': ('notes',),
@@ -101,7 +102,15 @@ def authorize(request, user):
     if path == '/api/mobile/push' and method in ('GET', 'PUT', 'DELETE'):
         area(user, 'notifications')
         return
-    if path == '/api/notifications/preferences' and method in ('GET', 'PUT'):
+    if (method, path) in {('GET','/api/notifications/{identity}/context'), ('POST','/api/notifications/{identity}/reply')}:
+        area(user, 'notifications'); area(user, 'tasks'); return
+    if path=='/api/notifications/{identity}/run' and method=='GET':
+        area(user,'notifications');area(user,'code');return
+    if path == '/api/notifications/{identity}/decision' and method in ('GET','POST'):
+        area(user, 'notifications'); area(user, 'services'); return
+    if method=='GET' and path in ('/api/notifications/feed','/api/notifications/{identity}'):
+        area(user,'notifications'); return
+    if path in ('/api/notifications/preferences','/api/notifications/delivery') and method in ('GET', 'PUT'):
         area(user, 'notifications')
         return
     required = None

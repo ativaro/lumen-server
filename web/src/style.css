@@ -3002,3 +3002,16 @@ input[type="range"] { accent-color:var(--accent); }
 
 .media-records .list-row > button:first-child { min-width:0; flex:1; overflow-wrap:anywhere; text-align:left; justify-content:flex-start; }
 @media(max-width:600px) { .media-records .list-row > button:first-child { flex-basis:100%; } }
+
+.notification-reply {margin-top:20px;max-width:760px;display:grid;gap:10px}
+.notification-reply textarea {width:100%;resize:vertical;min-height:96px}
+.notification-reply p {font-size:13px}
+.notification-decision {color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:16px;max-width:660px;width:calc(100% - 32px);max-height:85dvh;padding:28px;overflow:auto}
+.notification-decision::backdrop {background:#0009}
+.notification-decision pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:35dvh;overflow:auto;padding:16px;background:var(--bg);border-radius:8px}
+.notification-decision .notification-request {overflow-wrap:anywhere;margin:20px 0}
+.notification-delivery {margin-top:24px}
+.notification-delivery summary {cursor:pointer;padding:14px 0}
+.notification-delivery fieldset {border:0;padding:16px 0;display:grid;gap:16px;max-width:680px}
+.notification-delivery label {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.notification-delivery select,.notification-delivery input {max-width:100%;min-height:44px}

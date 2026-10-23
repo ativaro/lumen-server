@@ -88,10 +88,10 @@ class Advance(BaseModel):
 
 
 @router.get('/{identity}/block-runs')
-def listing(identity:UUID,user=Depends(current_user)):
+def listing(identity:UUID,selected:UUID|None=None,user=Depends(current_user)):
     with connection(user['id']) as db:
         record(db,identity)
-        return db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND (state NOT IN ('completed','cancelled') OR id IN (SELECT id FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC",(identity,identity)).fetchall()
+        return db.execute("SELECT * FROM code_block_runs WHERE entry_id=%s AND (state NOT IN ('completed','cancelled') OR id=%s OR id IN (SELECT id FROM code_block_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 5)) ORDER BY created DESC,id DESC",(identity,selected,identity)).fetchall()
 
 
 @router.post('/{identity}/block-runs')

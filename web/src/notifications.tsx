@@ -1,3 +1,5 @@
+import { NotificationDelivery } from "./notification-delivery";
+import { NotificationDecision } from "./notification-decision";
 import { AppIcon } from "./app-icon";
 import { useEffect, useRef, useState } from "react";
 import { Bell, Check, Clock, ExternalLink, X, Undo2, MessageCircle, ShieldCheck, Lightbulb, TriangleAlert, CircleCheck, AlarmClock } from "lucide-react";
@@ -5,7 +7,7 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 
-type Notice = { id:number; task_id:string|null; title:string; body:string;
+export type Notice = { id:number; task_id:string|null; title:string; body:string;
   created:string; updated?:string; kind?:string; origin?:NoticeOrigin; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
 export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'; id:string };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
@@ -32,6 +34,7 @@ export function NotificationPreferences() {
     <label className="check"><input type="checkbox" checked={value?.proactive_push??false} disabled={!value||busy}
       onChange={e=>void change(e.target.checked)}/>{tr("Proaktive Hinweise zusätzlich aufs Handy senden")}</label>
     <p className="muted">{tr("Dafür müssen Push-Mitteilungen in Lumen Mobile aktiviert sein. Auf dem Sperrbildschirm erscheint nur ein allgemeiner Hinweis; die Inhalte bleiben in Lumen.")}</p>
+    <NotificationDelivery/>
     {busy && <p role="status">{tr("Wird gespeichert …")}</p>}
     {error && <p role="alert" className="error">{error}</p>}
   </div>;
@@ -56,24 +59,28 @@ const intents: Record<string, {label:string; icon:typeof Bell; action:string}> =
   suggestion:{label:'Vorschlag',icon:Lightbulb,action:'Vorschlag ansehen'}, problem:{label:'Problem',icon:TriangleAlert,action:'Ursache prüfen'},
   reminder:{label:'Erinnerung',icon:AlarmClock,action:'Öffnen'},
 };
-export function Notifications({ openTask, discuss, openOrigin }: {
-  openTask:(id:string)=>Promise<void>; discuss:(draft:NoticeDraft)=>Promise<boolean>; openOrigin:(origin:NoticeOrigin)=>Promise<void>;
+export function Notifications({ openTask, discuss, openOrigin, canReply, replied }: {
+  canReply:()=>boolean; replied:(id:string)=>Promise<void>;
+  openTask:(id:string)=>Promise<void>; discuss:(draft:NoticeDraft)=>Promise<boolean>; openOrigin:(origin:NoticeOrigin,noticeId:number)=>Promise<void>;
 }) {
-  const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<number|null>(null),
+  const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<string|null>(null),
     [error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState('open');
-  const generation=useRef(0),mutating=useRef(false);
-  async function load(after=0) {
+  const generation=useRef(0),mutating=useRef(false),replyIntent=useRef({signature:'',key:''});
+  const [answer,setAnswer]=useState<{id:number;text:string;revision:number}|null>(null),[decision,setDecision]=useState<Notice|null>(null);
+  function changed(fresh:Notice){setItems(old=>[fresh,...old.filter(item=>item.id!==fresh.id)]);}
+  useEffect(()=>{const params=new URLSearchParams(location.search),id=params.get('notice');if(!id||!/^\d{1,18}$/.test(id))return;let active=true;void api<Notice>('/notifications/'+id).then(row=>{if(!active)return;changed(row);setFilter(row.resolved?'done':'open');if(params.get('action')==='discuss')void talk(row);else if(params.get('action')==='review'){if(row.origin?.kind==='service_call')setDecision(row);else if(row.kind==='question')setAnswer({id:row.id,text:'',revision:row.state_revision});else void open(row);}}).catch(e=>{if(active)setError((e as Error).message);});return()=>{active=false;};},[]);
+  async function load(after='') {
     if(mutating.current)return;
     const run=++generation.current;setBusy(true);
     try {
-      const result=await api<Inbox>('/notifications?after='+after);
+      const result=await api<{items:Notice[];next:string|null}>('/notifications/feed?'+new URLSearchParams({view:filter,q:query,cursor:after}));
       if(run!==generation.current)return;
       setItems(old=>after?[...old.filter(row=>!result.items.some(fresh=>fresh.id===row.id)),...result.items]:result.items);
       setNext(result.next);setError('');
     } catch(e) {if(run===generation.current)setError((e as Error).message);}
     finally {if(run===generation.current)setBusy(false);}
   }
-  useEffect(()=>{void load();const timer=setInterval(()=>{if(!document.hidden)void load();},30000);return ()=>{generation.current++;clearInterval(timer);};},[]);
+  useEffect(()=>{if(answer||decision)return;const delay=setTimeout(()=>void load(),150),timer=setInterval(()=>{if(!document.hidden&&!answer&&!decision)void load();},30000);return ()=>{generation.current++;clearTimeout(delay);clearInterval(timer);};},[filter,query,!!answer,!!decision]);
   async function run(fn:()=>Promise<void>) {
     if(mutating.current)return;
     mutating.current=true;++generation.current;setBusy(true);setError('');
@@ -92,16 +99,26 @@ export function Notifications({ openTask, discuss, openOrigin }: {
     await run(async()=>{await discuss(await api<NoticeDraft>('/notifications/'+row.id+'/context'));});
   }
   async function open(row:Notice) {
+    if(row.origin?.kind==='service_call'){setDecision(row);return;}
     await run(async()=>{
-      if(row.origin?.kind)await openOrigin(row.origin);
+      if(row.origin?.kind)await openOrigin(row.origin,row.id);
       else if(row.task_id)await openTask(row.task_id);
+    });
+  }
+  async function reply(row:Notice) {
+    if(!answer?.text.trim()||!canReply())return;
+    const text=answer.text.trim(),signature=JSON.stringify([row.id,answer.revision,text]);
+    if(replyIntent.current.signature!==signature)replyIntent.current={signature,key:crypto.randomUUID()};
+    await run(async()=>{
+      try{const result=await api<{task:{id:string};notification:Notice}>('/notifications/'+row.id+'/reply',{revision:answer.revision,text,request_id:replyIntent.current.key});
+        changed(result.notification);setAnswer(null);await replied(result.task.id);
+      }catch(e){mutating.current=false;await load();throw e;}
     });
   }
   const now=Date.now();
   const shown=items.filter(row=>{
     const later=!!row.snoozed_until&&Date.parse(row.snoozed_until)>now;
-    return (row.title+' '+row.body).toLocaleLowerCase().includes(query.toLocaleLowerCase())&&
-      (filter==='history'?row.archived:!row.archived&&(filter==='done'?row.resolved:!row.resolved&&
+    return (filter==='history'?row.archived:!row.archived&&(filter==='done'?row.resolved:!row.resolved&&
        (filter==='later'?later:!later&&(filter!=='attention'||row.attention||['question','decision','problem'].includes(row.kind??''))&&(filter!=='proactive'||row.proactive))));
   }).sort((a,b)=>Date.parse(b.updated??b.created)-Date.parse(a.updated??a.created));
   return <section className="notification-center">
@@ -128,11 +145,17 @@ export function Notifications({ openTask, discuss, openOrigin }: {
           </div>
           <h2>{row.title}</h2>{row.body&&<p>{row.body}</p>}
           <div className="notification-actions">
-            {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>void talk(row)}><MessageCircle size={17}/>{tr('Antworten')}</button>:
+            {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}
             {row.kind!=='question'&&<button className="secondary" disabled={busy} onClick={()=>void talk(row)}><MessageCircle size={17}/>{tr('Mit Lumen besprechen')}</button>}
             {!row.archived&&row.kind!=='decision'&&<button className="secondary" disabled={busy} onClick={()=>void change(row,{resolved:!row.resolved})}><CircleCheck size={17}/>{tr(row.resolved?'Wieder öffnen':'Erledigen')}</button>}
           </div>
+          {answer?.id===row.id&&<form className="notification-reply" onSubmit={e=>{e.preventDefault();void reply(row);}}>
+            <label htmlFor={'notice-answer-'+row.id}>{tr('Deine Antwort')}</label>
+            <textarea id={'notice-answer-'+row.id} rows={3} maxLength={16000} autoFocus value={answer.text} disabled={busy} onChange={e=>setAnswer({...answer,text:e.target.value})}/>
+            <p className="muted">{tr('Deine Antwort setzt das zugehörige Gespräch fort. Lumen erhält nur diese ausgewählte Mitteilung.')}</p>
+            <div className="notification-actions"><button className="primary" disabled={busy||!answer.text.trim()}>{tr('Antwort senden')}</button><button type="button" disabled={busy} onClick={()=>setAnswer(null)}>{tr('Abbrechen')}</button></div>
+          </form>}
           <div className="notification-state-actions">
             <button disabled={busy} onClick={()=>void change(row,{read:!row.read})}><Check size={15}/>{tr(row.read?'Als ungelesen':'Gelesen')}</button>
             {!row.archived&&!row.resolved&&<button disabled={busy} onClick={()=>void change(row,{snoozed_until:row.snoozed_until&&Date.parse(row.snoozed_until)>now?null:new Date(Date.now()+3600000).toISOString()})}><Clock size={15}/>{tr(row.snoozed_until&&Date.parse(row.snoozed_until)>now?'Jetzt anzeigen':'In einer Stunde')}</button>}
@@ -141,6 +164,7 @@ export function Notifications({ openTask, discuss, openOrigin }: {
       })}
     </div>
     {next!==null&&<button disabled={busy} onClick={()=>void load(next)}>{tr('Weitere laden')}</button>}
+    {decision&&<NotificationDecision notice={decision} close={()=>setDecision(null)} changed={changed}/>}
     <p className="notification-footnote">{tr('Gelesen bedeutet gesehen. Erledigt heißt: Für dich ist nichts mehr offen. Freigaben werden gesondert bestätigt.')}</p>
   </section>;
 }

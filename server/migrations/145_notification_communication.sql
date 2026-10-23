@@ -19,3 +19,15 @@ BEGIN
  RETURN NEW;
 END;
 $$;
+
+ALTER TABLE notification_preferences ADD COLUMN delivery jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE notifications ADD COLUMN push_after timestamptz NOT NULL DEFAULT clock_timestamp();
+ALTER TABLE notifications ADD COLUMN push_mode text NOT NULL DEFAULT 'immediate' CHECK(push_mode IN ('immediate','digest'));
+CREATE INDEX notifications_feed ON notifications(user_id,GREATEST(updated,visible_after) DESC,id DESC);
+
+-- Existing cards retain their owner and state; only their intent/return reference is enriched.
+UPDATE notifications n SET origin=jsonb_build_object('kind','task','id',t.id),
+ kind=CASE WHEN t.state='waiting_approval' THEN 'decision' WHEN t.state IN ('failed','interrupted') THEN 'problem' ELSE n.kind END
+ FROM tasks t WHERE n.task_id=t.id AND n.user_id=t.actor_id AND NOT n.proactive;
+UPDATE notifications n SET origin=jsonb_build_object('kind','service_call','id',c.id)
+ FROM service_calls c WHERE n.task_id=c.task_id AND n.user_id=c.user_id AND n.kind='decision' AND c.state='pending';

@@ -155,3 +155,65 @@ Zwei installierte Clientprofile zusätzlich geprüft; synthetisches Konto entfer
 API/Worker: `lumen-server-notification-mcp:bf49ed7bd51c`, je 132 Quellhashes identisch.
 Rückweg: `.runtime/notification-mcp/compose.override.before.yaml`; native Originale
 unter `~/.local/state/lumen/notification-mcp-1791384251334154662/`. Kein Push.
+
+## Gemeinsamer Kommunikationseingang (23.10.2026)
+
+Server, Desktop und Mobile unterscheiden Ergebnis, Rückfrage, Entscheidung,
+Vorschlag und Problem; allgemeine Meldungen und Erinnerungen bleiben erhalten.
+Gelesen ist unabhängig von Erledigt. Eine Zustandsänderung beendet keinen Auftrag
+und führt keine Dienstaktion aus. Entscheidungen brauchen die konkrete Freigabe;
+Ergebnisse lassen sich öffnen, Rückfragen beantworten und Probleme untersuchen.
+Bei unverändertem Inhalt bleibt dieselbe Vorfallkarte still. Eine relevante Änderung
+aktualisiert diese Karte und öffnet sie wieder. Pro Werkzeugaufruf entsteht keine Karte.
+
+`server/notifications.py` besitzt das Modell, revisionsgebundene Zustände und die
+bestehenden Bridge-/MCP-Schnittstellen. `notification_actions.py` setzt Antworten
+über `jobs.submit` im ursprünglichen Gespräch fort. Ein Wiederholungsschlüssel
+verhindert doppelte Antworten. Die ausgewählte Meldung wird als Inhalt behandelt;
+öffnen oder einen Entwurf vorbereiten sendet noch keine Anfrage an ein Modell.
+
+Dienstfreigaben verwenden ausschließlich die bestehenden `service_access`-Operationen:
+Die Vorschau zeigt Dienst, konkrete Methode/Pfad, bereinigten Inhalt und Gültigkeit.
+Nur eine ausdrückliche Bestätigung führt die genau diese Anfrage aus. Eigentümer,
+Gerätefähigkeiten, Dienstrevision, Entsperrung, Ablauf und Auftragsgeneration werden
+frisch geprüft. Unklare Schreibausgänge werden als Problem angezeigt und nicht
+automatisch wiederholt. Keine Meldung kann eine freie URL oder Shellaktion ausführen.
+Die Referenz erlaubt nur bekannte Domänen und UUIDs. Der Rückweg prüft die jeweiligen
+ursprünglichen Zugriffsrechte erneut. Gelöschte oder entzogene Inhalte liefern einen
+sichtbaren Fehler; eine Meldung erweitert keine Freigabe.
+
+`GET /api/notifications/feed` filtert und durchsucht alle eigenen Meldungen auf dem
+Server, mit stabilen Zeit-/ID-Cursorn und Seiten zu 100 Einträgen. Die bisherigen
+ID-Seiten bleiben für ältere Clients bestehen. Die Desktop-Bridge übernimmt auch
+geänderten Inhalt älterer Karten und überschreibt keine ausstehenden lokalen Klicks.
+Erledigt/Wiederöffnen werden wie Lesen revisionsgebunden synchronisiert. Ein älterer
+Server ohne diesen Zustand wird als solcher angezeigt, ohne einen falschen Abschluss
+zu speichern. KDE-Fremdmeldungen und deren Aktionen bleiben ausschließlich lokal.
+
+`notification_delivery.py` verwendet die vorhandene Push-Infrastruktur: je Meldungstyp
+nur Lumen, zeitnah oder tägliche Zusammenfassung, dazu Zeitzone und Ruhezeit. Standard
+ist nur Lumen. Vorhandene proaktive Push-Freigaben bleiben erhalten, bis eine ausdrückliche
+neue Zustellungswahl sie ersetzt. Die alten und neuen Einstellwege widersprechen sich
+nicht. Eine spätere Aktivierung versendet keine gesamte Historie. Gleiche Digest-Fenster
+werden zusammengefasst; gelesene, erledigte, archivierte, aufgeschobene und abgelaufene
+Meldungen werden unmittelbar vor Zustellung erneut geprüft.
+
+Push braucht zusätzlich eine aktuelle Gerätefreigabe, Sitzungsbindung und eine explizite
+OS-/App-Registrierung. Er enthält ausschließlich einen allgemeinen Hinweis, Meldungs-ID
+und die öffentliche Server-Origin, keinen privaten Titel oder Inhalt. Mobile öffnet eine
+Meldung nur am bereits gekoppelten passenden Server und lädt sie authentifiziert neu.
+Vault-Push behält seine zusätzliche Vault-Fähigkeit und seine eigenen Freigaben.
+Desktop beachtet weiter KDE-DND, Sperrbildschirm, Spiele, Vollbild, Spiegelung und
+Quellregeln. Zustellungs-/Ruhezeiten im Server betreffen zusätzliche Handy-Hinweise.
+
+Neue Assistenten-/MCP-Funktion `lumen_notification_send`: gewünschte Hintergrundergebnisse,
+benötigte Rückfragen, Vorschläge und Probleme. Entscheidungen werden ausschließlich aus
+einer echten ausstehenden Aktion erzeugt. Der Assistent darf weder eine Freigabe erfinden
+noch normale Gesprächsantworten oder einzelne Werkzeugschritte als Meldungen wiederholen.
+Native MCP-Aktionsfreigaben bleiben erforderlich. Native Meldungen können über die
+bestehende gekoppelte Server-Werkzeugauswahl mit ihrem Server-Auftragskontext entstehen.
+
+Migrationsreste: `workspace_id` ist weiterhin eine interne Speicher-/ACL-Zuordnung;
+Migration145 erhält Besitzer, Daten und Rechte. Daraus entsteht keine Arbeitsraum-Auswahl.
+Der native CLI-Parser führt zudem noch den alten `--open-page workplace`-Wert; die
+Notification-Änderung verwendet ihn nicht und führt keinen Arbeitsraum-Bedienweg ein.

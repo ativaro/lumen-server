@@ -80,7 +80,7 @@ def test_generic_hint_works_without_vault_and_retries_do_not_repeat(isolated_dat
     asyncio.run(mobile_push.notify_notification(user['id'], identity))
     assert len(records) == 1
     sent = records[0]
-    assert sent['json'] == {'aps': {'alert': 'Lumen: Ein neuer proaktiver Hinweis wartet auf dich.'}, 'lumen_notification_id': str(identity)}
+    assert sent['json'] == {'aps': {'alert': 'Lumen: Neue Mitteilungen warten auf dich.'}, 'lumen_notification_id': str(identity), 'lumen_origin': mobile_push.notification_origin()}
     assert 'Private' not in str(sent['json'])
     assert sent['headers']['apns-collapse-id'] == 'lumen-notification-' + str(identity)
     assert sent['url'] == 'https://api.sandbox.push.apple.com/3/device/' + TOKEN

@@ -300,7 +300,7 @@ function App() {
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
     >([]),
-    [jump, setJump] = useState<{ id: string; kind: string } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useEffect(() => {
@@ -930,7 +930,9 @@ function App() {
             </TaskCenter>
           )}
           {page === "missing" && <p role="alert">{tr("Dieser Lumen-Bereich ist unbekannt. Bitte wähle eine App aus der Übersicht.")}</p>}
-          {page === "notifications" && <Notifications openTask={async(id)=>{
+          {page === "notifications" && <Notifications canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
+            const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
+          }} openTask={async(id)=>{
             const task=await api<Task>('/tasks/'+id);
             if (task.watch_snapshot) go('home');
             else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
@@ -941,14 +943,15 @@ function App() {
             setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
             requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
             return true;
-          }} openOrigin={async origin=>{
+          }} openOrigin={async (origin,noticeId)=>{
             if(origin.kind==='task'){
               const task=await api<Task>('/tasks/'+origin.id);
               if(!go(isConversation(task)?'conversations':'tasks'))return;
               setSelected(task);
-            } else if(origin.kind==='service_call'){go('settings');}
+            } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
+            else if(origin.kind==='service_call'){go('settings');}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
-              setJump({id:origin.id,kind:origin.kind==='code_run'?'run':origin.kind});
+              setJump({id:origin.id,kind:origin.kind});
             }
           }}/>}
 
@@ -1100,7 +1103,7 @@ function App() {
             <button aria-current={page === "code" ? "page" : undefined} onClick={() => go("code")}>{tr("Sammlung")}</button>
             <button aria-current={page === "routines" ? "page" : undefined} onClick={() => go("routines")}>{tr("Routinen")}</button>
           </nav>}
-          {page === "code" && <CodeLibrary key={referenceRevision} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
+          {page === "code" && <CodeLibrary key={referenceRevision} initialRun={jump?.run} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
               openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}

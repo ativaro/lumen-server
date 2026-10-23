@@ -290,12 +290,17 @@ async def _send_use_requests(queue):
             queue.task_done()
 
 
+def notification_origin():
+    from .desktop_app_session import origin
+    return origin().rstrip('/').lower()
+
+
 async def _pending_notification(db, identity):
     return await (await db.execute(
-        """SELECT n.id,n.visible_after+interval '24 hours' AS expires FROM notifications n
-        JOIN notification_preferences p ON p.user_id=n.user_id AND p.proactive_push
-        WHERE n.id=%s AND n.proactive AND n.push_pending AND NOT n.read AND NOT n.archived
-        AND n.visible_after<=clock_timestamp() AND n.visible_after>clock_timestamp()-interval '24 hours'
+        """SELECT n.id,n.user_id,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
+        LEFT JOIN notification_preferences p ON p.user_id=n.user_id
+        WHERE n.id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending AND NOT n.read AND NOT n.archived AND NOT n.resolved
+        AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND n.visible_after>clock_timestamp()-interval '24 hours'
         AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())""", (identity,),
     )).fetchone()
 
@@ -333,9 +338,9 @@ async def notify_notification(user_id, identity):
                         headers={'authorization': 'bearer ' + provider_token(settings['pem'], settings['team'], settings['key_id']),
                                  'apns-topic': settings['topic'], 'apns-push-type': 'alert', 'apns-priority': '10',
                                  'apns-expiration': str(int(row['expires'].timestamp())),
-                                 'apns-collapse-id': 'lumen-notification-' + str(identity)},
-                        json={'aps': {'alert': 'Lumen: Ein neuer proaktiver Hinweis wartet auf dich.'},
-                              'lumen_notification_id': str(identity)},
+                                 'apns-collapse-id': 'lumen-digest-'+str(int(row['push_after'].timestamp())) if row['push_mode']=='digest' else 'lumen-notification-'+str(identity)},
+                        json={'aps': {'alert': 'Lumen: Neue Mitteilungen warten auf dich.'},
+                              'lumen_notification_id': str(identity), 'lumen_origin': notification_origin()},
                     )
                     if response.status_code == 410 or (response.status_code == 400 and response.json().get('reason') == 'BadDeviceToken'):
                         async with _hint_connection(user_id) as db:
@@ -346,7 +351,7 @@ async def notify_notification(user_id, identity):
                         logging.getLogger('lumen.mobile').warning('apns.notification.failed')
             if delivered:
                 async with _hint_connection(user_id) as db:
-                    await db.execute('UPDATE notifications SET push_pending=false WHERE id=%s', (identity,))
+                    await db.execute("UPDATE notifications SET push_pending=false WHERE id=%s OR (user_id=%s AND push_mode='digest' AND push_after=%s AND %s)", (identity,user_id,row['push_after'],row['push_mode']=='digest'))
     except Exception:
         logging.getLogger('lumen.mobile').warning('apns.notification.failed')
 
@@ -357,9 +362,9 @@ async def _send_notifications(ready):
         if ready.is_set():
             try:
                 async with _hint_connection() as db:
-                    await db.execute("UPDATE notifications SET push_pending=false WHERE push_pending AND (read OR archived OR visible_after<clock_timestamp()-interval '24 hours')")
+                    await db.execute("UPDATE notifications SET push_pending=false WHERE push_pending AND (read OR archived OR resolved OR push_after<clock_timestamp()-interval '24 hours')")
                     rows = await (await db.execute(
-                        """SELECT id,user_id FROM notifications WHERE push_pending AND id>%s AND visible_after<=clock_timestamp()
+                        """SELECT id,user_id FROM notifications WHERE push_pending AND id>%s AND visible_after<=clock_timestamp() AND push_after<=clock_timestamp()
                         AND (snoozed_until IS NULL OR snoozed_until<=clock_timestamp()) ORDER BY id LIMIT 20""", (after,),
                     )).fetchall()
                 # Rotate retries so an unreachable phone cannot block later users' hints.
