@@ -43,6 +43,14 @@ geänderte Ziele werden abgewiesen. Überholte Anfragen und doppelte Bestätigun
 können keinen weiteren Eintrag erzeugen. Mobile QR-Links und Desktop-Links behalten
 ihr Format; die Zielzuordnung liegt ausschließlich auf dem Server.
 
+Migration `143_mobile_push_device_binding.sql` richtet die Push-Prüfungen an der
+verbindlichen `sessions.device_id` aus: Die neue QR-Anfrage hat eine eigene
+`mobile_id`. Eigentümer, mobile Anmeldung, Ablauf, Gerätewiderruf und aktuelle
+Berechtigungsrevision bleiben erforderlich. Allgemeine Hinweise verlangen
+`notifications`, Vault-Hinweise zusätzlich `vault_sync`. Nach Wiederverbinden
+muss Push mit der neuen Sitzung erneut ausdrücklich registriert werden; alte
+Sitzungen und Push-Registrierungen werden nicht übernommen.
+
 ## Datenentscheidung
 
 - **Behalten:** bestehende Gerätesicherungen bleiben, der Zugriff des alten
