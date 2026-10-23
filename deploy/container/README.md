@@ -8,6 +8,11 @@ qualifiziert. Die KI-Sandbox benötigt einen passenden Linux-Kernel (Landlock AB
 die gebündelte Bedeutungssuche AVX2. Fehlende Fähigkeiten nicht durch privilegierte
 Container umgehen. Docker-Socket und Hoststeuerung sind nicht in der Web-App.
 
+Das vollständige API-Image belegt entpackt rund 5,7 GiB, einschließlich der
+vorhandenen Medien- und KI-Laufzeiten. Zusätzlichen Platz für Docker, Updates und
+eigene Daten einplanen. Die gemeinsame Bedeutungssuche ist bereits enthalten und
+bleibt nach dem Start im Speicher; Datenbank und Auftragsdienst kommen hinzu.
+
 ## Start
 
 Archiv aus einem vertrauenswürdigen Kanal beziehen und dessen SHA-256 separat
@@ -33,6 +38,9 @@ verfügbar sein. Darin liegen private Installationsschlüssel und die getrennten
 Unterordner für Datenbank, App-Daten, Sicherungen, Dienstschlüssel und HTTPS.
 Vorhandene fremde Installationen werden nicht übernommen. Wiederholtes Starten
 verwendet dieselben Schlüssel. Geänderte private Konfiguration wird nicht ersetzt.
+Ein kopierter oder verschobener Datenordner wird abgewiesen; ein Umzug benötigt
+eine geprüfte Wiederherstellung. Ein bereits verwendeter Installationsname darf
+keine andere Datenablage verwalten.
 Installationsordner und Zugriff auf Docker gehören ausschließlich dem Betreiber.
 
 ## Browser einrichten

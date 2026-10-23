@@ -1,7 +1,7 @@
 .installation-setup { min-height: 100dvh; padding: 0 24px 32px; color: var(--text); background: var(--window); font-size: 14px; line-height: 22px; }
-.installation-setup > header { max-width: 1320px; margin: auto; padding: 20px 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); }
+.installation-setup > header { width: 100%; max-width: 1320px; margin: 0 auto; padding: 20px 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--line); }
 .installation-brand { display: flex; align-items: center; gap: 12px; font-size: 18px; }
-.installation-layout { max-width: 1320px; margin: 32px auto 0; display: grid; grid-template-columns: 248px minmax(0,1fr); gap: 32px; align-items: start; }
+.installation-layout { max-width: 1320px; margin: 32px auto 0; display: grid; grid-template-columns: 224px minmax(0,1fr); gap: 32px; align-items: start; }
 .installation-layout > aside h1 { margin: 12px 0; font-size: 26px; line-height: 1.25; font-weight: 500; letter-spacing: -.5px; }
 .installation-layout > aside p { color: var(--muted); }
 .installation-layout > aside ol { list-style: none; padding: 16px 0; margin: 16px 0; display: grid; gap: 8px; }
@@ -9,17 +9,35 @@
 .installation-layout > aside li[aria-current] { background: var(--surface); color: var(--text); }
 .installation-layout > aside li > span { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; font-size: 12px; flex-shrink: 0; }
 .installation-body { min-width: 0; }
-.installation-body > h2 { margin: 0 0 16px; font-size: 26px; font-weight: 500; }
+.installation-setup .installation-body > h2 { margin: 0 0 16px; font-size: 26px; font-weight: 500; }
 .installation-body > h2:focus { outline: none; }
 .installation-body > p { color: var(--muted); margin-bottom: 24px; }
 .installation-body > footer { margin-top: 24px; padding: 16px 0; border-top: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; gap: 16px; }
 .installation-body > footer > div { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 .installation-setup button { min-height: 44px; }
+.installation-setup .text-button, .installation-auth .text-button { color: var(--accent); }
+.installation-setup .connection-choice { border-color: var(--line); border-radius: var(--radius); }
+.installation-setup .connection-choice.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.installation-setup .connection-choice input { accent-color: var(--accent); }
+.installation-setup .connection-choice strong small { background: var(--soft); color: var(--text); }
+.installation-setup .connection-badge.verified { color: var(--success); border-color: var(--success); }
+.installation-setup [role=alert] { color: var(--danger); background: var(--surface); border-color: var(--danger); }
+.installation-setup .device-workspace > .page-title > div:first-child, .installation-setup .dw-subtitle { display: none; }
 .installation-error { border: 1px solid var(--line); padding: 16px; border-radius: var(--radius); margin-bottom: 16px; }
-.installation-auth .auth-story h1 { font-size: 26px; line-height: 1.25; font-weight: 500; }
+.auth.installation-auth { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+.installation-auth .auth-story { background: var(--surface); color: var(--text); padding: 64px; }
+.installation-auth .auth-story h1 { color: var(--text); font-size: 26px; line-height: 1.25; font-weight: 500; letter-spacing: -.5px; }
 .installation-auth .orbit { display: none; }
+.installation-auth .auth-form { padding: 48px; width: 100%; max-width: 560px; justify-self: center; }
 .installation-auth .auth-form h2 { font-size: 26px; font-weight: 500; }
+.installation-auth .auth-form > .language-switch { float: none; display: block; margin-left: auto; margin-bottom: 24px; min-height: 44px; }
+.installation-auth .auth-form form > button { min-height: 44px; }
 @media(max-width: 900px) {
+ .auth.installation-auth { grid-template-columns: minmax(0,1fr); }
+ .installation-auth .auth-story { padding: 24px; flex-direction: row; align-items: center; gap: 16px; }
+ .installation-auth .auth-story h1, .installation-auth .auth-story p { display: none; }
+ .installation-auth .auth-story > .eyebrow { margin: 0; }
+ .installation-auth .auth-form { padding: 24px; }
  .installation-layout { grid-template-columns: minmax(0,1fr); gap: 24px; margin-top: 24px; }
  .installation-layout > aside ol { display: flex; flex-wrap: wrap; padding: 0; gap: 4px; }
  .installation-layout > aside li { padding: 8px; gap: 8px; }

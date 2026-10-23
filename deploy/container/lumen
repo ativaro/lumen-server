@@ -53,7 +53,7 @@ compose() {
   [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || { echo 'Lumen: Ungültige Betreiber-Konfiguration.' >&2;exit 1; }
   set -- -f "$directory/compose.override.yaml" "$@"
  fi
- engine compose --project-directory "$directory" --env-file "$package/images.env" --env-file "$directory/.env" -f "$package/compose.yaml" "$@"
+ engine compose --project-name "$name" --project-directory "$directory" --env-file "$package/images.env" --env-file "$directory/.env" -f "$package/compose.yaml" "$@"
 }
 case "$action" in
  install)
@@ -73,8 +73,8 @@ case "$action" in
  *) echo 'Lumen: install | start | stop | status | logs | link | certificate' >&2;exit 1;;
 esac
 helper check --host-dir "$directory"
-compose config --quiet
 name=$(helper info --field name)
+compose config --quiet
 for container in $(engine ps -aq --filter "label=com.docker.compose.project=$name"); do
  [ "$(engine inspect "$container" --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}')" = "$directory" ] || { echo 'Lumen: Installationsname wird bereits von einer anderen Installation verwendet.' >&2;exit 1; }
 done

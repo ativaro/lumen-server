@@ -4558,5 +4558,7 @@
   "Lumen öffnen": "Open Lumen",
   "Lumen Server einrichten": "Set up Lumen Server",
   "Dein Administratorkonto": "Your administrator account",
-  "Geschützter Einrichtungslink erkannt.": "Protected setup link detected."
+  "Geschützter Einrichtungslink erkannt.": "Protected setup link detected.",
+  "Für dieses Konto ist keine Ersteinrichtung offen.": "There is no initial setup for this account.",
+  "Die Einrichtung wurde inzwischen geändert. Bitte erneut laden.": "Setup has changed. Reload to continue."
 }

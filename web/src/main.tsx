@@ -236,7 +236,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
             {invite ? tr("Zur Anmeldung") : tr("Ich habe eine Einladung")}
           </button>
         )}
-        <button
+        {ready !== false && <button
           className="text-button"
           onClick={() => {
             setRecover(!recover);
@@ -244,7 +244,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
           }}
         >
           {recover ? tr("Zur Anmeldung") : tr("Zugang wiederherstellen")}
-        </button>
+        </button>}
         <footer>
           <ShieldCheck size={16} />
           {tr("Dein Bereich ist nur für dich sichtbar.")}

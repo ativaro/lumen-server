@@ -123,3 +123,15 @@ def test_child_symlink_is_never_followed_on_restart(tmp_path):
     with pytest.raises(ValueError, match="Datenverzeichnis"):
         check(tmp_path, str(tmp_path))
     assert not list(outside.iterdir())
+
+
+@pytest.mark.parametrize("corruption", [[], {"format": 1}, "not an object"])
+def test_corrupt_private_metadata_fails_closed(tmp_path, corruption):
+    import json
+    from server.container_install import read
+
+    marker = tmp_path / ".lumen-install.json"
+    marker.write_text(json.dumps(corruption))
+    marker.chmod(0o600)
+    with pytest.raises(ValueError):
+        read(tmp_path)

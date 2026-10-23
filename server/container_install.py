@@ -30,21 +30,34 @@ def configuration(state):
     if state.is_symlink() or not state.is_dir():
         raise ValueError("Installationsordner muss ein echtes Verzeichnis sein.")
     value = private_file(state / ".lumen-install.json")
-    if value.get("format") != 1 or set(value) != {
-        "format",
-        "origin",
-        "bind",
-        "name",
-        "uid",
-        "gid",
-        "host_dir",
-        "email",
-        "network",
-        "secrets",
-    }:
+    if (
+        not isinstance(value, dict)
+        or value.get("format") != 1
+        or set(value)
+        != {
+            "format",
+            "origin",
+            "bind",
+            "name",
+            "uid",
+            "gid",
+            "host_dir",
+            "email",
+            "network",
+            "secrets",
+        }
+    ):
         raise ValueError("Unbekannter Installationsstand.")
-    if set(value["secrets"]) != {"LUMEN_DB_PASSWORD", "LUMEN_SECRET_KEY", "LUMEN_SETUP_TOKEN"} or any(
-        not re.fullmatch("[0-9a-f]{64}", v) for v in value["secrets"].values()
+    if any(
+        not isinstance(value[k], str) for k in ("origin", "bind", "name", "host_dir", "email", "network")
+    ) or any(type(value[k]) is not int for k in ("uid", "gid")):
+        raise ValueError("Ungültiger Installationsstand.")
+    if (
+        not isinstance(value["secrets"], dict)
+        or set(value["secrets"]) != {"LUMEN_DB_PASSWORD", "LUMEN_SECRET_KEY", "LUMEN_SETUP_TOKEN"}
+        or any(
+            not isinstance(v, str) or not re.fullmatch("[0-9a-f]{64}", v) for v in value["secrets"].values()
+        )
     ):
         raise ValueError("Ungültiger Installationsstand.")
     return value
