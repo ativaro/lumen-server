@@ -34,6 +34,7 @@ async page=>{
  const click=name=>page.getByRole('button',{name,exact:true}).click();
  await page.getByText('2 Aufgaben · Budget mit Küchenstudio abstimmen · Steckdosenplan freigeben',{exact:true}).waitFor();
  assert(await root.locator('.lcc-block').count()===2,'initial concrete blocks');
+ assert((await root.locator('.ls-flat-summary').innerText()).includes('verwenden und anschließend Zusammenfassen und danach dich informieren'),'sentence describes real actions rather than notification titles');
  await click('Aufgaben mit naher Frist');await click('Einzelne auswählen');await picker.getByRole('checkbox',{name:/Fronten auswählen/}).check();await picker.getByRole('button',{name:'Änderungen übernehmen',exact:true}).click();await picker.waitFor({state:'hidden'});
  assert(JSON.parse((await plan()).nodes[0].config).blocks[0].ids[0]===id(4),'exact task persisted in plan');
  await click('Neue Gesprächsbeiträge');await click('Ganzer Verlauf');await picker.getByRole('checkbox',{name:/Planung mit Küchenstudio/}).uncheck();await picker.getByRole('checkbox',{name:/Budget und Geräte/}).check();await picker.getByRole('button',{name:'Änderungen übernehmen',exact:true}).click();await picker.waitFor({state:'hidden'});
