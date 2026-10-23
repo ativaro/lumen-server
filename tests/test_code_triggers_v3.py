@@ -298,7 +298,9 @@ def test_worker_completion_without_project_event_changes_snapshot_and_fences_eff
     if scheduled:test_saved(client,item);assert enable(client,item).status_code==200
     else:url,run,_=start(client,item);run=advance(client,url,run)
     with connection(user['id']) as db:before=project_event(db,project['id'])
-    monkeypatch.setattr('server.worker.respond',lambda task,*args,**kwargs:json.dumps({'action':'answer','text':'Completed project result'}) if task.get('_service_schema') else 'Completed project result')
+    respond=lambda task,*args,**kwargs:json.dumps({'action':'answer','text':'Completed project result'}) if task.get('_service_schema') else 'Completed project result'
+    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.engine.respond',respond)
     execute(task['id']);assert client.get('/api/tasks/'+task['id']).json()['state']=='completed'
     with connection(user['id']) as db:assert project_event(db,project['id'])==before
     if scheduled:

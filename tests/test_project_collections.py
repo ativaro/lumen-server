@@ -210,9 +210,12 @@ def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
     listing = owner.get("/api/project-collections").json()
     assert "notes" not in listing["items"][0]
     job = owner.post("/api/tasks", json=dict(prompt="Read project", idempotency_key=str(uuid4()))).json()
-    decisions = iter([dict(action="tool", tool="lumen_project_read", arguments=dict(project_id=project["id"])), dict(action="answer",text="Read")])
-    import json
-    monkeypatch.setattr(worker, "respond", lambda *args, **kwargs: json.dumps(next(decisions)))
+    from test_native_tools import rpc
+    def respond(task,*args,**kwargs):
+        response=rpc(task['_native'],'tools/call',dict(name='lumen_project_read',arguments=dict(project_id=project['id'])))
+        assert response.status_code==200 and not response.json()['result'].get('isError'),response.text
+        return 'Read'
+    monkeypatch.setattr('server.engine.respond',respond)
     worker.execute(job["id"])
     with connection(user["id"]) as db:
         result = db.execute("SELECT result FROM assistant_tool_calls WHERE task_id=%s", (job["id"],)).fetchone()
