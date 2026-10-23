@@ -13,8 +13,9 @@ Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrec
 
 Desktop-Prüfvorschläge liegen begrenzt (30) lokal und werden in Lumen Wissen geprüft.
 Server verwendet die bestehenden unveränderlichen Vorschläge beim jeweiligen Auftrag.
-Ein zusätzlicher werkzeugloser Modelllauf startet nur nach persönlichen Gesprächen,
-nicht nach Routinen, fremden Arbeitsräumen oder Geräte-Aufträgen. Ohne funktionierendes
+Ein zusätzlicher Lernlauf mit dem Gedächtnis-Skill und dessen Werkzeugen startet bei
+aktiviertem Lernen nach persönlichen Gesprächen, nicht nach Routinen. Mobile benötigt
+zusätzlich die Gedächtnisfreigabe; gekoppelte Desktops lernen lokal. Ohne funktionierendes
 Modell bleibt die Unterhaltung gültig, der Lernstatus zeigt einen Fehlschlag; keine
 automatische Wiederholung und kein nachträglicher Chat-Vollimport.
 
@@ -24,7 +25,7 @@ Minimale Löschmarker und Hashes verhindern bekannte Wiederaufnahmen. Ein völli
 formuliertes sinngleiches Faktum ist damit nicht absolut erkennbar. Frühere Unterhaltungen
 und externe Sicherungen werden durch „Vergessen“ nicht rückwirkend gelöscht.
 
-Geprüft mit synthetischen Daten: reale Desktop-Speicher, native Vorschlagsfreigabe,
+Ursprünglich geprüft mit synthetischen Daten: reale Desktop-Speicher, native Vorschlagsfreigabe,
 authentifizierte Server-API/PostgreSQL, Mock-Engine-Vertrag ohne Werkzeuge und echte
 Web-Komponente mit Tastatur/320–1440 px. Das sind keine neuen Qualitätsmessungen eines
 realen generativen Modells. Laufzeitinstallation und vollständige Projekt-/MCP-Parität
