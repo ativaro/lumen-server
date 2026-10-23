@@ -44,6 +44,18 @@ def test_playlist_cannot_read_another_file(tmp_path):
     assert not (tmp_path / 'playback.mp4').exists()
 
 
+def test_video_audio_is_retained_as_browser_aac(tmp_path):
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=s=160x96:r=10',
+        '-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','0.5','-threads','2',
+        '-c:v','libx264','-c:a','pcm_s16le','-f','mov',str(tmp_path/'original')],check=True,capture_output=True)
+    child=subprocess.run([DECODER,'-m','server.photo_video_exec',str(tmp_path),str(os.getpid())],
+                         cwd=SOURCE,capture_output=True,timeout=90)
+    assert child.returncode==0,child.stderr.decode()
+    report=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_entries',
+        'stream=codec_name,codec_type','-of','json',str(tmp_path/'playback.mp4')]))
+    assert {(s['codec_type'],s['codec_name']) for s in report['streams']}=={('video','h264'),('audio','aac')}
+
+
 def test_anamorphic_video_keeps_display_aspect_ratio(tmp_path):
     original = tmp_path / 'original'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=s=720x576:r=10',

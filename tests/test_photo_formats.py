@@ -76,6 +76,21 @@ def test_unsupported_name_is_not_silently_accepted():
     assert normalize_mime("photo.heic", "text/html") is None
 
 
+def test_16_bit_tiff_preserves_gray_levels(tmp_path):
+    script='''from PIL import Image
+from server.photo_decode import working_image
+from pathlib import Path
+import sys
+path=Path(sys.argv[1])/'original'
+Image.frombytes('I;16',(3,1),bytes([0,0,0,128,255,255])).save(path,format='TIFF')
+image,_=working_image(path,'image/tiff')
+values=[image.getpixel((x,0))[0] for x in range(3)]
+assert values[0]==0 and 100<values[1]<160 and values[2]==255,values
+'''
+    result=subprocess.run([DECODER,'-c',script,str(tmp_path)],cwd=SOURCE,capture_output=True)
+    assert result.returncode==0,result.stderr.decode()
+
+
 @pytest.mark.parametrize('mode,profile', [('CMYK','default_cmyk'),('LA','sgray')])
 def test_tiff_uses_its_profile_before_rgb_conversion(tmp_path, mode, profile):
     script = '''from PIL import Image

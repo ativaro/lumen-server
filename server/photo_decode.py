@@ -53,8 +53,11 @@ def working_image(path, mime=None):
         size = (max(1, int(width * scale)), max(1, int(height * scale)))
         # JPEG can decode at 1/2, 1/4 or 1/8 resolution before allocating full pixels.
         source.draft("RGB", size)
-        source.thumbnail(size, Image.Resampling.LANCZOS)
-        image = ImageOps.exif_transpose(source)
+        image = source
+        if source.mode.startswith('I;16'):
+            image = source.convert('F').point(lambda value: value / 257).convert('L')
+        image.thumbnail(size, Image.Resampling.LANCZOS)
+        image = ImageOps.exif_transpose(image)
         mode = "RGBA" if ("A" in source.getbands() or "transparency" in source.info) else "RGB"
         if profile := source.info.get("icc_profile"):
             import io
