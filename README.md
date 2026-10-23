@@ -31,32 +31,16 @@ Du brauchst:
 - Einen dauerhaft verfügbaren lokalen Datenordner und ausreichend Platz für Docker, Updates und eigene Inhalte. Allein das API-Image belegt entpackt ungefähr **5,7 GiB**. Die Bedeutungssuche verwendet gemeinsam für alle Konten ungefähr **500 MiB RAM**; weitere Dienste und Aufgaben brauchen zusätzlichen Speicher.
 - Das privat bereitgestellte Containerpaket und Zugang zur zugehörigen Image-Registry. ARM und Rootless Docker sind für dieses Paket noch nicht freigegeben.
 
-**1. Paket beziehen und prüfen.** Verwende das aus dem privaten Bereitstellungskanal erhaltene Archiv und vergleiche seine SHA-256-Prüfsumme mit dem separat bereitgestellten Wert. Melde Docker an der dort genannten Registry an, falls erforderlich.
+**1. Einmaligen privaten Zugang vorbereiten.** Für eine eigene Serverinstallation benötigst du ein persönliches Forgejo-Konto mit Leserechten auf Repository und Containerpakete sowie einen Lesetoken. Wer einen bestehenden Lumen Server verwendet, braucht nur dessen Adresse und eine Einladung.
 
-**2. Entpacken und starten.** Wechsle in den entpackten Ordner `lumen-server` und starte:
-
-```sh
-./lumen
-```
+**2. Eine Zeile ausführen.** Der [private Installationsstart](docs/private-install.md) enthält den kopierbaren Befehl. Er lädt den festgelegten Installer und das geprüfte Paket, übernimmt die Registry-Anmeldung vorübergehend und startet die Container. Docker Engine und Compose müssen bereits installiert sein.
 
 Der Assistent fragt nach Webadresse, Datenordner und optional einer E-Mail-Adresse für ein öffentliches HTTPS-Zertifikat. Der gewählte Datenordner muss bei der ersten Einrichtung leer sein. Schlüssel und Daten werden dort einmalig angelegt und bei späteren Starts beibehalten.
 
-Für eine vorgegebene lokale Installation kannst du stattdessen verwenden:
+`localhost` ist nur auf dem Server selbst erreichbar. Für Browser und Mobilgeräte auf anderen Geräten brauchst du eine erreichbare HTTPS-Adresse. Bei einer eigenen Domain müssen DNS und der gewählte HTTPS-Port zum Server zeigen. Bei einer internen Adresse verwendet Lumen eine lokale Zertifizierungsstelle. Exportiere deren **öffentliches** Zertifikat und vertraue ihm auf deinen Geräten:
 
 ```sh
-./lumen install --origin https://localhost:18443 --directory /srv/lumen --name lumen-server
-```
-
-`localhost` ist nur auf dem Server selbst erreichbar. Für Browser und Mobilgeräte auf anderen Geräten brauchst du eine erreichbare HTTPS-Adresse. Eine eigene öffentliche Domain wird beispielsweise so eingerichtet:
-
-```sh
-./lumen install --origin https://lumen.example.org --directory /srv/lumen --name lumen-server --bind 0.0.0.0 --email admin@example.org
-```
-
-Die Domain muss zum Server zeigen und der gewählte HTTPS-Port erreichbar sein. Bei einer internen Adresse oder Installation ohne öffentliche Zertifikatsausstellung verwendet Lumen eine lokale Zertifizierungsstelle. Exportiere deren **öffentliches** Zertifikat und vertraue ihm auf deinen Geräten:
-
-```sh
-./lumen certificate --directory /srv/lumen > lumen-server-ca.crt
+~/.local/share/lumen-server/lumen certificate > lumen-server-ca.crt
 ```
 
 **3. Im Browser einrichten.** Öffne den nach dem Start angezeigten geschützten Einrichtungslink. Lege dein eigenes Konto mit einer langen Passphrase an. Der Link ist nur für dich bestimmt; nach dem ersten Administratorkonto ist diese Ersteinrichtung gesperrt.
@@ -206,10 +190,10 @@ Die genaue technische Abgrenzung steht in [SECURITY.md](SECURITY.md), dem [Konto
 Die Befehle verwenden denselben privaten Datenordner wie bei der Installation:
 
 ```sh
-./lumen status --directory /srv/lumen
-./lumen logs --directory /srv/lumen
-./lumen stop --directory /srv/lumen
-./lumen start --directory /srv/lumen
+~/.local/share/lumen-server/lumen status
+~/.local/share/lumen-server/lumen logs
+~/.local/share/lumen-server/lumen stop
+~/.local/share/lumen-server/lumen start
 ```
 
 Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieben, kopieren oder einer anderen Installation zuweisen; dafür ist eine geprüfte Wiederherstellung nötig. Das erste Containerpaket ist noch kein automatischer Selbst-Updater. Vor Updates Daten und Schlüssel sichern und den vorgesehenen Wiederherstellungsweg prüfen. [Containerbetrieb](deploy/container/README.md) · [Betrieb und Updates](deploy/README.md).
@@ -219,13 +203,13 @@ Starten und Stoppen löscht keine Daten. Den Datenordner nicht einfach verschieb
 Dieser Weg ist für Entwicklung und bestehende Quellcodeinstallationen. Voraussetzung sind Linux, Docker Engine mit Compose, Python 3 und ausgehender HTTPS-Zugriff beim Build. Im privaten, geklonten Repository:
 
 ```sh
-./install.sh
+./install-source.sh
 ```
 
 Danach `https://localhost:18443` öffnen. Der einmalige Einrichtungsschlüssel steht lokal in `.env` unter `LUMEN_SETUP_TOKEN`. Diese Datei bleibt privat. Für eine eigene Domain unterstützt der Quellinstaller ebenfalls `--origin`, `--bind` und `--email`:
 
 ```sh
-./install.sh --origin https://lumen.example.org --bind 0.0.0.0 --email admin@example.org
+./install-source.sh --origin https://lumen.example.org --bind 0.0.0.0 --email admin@example.org
 ```
 
 Bestehende `.env`-Dateien werden beibehalten. Für ein lokales Zertifikat im Chromium-Browser unter Linux gibt es `python3 deploy/trust_local.py`; benötigt wird `certutil` (`nss` auf Arch/CachyOS, `libnss3-tools` auf Debian/Ubuntu). Die TLS-Prüfung bleibt eingeschaltet. [Details](deploy/README.md).

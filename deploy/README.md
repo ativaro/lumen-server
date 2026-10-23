@@ -2,9 +2,9 @@
 
 ## Lokaler Start
 
-Für neue Installationen ist das [fertige Containerpaket](container/README.md) vorgesehen: Docker und Compose genügen, der Zielhost baut keine Images. Der folgende Quellcode-Weg bleibt für Entwicklung und bestehende Installationen erhalten.
+Für neue Installationen ist der [private Downloadstart](../docs/private-install.md) mit dem [fertigen Containerpaket](container/README.md) vorgesehen: Docker und Compose genügen, der Zielhost baut keine Images. Der folgende Quellcode-Weg bleibt für Entwicklung und bestehende Installationen erhalten.
 
-`./install.sh` erzeugt `.env` mit Modus 0600 und startet die Compose-Dienste. Bestehende Schlüssel und Daten werden nicht ersetzt. Standard: HTTPS auf `127.0.0.1:18443`; Datenbank und Restic-Dienst haben keine Host-Portfreigabe. Der API-Eingang ist ausschließlich über Caddy erreichbar.
+`./install-source.sh` erzeugt `.env` mit Modus 0600 und startet die Compose-Dienste. Bestehende Schlüssel und Daten werden nicht ersetzt. Standard: HTTPS auf `127.0.0.1:18443`; Datenbank und Restic-Dienst haben keine Host-Portfreigabe. Der API-Eingang ist ausschließlich über Caddy erreichbar.
 
 Für eine VM `--origin https://HOST:PORT --bind IP` angeben. Ohne `--email` erstellt Caddy eine lokale CA. Deren **öffentliches** Root-Zertifikat auf Clients vertrauen bzw. dem Connector per `--ca-file` übergeben. Niemals `root.key` verteilen. Bei einer öffentlichen Domain `--email` für ACME verwenden; Port 443 muss passend erreichbar sein. Ein vorhandener Reverse Proxy benötigt dieselbe kanonische `LUMEN_ORIGIN` und darf keine zweite, ungeschützte API veröffentlichen.
 
