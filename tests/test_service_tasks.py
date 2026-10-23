@@ -253,12 +253,10 @@ def test_service_routine_keeps_findings_stable_and_cannot_write(isolated_databas
         assert state == ("failed" if minutes == 3 else "completed")
     assert sent == ["GET", "GET"]
     with connection() as db:
-        assert (
-            db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
-                "n"
-            ]
-            == 1
-        )
+        notices = db.execute("SELECT kind,proactive,task_id FROM notifications WHERE user_id=%s", (user['id'],)).fetchall()
+        assert len(notices) == 2
+        assert sum(row['proactive'] for row in notices) == 1
+        assert [str(row['task_id']) for row in notices if row['kind'] == 'problem'] == [str(task['id'])]
         assert (
             db.execute(
                 "SELECT count(*) AS n FROM service_calls WHERE user_id=%s AND operation=%s",

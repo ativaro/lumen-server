@@ -378,15 +378,12 @@ def execute(task_id, generation=1):
                 (task_id, generation),
             ).fetchone()
             if changed:
-                db.execute(
-                    "INSERT INTO notifications(user_id,workspace_id,task_id,title,attention) VALUES (%s,%s,%s,%s,true)",
-                    (
-                        task["actor_id"],
-                        task["workspace_id"],
-                        task_id,
-                        "Eine Dienstanfrage wartet auf deine Freigabe",
-                    ),
-                )
+                from .notifications import publish
+                call = db.execute("SELECT id FROM service_calls WHERE task_id=%s AND state='pending' ORDER BY created DESC LIMIT 1", (task_id,)).fetchone()
+                publish(db, task['actor_id'], task['workspace_id'], 'Eine Dienstanfrage wartet auf deine Freigabe',
+                        'Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.',
+                        kind='decision', key='task-approval:' + str(task_id), task_id=task_id, attention=True,
+                        origin={'kind':'service_call','id':str(call['id'])} if call else {'kind':'task','id':str(task_id)})
                 event(db, changed["workspace_id"], "task.changed", {"id": str(task_id)})
     except Exception as error:
         logging.getLogger("lumen.worker").error(
@@ -399,10 +396,15 @@ def execute(task_id, generation=1):
             else "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
         )
         with connection() as db:
-            db.execute(
-                "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s",
+            failed = db.execute(
+                "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",
                 (message[:300], task_id, generation),
-            )
+            ).fetchone()
+            if failed:
+                from .notifications import publish
+                publish(db, task['actor_id'], task['workspace_id'], 'Lumen konnte den Auftrag nicht abschließen',
+                        message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
+                        origin={'kind':'task','id':str(task_id)}, attention=True)
             if task.get("project_run") and not task.get("manual_run"):
                 db.execute(
                     """UPDATE routines SET enabled=false,revision=revision+1,project_error=%s

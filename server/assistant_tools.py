@@ -192,15 +192,24 @@ def lumen_notification_state(
     revision: Annotated[int, Field(ge=1)],
     read: bool | None = None,
     archived: bool | None = None,
+    resolved: bool | None = None,
     snoozed_until: Annotated[str | None, Field(max_length=64)] = None,
 ):
     """Change your own notification. Read its current revision first. For snoozing, pass snoozed_until as an ISO 8601 timestamp with timezone within one year; pass 'now' to clear snoozing, omit to preserve it. Reuse the exact timestamp on retries. Does not change its task."""
     from .notifications import State, update
 
-    fields = {key: value for key, value in {"read": read, "archived": archived}.items() if value is not None}
+    fields = {key: value for key, value in {"read": read, "archived": archived, "resolved": resolved}.items() if value is not None}
     if snoozed_until is not None:
         fields["snoozed_until"] = None if snoozed_until == "now" else snoozed_until
     return update(identity, State(revision=revision, **fields), user)
+
+
+@tool('notifications', private=True, writes=True)
+def lumen_notification_send(task, user, call_id, kind: Literal['result', 'question', 'suggestion', 'problem'],
+                            title: Title, body: Annotated[str, Field(max_length=2000)]):
+    """Contact the user about a requested background result, needed clarification, relevant suggestion or problem. Include why it matters and the next step. Updates one card for this task; never repeat chat replies or individual tool calls. It creates no approval and executes no action."""
+    from .notifications import Message, send
+    return send(Message(kind=kind, title=title, body=body), user, 'task-message:' + str(task['id']), task['id'])
 
 
 @tool("notifications", private=True, writes=True)

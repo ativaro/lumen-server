@@ -42,15 +42,24 @@ def lumen_notification_state(
     revision: int,
     read: bool | None = None,
     archived: bool | None = None,
+    resolved: bool | None = None,
     snoozed_until: str | None = None,
 ) -> dict:
     """Change your notification using its current revision. Snooze with snoozed_until as an ISO 8601 timestamp with timezone (within one year), or 'now' to clear snoozing. Omit to preserve it. Reuse the exact timestamp on retries. Does not mutate the underlying task."""
     from .notifications import State, update
 
-    fields = {key: value for key, value in {"read": read, "archived": archived}.items() if value is not None}
+    fields = {key: value for key, value in {"read": read, "archived": archived, "resolved": resolved}.items() if value is not None}
     if snoozed_until is not None:
         fields["snoozed_until"] = None if snoozed_until == "now" else snoozed_until
     return jsonable_encoder(update(identity, State(revision=revision, **fields), caller.get()))
+
+
+@server.tool()
+def lumen_notification_send(kind: str, title: str, body: str, idempotency_key: str, task_id: str | None = None) -> dict:
+    """Send one requested Lumen result, question, suggestion or problem to your own inbox. Reuse the same UUID for retries/updates of this message. No approvals or actions are created. External-app messages must never be copied automatically."""
+    from .notifications import Message, send
+    return jsonable_encoder(send(Message(kind=kind, title=title, body=body), caller.get(),
+                                 'message:' + str(UUID(idempotency_key)), UUID(task_id) if task_id else None))
 
 
 @server.tool()

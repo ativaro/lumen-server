@@ -931,10 +931,27 @@ function App() {
           )}
           {page === "missing" && <p role="alert">{tr("Dieser Lumen-Bereich ist unbekannt. Bitte wähle eine App aus der Übersicht.")}</p>}
           {page === "notifications" && <Notifications openTask={async(id)=>{
-            const task=await api<Task>("/tasks/"+id);
-            if (task.watch_snapshot) go("home");
-            else {setPage(isConversation(task) ? "conversations" : "tasks");setSelected(task);}
+            const task=await api<Task>('/tasks/'+id);
+            if (task.watch_snapshot) go('home');
+            else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
+          }} discuss={async draft=>{
+            if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
+            const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
+            if(!go('conversations'))return false;
+            setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
+            requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
+            return true;
+          }} openOrigin={async origin=>{
+            if(origin.kind==='task'){
+              const task=await api<Task>('/tasks/'+origin.id);
+              if(!go(isConversation(task)?'conversations':'tasks'))return;
+              setSelected(task);
+            } else if(origin.kind==='service_call'){go('settings');}
+            else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
+              setJump({id:origin.id,kind:origin.kind==='code_run'?'run':origin.kind});
+            }
           }}/>}
+
           {(page === "note" || page === "memory") && (
             <Documents
               key={page + profile.user.id}

@@ -91,7 +91,9 @@ def effect(db,run,node,previous,user):
         row=immutable_file(token,personal_storage(user),user,node['config'],text.encode(),mime='text/plain')
         output['effect']=dict(kind=kind,id=str(row['id']))
     elif kind=='notify':
-        db.execute('INSERT INTO notifications(user_id,workspace_id,title,body,reminder_key) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(user_id,reminder_key) DO NOTHING',(user['id'],personal_storage(user),node['title'],text[:2000],token))
+        from .notifications import publish
+        publish(db,user['id'],personal_storage(user),node['title'],text[:2000],kind='result',
+                key='code-notify:'+str(token),origin={'kind':'code_run','id':str(run['id'])})
         output['effect']=dict(kind=kind,id=str(token))
     elif kind in ('create_task','project_note'):
         from .project_collections import project,changed

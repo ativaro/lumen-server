@@ -167,7 +167,9 @@ def action(db,run,node,step,user):
         return 'Aufgabe erstellt: '+str(token)
     if kind=='notify':
         from .content import personal_storage
-        db.execute('INSERT INTO notifications(user_id,workspace_id,title,body,reminder_key) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(user_id,reminder_key) DO NOTHING',(user['id'],personal_storage(user),node['title'],text[:2000],token))
+        from .notifications import publish
+        publish(db,user['id'],personal_storage(user),node['title'],text[:2000],kind='result',
+                key='code-notify:'+str(token),origin={'kind':'code_run','id':str(run['id'])})
         return 'Benachrichtigung gespeichert.'
     raise HTTPException(422,'Baustein nicht unterstützt.')
 

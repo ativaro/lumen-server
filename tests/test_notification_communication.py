@@ -1,0 +1,85 @@
+"""Notification intent and completion are independent of reading and underlying jobs."""
+from uuid import uuid4
+from fastapi.testclient import TestClient
+from server.app import app
+from server.db import connection
+from server import notifications
+from test_auth import account
+
+
+def publish(user, **fields):
+    with connection(user['id']) as db:
+        return notifications.publish(db, user['id'], user['workspace_id'], 'Recherche fertig',
+                                     'Drei wichtige Ergebnisse.', key='research:one', **fields)
+
+
+def test_intent_completion_and_cross_device_revision_are_distinct():
+    owner, user = account()
+    other, _ = account()
+    identity = publish(user, kind='result')
+    row = owner.get('/api/notifications').json()['items'][0]
+    assert row['kind'] == 'result' and not row['resolved'] and not row['read']
+    assert other.get('/api/notifications/' + str(identity) + '/context').status_code == 404
+    path = '/api/notifications/' + str(identity)
+    read = owner.post(path, json={'revision': row['state_revision'], 'read': True}).json()
+    assert read['read'] and not read['resolved']
+    done = owner.post(path, json={'revision': read['state_revision'], 'resolved': True}).json()
+    assert done['resolved'] and done['state_revision'] > read['state_revision']
+    assert owner.post(path, json={'revision': row['state_revision'], 'resolved': False}).status_code == 409
+    assert other.post(path, json={'revision': done['state_revision'], 'resolved': False}).status_code == 404
+
+
+def test_same_incident_updates_one_card_and_unchanged_delivery_stays_quiet():
+    owner, user = account()
+    identity = publish(user, kind='problem')
+    path = '/api/notifications/' + str(identity)
+    row = owner.post(path, json={'revision': 1, 'read': True, 'resolved': True}).json()
+    assert publish(user, kind='problem') == identity
+    assert owner.get('/api/notifications').json()['items'][0]['state_revision'] == row['state_revision']
+    assert publish(user, kind='result') == identity
+    rows = owner.get('/api/notifications').json()['items']
+    assert len(rows) == 1 and rows[0]['kind'] == 'result' and not rows[0]['read'] and not rows[0]['resolved']
+
+
+def test_selected_message_prepares_a_draft_without_sending_or_creating_a_task():
+    owner, user = account()
+    identity = publish(user, kind='question')
+    response = owner.get('/api/notifications/' + str(identity) + '/context')
+    assert response.status_code == 200
+    draft = response.json()
+    assert draft['parent_id'] is None and 'Recherche fertig' in draft['prompt']
+    assert 'Drei wichtige Ergebnisse.' in draft['prompt']
+    assert owner.get('/api/tasks').json() == []
+    assert not owner.get('/api/notifications').json()['items'][0]['resolved']
+    device = owner.post('/api/devices', json={'name': 'Meldungen', 'capabilities': ['notifications']}).json()
+    native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
+    assert native.get('/bridge/notifications/' + str(identity) + '/context').status_code == 403
+
+
+def test_notification_reference_is_not_an_executable_url():
+    _, user = account()
+    import pytest
+    with pytest.raises(ValueError):
+        publish(user, kind='suggestion', origin={'kind': 'url', 'id': 'https://untrusted.invalid/run'})
+    with pytest.raises(ValueError):
+        publish(user, kind='suggestion', origin={'kind': 'file', 'id': str(uuid4()), 'url': 'javascript:run()'})
+
+
+def test_model_message_keeps_one_task_context_and_cannot_create_an_approval():
+    owner, user = account()
+    _, foreign = account()
+    response = owner.post('/api/tasks', json={'prompt':'Bitte recherchiere', 'idempotency_key':str(uuid4())})
+    assert response.status_code == 200
+    task = response.json()
+    message = notifications.Message(kind='question', title='Welche Fassung?', body='Welche der zwei Fassungen soll ich verwenden?')
+    first = notifications.send(message, user, 'task-message:' + task['id'], task['id'])
+    assert notifications.send(message, user, 'task-message:' + task['id'], task['id'])['id'] == first['id']
+    draft = owner.get('/api/notifications/' + str(first['id']) + '/context').json()
+    assert draft['parent_id'] == task['id'] and draft['origin'] == {'kind':'task','id':task['id']}
+    import pytest
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as denied:
+        notifications.send(message, foreign, 'foreign', task['id'])
+    assert denied.value.status_code in (403, 404)
+    with pytest.raises(ValueError):
+        notifications.Message(kind='decision', title='Ausführen', body='Keine echte Freigabeanfrage vorhanden.')
