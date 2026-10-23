@@ -30,3 +30,10 @@ test("projects have no global workspace or spaces alias", () => {
   assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=files&folder="+id)), {page:"files",jump:{id,kind:"folder"}});
   assert.deepEqual(readAppRoute(new URL("https://lumen.example/?app=conversations&folder="+id)), {page:"conversations",jump:null});
 });
+
+
+test("project task reminders select the to-do inside Projects", () => {
+ const project="10000000-0000-4000-8000-000000000001",item="20000000-0000-4000-8000-000000000001";
+ assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=projects&project="+project+"&project_task="+item)),{page:"projects",jump:{id:project,kind:"project",task:item}});
+ assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=files&folder="+item)),{page:"files",jump:{id:item,kind:"folder"}});
+});
