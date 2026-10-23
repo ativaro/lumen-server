@@ -189,7 +189,11 @@ def _request(body, user):
             or body.model
         ):
             raise HTTPException(400, "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.")
-        original(body.media_file, user, body.workspace_id)
+        photo = original(body.media_file, user, body.workspace_id)
+        if body.kind != 'photo_process' and photo['mime'].startswith('video/'):
+            raise HTTPException(422, 'Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.')
+        if body.kind == 'photo_edit' and photo['mime'] not in ('image/jpeg', 'image/png'):
+            raise HTTPException(422, 'Gespeicherte Bildbearbeitung unterstützt derzeit JPEG und PNG. Das Original bleibt erhalten.')
         if body.kind == "photo_edit" and body.photo_recipe.operation in ("cutout", "upscale", "restore"):
             from .photo_edit_models import ready as editing_ready
 

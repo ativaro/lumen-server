@@ -31,6 +31,18 @@ def test_shared_format_registry(extension, mime):
     assert mime in MIMES
 
 
+def make_still(original, format):
+    make = '''from PIL import Image
+import sys,subprocess
+if sys.argv[2] in ('JXL','HEIF'):
+ Image.new('RGB',(96,64),(30,95,160)).save(sys.argv[1]+'.png',format='PNG')
+ if sys.argv[2]=='JXL':subprocess.run(['/usr/bin/cjxl',sys.argv[1]+'.png',sys.argv[1],'--num_threads=2'],check=True)
+ else:subprocess.run(['/usr/bin/convert','-limit','thread','2',sys.argv[1]+'.png','heic:'+sys.argv[1]],check=True)
+else:Image.new('RGB',(96,64),(30,95,160)).save(sys.argv[1],format=sys.argv[2])
+'''
+    subprocess.run([DECODER, "-c", make, str(original), format], check=True, capture_output=True)
+
+
 @pytest.mark.parametrize("format,extension,mime", [
     ("JPEG", "jpg", "image/jpeg"), ("PNG", "png", "image/png"),
     ("GIF", "gif", "image/gif"), ("BMP", "bmp", "image/bmp"),
@@ -42,15 +54,7 @@ def test_real_still_preview_preserves_original(tmp_path, format, extension, mime
     directory = tmp_path / extension
     directory.mkdir()
     original = directory / "original"
-    make = '''from PIL import Image
-import pillow_heif,sys,subprocess
-pillow_heif.register_heif_opener()
-if sys.argv[2]=='JXL':
- Image.new('RGB',(96,64),(30,95,160)).save(sys.argv[1]+'.png',format='PNG')
- subprocess.run(['/usr/bin/cjxl',sys.argv[1]+'.png',sys.argv[1],'--num_threads=2'],check=True)
-else:Image.new('RGB',(96,64),(30,95,160)).save(sys.argv[1],format=sys.argv[2])
-'''
-    subprocess.run([DECODER, "-c", make, str(original), format], check=True, capture_output=True)
+    make_still(original, format)
     checksum = hashlib.sha256(original.read_bytes()).hexdigest()
     result = subprocess.run([DECODER, "-m", "server.photo_decode", str(directory),
                              str(os.getpid()), mime], cwd=SOURCE,
@@ -70,3 +74,40 @@ def test_unsupported_name_is_not_silently_accepted():
     from server.photo_formats import normalize_mime
     assert normalize_mime("page.html", "text/html") is None
     assert normalize_mime("photo.heic", "text/html") is None
+
+
+def test_cmyk_tiff_uses_its_profile_before_rgb_conversion(tmp_path):
+    script = '''from PIL import Image
+from server.photo_decode import working_image
+from pathlib import Path
+import sys
+path=Path(sys.argv[1])/'original'
+profile=Path('/usr/share/ghostscript/iccprofiles/default_cmyk.icc').read_bytes()
+Image.new('CMYK',(96,64),(0,120,180,0)).save(path,format='TIFF',icc_profile=profile)
+image,metadata=working_image(path,'image/tiff')
+assert image.mode=='RGB' and image.size==(96,64)
+'''
+    result = subprocess.run([DECODER, '-c', script, str(tmp_path)], cwd=SOURCE, capture_output=True)
+    assert result.returncode == 0, result.stderr.decode()
+
+
+@pytest.mark.parametrize('format,extension,mime', [
+    ('GIF','gif','image/gif'),('BMP','bmp','image/bmp'),('TIFF','tiff','image/tiff'),
+    ('WEBP','webp','image/webp'),('HEIF','heic','image/heic'),('AVIF','avif','image/avif'),('JXL','jxl','image/jxl'),
+])
+def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path,format,extension,mime):
+    from test_auth import account
+    from test_photos import configure,start
+    from server.worker import execute
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
+    client,user=account();folder=configure(client,user['workspace_id'])
+    original=tmp_path/'original';make_still(original,format);data=original.read_bytes()
+    response=client.post('/api/files',data={'folder':folder,'photos':'true'},
+        files={'file':('Photo.'+extension,data,'application/octet-stream')})
+    assert response.status_code==200,response.text
+    photo=response.json();assert photo['mime']==mime
+    task=start(client,photo).json();execute(task['id'])
+    state=client.get('/api/tasks/'+task['id']).json();assert state['state']=='completed',state
+    detail=client.get('/api/photos/'+photo['id']).json();assert detail['ready']
+    assert client.get('/api/photos/'+photo['id']+'/preview').content.startswith(b'\xff\xd8')
+    assert client.get('/api/files/'+photo['id']+'/content').content==data

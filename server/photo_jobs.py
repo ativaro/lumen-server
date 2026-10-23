@@ -106,7 +106,9 @@ def process(task, check, progress):
         if not task.get('photo_recipe'):
             from .photo_analysis import python
             progress('Vorschau wird speicherschonend vorbereitet …')
-            if run([python(), '-m', 'server.photo_decode', temporary, str(os.getpid()), row['mime']], 'decode.log', 90):
+            video = row['mime'].startswith('video/')
+            command = [python(), '-m', 'server.photo_video_exec', temporary, str(os.getpid())] if video else [python(), '-m', 'server.photo_decode', temporary, str(os.getpid()), row['mime']]
+            if run(command, 'decode.log', 900 if video else 90):
                 raise RuntimeError('Die Bildvorschau konnte nicht erstellt werden. Prüfe Bildformat, Arbeitsspeicher und Verarbeitungszeit. Das Original bleibt erhalten.')
         code = run(
             [
@@ -165,6 +167,15 @@ def process(task, check, progress):
             if not images[kind].startswith(b"\xff\xd8"):
                 raise RuntimeError("Die erzeugte Bildvorschau ist ungültig.")
         result = {"metadata": data, "images": images}
+        if row['mime'].startswith('video/'):
+            report = json.loads((directory / 'preview-source.json').read_text())
+            data.update({key: report[key] for key in ('duration_ms', 'video_codec')})
+            playback = directory / 'playback.mp4'
+            if playback.is_symlink() or not playback.is_file() or not 0 < playback.stat().st_size <= 128 * 1024**2:
+                raise RuntimeError('Die Videowiedergabe konnte nicht vorbereitet werden. Das Original bleibt erhalten.')
+            result['playback'] = playback.read_bytes()
+            if result['playback'][4:8] != b'ftyp':
+                raise RuntimeError('Die erzeugte Videodatei ist ungültig.')
         if enhanced:
             from .photo_edit_models import MODEL_FILES
 
@@ -216,7 +227,7 @@ def process(task, check, progress):
 def output_ids(task):
     return {
         kind: uuid5(UUID(str(task["id"])), f"photos:{task['generation']}:{kind}")
-        for kind in ("thumbnail", "preview")
+        for kind in ("thumbnail", "preview", "playback")
     }
 
 
@@ -233,6 +244,26 @@ def publish(db, task, processed):
         raise RuntimeError("Dieses Foto wurde während der Verarbeitung ersetzt oder entfernt.")
     data, images = processed["metadata"], processed["images"]
     previous = db.execute("SELECT * FROM photos WHERE file_id=%s", (row["id"],)).fetchone()
+    if 'playback' in processed:
+        content = processed['playback']
+        identity = (previous['metadata'].get('playback_id') if previous else None) or output_ids(task)['playback']
+        old = db.execute('SELECT * FROM files WHERE id=%s FOR UPDATE', (identity,)).fetchone()
+        digest = hashlib.sha256(content).hexdigest()
+        check_quota(db, task['workspace_id'], max(0, len(content) - (old['size'] if old else 0)))
+        destination = target(old['storage_target']) if old else target(category='photos')
+        old_key = (old['storage_key'] or str(old['id'])) if old else None
+        key = old_key if old and old['sha256'] == digest else str(output_ids(task)['playback'])
+        Objects(destination).put(key, io.BytesIO(content))
+        if old:
+            db.execute('UPDATE files SET storage_key=%s,sha256=%s,size=%s,version=version+1,revision=revision+1,updated=now() WHERE id=%s',
+                       (key, digest, len(content), identity))
+            if key != old_key:
+                db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING', (destination['id'], old_key))
+        else:
+            db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from)
+                          VALUES(%s,%s,%s,'playback.mp4','video/mp4',%s,%s,%s,%s,'photo_preview',%s)""",
+                       (identity, task['workspace_id'], task['actor_id'], len(content), digest, identity, destination['id'], row['id']))
+        data['playback_id'] = str(identity)
     if previous:
         old_images = {
             kind: db.execute(

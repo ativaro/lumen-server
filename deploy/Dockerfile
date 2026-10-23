@@ -10,7 +10,7 @@ COPY server/memory-runtime /build/server/memory-runtime
 COPY deploy/fetch_memory_model.py /build/deploy/fetch_memory_model.py
 RUN python /build/deploy/fetch_memory_model.py /opt/lumen-memory
 
-FROM golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651 AS photos-build
+FROM golang:1.26.9-bookworm@sha256:d9c68c2c51161e12fd77e4c6320687c9cd86e1af1e3ad6e6cd63ff970641453c AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
 RUN go mod download && go mod verify
@@ -32,6 +32,8 @@ COPY deploy/photo-ai-requirements-hashed.txt /tmp/photo-ai-requirements.txt
 COPY deploy/photo-ai-build-requirements.txt /tmp/photo-ai-build-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --require-hashes -r /tmp/photo-ai-build-requirements.txt
 RUN /opt/photo-ai/bin/pip install --no-cache-dir --no-build-isolation --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r /tmp/photo-ai-requirements.txt
+COPY deploy/photo-format-requirements-hashed.txt /tmp/photo-format-requirements.txt
+RUN /opt/photo-ai/bin/pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/photo-format-requirements.txt
 COPY server/__init__.py server/photo_models.py /build/photo/server/
 COPY deploy/fetch_photo_models.py /build/photo/deploy/
 RUN python /build/photo/deploy/fetch_photo_models.py /opt/photo-models
@@ -42,7 +44,7 @@ RUN python /build/photo/deploy/fetch_photo_edit_models.py /opt/photo-edit-models
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LUMEN_DATA=/data LUMEN_OPENCODE_BIN=/usr/local/bin/opencode
 WORKDIR /app
-RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 libgl1=1.6.0-1 libegl1=1.6.0-1 libdbus-1-3=1.14.10-1~deb12u1 libxkbcommon0=1.5.0-1 fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep=13.0.0-4+b2 ffmpeg=7:5.1.9-0+deb12u1 libjxl-tools=0.7.0-10+deb12u1 imagemagick=8:6.9.11.60+dfsg-1.6+deb12u13 tesseract-ocr=5.3.0-2 tesseract-ocr-deu=1:4.1.0-2 tesseract-ocr-eng=1:4.1.0-2 libgl1=1.6.0-1 libegl1=1.6.0-1 libdbus-1-3=1.14.10-1~deb12u1 libxkbcommon0=1.5.0-1 fonts-liberation2=2.1.5-1 fonts-noto-core=20201225-1 && rm -rf /var/lib/apt/lists/*
 COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py

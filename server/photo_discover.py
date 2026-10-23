@@ -11,6 +11,7 @@ from .photos import ELIGIBLE, original, AlbumEdit, Process
 from .photo_categories import CATEGORIES
 
 router = APIRouter(prefix="/api/photos/discover")
+ANALYZABLE = ELIGIBLE + " AND f.mime NOT LIKE 'video/%%'"
 
 
 def lock(db, workspace):
@@ -26,11 +27,11 @@ def overview(user=Depends(current_user)):
             """SELECT count(*) AS total, count(a.file_id) AS analyzed
             FROM files f LEFT JOIN photo_analysis a ON a.file_id=f.id
             WHERE """
-            + ELIGIBLE,
+            + ANALYZABLE,
         ).fetchone()
         pending = db.execute(
             """SELECT f.id FROM files f WHERE lumen_role(f.workspace_id) IN ('manager','editor') AND """
-            + ELIGIBLE
+            + ANALYZABLE
             + """
             AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
             AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_analyze' AND t.state IN ('queued','running'))

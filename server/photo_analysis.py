@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 from .photos import original
+from .photo_formats import SQL_MIMES
 from .files import open_content
 from .photo_jobs import root
 from .photo_categories import CATEGORIES
@@ -80,6 +81,7 @@ def process(task, check, progress):
         from .source_stream import verified_copy
         with open_content(row["id"]) as source, (directory / "original").open("xb") as out:
             verified_copy(source, out, row, directory, check)
+        (directory / 'source-mime.json').write_text(json.dumps({'mime':row['mime']}))
         with (directory / "result.json").open("wb") as output:
             child = subprocess.Popen(
                 [python(), "-m", "server.photo_inference", temporary, str(models()), str(os.getpid())],
@@ -125,7 +127,7 @@ def publish(db, task, data):
 
     lock(db, task["workspace_id"])
     row = db.execute(
-        "SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE",
+        f"SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE",
         (task["media_file"], task["workspace_id"]),
     ).fetchone()
     if not row:

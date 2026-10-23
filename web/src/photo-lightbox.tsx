@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Camera, ChevronLeft, ChevronRight, Info, RotateCcw, RotateCw, X } from "lucide-react";
 import { tr } from "./i18n";
 import type { Photo } from "./photos";
+import PhotoPlayback from "./photo-playback";
 
 export default function PhotoLightbox({ photo, list, source, select, close, details, actions, loading, hasMore, more }: {
   photo: Photo; list: Photo[]; source: (photo: Photo, kind: string) => string;
@@ -78,7 +79,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
-      if (target.closest("input, textarea, select, [contenteditable=true]") || target.closest("dialog") !== dialog.current) return;
+      if (target.closest("input, textarea, select, video, [contenteditable=true]") || target.closest("dialog") !== dialog.current) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); step(event.key === "ArrowRight" ? 1 : -1); }
       if (event.key.toLowerCase() === "r") setRot(r => (r + (event.shiftKey ? 270 : 90)) % 360);
     };
@@ -90,7 +91,7 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
     let startX = 0, startY = 0, active = false, lockedAxis: "h" | "v" | null = null;
     const threshold = Math.min(80, stage.clientWidth * .18);
     function onDown(e: PointerEvent) {
-      if ((e.target as HTMLElement).closest("button, a") || (e.pointerType === "mouse" && e.button !== 0)) return;
+      if ((e.target as HTMLElement).closest("button, a, video") || (e.pointerType === "mouse" && e.button !== 0)) return;
       startX = e.clientX; startY = e.clientY; active = true; lockedAxis = null; stage!.setPointerCapture(e.pointerId);
     }
     function onMove(e: PointerEvent) {
@@ -124,14 +125,14 @@ export default function PhotoLightbox({ photo, list, source, select, close, deta
       <div className="photo-lightbox-stage" ref={stageRef}>
         {photo.ready && !photo.trashed ? <>
           {!imgLoaded && <img className="photo-lightbox-thumb" src={source(photo, "thumbnail")} alt="" aria-hidden="true" draggable={false}/>}
-          {displayPhotoId === identity && <img key={identity + attempt} className={"photo-lightbox-image" + (rot % 180 ? " quarter-turn" : "")} src={source(photo, "preview")} alt={photo.name} decoding="async" fetchPriority="high" draggable={false}
+          {displayPhotoId === identity && !photo.mime.startsWith("video/") && <img key={identity + attempt} className={"photo-lightbox-image" + (rot % 180 ? " quarter-turn" : "")} src={source(photo, "preview")} alt={photo.name} decoding="async" fetchPriority="high" draggable={false}
             style={{ opacity: imgLoaded ? 1 : 0, transform: `translateX(${swipeX}px) rotate(${rot}deg)`, transition: swiping ? "none" : undefined }}
             onLoad={e => { const image = e.currentTarget; void image.decode().catch(() => {}).then(() => { if (current.current === identity) setLoadedPhotoId(identity); }); }}
-            onError={() => { if (current.current === identity) setFailed(true); }}/>}</> : <div className="photo-lightbox-unready"><Camera size={56}/><p>{tr(photo.trashed ? "Foto im Papierkorb" : "Noch keine Vorschau")}</p><button onClick={() => setInfo(true)}>{tr("Bilddetails öffnen")}</button></div>}
+            onError={() => { if (current.current === identity) setFailed(true); }}/>}<PhotoPlayback key={photo.id} photo={photo} source={source}/></> : <div className="photo-lightbox-unready"><Camera size={56}/><p>{tr(photo.trashed ? "Foto im Papierkorb" : "Noch keine Vorschau")}</p><button onClick={() => setInfo(true)}>{tr("Bilddetails öffnen")}</button></div>}
         {failed && <div className="photo-lightbox-failure" role="alert"><p>{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p><button onClick={() => setAttempt(n => n + 1)}>{tr("Erneut versuchen")}</button></div>}
         <button className="photo-lightbox-prev" disabled={index <= 0} onClick={() => step(-1)} aria-label={tr("Vorheriges Foto")}><ChevronLeft/></button>
         <button className="photo-lightbox-next" disabled={index < 0 || (index === list.length - 1 && (!hasMore || loading))} onClick={() => step(1)} aria-label={tr("Nächstes Foto")}><ChevronRight/></button>
-        <div className="photo-lightbox-rotate"><button onClick={() => setRot(r => (r + 270) % 360)} aria-label={tr("Ansicht nach links drehen")}><RotateCcw size={18}/></button><button onClick={() => setRot(r => (r + 90) % 360)} aria-label={tr("Ansicht nach rechts drehen")}><RotateCw size={18}/></button></div>
+        {!photo.mime.startsWith("video/") && <div className="photo-lightbox-rotate"><button onClick={() => setRot(r => (r + 270) % 360)} aria-label={tr("Ansicht nach links drehen")}><RotateCcw size={18}/></button><button onClick={() => setRot(r => (r + 90) % 360)} aria-label={tr("Ansicht nach rechts drehen")}><RotateCw size={18}/></button></div>}
       </div>
       {info && <aside className="photo-lightbox-info">{details}</aside>}
     </div>

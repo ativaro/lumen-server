@@ -31,7 +31,7 @@ def run(directory, models, parent):
     )
     resource.setrlimit(resource.RLIMIT_AS, (6 * 1024**3, 6 * 1024**3))
     resource.setrlimit(resource.RLIMIT_CPU, (150, 150))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024, 512 * 1024))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
     torch.set_num_threads(2)
     torch.set_num_interop_threads(1)
     for name, expected in MODEL_FILES.items():
@@ -39,7 +39,10 @@ def run(directory, models, parent):
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise RuntimeError("Model checksum mismatch")
     from .photo_decode import working_image
-    image, _ = working_image(Path(directory) / 'original')
+    source_info = Path(directory) / 'source-mime.json'
+    mime = json.loads(source_info.read_text())['mime'] if source_info.exists() else None
+    image, _ = working_image(Path(directory) / 'original', mime)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024, 512 * 1024))
     image = image.convert('RGB')
     image.thumbnail((1600, 1600))
     pixels = np.asarray(image)

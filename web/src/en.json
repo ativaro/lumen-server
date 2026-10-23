@@ -4531,5 +4531,16 @@
   "Wiederherstellungen": "Restores",
   "Zugriff für eine Stunde freigeben": "Grant access for one hour",
   "Älteste zuerst": "Oldest first",
-  "Keine aktuelle Statusmeldung": "No recent status report"
+  "Keine aktuelle Statusmeldung": "No recent status report",
+  "Fotos und Videos hochladen": "Upload photos and videos",
+  "Gleiche Dateien werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Photos unterstützt auch moderne Bildformate, Kamera-RAW und Videos; Fehler erscheinen je Datei im Bericht.": "Identical files are detected by their contents. Name conflicts are reported. Photos also supports modern image formats, camera RAW and videos; errors appear for each file in the report.",
+  "Die Wiedergabe muss zuerst von einer berechtigten Person vorbereitet werden.": "An authorized person needs to prepare playback first.",
+  "Die Vorbereitung läuft noch. Bitte später erneut öffnen.": "Preparation is still running. Please open this again later.",
+  "Die Wiedergabe ist nicht erreichbar. Bitte neu laden oder das Original herunterladen.": "Playback is unavailable. Reload or download the original.",
+  "Foto anzeigen": "Show photo",
+  "Live Photo abspielen": "Play Live Photo",
+  "Live Photo wird vorbereitet …": "Preparing Live Photo …",
+  "Dieses Dateiformat wird von Photos nicht unterstützt.": "This file format is not supported by Photos.",
+  "Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.": "This action needs a still image. Videos can be played in Photos.",
+  "Gespeicherte Bildbearbeitung unterstützt derzeit JPEG und PNG. Das Original bleibt erhalten.": "Saved image edits currently support JPEG and PNG. The original is preserved."
 }
