@@ -511,22 +511,33 @@ def _control_access(db, identity, user):
 
 @router.post("/tasks/{identity}/cancel")
 def cancel_task(identity: UUID, user=Depends(current_user)):
+    with connection(user['id']) as db:
+        return cancel_in_transaction(db, identity, user)
+
+
+def cancel_in_transaction(db, identity, user):
+    """Keep the current reader and originating workflow locks through cancellation."""
     from .desktop_app_tasks import check_reader
-    row = get_task(identity, user)
+    row = get_task(identity, user, transaction=db)
     access(user, row["workspace_id"], True)
-    with connection(user["id"]) as db:
-        _control_access(db, identity, user)
-        check_reader(db, user)
-        changed = db.execute(
-            "UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=%s AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id",
-            (identity,),
-        ).fetchone()
-        if changed:
-            event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
-        response = public_task(get_task(identity, user, transaction=db))
-        check_reader(db, user)
-        _control_access(db, identity, user)
+    _control_access(db, identity, user)
+    check_reader(db, user)
+    cancel_task_effect(db, row)
+    response = public_task(get_task(identity, user, transaction=db))
+    check_reader(db, user)
+    _control_access(db, identity, user)
     return response
+
+
+def cancel_task_effect(db, row):
+    """Apply only the cancellation; callers retain their task/workflow authority."""
+    identity = row['id']
+    changed = db.execute(
+        "UPDATE tasks SET state='cancelled',revision=revision+1,updated=now() WHERE id=%s AND state NOT IN ('completed','cancelled','failed','interrupted') RETURNING id",
+        (identity,),
+    ).fetchone()
+    if changed:
+        event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
 
 
 @router.post("/tasks/{identity}/dismiss")

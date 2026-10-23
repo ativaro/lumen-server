@@ -130,6 +130,7 @@ def test_rerun_retains_conversation_and_copy_but_checks_references(monkeypatch):
 
 
 def test_stopping_running_worker_cannot_commit_late_result(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     owner, user = account()
     task = owner.post(
         "/api/tasks",

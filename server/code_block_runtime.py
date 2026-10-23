@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 from .code_block_control import route,enter,leave,effect_key
 from .code_block_v3 import config,MAX_EXECUTIONS
 from . import code_block_sources as sources
-from .jobs import TaskRequest,submit,cancel_task
+from .jobs import TaskRequest,submit
 
 
 def start(db,item,body,user,*,plan=None,event=None,revisions=None):
@@ -144,12 +144,14 @@ def effect(db,run,node,previous,user):
     return output
 
 
-def advance(db,item,run,command,user,now=None):
+def advance(db,item,run,command,user,now=None,*,request_user=None):
     from .code_block_runs import save
     if run['state'] in ('completed','cancelled'):return run
     value=run['value'];step=value['steps'][run['cursor']];node=value['plan']['nodes'][run['cursor']]
     if command=='cancel':
-        if step.get('task_id'):cancel_task(UUID(step['task_id']),user)
+        if step.get('task_id'):
+            from .code_app_access import cancel_block_child
+            cancel_block_child(db,run,UUID(step['task_id']),request_user or user)
         run['state']='cancelled';return save(db,run)
     if command=='pause':run['state']='paused';return save(db,run)
     if item['archived'] or item['revision']!=run['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Diesen Durchlauf abbrechen und neu starten.')
