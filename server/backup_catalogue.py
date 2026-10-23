@@ -1,4 +1,4 @@
-"""Owner-scoped backup metadata. Keys, file paths and plaintext never enter this catalogue."""
+"""Owner-scoped backup metadata. Device keys, file paths and file contents never enter this catalogue."""
 
 from datetime import datetime, timedelta, timezone
 import asyncio
@@ -117,7 +117,7 @@ def catalogue(
         ).fetchone()["n"]
         rows = db.execute(
             f"""SELECT s.*,d.name AS device_name,d.revoked,r.name AS reporter_name FROM backup_snapshots s
-            JOIN devices d ON d.id=s.device_id LEFT JOIN devices r ON r.id=s.reported_by WHERE {where}
+            JOIN devices d ON d.id=s.device_id LEFT JOIN devices r ON r.id=s.reported_by AND r.user_id=d.user_id WHERE {where}
             ORDER BY s.captured_at {order},s.device_id,s.snapshot_id LIMIT %s OFFSET %s""",
             [*args, limit, offset],
         ).fetchall()
@@ -162,7 +162,7 @@ def overview(user=Depends(current_user)):
         ).fetchall()
         history = db.execute(
             """SELECT a.*,d.name AS device_name,t.name AS target_name FROM backup_activity a
-            JOIN devices d ON d.id=a.device_id LEFT JOIN devices t ON t.id=a.target_device
+            JOIN devices d ON d.id=a.device_id LEFT JOIN devices t ON t.id=a.target_device AND t.user_id=d.user_id
             WHERE d.user_id=%s ORDER BY a.started DESC,a.run LIMIT 100""",
             (user["id"],),
         ).fetchall()
