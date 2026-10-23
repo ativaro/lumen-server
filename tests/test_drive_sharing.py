@@ -292,3 +292,16 @@ def test_revocation_stops_an_already_streaming_download(monkeypatch,tmp_path,iso
         assert denied.value.status_code==404
     asyncio.run(consume())
     assert source.closed
+
+
+def test_editor_upload_counts_hidden_owner_files_towards_quota(monkeypatch,tmp_path,isolated_database):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path));monkeypatch.setenv('LUMEN_WORKSPACE_QUOTA_BYTES','100')
+    owner,who=account();editor,recipient=account()
+    private=create(who,'Private.txt')
+    with connection() as db:db.execute('UPDATE files SET size=95 WHERE id=%s',(private['id'],))
+    folder=owner.post('/api/file-folders',json={'name':'Shared'}).json()
+    grant(owner,folder,recipient,'folder','editor')
+    denied=editor.post('/api/files',data={'folder':folder['id']},files={'file':('Too much.txt',b'1234567890','text/plain')})
+    assert denied.status_code==413,denied.text
+    assert editor.get('/api/drive/inventory').json()['items']==[]
+    assert not any(f['name']=='Too much.txt' for f in owner.get('/api/drive/inventory').json()['items'])
