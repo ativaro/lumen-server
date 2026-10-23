@@ -28,7 +28,10 @@ def stream(
             try:
                 current = await asyncio.to_thread(current_user, request)
                 rows = await asyncio.to_thread(events, after=cursor, user=current)
-            except HTTPException:
+            except HTTPException as error:
+                if error.status_code == 503:
+                    yield "retry: 1000\n\n"
+                    return
                 yield "event: revoked\ndata: {}\n\n"
                 return
             for row in rows:

@@ -385,9 +385,12 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
 @router.get("/events")
 def events(after: int = Query(0, ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db:
-        # All authorized writers finish before the account cursor advances.
-        for row in db.execute("SELECT id FROM workspaces ORDER BY id").fetchall():
-            db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["id"]),))
+        # Busy writers must finish before the cursor advances; release partial fences on retry.
+        keys = [str(row["id"]) for row in db.execute("SELECT id FROM workspaces ORDER BY id").fetchall()]
+        keys += ["project:" + str(row["id"]) for row in db.execute("SELECT id FROM project_collections ORDER BY id").fetchall()]
+        for key in keys:
+            if not db.execute("SELECT pg_try_advisory_xact_lock_shared(hashtextextended(%s,0)) AS acquired", (key,)).fetchone()["acquired"]:
+                raise HTTPException(503, "Ereignisse werden gerade aktualisiert. Bitte erneut versuchen.", headers={"Retry-After": "1"})
         rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
     return [{key: value for key, value in row.items() if key != "workspace_id"} for row in rows]
 
