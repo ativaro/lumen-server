@@ -104,7 +104,7 @@ def proxy_network():
         occupied.append(ipaddress.ip_network(address + "/" + mask, strict=False))
     for _ in range(256):
         candidate = ipaddress.ip_network(
-            "172." + str(16 + secrets.randbelow(16)) + "." + str(secrets.randbelow(256)) + ".0/29"
+            "172." + str(16 + secrets.randbelow(16)) + "." + str(secrets.randbelow(256)) + ".0/27"
         )
         if not any(candidate.version == n.version and candidate.overlaps(n) for n in occupied):
             return str(candidate)
@@ -195,9 +195,14 @@ def prepare(state, *, origin, bind, name, uid, gid, host_dir=None, email=""):
         "COMPOSE_PROJECT_NAME": name,
         "LUMEN_GUIDED_SETUP": "1",
     }
-    network = ipaddress.ip_network(value["network"])
+    block = ipaddress.ip_network(value["network"])
+    if block.version != 4 or block.prefixlen != 27:
+        raise ValueError("Unbekannte Installationsnetze. Bestehenden geprüften Launcher verwenden.")
+    network, private, outside, _ = block.subnets(new_prefix=29)
     env.update(
         LUMEN_PROXY_SUBNET=str(network),
+        LUMEN_PRIVATE_SUBNET=str(private),
+        LUMEN_OUTSIDE_SUBNET=str(outside),
         LUMEN_PROXY_WEB=str(network.network_address + 2),
         LUMEN_PROXY_API=str(network.network_address + 3),
     )

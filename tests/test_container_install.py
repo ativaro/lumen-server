@@ -106,7 +106,7 @@ def test_internal_network_avoids_docker_and_host_routes(monkeypatch):
     )
     choices = iter([0, 1, 0, 2, 1, 3])
     monkeypatch.setattr("server.container_install.secrets.randbelow", lambda _: next(choices))
-    assert proxy_network() == "172.17.3.0/29"
+    assert proxy_network() == "172.17.3.0/27"
 
 
 def test_child_symlink_is_never_followed_on_restart(tmp_path):
@@ -135,3 +135,25 @@ def test_corrupt_private_metadata_fails_closed(tmp_path, corruption):
     marker.chmod(0o600)
     with pytest.raises(ValueError):
         read(tmp_path)
+
+
+def test_all_compose_networks_have_disjoint_explicit_subnets(tmp_path):
+    import ipaddress
+    import json
+
+    prepare(
+        tmp_path,
+        origin="https://localhost:18449",
+        bind="127.0.0.1",
+        name="lumen",
+        uid=os.getuid(),
+        gid=os.getgid(),
+    )
+    env = dict(line.split("=", 1) for line in (tmp_path / ".env").read_text().splitlines())
+    networks = [
+        ipaddress.ip_network(json.loads(env[key]))
+        for key in ("LUMEN_PROXY_SUBNET", "LUMEN_PRIVATE_SUBNET", "LUMEN_OUTSIDE_SUBNET")
+    ]
+    assert len(networks) == 3
+    assert all(a != b and not a.overlaps(b) for i, a in enumerate(networks) for b in networks[i + 1 :])
+    assert ipaddress.ip_address(json.loads(env["LUMEN_PROXY_WEB"])) in networks[0]

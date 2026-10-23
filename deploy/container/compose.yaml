@@ -108,8 +108,13 @@ services:
       api: {condition: service_healthy}
     security_opt: [no-new-privileges:true]
 networks:
-  private: {internal: true}
-  outside: {}
+  private:
+    internal: true
+    ipam:
+      config: [{subnet: "${LUMEN_PRIVATE_SUBNET:?}"}]
+  outside:
+    ipam:
+      config: [{subnet: "${LUMEN_OUTSIDE_SUBNET:?}"}]
   proxy:
     internal: true
     ipam:
