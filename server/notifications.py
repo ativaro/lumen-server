@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from uuid import UUID
 from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from .auth import current_user
 from .db import connection
 from .content import personal_storage, event
@@ -19,16 +19,22 @@ class Origin(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: Literal['task', 'service_call', 'project', 'code_run', 'file', 'note']
     id: UUID
+    item_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def project_item(self):
+        if self.item_id and self.kind!="project":raise ValueError("Aufgaben gehören zu einem Projekt.")
+        return self
 
 
 def publish(db, user_id, storage, title, body='', *, kind: Kind = 'message', key=None,
-            task_id=None, origin=None, attention=False, proactive=False, visible_after=None):
+            task_id=None, origin=None, attention=False, proactive=False, visible_after=None, delivery=None):
     """One durable card per incident; an unchanged retry must not wake it again."""
     if kind not in get_args(Kind) or not 0 < len(title) <= 300 or len(body) > 2000 or (key is not None and not 0 < len(key) <= 256):
         raise ValueError('Ungültige Lumen-Mitteilung.')
-    reference = Origin.model_validate(origin).model_dump(mode='json') if origin else {}
+    reference = Origin.model_validate(origin).model_dump(mode='json',exclude_none=True) if origin else {}
     from .notification_delivery import settings, schedule
-    delivery=settings(db,{'id':user_id})
+    delivery=delivery or settings(db,{'id':user_id})
     row = db.execute('''INSERT INTO notifications(user_id,workspace_id,title,body,kind,source_key,task_id,origin,attention,proactive,visible_after)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET
@@ -283,6 +289,8 @@ def context(identity, user):
         require(user, 'tasks')
     with connection(user['id']) as db:
         row = owned(db, identity, user)
+        if row["origin"].get("item_id") and not db.execute("SELECT lumen_project_task_reminder_current(%s) AS valid",(identity,)).fetchone()["valid"]:
+            raise HTTPException(404,"Diese Aufgabe ist nicht mehr verfügbar.")
     parent = None
     conversation = None
     if row['task_id']:

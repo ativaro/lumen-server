@@ -352,7 +352,7 @@ def visible_item(db, item, user):
         except HTTPException:
             source = None
         visible.append({**ref, "title": source["title"] if source else "Inhalt nicht mehr verfügbar", "available": source is not None})
-    return {**item, "attachments": visible}
+    return {**{key:value for key,value in item.items() if key not in ("code_entry_id","code_revision","last_action")}, "attachments": visible}
 
 
 @router.get("/resources/project-task/{identity}")

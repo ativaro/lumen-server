@@ -30,7 +30,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     assert first['project_context']['id']==p['id'] and first['attachments']==[]
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
     task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
-    assert names=={'lumen_project_read','lumen_project_source_read'}
+    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_tasks','lumen_project_task_read'}
     listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]

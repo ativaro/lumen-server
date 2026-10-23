@@ -181,6 +181,8 @@ def authorize(request, user):
     if method == 'POST' and path == '/api/translate':
         area(user, 'tasks')
         required = 'translate'
+    if path.startswith('/api/project-collections/{project_id}/tasks'):
+        required='projects'
     if not required:
         raise HTTPException(403, 'Dieser Bereich ist für dieses mobile Gerät nicht freigegeben.')
     area(user, required)

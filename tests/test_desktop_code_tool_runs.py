@@ -24,6 +24,8 @@ def note(owner):
 
 
 def test_saved_tool_runs_normal_note_tool_and_readback_once_after_ui_expiry(monkeypatch):
+    # This fixture scripts worker.respond; keep its test on that worker loop.
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     from server.worker import execute
     from test_desktop_app_scopes import app_client
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
@@ -122,6 +124,8 @@ def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monke
 
 
 def test_real_notification_write_and_derived_automation_keep_original_authority(monkeypatch):
+    # Native OpenCode transport has separate tests; never call a live provider here.
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     from datetime import datetime,timedelta,timezone
     from server.worker import execute
     from server.code_app_access import REVISION

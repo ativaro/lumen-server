@@ -301,7 +301,8 @@ async def _pending_notification(db, identity):
         LEFT JOIN notification_preferences p ON p.user_id=n.user_id
         WHERE n.id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending AND NOT n.read AND NOT n.archived AND NOT n.resolved
         AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND (n.kind='reminder' OR n.visible_after>clock_timestamp()-interval '24 hours')
-        AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())""", (identity,),
+        AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())
+        AND (NOT n.origin ? 'item_id' OR lumen_project_task_reminder_current(n.id))""", (identity,),
     )).fetchone()
 
 

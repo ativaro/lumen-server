@@ -113,7 +113,7 @@ def test_native_project_catalogue_keeps_stored_project_boundary(isolated_databas
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *", (queued["id"],)).fetchone()
     with native_tools.binding(task, lambda: None) as native:
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        assert names == {"lumen_project_read", "lumen_project_source_read"}
+        assert names == {"lumen_project_read", "lumen_project_source_read", "lumen_project_tasks", "lumen_project_task_read"}
         result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
         assert result["isError"]
     assert assistant_tools.history(task) == []

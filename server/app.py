@@ -66,6 +66,7 @@ from .device_schedules import router as device_schedules_router
 from .sources import router as sources_router
 from .context import router as context_router
 from .handoffs import router as handoffs_router
+from .project_tasks import router as project_tasks_router
 from .projects import router as projects_router
 from .project_collections import router as project_collections_router, bridge as project_collections_bridge
 from .project_material import router as project_material_router
@@ -236,6 +237,7 @@ app.include_router(project_collections_router)
 app.include_router(project_collections_bridge)
 app.include_router(project_material_router)
 app.include_router(projects_router)
+app.include_router(project_tasks_router)
 app.include_router(project_watch_router)
 app.include_router(translate_router)
 app.include_router(compose_pdf_router)

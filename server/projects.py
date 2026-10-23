@@ -183,6 +183,7 @@ def overview(project_id: UUID, user=Depends(current_user)):
                 item["automation"] = automations.get(item["id"])
             item["state"] = "completed" if item["done"] else runs.get(item["id"], {}).get("state", "open")
             item.update(visible_item(db, item, user))
+            for private in ("code_entry_id", "code_revision", "last_action"):item.pop(private,None)
         resources = linked_resources(db, project_id, user)
     return {
         "project_id": project_id,
@@ -210,7 +211,7 @@ def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
             raise HTTPException(409, "Dieses Projekt hat das Limit von 1000 Einträgen erreicht.")
         parent = item_in(items, body.parent_id)
         active(parent, items)
-        if parent["kind"] != ("project" if body.kind == "initiative" else "initiative"):
+        if parent["kind"] not in (("project",) if body.kind == "initiative" else ("project", "initiative") if body.kind == "manual" else ("initiative",)):
             raise HTTPException(400, "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.")
         row = db.execute(
             """INSERT INTO project_items(id,project_id,parent_id,kind,title)

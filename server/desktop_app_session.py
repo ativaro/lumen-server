@@ -242,6 +242,8 @@ def authorize(request, user):
         ('DELETE', '/api/proposals/{identity}'),
     }:
         return  # Catalogue writers retain their current app publication lock.
+    if app == 'projects' and path.startswith('/api/project-collections/{project_id}/tasks'):
+        return  # Project-task handlers lock this app, project and optional Code capabilities.
     if app == 'projects' and (request.method, path) in {
         ('POST', '/api/project-collections/{identity}/questions'),
         ('POST', '/api/project-collections/{identity}/capture'),
