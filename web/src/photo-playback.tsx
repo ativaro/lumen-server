@@ -44,6 +44,6 @@ export default function PhotoPlayback({photo, source}: {photo: Photo; source:(ph
       {tr(live ? "Foto anzeigen" : "Live Photo abspielen")}</button>}
     {busy && live && <p role="status">{tr("Live Photo wird vorbereitet …")}</p>}
     {error && (movie || live) && <div className="photo-playback-error" role="alert"><p>{tr(error)}</p>
-      <a href={`/api/files/${(video?.id ?? photo.id)}/content`}>{tr("Original herunterladen")}</a></div>}
+      <a href={`/api/files/${(video?.id ?? photo.live_video_id ?? photo.id)}/content`}>{tr("Original herunterladen")}</a></div>}
   </div>;
 }

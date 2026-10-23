@@ -36,8 +36,9 @@ und Originaldateiversionen bleiben erhalten.
 
 - [x] Bildformate durchgängig und geprüft
 - [x] Video und Live Photos durchgängig und geprüft
-- [ ] Browser-/Panorama-Abnahme
-- [ ] Staging/Installation und Rückweg dokumentiert
+- Browser-/Panorama-Prüfung mit gebauter Oberfläche erfolgt; tatsächliche
+  Staging-Abnahme und Installation mit Sicherung/Rückweg werden im
+  zugehörigen externen Standbeleg festgehalten.
 
 ## Geprüfte Grenzen
 
