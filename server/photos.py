@@ -10,10 +10,11 @@ from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
 from .content import personal_storage
 from .db import connection
-from .files import download, file_record, public_file
+from .files import _download, file_record, public_file
+from .photo_formats import FORMATS, MIMES, SQL_MIMES
 
 router = APIRouter(prefix="/api/photos")
-CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png') AND lumen_photo_contains(f.workspace_id,f.folder_id)"
+CATALOG = f"f.purpose='user' AND f.current AND f.mime IN ({SQL_MIMES}) AND lumen_photo_contains(f.workspace_id,f.folder_id)"
 ELIGIBLE = CATALOG + " AND NOT f.trashed"
 CAPTURE_DAY = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END"
 # Pictus quality/tidy.go burstKey: same second, source folder, dimensions and camera.
@@ -26,6 +27,11 @@ PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || flo
 PROJECTION = """SELECT f.id,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
  p.width,p.height,p.metadata,p.processed_at,
+ (SELECT v.id FROM files v WHERE v.workspace_id=f.workspace_id AND v.folder_id=f.folder_id
+  AND v.current AND NOT v.trashed AND v.purpose='user' AND v.mime='video/quicktime'
+  AND lower(v.name)=lower(regexp_replace(f.name,'[.][^.]+$','')) || '.mov'
+  AND f.mime IN ('image/jpeg','image/heic','image/heif')
+  ORDER BY v.created DESC,v.id DESC LIMIT 1) AS live_video_id,
  (p.thumbnail_id IS NOT NULL) AS ready,
  (SELECT json_build_object('id',t.id,'state',t.state,'error',t.error)
   FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' ORDER BY t.created DESC,t.id DESC LIMIT 1) AS task
@@ -40,13 +46,21 @@ def ready():
     return Path(binary()).is_file() and os.access(binary(), os.X_OK)
 
 
+@router.get("/formats")
+def formats(user=Depends(current_user)):
+    return {"accept": ",".join(FORMATS), "formats": [
+        {"extension": ext, "mime": mime, "kind": "video" if mime.startswith("video/") else "image"}
+        for ext, mime in FORMATS.items()
+    ]}
+
+
 def original(identity, user, workspace=None):
     row = file_record(identity, user)
     if (
         row["purpose"] != "user"
         or not row["current"]
         or row["trashed"]
-        or row["mime"] not in ("image/jpeg", "image/png")
+        or row["mime"] not in MIMES
         or (workspace is not None and row["workspace_id"] != workspace)
     ):
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
@@ -368,21 +382,30 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
 
 
 @router.get("/{identity}/{kind}")
-def preview(identity: UUID, kind: Literal["thumbnail", "preview"], request: Request, user=Depends(current_user)):
+def preview(identity: UUID, kind: Literal["thumbnail", "preview", "playback"], request: Request, user=Depends(current_user)):
     original(identity, user)
     with connection(user["id"]) as db:
         row = db.execute(
-            "SELECT thumbnail_id,preview_id FROM photos WHERE file_id=%s", (identity,)
+            "SELECT thumbnail_id,preview_id,metadata FROM photos WHERE file_id=%s", (identity,)
         ).fetchone()
-    if not row or not row[kind + "_id"]:
+    variant_id = (row['metadata'].get('playback_id') if kind == 'playback' else row[kind + '_id']) if row else None
+    if not variant_id:
         raise HTTPException(404, "Für dieses Foto wurde noch keine Vorschau erstellt.")
     # Authenticate both original and current variant before acknowledging a cached private image.
-    variant = file_record(row[kind + "_id"], user)
+    variant = file_record(variant_id, user)
+    if variant['saved_from'] != identity or variant['purpose'] != 'photo_preview':
+        raise HTTPException(404, 'Diese Vorschau gehört nicht zur aktuellen Datei.')
     headers = {"ETag": '"' + variant["sha256"] + '"',
                "Cache-Control": "private, no-cache" if user.get("device_kind") == "mobile" else "private, no-store",
                "Vary": "Cookie"}
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
-    response = download(row[kind + "_id"], preview=True, user=user)
+    def authorize(db):
+        original(identity, user)
+        current = file_record(variant_id, user)
+        if current['saved_from'] != identity or current['purpose'] != 'photo_preview':
+            raise HTTPException(404, 'Diese Vorschau gehört nicht zur aktuellen Datei.')
+        return current
+    response = _download(variant_id, True, user, request, authorize=authorize)
     response.headers.update(headers)
     return response

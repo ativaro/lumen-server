@@ -400,6 +400,9 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                          expected_revision=None, sha256=None, photos=False, *, staged=False, legacy_root=False, authorize=None):
     folder = folder if isinstance(folder, UUID) else None
     photos = photos is True
+    from .photo_formats import normalize_mime
+    photo_mime = normalize_mime(file.filename, file.content_type)
+    mime = file.content_type or "application/octet-stream"
     with connection(user["id"]) as db:
         if replaces and folder is None:
             previous=db.execute("SELECT folder_id FROM files WHERE id=%s",(replaces,)).fetchone()
@@ -407,8 +410,9 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
         upload_access(db,workspace,folder=folder,replaces=replaces)
     from .photo_library import destination as photo_destination
     if photos:
-        if file.content_type not in ("image/jpeg", "image/png"):
-            raise HTTPException(422, "Photos unterstützt hier JPEG und PNG.")
+        if not photo_mime:
+            raise HTTPException(422, "Dieses Dateiformat wird von Photos nicht unterstützt.")
+        mime = photo_mime
         with connection(user["id"]) as db:
             folder = photo_destination(db, workspace, folder)
     identity = (
@@ -422,9 +426,11 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
     if user.get('device_kind') == 'mobile' and folder:
         with connection(user['id']) as db:
             photo_area = db.execute('SELECT lumen_photo_contains(%s,%s) AS yes', (workspace,folder)).fetchone()['yes']
-    if not photos and folder and file.content_type in ("image/jpeg", "image/png"):
+    if not photos and folder and photo_mime:
         with connection(user["id"]) as db:
             photos = db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (workspace, folder)).fetchone()["allowed"]
+            if photos:
+                mime = photo_mime
     destination = storage_target(category="photos" if photos else "data")
     store = Objects(destination)
     count = 0
@@ -506,7 +512,7 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
                                 workspace,
                                 user["id"],
                                 name,
-                                file.content_type or "application/octet-stream",
+                                mime,
                                 count,
                                 hasher.hexdigest(),
                                 previous["family"] if previous else identity,

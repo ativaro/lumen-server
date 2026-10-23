@@ -18,6 +18,7 @@ import PhotoDuplicates from "./photo-duplicates";
 import PhotoTimeline from "./photo-timeline";
 import { VirtualGrid } from "./photo-grid";
 import PhotoLightbox from "./photo-lightbox";
+import PhotoPlayback from "./photo-playback";
 import { AttachPhoto } from "./photo-material";
 
 const LockedPhotos = lazy(() => import("./photo-locked"));
@@ -26,7 +27,8 @@ export type Photo = {
   mime: string; favorite: boolean; revision: number; folder_id: string | null; trashed: boolean;
   id: string; can_write: boolean; name: string; size: number; created: string; version: number;
   width: number | null; height: number | null; ready: boolean; processed_at: string | null;
-  metadata: { captured_local?: string; make?: string; model?: string; latitude?: number; longitude?: number } | null;
+  live_video_id?: string | null;
+  metadata: { captured_local?: string; make?: string; model?: string; latitude?: number; longitude?: number; playback_id?:string; duration_ms?:number } | null;
   task: { id: string; state: string; error: string | null } | null;
 };
 type Album = { can_write: boolean; id: string; title: string; revision: number; count: number; covers: string[] };
@@ -340,7 +342,9 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const details = selected && (<section className="photos-detail" aria-labelledby="photo-title">
         <header><h2 id="photo-title" tabIndex={-1} ref={title}>{selected.name}</h2><button onClick={close} aria-label={tr("Foto schließen")}><X size={20}/></button></header>
         <button className="photos-enlarge" onClick={() => setDetailMode(false)}><Maximize2 size={17}/>{tr("Groß öffnen")}</button>
-        <div className="photos-preview">{selected.ready && !selected.trashed && !imageError ? <img key={selected.processed_at} src={imageURL(selected, "preview")} alt={selected.name} onError={() => setImageError(true)}/> : <Camera size={60} strokeWidth={1}/>}</div>
+        <div className="photos-preview">{selected.ready && !selected.trashed && !imageError ? <>
+          {!selected.mime.startsWith("video/") && <img key={selected.processed_at} src={imageURL(selected, "preview")} alt={selected.name} onError={() => setImageError(true)}/>}
+          <PhotoPlayback key={selected.id} photo={selected} source={imageURL}/></> : <Camera size={60} strokeWidth={1}/>}</div>
         {imageError && <p role="alert">{tr("Die Vorschau ist nicht erreichbar. Prüfe den Dateispeicher und lade neu.")}</p>}
         {!selected.ready && !selected.trashed && <p>{tr("Erstelle eine Vorschau auf deinem Server. Dabei werden Bildgröße und vorhandene Aufnahmedaten gelesen.")}</p>}
         {detailError && <p className="error" role="alert">{detailError}</p>}
@@ -358,11 +362,11 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
           {selected.metadata?.model && <><dt>{tr("Kamera")}</dt><dd>{[selected.metadata.make, selected.metadata.model].filter(Boolean).join(" ")}</dd></>}
           {selected.metadata?.latitude != null && <><dt>{tr("Standort laut Foto")}</dt><dd>{selected.metadata.latitude.toFixed(5)}, {selected.metadata.longitude?.toFixed(5)}</dd></>}
         </dl>
-        {!selected.trashed && <PhotoEditor key={"editor:" + selected.id} id={selected.id} writable={writable} openTask={openTask}/>}
-        {!selected.trashed && <PhotoText key={selected.id+"-text"} photo={selected} writable={writable} openTask={openTask}/>}
+        {!selected.trashed && ["image/jpeg","image/png"].includes(selected.mime) && <PhotoEditor key={"editor:" + selected.id} id={selected.id} writable={writable} openTask={openTask}/>}
+        {!selected.trashed && !selected.mime.startsWith("video/") && <PhotoText key={selected.id+"-text"} photo={selected} writable={writable} openTask={openTask}/>}
         {!selected.trashed && <PhotoSimilar key={selected.id+"-similar"} photo={selected} writable={writable} prepare={()=>{void process();}} changed={()=>setRevision(n=>n+1)}/>}
         {!selected.trashed && <PhotoLabels key={"labels:" + selected.id} id={selected.id} writable={writable}/>}
-        {!selected.trashed && <PhotoAnnotations key={selected.id} photo={selected} writable={writable} revision={revision} changed={() => setRevision(n => n + 1)} openTask={openTask}/>}
+        {!selected.trashed && !selected.mime.startsWith("video/") && <PhotoAnnotations key={selected.id} photo={selected} writable={writable} revision={revision} changed={() => setRevision(n => n + 1)} openTask={openTask}/>}
         {links}
       </section>);
 

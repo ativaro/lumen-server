@@ -21,7 +21,7 @@ from .sources import open_source
 from .storage import Objects, target
 
 router = APIRouter(prefix="/api/photos/imports")
-FORMATS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+from .photo_formats import FORMATS, SQL_MIMES, matches_header
 
 
 def stamp(info):
@@ -336,13 +336,8 @@ def copy_item(row, item, task, user, check):
         if stamp(os.fstat(source.fileno())) != item["stamp"]:
             raise HTTPException(409, "Die Datei wurde während des Imports geändert.")
         out.seek(0)
-        header = out.read(8)
-        if not (
-            item["mime"] == "image/jpeg"
-            and header.startswith(b"\xff\xd8\xff")
-            or item["mime"] == "image/png"
-            and header == b"\x89PNG\r\n\x1a\n"
-        ):
+        header = out.read(64)
+        if not matches_header(item["mime"], header):
             raise HTTPException(422, "Dateiinhalt passt nicht zum Bildformat.")
         out.seek(0)
         check()
@@ -374,7 +369,7 @@ def copy_item(row, item, task, user, check):
             if row["album_id"]:
                 get_album(db, row["album_id"], write=True)
             old = db.execute(
-                "SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
+                f"SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
                 (row["workspace_id"], digest),
             ).fetchone()
             state = "duplicate" if old else "imported"

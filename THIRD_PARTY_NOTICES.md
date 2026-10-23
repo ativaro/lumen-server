@@ -1,5 +1,9 @@
 # Third-party notices — Lumen Server
 
+Photos format processing uses the separately executed system tools ImageMagick,
+libjxl-tools and FFmpeg, and the dynamically loaded rawpy/LibRaw codec. See
+[versions, license texts, matching sources and replacement details](licenses/photo-formats/README.md).
+
 Lumen-owned code uses the [Lumen EULA](LICENSE). Dependencies retain their own licenses; the EULA does not replace them. Their installed license texts are supplied in `licenses/` and in the original package distributions.
 
 Psycopg is LGPL-3.0-only and remains an independently replaceable Python package. Source: https://github.com/psycopg/psycopg/tree/3.3.6 . No restriction in the Lumen EULA applies to modifying/replacing it or debugging those modifications. Python wheels and container base images also carry their own bundled dependency notices. This inventory is not a legal certification of a future redistributed binary bundle.

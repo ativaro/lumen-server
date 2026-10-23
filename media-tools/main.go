@@ -46,17 +46,15 @@ func process(source, directory string) (Metadata, error) {
 		return metadata, errors.New("source_limit")
 	}
 	config, format, err := image.DecodeConfig(f)
-	if err != nil || (format != "jpeg" && format != "png") {
-		return metadata, errors.New("invalid_image")
-	}
-	if config.Width <= 0 || config.Height <= 0 {
-		return metadata, errors.New("invalid_image")
-	}
+	native := err == nil && (format == "jpeg" || format == "png")
 	decode := f
 	prepared := false
 	if data, readErr := os.ReadFile(filepath.Join(directory, "preview-source.json")); readErr == nil {
-		if len(data) > 1024 || json.Unmarshal(data, &metadata) != nil || metadata.Format != format ||
-			!((metadata.Width == config.Width && metadata.Height == config.Height) || (metadata.Width == config.Height && metadata.Height == config.Width)) {
+		if len(data) > 1024 || json.Unmarshal(data, &metadata) != nil || metadata.Width <= 0 || metadata.Height <= 0 ||
+			!previewFormat(metadata.Format) {
+			return metadata, errors.New("invalid_image")
+		}
+		if native && (metadata.Format != format || !((metadata.Width == config.Width && metadata.Height == config.Height) || (metadata.Width == config.Height && metadata.Height == config.Width))) {
 			return metadata, errors.New("invalid_image")
 		}
 		decode, err = os.Open(filepath.Join(directory, "preview-source.png"))
@@ -69,7 +67,10 @@ func process(source, directory string) (Metadata, error) {
 			return metadata, errors.New("resource_budget")
 		}
 		prepared = true
+		format = metadata.Format
 	} else if !os.IsNotExist(readErr) {
+		return metadata, errors.New("invalid_image")
+	} else if !native || config.Width <= 0 || config.Height <= 0 {
 		return metadata, errors.New("invalid_image")
 	} else if int64(config.Width)*int64(config.Height) > (1024*1024*1024)/16 {
 		// Full-resolution edits need pixels; previews use the pre-decoded working raster.
@@ -169,6 +170,14 @@ func process(source, directory string) (Metadata, error) {
 		}
 	}
 	return metadata, nil
+}
+
+func previewFormat(format string) bool {
+	switch format {
+	case "jpeg", "png", "gif", "bmp", "tiff", "webp", "heif", "avif", "jxl", "raw", "video":
+		return true
+	}
+	return false
 }
 
 // Preserve originals with unqualified color spaces instead of silently stripping their profile.
