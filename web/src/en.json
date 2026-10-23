@@ -3927,6 +3927,8 @@
   "Für diese Fotos fehlt dir die Berechtigung zum Erstellen der Vorschauen.": "You do not have permission to create previews for these photos.",
   "Vorschauen werden vorbereitet …": "Preparing previews …",
   "Vorschauen werden erstellt …": "Creating previews …",
+  "Vorschauen werden im Hintergrund erstellt …": "Previews are being created in the background …",
+  "Lade Bilder in dein eingerichtetes Fotoverzeichnis in Lumen Drive. Vorschauen werden automatisch im Hintergrund erstellt.": "Upload images to your configured photo folder in Lumen Drive. Previews are created automatically in the background.",
   "Vorschauen sind bereit.": "Previews are ready.",
   "Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag.": "The preview was not created. Open the photo and check the task.",
   "Die Vorschauaufträge laufen weiter. Lade später neu.": "The preview tasks are still running. Reload later.",

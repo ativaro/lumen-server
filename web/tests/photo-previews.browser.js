@@ -12,14 +12,13 @@ async page => {
  await page.setViewportSize({width:1280,height:900});
  await page.goto(origin+'/tests/photo-previews.html');
  await page.getByRole('heading',{name:'Alle Fotos',exact:true}).waitFor();
- await page.waitForFunction(()=>window.__photos.posts.length===10,null,{timeout:3000});
- check(await page.evaluate(()=>window.__photos.ready===0),'First batch is bounded to ten before processing');
- await page.waitForFunction(()=>window.__photos.posts.length===12&&window.__photos.ready===12,null,{timeout:10000});
- await page.waitForFunction(()=>[...document.querySelectorAll('.photos-card img')].filter(e=>e.complete&&e.naturalWidth>0).length===12);
- check(await page.evaluate(()=>window.__photos.posts.every(p=>p.body.revision===1)&&new Set(window.__photos.posts.map(p=>p.id)).size===12),'Loaded twelve files prepared once with revision');
- await page.getByRole('status').filter({hasText:'Vorschauen sind bereit.'}).waitFor();
- const count=await page.evaluate(()=>window.__photos.reads.length);await page.waitForTimeout(2200);
- check(await page.evaluate(n=>window.__photos.reads.length===n,count),'Completed jobs stop polling');
+ await page.getByRole('status').filter({hasText:'Vorschauen werden im Hintergrund erstellt'}).waitFor();
+ check(await page.evaluate(()=>window.__photos.posts.length===0),'Opening the gallery creates no jobs');
+ await page.evaluate(()=>window.__photos.complete());
+ await page.waitForFunction(()=>[...document.querySelectorAll('.photos-card img')].filter(e=>e.complete&&e.naturalWidth>0).length===12,null,{timeout:10000});
+ check(await page.evaluate(()=>window.__photos.posts.length===0),'Background completions appear without client writes');
+ const count=await page.evaluate(()=>window.__photos.reads.length);await page.waitForTimeout(4300);
+ check(await page.evaluate(n=>window.__photos.reads.length===n,count),'Completed previews stop polling');
  await page.evaluate(async()=>{document.documentElement.dataset.theme='graphite';await document.fonts.ready;});
  await page.screenshot({path:'source/output/playwright/photos-ready-graphite-1280.png'});
  await page.evaluate(()=>document.documentElement.dataset.theme='atelier');
@@ -28,29 +27,60 @@ async page => {
  check(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Narrow viewport has no horizontal overflow');
  await page.setViewportSize({width:1280,height:900});
  const open=async mode=>{await page.goto(origin+'/tests/photo-previews.html?mode='+mode);await page.getByRole('heading',{name:'Alle Fotos',exact:true}).waitFor();};
- for(const mode of ['readonly','terminal','paused','budget','unavailable']){
+ for(const mode of ['readonly','terminal','unavailable']){
   await open(mode);
-  if(mode==='readonly')await page.getByRole('status').filter({hasText:'Berechtigung'}).waitFor();
-  else await page.getByRole('alert').waitFor();
-  const before=await page.evaluate(()=>({posts:window.__photos.posts.length,reads:window.__photos.reads.length}));
-  await page.waitForTimeout(2200);
-  check(await page.evaluate(({before,mode})=>window.__photos.posts.length===(mode==='readonly'?0:1)&&window.__photos.reads.length===before.reads,{before,mode}),mode+' stops automatic writes and polling');
+  if(mode==='readonly'){
+   await page.getByRole('status').filter({hasText:'Vorschauen werden im Hintergrund erstellt'}).waitFor();
+   await page.evaluate(()=>window.__photos.complete());
+   await page.waitForFunction(()=>document.querySelectorAll('.photos-card img').length===12,null,{timeout:10000});
+  } else if(mode==='unavailable') await page.getByRole('status').filter({hasText:'Bildverarbeitung'}).waitFor();
+  const before=await page.evaluate(()=>window.__photos.reads.length);
+  await page.waitForTimeout(4300);
+  check(await page.evaluate(n=>window.__photos.posts.length===0&&window.__photos.reads.length===n,before),mode+' uses no writes and stops idle polling');
  }
- for(const change of ['Fixture: unmount','Fixture: account','Favoriten']){
-  await open('delay');await page.waitForFunction(()=>window.__photos.posts.length===1);
-  const first=await page.evaluate(()=>window.__photos.posts[0]);
-  if(change==='Favoriten')await page.getByRole('button',{name:/^Favoriten/}).click();
-  else await page.getByRole('button',{name:change,exact:true}).click();
-  await page.evaluate(()=>window.__photos.release());await page.waitForTimeout(300);
-  check(await page.evaluate(first=>window.__photos.posts.filter(p=>p.account===first.account&&p.view===first.view).length===1,first),'Late POST cannot continue old generation after '+change);
-  if(change==='Fixture: unmount')check(await page.getByText('Other app',{exact:true}).isVisible(),'Unmount keeps the other app');
- }
+ await open('delay');
+ await page.waitForTimeout(4300);
+ const before=await page.evaluate(()=>window.__photos.reads.length);
+ await page.getByRole('button',{name:'Fixture: unmount',exact:true}).click();
+ await page.evaluate(()=>{window.__photos.complete();window.__photos.release();});
+ await page.waitForTimeout(200);
+ check(await page.getByText('Other app',{exact:true}).isVisible(),'Late status response does not reopen an unmounted gallery');
+ check(await page.evaluate(n=>window.__photos.posts.length===0&&window.__photos.reads.length===n,before),'Unmount stops old generation reads');
  await page.clock.install();
- await open('delay');await page.waitForFunction(()=>window.__photos.posts.length===1);
+ await open('normal');
  await page.clock.fastForward(121000);
- await page.getByRole('alert').filter({hasText:'Die Vorbereitung dauert länger.'}).waitFor();
- await page.evaluate(()=>window.__photos.release());await page.waitForTimeout(100);
- check(await page.evaluate(()=>window.__photos.posts.length===1),'A stalled POST has a finite deadline and no late continuation');
+ check(await page.getByRole('alert').count()===0,'A long background queue causes no two-minute timeout error');
+ check(await page.evaluate(()=>window.__photos.posts.length===0),'A long queue never creates client jobs');
+ await open('revoked');
+ await page.clock.fastForward(4100);
+ await page.getByRole('alert').filter({hasText:'Access revoked'}).waitFor();
+ check(await page.locator('.photos-card').count()===0,'Revoked status reads remove protected gallery content');
+ await open('revoked-empty');
+ await page.evaluate(()=>window.__photos.complete());
+ await page.locator('.photos-detail-toggle').click();
+ await page.locator('.photos-card').first().click();
+ await page.locator('.photos-detail').waitFor();
+ await page.locator('.photos-detail img').waitFor();
+ await page.getByRole('button',{name:'Fixture: reload',exact:true}).click();
+ await page.getByRole('heading',{name:'Hier ist Platz für deine Fotos',exact:true}).waitFor();
+ check(await page.locator('.photos-detail').count()===0,'A fresh authorized empty feed clears the previously selected completed photo');
+ // Keep the first page beyond the grid's overscan, so the user starts pagination.
+ await page.setViewportSize({width:1280,height:600});
+ await open('pagination');
+ await page.locator('.photos-more').waitFor();
+ await page.getByRole('status').filter({hasText:'Vorschauen werden im Hintergrund erstellt'}).waitFor();
+ await page.evaluate(()=>window.__photos.insert());
+ await page.clock.fastForward(4100);
+ check(await page.evaluate(()=>window.__photos.pending.includes('poll')),'A shifted first-page status response is held in flight');
+ // Avoid scrolling the virtual grid into its automatic end-reached loader first.
+ await page.locator('.photos-more').evaluate(button=>button.click());
+ check(await page.evaluate(()=>window.__photos.pending.includes('more')),'User pagination starts while the older status response is pending');
+ await page.evaluate(()=>window.__photos.release('poll'));
+ await page.clock.runFor(50);
+ await page.evaluate(()=>window.__photos.release('more'));
+ await page.clock.runFor(50);
+ check(await page.locator('.photos-card').first().getAttribute('id')==='photo-1','A stale status page cannot replace the list while pagination owns it');
+ check(await page.evaluate(()=>window.__photos.posts.length===0),'Concurrent pagination and status refresh remain read only');
  check(errors.length===0,'No browser runtime errors');
  return {passed:true,checks,errors};
 }

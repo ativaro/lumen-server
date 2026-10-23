@@ -95,6 +95,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const writable = selected?.can_write === true;
   const request = useRef<{ file: string; id: string } | null>(null);
   const pagination = useRef<AbortController | null>(null), title = useRef<HTMLHeadingElement>(null);
+  const paginationRevision = useRef(0);
   const base = `/photos?q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
   const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
   const feedIdentity = JSON.stringify([user, base, revision]);
@@ -198,7 +199,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       if (!c.signal.aborted) {
         setFeed(data);
         setPreparedFeed(feedIdentity);
-        setSelected(old => old?.trashed ? data.items.find(photo => photo.id === old.id) ?? null : old);
+        setSelected(old => old && (old.trashed || feed?.items.some(photo => photo.id === old.id))
+          ? data.items.find(photo => photo.id === old.id) ?? null : old);
         setChosen(old => old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)));
       }
     })()
@@ -218,56 +220,41 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       if (feed.items.some(photo => !photo.ready && !photo.trashed)) setPreviewStatus("Die Bildverarbeitung ist auf diesem Server noch nicht verfügbar.");
       return () => { current = false; c.abort(); };
     }
-    const missing = feed.items.filter(photo => !photo.ready && !photo.trashed);
-    const candidates = missing.filter(photo => photo.can_write);
-    if (!candidates.length) {
-      if (missing.length) setPreviewStatus("Für diese Fotos fehlt dir die Berechtigung zum Erstellen der Vorschauen.");
-      return () => { current = false; c.abort(); };
-    }
-    const deadline = window.setTimeout(() => {
-      if (valid()) { setPreviewStatus(""); setPreviewError("Die Vorbereitung dauert länger. Lade später neu."); c.abort(); }
-    }, 120000);
-    const update = (photo: Photo) => {
-      if (!valid()) return;
-      setFeed(old => old && ({ ...old, items: old.items.map(item => item.id === photo.id ? photo : item) }));
-      setSelected(old => old?.id === photo.id ? photo : old);
-    };
+    const waiting = (photo: Photo) => !photo.ready && !photo.trashed &&
+      (active(photo) || (!photo.task && photo.mime.startsWith("image/")));
+    if (!feed.items.some(waiting)) return () => { current = false; c.abort(); };
     const wait = () => new Promise<void>(resolve => {
       const done = () => { window.clearTimeout(timer); c.signal.removeEventListener("abort", done); resolve(); };
-      const timer = window.setTimeout(done, 2000);
+      const timer = window.setTimeout(done, 4000);
       c.signal.addEventListener("abort", done, {once: true});
     });
+    // The server prepares images even with no open client; this view only reads status.
+    setPreviewStatus("Vorschauen werden im Hintergrund erstellt …");
     void (async () => {
-      for (let offset = 0; offset < candidates.length && valid(); offset += 10) {
-        const pending = new Map<string, NonNullable<Photo["task"]>>();
-        setPreviewStatus("Vorschauen werden vorbereitet …");
-        for (const photo of candidates.slice(offset, offset + 10)) {
-          if (!valid()) return;
-          const result = await api<{ready: boolean; task: Photo["task"]}>(`/photos/${photo.id}/prepare`, {revision: photo.revision}, undefined, c.signal);
-          if (!valid()) return;
-          if (result.ready) update(await api<Photo>(`/photos/${photo.id}`, undefined, undefined, c.signal));
-          else if (result.task && ["queued", "running"].includes(result.task.state)) pending.set(photo.id, result.task);
-          else throw new Error(result.task?.error || tr("Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag."));
+      while (valid()) {
+        await wait();
+        if (!valid()) return;
+        if (document.hidden || pagination.current) continue;
+        const pageRevision = paginationRevision.current;
+        let data = await api<Feed>(base, undefined, undefined, c.signal);
+        while (valid() && data.next_cursor && data.items.length < feed.items.length) {
+          const next = await api<Feed>(base + "&after=" + data.next_cursor, undefined, undefined, c.signal);
+          if (!next.items.length || next.next_cursor === data.next_cursor) break;
+          data = { ...next, items: [...data.items, ...next.items] };
         }
-        for (let attempts = 0; pending.size && valid(); attempts++) {
-          if (attempts >= 60) throw new Error(tr("Die Vorschauaufträge laufen weiter. Lade später neu."));
-          setPreviewStatus("Vorschauen werden erstellt …");
-          await wait();
-          if (!valid()) return;
-          for (const [identity, task] of pending) {
-            const state = await api<Task>(`/tasks/${task.id}`, undefined, undefined, c.signal);
-            if (!valid()) return;
-            const photo = await api<Photo>(`/photos/${identity}`, undefined, undefined, c.signal);
-            if (!valid()) return;
-            update(photo);
-            if (photo.ready) pending.delete(identity);
-            else if (!["queued", "running"].includes(state.state)) throw new Error(state.error || tr("Die Vorschau wurde nicht erstellt. Öffne das Foto und prüfe den Auftrag."));
-          }
-        }
+        if (!valid()) return;
+        if (pagination.current || paginationRevision.current !== pageRevision) continue;
+        setFeed(data);
+        setSelected(old => old && feed.items.some(photo => photo.id === old.id)
+          ? data.items.find(photo => photo.id === old.id) ?? null : old);
+        setChosen(old => old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)));
+        if (!data.items.some(waiting)) { setPreviewStatus(""); return; }
       }
-      if (valid()) setPreviewStatus("Vorschauen sind bereit.");
-    })().catch(e => { if (valid()) { setPreviewStatus(""); setPreviewError((e as Error).message); } }).finally(() => window.clearTimeout(deadline));
-    return () => { current = false; c.abort(); window.clearTimeout(deadline); };
+    })().catch(e => { if (valid()) {
+      setPreviewStatus(""); setPreviewError((e as Error).message);
+      if ([403, 404].includes(e.status)) { setFeed(null); setSelected(null); setChosen([]); }
+    } });
+    return () => { current = false; c.abort(); };
   }, [user, base, revision, showFeed, preparedFeed, feedIdentity, loadedPhotos]);
   useEffect(() => {
     const resume = saved && (!initialId || initialId === saved.initialId);
@@ -289,7 +276,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       try {
         const photo = await api<Photo>("/photos/" + selected!.id, undefined, undefined, c.signal);
         if (c.signal.aborted) return;
-        setSelected(photo); setDetailError("");
+        setSelected(old => old?.id === photo.id ? photo : old); setDetailError("");
         setFeed(old => old && ({ ...old, items: old.items.map(item => item.id === photo.id ? photo : item) }));
       } catch (e) {
         if (!c.signal.aborted) {
@@ -306,6 +293,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
 
   async function more() {
     if (!feed?.next_cursor || loading || pagination.current) return;
+    paginationRevision.current++;
     const c = new AbortController(); pagination.current = c; setLoading(true); setError("");
     try {
       const data = await api<Feed>(base + "&after=" + feed.next_cursor, undefined, undefined, c.signal);
@@ -421,7 +409,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     {selecting&&<PhotoBulk lockPhotos={()=>moveToLocked(chosen)} photos={chosen} trash={scope==="trash"} done={()=>{setChosen([]);setRevision(n=>n+1);}} cancel={setChoosingOff}/>}
     {loading && !feed && <p role="status"><LoaderCircle className="spin" size={18}/> {tr("Fotos werden geladen …")}</p>}
     {feed && !feed.items.length && <><Empty icon={Camera} title={query ? tr("Keine passenden Fotos") : scope === "library" ? tr("Hier ist Platz für deine Fotos") : tr("Keine Fotos in dieser Auswahl")}
-      text={query ? tr("Probiere einen anderen Dateinamen.") : scope === "album" ? tr("Öffne ein Foto in Alle Fotos und wähle Zu Album hinzufügen.") : scope === "library" ? tr("Lade JPEG- oder PNG-Dateien in Lumen Drive in dieses Projekt. Danach erscheinen sie hier.") : ""}/>
+      text={query ? tr("Probiere einen anderen Dateinamen.") : scope === "album" ? tr("Öffne ein Foto in Alle Fotos und wähle Zu Album hinzufügen.") : scope === "library" ? tr("Lade Bilder in dein eingerichtetes Fotoverzeichnis in Lumen Drive. Vorschauen werden automatisch im Hintergrund erstellt.") : ""}/>
       {!query && scope === "library" && <button className="secondary" onClick={() => openDrive()}><Folder size={18}/>{tr("Lumen Drive öffnen")}</button>}</>}
     <div className={"photos-layout" + (selected && detailMode ? " has-selection" : "")}>
       <div><VirtualGrid key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} minTileWidth={170} aspect={0.8} gap={6}

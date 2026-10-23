@@ -4,28 +4,30 @@ import {createRoot} from 'react-dom/client';
 import Photos from '../src/photos.tsx';
 import '../src/style.css';
 const h=React.createElement, now='2026-10-20T12:00:00Z';
-let mode=new URLSearchParams(location.search).get('mode')||'normal',posts=[],reads=[],held=[],catalog='';
+let mode=new URLSearchParams(location.search).get('mode')||'normal',posts=[],reads=[],held=[],pageHolds={};
 let items=[];
-const reset=()=>{items=Array.from({length:12},(_,i)=>({id:String(i+1),family:String(i+1),revision:1,name:`Bergreise ${String(i+1).padStart(2,'0')}.png`,favorite:false,folder_id:'pictures',trashed:false,can_write:mode!=='readonly',size:100,created:now,version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:null}));posts=[];reads=[];held=[];}; reset();
-window.__photos={get posts(){return posts;},get reads(){return reads;},get ready(){return items.filter(p=>p.ready).length;},mode(value){mode=value;reset();},release(){held.shift()?.();}};
+const reset=()=>{items=Array.from({length:mode==='pagination'?120:12},(_,i)=>({id:String(i+1),mime:'image/png',family:String(i+1),revision:1,name:`Bergreise ${String(i+1).padStart(2,'0')}.png`,favorite:false,folder_id:'pictures',trashed:false,can_write:mode!=='readonly',size:100,created:now,version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:mode==='terminal'?{id:'task-'+i,state:'failed',error:'Unsupported image'}:null}));posts=[];reads=[];held=[];pageHolds={};}; reset();
+window.__photos={get posts(){return posts;},get reads(){return reads;},get ready(){return items.filter(p=>p.ready).length;},get pending(){return Object.keys(pageHolds);},mode(value){mode=value;reset();},release(kind){if(kind){const resume=pageHolds[kind];delete pageHolds[kind];resume?.();}else held.shift()?.();},insert(){items.unshift({...items[0],id:'0',family:'0',name:'Neuer Upload.png'});},complete(){for(const p of items){p.ready=true;p.width=16;p.height=12;p.processed_at=now;p.task={id:'task-'+p.id,state:'completed',error:null};}}};
 window.fetch=async(input,options={})=>{
- const u=new URL(input,location.origin),p=u.pathname;reads.push(p);
+ const u=new URL(input,location.origin),p=u.pathname;reads.push({path:p,account:window.__account,view:u.search});
+ if(options.method&&options.method!=='GET'){posts.push(p);return Response.json({detail:'Unexpected write'},{status:500});}
  if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,libraries:[]});
  if(p==='/api/photos/albums'||p==='/api/photos/places')return Response.json({items:[],next_cursor:null});
  if(p==='/api/photos/collections')return Response.json({library:items.length,favorites:0,trash:0});
- if(p==='/api/photos'){catalog=u.search;return Response.json({items:items.map(p=>({...p})),next_cursor:null,processor_ready:true});}
- const item=items.find(f=>p===`/api/photos/${f.id}/prepare`);
- if(item){posts.push({id:item.id,body:JSON.parse(options.body),account:window.__account,view:catalog});
-  if(mode==='delay')await new Promise(resolve=>held.push(resolve));
-  if(mode==='budget')return Response.json({detail:'Auftragslimit erreicht.'},{status:429});
-  if(mode==='unavailable')return Response.json({detail:'Bildverarbeitung fehlt.'},{status:503});
-  if(mode==='terminal'||mode==='paused')return Response.json({ready:false,task:{id:'task-'+item.id,state:mode==='paused'?'paused':'cancelled',error:null}});
-  if(mode==='ready')return Response.json({ready:true,task:null});
-  item.task={id:'task-'+item.id,state:'queued',error:null};
-  return Response.json({ready:false,task:item.task});
+ if(p==='/api/photos'){
+  if(mode==='pagination'){
+   const after=u.searchParams.get('after'),offset=after?items.findIndex(p=>p.id===after)+1:0,page=items.slice(offset,offset+60);
+   const data={items:page.map(p=>({...p})),next_cursor:offset+60<items.length?page.at(-1).id:null,processor_ready:true};
+   const kind=after?'more':reads.filter(r=>r.path===p&&!new URLSearchParams(r.view).has('after')).length>1?'poll':null;
+   if(kind)await new Promise(resolve=>{pageHolds[kind]=resolve;});
+   return Response.json(data);
+  }
+  const removed=mode==='revoked-empty'&&reads.filter(r=>r.path===p).length>1;
+  const data={items:removed?[]:items.map(p=>({...p})),next_cursor:null,processor_ready:mode!=='unavailable'};
+  if(mode==='delay'&&reads.filter(r=>r.path===p).length>1)await new Promise(resolve=>held.push(resolve));
+  if(mode==='revoked'&&reads.filter(r=>r.path===p).length>1)return Response.json({detail:'Access revoked'},{status:403});
+  return Response.json(data);
  }
- const task=items.find(f=>p===`/api/tasks/task-${f.id}`);
- if(task){task.ready=true;task.width=16;task.height=12;task.processed_at=now;task.task.state='completed';return Response.json({...task.task,title:'Fotovorschau'});}
  const photo=items.find(f=>p===`/api/photos/${f.id}`);
  if(photo)return Response.json({...photo});
  return Response.json([]);
