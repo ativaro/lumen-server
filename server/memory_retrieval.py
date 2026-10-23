@@ -7,16 +7,19 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from .auth import current_user, admin_user
 from .memory_core import Entry, search
-from .memory_local import availability, invalidate, retrieve, RAM_MIB, MODEL_BYTES
+from .memory_local import availability, invalidate, retrieve, RAM_MIB, MODEL_BYTES, BUNDLED_HOME
 
 router = APIRouter(prefix="/api")
 
 
 def home():
-    return Path(
-        os.environ.get("LUMEN_MEMORY_HOME")
-        or Path(os.getenv("LUMEN_DATA", ".runtime/data")) / "memory-search"
-    ).resolve()
+    if os.environ.get('LUMEN_MEMORY_HOME'):
+        return Path(os.environ['LUMEN_MEMORY_HOME']).resolve()
+    legacy = (Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'memory-search').resolve()
+    if availability(legacy):
+        return legacy
+    from .memory_install import supported
+    return BUNDLED_HOME if supported() and availability(BUNDLED_HOME) else legacy
 
 
 def cache(user):
@@ -69,6 +72,9 @@ def search_status(user=Depends(current_user)):
 
 @router.post('/memory/search-setup')
 def search_setup(user=Depends(admin_user)):
+    target = home()
+    if target == BUNDLED_HOME and availability(target):
+        return dict(ready=True)
     import subprocess
     from .memory_install import install
     from .speech import install_model, admin_user_check
@@ -81,7 +87,7 @@ def search_setup(user=Depends(admin_user)):
         except (subprocess.SubprocessError, OSError):
             raise HTTPException(502, 'Die Suchumgebung konnte nicht eingerichtet werden. Textsuche bleibt verfügbar.') from None
     try:
-        install(home(), run=run, report=lambda _: None, check=lambda: admin_user_check(user),
+        install(target, run=run, report=lambda _: None, check=lambda: admin_user_check(user),
                 download=lambda url, path, digest, size:
                     install_model(path, url, size, digest, lambda: admin_user_check(user)))
     except (ValueError, OSError) as error:

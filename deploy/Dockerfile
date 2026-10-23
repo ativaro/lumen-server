@@ -3,6 +3,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 COPY deploy/engine /engine-inputs
 RUN python /engine-inputs/build-engine.py --work /engine-build --output /engine-output
 
+FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS memory-build
+WORKDIR /build
+COPY server/__init__.py server/memory_install.py server/memory_embedding.py /build/server/
+COPY server/memory-runtime /build/server/memory-runtime
+COPY deploy/fetch_memory_model.py /build/deploy/fetch_memory_model.py
+RUN python /build/deploy/fetch_memory_model.py /opt/lumen-memory
+
 FROM golang:1.26.5-bookworm@sha256:1ecb7edf62a0408027bd5729dfd6b1b8766e578e8df93995b225dfd0944eb651 AS photos-build
 WORKDIR /build
 COPY media-tools/go.mod media-tools/go.sum ./
@@ -43,6 +50,7 @@ COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
 COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai
+COPY --from=memory-build --chown=10001:10001 /opt/lumen-memory /opt/lumen-memory
 COPY --from=photo-ai-build /opt/photo-models /opt/photo-models
 COPY --from=photo-ai-build /opt/photo-edit-models /opt/photo-edit-models
 COPY --from=photos-build /lumen-media /usr/local/bin/lumen-media

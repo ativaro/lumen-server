@@ -24,6 +24,7 @@ else:
 RAM_MIB = 500
 MODEL_BYTES = 127535388
 MAX_INPUT = 16 * 1024 * 1024
+BUNDLED_HOME = Path('/opt/lumen-memory')
 
 
 def availability(home):
@@ -118,7 +119,10 @@ def worker():
     from memory_embedding import Encoder
     request = json.loads(sys.stdin.buffer.read(MAX_INPUT + 1))
     home, path = Path(sys.argv[1]), Path(sys.argv[2])
-    descriptor = os.open(home / 'model.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    # The packaged model is read-only; API and worker share the lock on the data volume.
+    lock_home = Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'memory-search' if home == BUNDLED_HOME else home
+    lock_home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    descriptor = os.open(lock_home / 'model.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

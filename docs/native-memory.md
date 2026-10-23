@@ -79,7 +79,15 @@ Stabile Agentenanweisungen, Skillbeschreibung und Persona werden von wechselnden
 Auftragsdaten getrennt. Erinnerungen werden im nativen Pfad über Werkzeuge geladen;
 es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
 Die Werkzeuge verwenden `server/memory_retrieval.py`: begrenzte Textsuche mit
-Seitennavigation und optionalem lokalem Bedeutungsmodell. Die Datenbank liefert
+Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
+das geprüfte Modell samt getrennter Laufzeit bereits unter `/opt/lumen-memory` mit;
+beim Serverstart wird weder ein Modell geladen noch etwas heruntergeladen.
+Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
+`LUMEN_MEMORY_HOME` behalten Vorrang. Der Modell-Lock liegt bei Nutzung des Pakets
+auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein
+Suchmodell. Fehlende, beschäftigte oder fehlerhafte Umgebungen behalten Textsuche.
+Gedächtniseinstellungen und KI-Freigaben werden dadurch nicht aktiviert.
+Die Datenbank liefert
 aktuell zugängliche und für KI freigegebene Quellen; bei geteilten Antworten
 werden ungeeignete Kandidaten vor Ranking und Seitennavigation ausgeschlossen.
 Revision, Einwilligung und Rechte werden vor Verwendung erneut geprüft. Der

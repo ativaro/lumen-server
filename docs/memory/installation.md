@@ -1,8 +1,13 @@
-# Optionale lokale Bedeutungssuche
+# Lokale Bedeutungssuche
 
 Desktop: Lumen Wissen → Über dich → Bedeutungssuche einrichten, danach im vorhandenen
 Einrichtungsassistenten „Bedeutungssuche einrichten · ca. 128 MB Modell“ wählen.
-Server: in Lumen Wissen beim Gedächtnis; nur Serveradministratoren sehen den Installationsknopf.
+Server: unterstützte Standardimages enthalten Modell und getrennte Laufzeit bereits
+unter `/opt/lumen-memory`. Der Status erscheint beim Gedächtnis; ein nachträglicher
+Download ist für neue Standardinstallationen nicht nötig. Bestehende vollständige
+Suchumgebungen im Datenverzeichnis und `LUMEN_MEMORY_HOME` behalten Vorrang.
+Nur wenn keine verwendbare Umgebung vorhanden ist, bleibt die bisherige manuelle
+Einrichtung durch Serveradministratoren verfügbar.
 Gedächtnis-/Lernfreigaben und Synchronisation werden dadurch nicht aktiviert.
 Der Wizard zeigt auch Lösungen/automatische Übernahme und den Ressourcenhinweis.
 
