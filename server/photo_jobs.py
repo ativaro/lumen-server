@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from .db import connection
 from .files import check_quota, open_content
 from .photos import binary, original
+from .photo_formats import PREVIEW_FORMATS, SQL_MIMES
 from .storage import Objects, target
 
 VERSION = 1
@@ -105,7 +106,7 @@ def process(task, check, progress):
         if not task.get('photo_recipe'):
             from .photo_analysis import python
             progress('Vorschau wird speicherschonend vorbereitet …')
-            if run([python(), '-m', 'server.photo_decode', temporary, str(os.getpid())], 'decode.log', 90):
+            if run([python(), '-m', 'server.photo_decode', temporary, str(os.getpid()), row['mime']], 'decode.log', 90):
                 raise RuntimeError('Die Bildvorschau konnte nicht erstellt werden. Prüfe Bildformat, Arbeitsspeicher und Verarbeitungszeit. Das Original bleibt erhalten.')
         code = run(
             [
@@ -148,7 +149,7 @@ def process(task, check, progress):
                 "Das Bild konnte nicht verarbeitet werden. Prüfe JPEG/PNG-Datei und Serverspeicher."
             )
         if (
-            data.get("format") not in ("jpeg", "png")
+            data.get("format") not in PREVIEW_FORMATS
             or type(data.get("width")) is not int
             or type(data.get("height")) is not int
             or data["width"] <= 0
@@ -224,8 +225,8 @@ def publish(db, task, processed):
     # The caller holds the successful generation/state transition on the task.
     # Lock the current original until metadata and both previews commit together.
     row = db.execute(
-        """SELECT * FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed
-                        AND purpose='user' AND mime IN ('image/jpeg','image/png') AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE""",
+        f"""SELECT * FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed
+                        AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE""",
         (task["media_file"], task["workspace_id"]),
     ).fetchone()
     if not row:

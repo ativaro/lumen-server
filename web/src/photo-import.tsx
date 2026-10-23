@@ -13,19 +13,20 @@ const bytes=(value:number)=>new Intl.NumberFormat(locale(),{maximumFractionDigit
 export default function PhotoImport({canCreate,openTask,changed}:{canCreate:boolean;openTask:(task:Task)=>void;changed:()=>void}) {
   const [sources,setSources]=useState<Choice[]>([]),[folders,setFolders]=useState<PhotoFolder[]>([]),[albums,setAlbums]=useState<Choice[]>([]);
   const [library,setLibrary]=useState<PhotoLibraries|null>(null);
+  const [accept,setAccept]=useState(".jpg,.jpeg,.png");
   const [source,setSource]=useState(""),[path,setPath]=useState(""),[recursive,setRecursive]=useState(true),[folder,setFolder]=useState(""),[album,setAlbum]=useState("");
   const [history,setHistory]=useState<{id:string;source_path:string;created:string}[]>([]),[report,setReport]=useState<Report|null>(null),[selected,setSelected]=useState(""),[after,setAfter]=useState(-1);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[revision,setRevision]=useState(0);
   const writable=canCreate || folders.some(f=>f.can_write), running=!!report?.task&&["queued","running"].includes(report.task.state);
   useEffect(()=>{const c=new AbortController();Promise.all([
     api<Choice[]>(`/sources`,undefined,undefined,c.signal),api<PhotoFolder[]>(`/file-folders`,undefined,undefined,c.signal),api<{items:Choice[]}>(`/photos/albums`,undefined,undefined,c.signal),api<typeof history>(`/photos/imports`,undefined,undefined,c.signal),
-    api<PhotoLibraries>(`/photos/settings`,undefined,undefined,c.signal),
-  ]).then(([s,f,a,h,l])=>{if(!c.signal.aborted){setSources(s);setFolders(f.filter(d=>d.can_write && l.libraries.some(lib=>inPhotoLibrary(d.id,f,lib))));setLibrary(l);setAlbums(a.items);setHistory(h);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[revision]);
+    api<PhotoLibraries>(`/photos/settings`,undefined,undefined,c.signal),api<{accept:string}>(`/photos/formats`,undefined,undefined,c.signal),
+  ]).then(([s,f,a,h,l,formats])=>{if(!c.signal.aborted){setSources(s);setFolders(f.filter(d=>d.can_write && l.libraries.some(lib=>inPhotoLibrary(d.id,f,lib))));setLibrary(l);setAlbums(a.items);setHistory(h);setAccept(formats.accept);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[revision]);
   useEffect(()=>{setReport(null);if(!selected)return;const c=new AbortController();api<Report>(`/photos/imports/${selected}?after=${after}`,undefined,undefined,c.signal).then(r=>{if(!c.signal.aborted)setReport(r);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[selected,after]);
   useEffect(()=>{if(!running||!selected)return;let alive=true;const timer=setInterval(()=>{api<Report>(`/photos/imports/${selected}?after=${after}`).then(r=>{if(alive){setReport(r);if(!["queued","running"].includes(r.task?.state??""))changed();}}).catch(e=>{if(alive)setError(e.message);});},2000);return()=>{alive=false;clearInterval(timer);};},[running,selected,after]);
   async function action(run:()=>Promise<void>){if(busy)return;setBusy(true);setError("");try{await run();}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
   return <section className="photo-import">
-    {writable && <label>{tr("Fotos hochladen")}<input type="file" accept="image/jpeg,image/png" multiple disabled={busy || !library?.available} onChange={e=>{
+    {writable && <label>{tr("Fotos und Videos hochladen")}<input type="file" accept={accept} multiple disabled={busy || !library?.available} onChange={e=>{
       const files=Array.from(e.target.files??[]);e.target.value="";
       void action(async()=>{for(const file of files){const body=new FormData();body.set("file",file);body.set("photos","true");if(folder)body.set("folder",folder);await api("/files",body);}changed();});
     }}/></label>}
@@ -38,7 +39,7 @@ export default function PhotoImport({canCreate,openTask,changed}:{canCreate:bool
         <label className="photo-import-check"><input type="checkbox" checked={recursive} onChange={e=>setRecursive(e.target.checked)}/>{tr("Unterordner einschließen")}</label>
         <label>{tr("Zielordner in Lumen Drive")}<select value={folder} onChange={e=>setFolder(e.target.value)}><option value="">{tr("Photos-Verzeichnis")}</option>{folders.map(f=><option key={f.id} value={f.id}>{photoFolderPath(f,folders)}</option>)}</select></label>
         <label>{tr("Zu Album hinzufügen")}<select value={album} onChange={e=>setAlbum(e.target.value)}><option value="">{tr("Kein Album")}</option>{albums.map(a=><option key={a.id} value={a.id}>{a.title}</option>)}</select></label>
-        <p>{tr("Gleiche Bilder werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Große JPEG- und PNG-Dateien werden speicherschonend verarbeitet; andere Formate erscheinen im Bericht.")}</p>
+        <p>{tr("Gleiche Dateien werden anhand ihres Inhalts erkannt. Namenskonflikte werden gemeldet. Photos unterstützt auch moderne Bildformate, Kamera-RAW und Videos; Fehler erscheinen je Datei im Bericht.")}</p>
         <button disabled={!source||busy} type="submit">{tr("Vorschau erstellen")}</button>
       </fieldset>
     </form>}

@@ -22,7 +22,7 @@ def source(monkeypatch, tmp_path):
     (folder / "a.png").write_bytes(image("red"))
     (folder / "b.png").write_bytes(image("blue"))
     (folder / "copy.png").write_bytes(image("red"))
-    (folder / "unsupported.mov").write_bytes(b"video")
+    (folder / "unsupported.svg").write_bytes(b"<svg/>")
     (folder / "link.png").symlink_to(folder / "a.png")
     monkeypatch.setenv("LUMEN_SOURCE_ROOTS", json.dumps({"import-test": {"path": str(folder)}}))
     client, user = account()

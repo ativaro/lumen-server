@@ -11,9 +11,10 @@ from .auth import current_user
 from .content import personal_storage
 from .db import connection
 from .files import download, file_record, public_file
+from .photo_formats import FORMATS, MIMES, SQL_MIMES
 
 router = APIRouter(prefix="/api/photos")
-CATALOG = "f.purpose='user' AND f.current AND f.mime IN ('image/jpeg','image/png') AND lumen_photo_contains(f.workspace_id,f.folder_id)"
+CATALOG = f"f.purpose='user' AND f.current AND f.mime IN ({SQL_MIMES}) AND lumen_photo_contains(f.workspace_id,f.folder_id)"
 ELIGIBLE = CATALOG + " AND NOT f.trashed"
 CAPTURE_DAY = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END"
 # Pictus quality/tidy.go burstKey: same second, source folder, dimensions and camera.
@@ -40,13 +41,21 @@ def ready():
     return Path(binary()).is_file() and os.access(binary(), os.X_OK)
 
 
+@router.get("/formats")
+def formats(user=Depends(current_user)):
+    return {"accept": ",".join(FORMATS), "formats": [
+        {"extension": ext, "mime": mime, "kind": "video" if mime.startswith("video/") else "image"}
+        for ext, mime in FORMATS.items()
+    ]}
+
+
 def original(identity, user, workspace=None):
     row = file_record(identity, user)
     if (
         row["purpose"] != "user"
         or not row["current"]
         or row["trashed"]
-        or row["mime"] not in ("image/jpeg", "image/png")
+        or row["mime"] not in MIMES
         or (workspace is not None and row["workspace_id"] != workspace)
     ):
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
