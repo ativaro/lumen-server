@@ -14,6 +14,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     library_id: UUID | None = None
     enabled: bool = False
+    auto_analysis: bool | None = None
     folder_id: UUID | None = None
     revision: int = Field(default=0, ge=0)
 
@@ -80,8 +81,10 @@ def save(body: Settings, user=Depends(current_user)):
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Die Photos-Einstellungen wurden inzwischen geändert. Bitte neu laden.")
         check_folder(db, workspace, body.folder_id)
-        result = db.execute("""INSERT INTO photo_libraries(workspace_id,enabled,folder_id) VALUES(%s,%s,%s)
-          ON CONFLICT(workspace_id) DO UPDATE SET enabled=excluded.enabled,folder_id=excluded.folder_id,revision=photo_libraries.revision+1
-          RETURNING id""", (workspace, body.enabled, body.folder_id)).fetchone()
+        result = db.execute("""INSERT INTO photo_libraries(workspace_id,enabled,folder_id,auto_analysis)
+          VALUES(%s,%s,%s,COALESCE(%s,true))
+          ON CONFLICT(workspace_id) DO UPDATE SET enabled=excluded.enabled,folder_id=excluded.folder_id,
+          auto_analysis=COALESCE(%s,photo_libraries.auto_analysis),revision=photo_libraries.revision+1
+          RETURNING id""", (workspace, body.enabled, body.folder_id, body.auto_analysis, body.auto_analysis)).fetchone()
         event(db, workspace, "photos.settings", {})
         return public_library(library_record(db, result["id"]))
