@@ -255,7 +255,7 @@ function Auth({ done, token = "", setup = "" }: { done: () => void; token?: stri
     </main>
   );
 }
-type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string; capabilities?: string[] } };
+type AppProfile = Profile & { user: Profile["user"] & { desktop_app?: string; device_kind?: string; capabilities?: string[] } };
 function App() {
   const [desktop] = useState(isDesktopPresentation);
   const [mobile] = useState(isMobilePresentation);
@@ -1119,6 +1119,7 @@ function App() {
             <Household
               key={profile.user.id}
               canCreate={canCreate}
+              canReadFiles={!profile.user.device_kind || profile.user.capabilities?.includes("drive") === true}
               onDirty={setUnsaved}
               routines={() => {
                 setRoutineKind("household_check");

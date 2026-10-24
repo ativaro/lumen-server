@@ -36,10 +36,12 @@ const kinds: Record<string, string> = {
 
 export function Household({
   canCreate,
+  canReadFiles,
   onDirty,
   routines,
 }: {
   canCreate: boolean;
+  canReadFiles: boolean;
   onDirty: (dirty: boolean) => void;
   routines: () => void;
 }) {
@@ -92,9 +94,22 @@ export function Household({
   useEffect(() => {
     void run(async () => {
       await load();
-      setFiles(await api("/files"));
     });
   }, [archived]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFiles([]);
+    if (canReadFiles) {
+      void api<FileRef[]>("/files", undefined, undefined, controller.signal)
+        .then((records) => {
+          if (!controller.signal.aborted) setFiles(records);
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) setError((e as Error).message);
+        });
+    }
+    return () => controller.abort();
+  }, [canReadFiles, archived]);
   function choose(value: Entry | null) {
     if (dirty && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
     setEntry(value);
@@ -112,9 +127,9 @@ export function Household({
     await load();
   }
   const linked = [
-    ...files,
+    ...(canReadFiles ? files : []),
     ...(entry?.linked_files || []).filter(
-      (f) => !files.some((v) => v.id === f.id),
+      (f) => !canReadFiles || !files.some((v) => v.id === f.id),
     ),
   ];
   return (
@@ -336,7 +351,7 @@ export function Household({
                     onChange={(e) => edit({ notes: e.target.value })}
                   />
                 </label>
-                <label>
+                {canReadFiles && <label>
                   {tr("Belege aus Drive auswählen")}
                   <select
                     multiple
@@ -357,12 +372,12 @@ export function Household({
                       </option>
                     ))}
                   </select>
-                </label>
-                <small className="muted">
+                </label>}
+                {canReadFiles && <small className="muted">
                   {tr(
                     "Maximal 20 Belege. Die ausgewählten Dateiversionen bleiben unverändert verknüpft.",
                   )}
-                </small>
+                </small>}
                 <div className="inline-actions">
                   <button
                     className="primary"
