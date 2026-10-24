@@ -22,8 +22,12 @@ router = APIRouter(prefix="/api/photos")
 @router.get("/editing")
 def capabilities(user=Depends(current_user)):
     from .photo_edit_models import ready
+    from .photo_formats import MIMES
 
-    return {"models_ready": ready(), "input_megapixels": 8, "output_megapixels": 40}
+    return {"models_ready": ready(), "input_megapixels": 8, "output_megapixels": 40,
+            "working_megapixels": 8, "output_mime": "image/png",
+            "advanced_adjustments": ["flip_horizontal", "warmth", "straighten"],
+            "supported_mimes": sorted(mime for mime in MIMES if mime.startswith("image/"))}
 
 
 class Edit(BaseModel):

@@ -77,13 +77,14 @@ def working_image(path, mime=None):
     return image, dict(width=width, height=height, format=format)
 
 
-def run(directory, parent, mime=None):
+def run(directory, parent, mime=None, mode="preview"):
     from PIL import Image  # Load decoder libraries before restriction.
     from .sandbox import restrict
     # Load native codec libraries before dropping filesystem/network access.
-    from .photo_formats import RAW_MIMES
+    from .photo_formats import RAW_MIMES, ALIASES
+    mime = ALIASES.get(mime, mime)
     if mime in RAW_MIMES:
-        import rawpy
+        __import__("rawpy")
 
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != int(parent):
         raise RuntimeError("Parent disappeared")
@@ -100,14 +101,19 @@ def run(directory, parent, mime=None):
     resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024**2, 512 * 1024**2))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     Image.MAX_IMAGE_PIXELS = None
-    if mime not in RAW_MIMES and mime not in ("image/jxl", "image/heic", "image/heif"):
+    if mode not in ("preview", "edit"):
+        raise ValueError("Unsupported working raster")
+    if mode == "preview" and mime not in RAW_MIMES and mime not in ("image/jxl", "image/heic", "image/heif"):
         with Image.open(Path(directory) / "original") as source:
             if source.format in ("JPEG", "PNG") and source.width * source.height <= 8000000:
                 return
     image, metadata = working_image(Path(directory) / "original", mime)
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
-    image.save(Path(directory) / "preview-source.png", format="PNG")
-    (Path(directory) / "preview-source.json").write_text(json.dumps(metadata))
+    stem = "edit-source" if mode == "edit" else "preview-source"
+    if mode == "edit":
+        image.info.clear()  # Pixels are already sRGB; the new PNG must not inherit source EXIF/ICC tags.
+    image.save(Path(directory) / (stem + ".png"), format="PNG")
+    (Path(directory) / (stem + ".json")).write_text(json.dumps(metadata))
 
 
 if __name__ == "__main__":

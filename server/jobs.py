@@ -195,8 +195,6 @@ def _request(body, user):
         photo = original(body.media_file, user, body.workspace_id)
         if body.kind != 'photo_process' and photo['mime'].startswith('video/'):
             raise HTTPException(422, 'Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.')
-        if body.kind == 'photo_edit' and photo['mime'] not in ('image/jpeg', 'image/png'):
-            raise HTTPException(422, 'Gespeicherte Bildbearbeitung unterstützt derzeit JPEG und PNG. Das Original bleibt erhalten.')
         if body.kind == "photo_edit" and body.photo_recipe.operation in ("cutout", "upscale", "restore"):
             from .photo_edit_models import ready as editing_ready
 
@@ -378,7 +376,8 @@ def submit(body, user, *, transaction=None, snapshots=None):
         else:
             db.execute("UPDATE tasks SET state='waiting_device' WHERE id=%s", (row["id"],))
             row["state"] = "waiting_device"
-        if parent_scope:project_chat.inherit(db,row,parent_scope,user)
+        if parent_scope:
+            project_chat.inherit(db, row, parent_scope, user)
         event(db, body.workspace_id, "task.created", {"id": str(row["id"])})
     return row
 

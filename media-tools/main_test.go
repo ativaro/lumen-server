@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -15,6 +16,68 @@ import (
 
 	"github.com/disintegration/imaging"
 )
+
+func TestEditUsesDedicatedWorkingRasterAndEnhancedKeepsItsOwnOutput(t *testing.T) {
+	dir := t.TempDir()
+	original := filepath.Join(dir, "original")
+	source := []byte("synthetic opaque HEIC original")
+	os.WriteFile(original, source, 0600)
+	var raster bytes.Buffer
+	png.Encode(&raster, image.NewNRGBA(image.Rect(0, 0, 80, 40)))
+	os.WriteFile(filepath.Join(dir, "edit-source.png"), raster.Bytes(), 0600)
+	metadata, _ := json.Marshal(Metadata{Width: 8000, Height: 4000, Format: "heif"})
+	os.WriteFile(filepath.Join(dir, "edit-source.json"), metadata, 0600)
+	os.WriteFile(filepath.Join(dir, "recipe.json"), []byte(`{"rotation":1,"width":50,"height":100}`), 0600)
+	result, err := process(original, dir)
+	if err != nil || result.Width != 20 || result.Height != 80 || result.Format != "png" {
+		t.Fatalf("working raster not edited: %+v %v", result, err)
+	}
+	after, _ := os.ReadFile(original)
+	if !bytes.Equal(source, after) {
+		t.Fatal("original modified")
+	}
+	// Enhanced output is already edited; an old input raster must never replace it.
+	os.Remove(filepath.Join(dir, "recipe.json"))
+	var enhanced bytes.Buffer
+	png.Encode(&enhanced, image.NewNRGBA(image.Rect(0, 0, 160, 80)))
+	variant := filepath.Join(dir, "model-result.png")
+	os.WriteFile(variant, enhanced.Bytes(), 0600)
+	result, err = process(variant, dir)
+	if err != nil || result.Width != 160 || result.Height != 80 {
+		t.Fatalf("model output replaced by source: %+v %v", result, err)
+	}
+}
+
+func TestEditMirrorWarmthAndBoundedStraighten(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 100, 60))
+	for y := 0; y < 60; y++ {
+		for x := 0; x < 100; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{100, 100, 100, 128})
+		}
+	}
+	edited, err := edit(img, []byte(`{"width":100,"height":100,"straighten":15,"warmth":20}`))
+	if err != nil || edited.Bounds().Dx() >= 100 || edited.Bounds().Dy() >= 60 {
+		t.Fatalf("invalid straighten: %v", err)
+	}
+	for y := 0; y < edited.Bounds().Dy(); y++ {
+		for x := 0; x < edited.Bounds().Dx(); x++ {
+			pixel := color.NRGBAModel.Convert(edited.At(x, y)).(color.NRGBA)
+			if pixel != (color.NRGBA{112, 102, 88, 128}) {
+				t.Fatalf("color or edge alpha lost: %+v", pixel)
+			}
+		}
+	}
+	img.SetNRGBA(0, 0, color.NRGBA{255, 0, 0, 255})
+	flipped, err := edit(img, []byte(`{"width":100,"height":100,"flip_horizontal":true}`))
+	if err != nil || color.NRGBAModel.Convert(flipped.At(99, 0)).(color.NRGBA).R != 255 {
+		t.Fatal("mirror failed")
+	}
+	for _, recipe := range []string{`{"width":100,"height":100,"straighten":16}`, `{"width":100,"height":100,"warmth":51}`} {
+		if _, err := edit(img, []byte(recipe)); err == nil {
+			t.Fatal("out-of-range adjustment accepted")
+		}
+	}
+}
 
 func TestProcessPreservesSourceAndOrientsPreviews(t *testing.T) {
 	for _, orientation := range []byte{6, 8} {

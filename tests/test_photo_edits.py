@@ -1,10 +1,74 @@
 import struct
 from uuid import uuid4
+import pytest
 
 from test_auth import account
 from test_photos import png, upload
 from server.worker import execute
 from server.db import connection
+
+
+def test_new_adjustments_preserve_zero_recipe_hash_and_validate_combinations(monkeypatch, tmp_path):
+    from server.photo_recipe import Recipe
+    from pydantic import ValidationError
+
+    assert Recipe().stored() == {"rotation": 0, "x": 0, "y": 0, "width": 100, "height": 100,
+                                 "brightness": 0, "contrast": 0, "saturation": 0}
+    for invalid in ({"warmth": 51}, {"straighten": 16}, {"operation": "cutout", "warmth": 1},
+                    {"operation": "restore", "flip_horizontal": True}):
+        with pytest.raises(ValidationError):
+            Recipe(**invalid)
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    owner, user = account()
+    source = upload(owner, user["workspace_id"])
+    caps = owner.get("/api/photos/editing").json()
+    assert set(caps["advanced_adjustments"]) == {"warmth", "straighten", "flip_horizontal"}
+    recipe = {"warmth": 12, "straighten": 5, "flip_horizontal": True}
+    task = owner.post(f"/api/photos/{source['id']}/variants", json={"request_id": str(uuid4()), "recipe": recipe})
+    assert task.status_code == 200, task.text
+    execute(task.json()["id"])
+    done = owner.get("/api/tasks/" + task.json()["id"]).json()
+    assert done["state"] == "completed", done
+    variant = owner.get(f"/api/photos/{source['id']}/variants").json()[0]
+    assert all(variant["recipe"][key] == value for key, value in recipe.items())
+    assert owner.get("/api/files/" + source["id"] + "/content").content == png()
+
+
+@pytest.mark.parametrize("mime,extension,dimensions", [
+    ("image/heic", "heic", (32, 96)), ("image/x-adobe-dng", "dng", (16, 48)),
+])
+def test_still_edit_normalizes_source_and_preserves_original(monkeypatch, tmp_path, mime, extension, dimensions):
+    from test_photos import configure
+    from test_photo_formats import make_still
+
+    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
+    owner, user = account()
+    folder = configure(owner, user["workspace_id"])
+    fixture = tmp_path / ("original." + extension)
+    if extension == "dng":
+        from photo_raw_fixture import dng
+        fixture.write_bytes(dng())
+    else:
+        make_still(fixture, "HEIF")
+    before = fixture.read_bytes()
+    source = owner.post("/api/files", data={"folder": folder, "photos": "true"},
+                        files={"file": ("Photo." + extension, before, mime)})
+    assert source.status_code == 200, source.text
+    identity = source.json()["id"]
+    caps = owner.get("/api/photos/editing").json()
+    assert mime in caps["supported_mimes"] and caps["working_megapixels"] == 8
+    task = owner.post(f"/api/photos/{identity}/variants", json={"request_id": str(uuid4()),
+        "recipe": {"rotation": 1, "width": 50}})
+    assert task.status_code == 200, task.text
+    execute(task.json()["id"])
+    done = owner.get("/api/tasks/" + task.json()["id"]).json()
+    assert done["state"] == "completed", done
+    variants = owner.get(f"/api/photos/{identity}/variants").json()
+    content = owner.get("/api/files/" + variants[0]["file_id"] + "/content").content
+    assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack(">II", content[16:24]) == dimensions
+    assert owner.get(f"/api/files/{identity}/content").content == before
+    assert not list((tmp_path / "data" / "photo-jobs").glob("*"))
 
 
 def test_edit_keeps_source_recipe_preview_and_task_controls(monkeypatch, tmp_path):

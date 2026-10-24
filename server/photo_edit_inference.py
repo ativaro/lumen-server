@@ -50,11 +50,14 @@ def run(directory, models, parent):
             if hashlib.file_digest(stream, "sha256").hexdigest() != MODEL_FILES[name]:
                 raise RuntimeError("Model checksum mismatch")
     Image.MAX_IMAGE_PIXELS = 40000000
-    with (root / "original").open("rb") as stream:
+    source_path = root / "edit-source.png"
+    if not source_path.is_file():
+        source_path = root / "original"
+    with source_path.open("rb") as stream:
         header = stream.read(26)
     if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) > 24 and header[24] > 8:
         raise ValueError("Unqualified 16-bit model input")
-    with Image.open(root / "original") as source:
+    with Image.open(source_path) as source:
         if source.format not in ("JPEG", "PNG") or source.width * source.height > 8000000:
             raise ValueError("Model input exceeds 8 MP or has an unsupported format")
         image = ImageOps.exif_transpose(source)

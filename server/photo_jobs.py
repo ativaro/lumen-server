@@ -79,6 +79,11 @@ def process(task, check, progress):
             if task.get("photo_recipe")
             else False
         )
+        if task.get("photo_recipe"):
+            from .photo_analysis import python
+            progress("Bildbearbeitung wird farbtreu und speicherschonend vorbereitet …")
+            if run([python(), "-m", "server.photo_decode", temporary, str(os.getpid()), row["mime"], "edit"], "decode.log", 90):
+                raise RuntimeError("Das Bild konnte nicht für die Bearbeitung vorbereitet werden. Das Original bleibt erhalten.")
         if enhanced:
             from .photo_analysis import python
             from .photo_edit_models import root as model_root

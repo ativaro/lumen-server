@@ -49,7 +49,13 @@ func process(source, directory string) (Metadata, error) {
 	native := err == nil && (format == "jpeg" || format == "png")
 	decode := f
 	prepared := false
-	if data, readErr := os.ReadFile(filepath.Join(directory, "preview-source.json")); readErr == nil {
+	working := "preview-source"
+	if _, recipeErr := os.Stat(filepath.Join(directory, "recipe.json")); recipeErr == nil {
+		if _, editErr := os.Stat(filepath.Join(directory, "edit-source.json")); editErr == nil {
+			working = "edit-source"
+		}
+	}
+	if data, readErr := os.ReadFile(filepath.Join(directory, working+".json")); readErr == nil {
 		if len(data) > 1024 || json.Unmarshal(data, &metadata) != nil || metadata.Width <= 0 || metadata.Height <= 0 ||
 			!previewFormat(metadata.Format) {
 			return metadata, errors.New("invalid_image")
@@ -57,7 +63,7 @@ func process(source, directory string) (Metadata, error) {
 		if native && (metadata.Format != format || !((metadata.Width == config.Width && metadata.Height == config.Height) || (metadata.Width == config.Height && metadata.Height == config.Width))) {
 			return metadata, errors.New("invalid_image")
 		}
-		decode, err = os.Open(filepath.Join(directory, "preview-source.png"))
+		decode, err = os.Open(filepath.Join(directory, working+".png"))
 		if err != nil {
 			return metadata, errors.New("invalid_image")
 		}
@@ -86,8 +92,11 @@ func process(source, directory string) (Metadata, error) {
 	}
 	edited := false
 	if recipe, readErr := os.ReadFile(filepath.Join(directory, "recipe.json")); readErr == nil {
-		f.Seek(0, 0)
-		if unmanagedColor(f, format) {
+		colorSource, colorFormat := f, format
+		if prepared {
+			colorSource, colorFormat = decode, "png"
+		}
+		if unmanagedColor(colorSource, colorFormat) {
 			return metadata, errors.New("color_profile")
 		}
 		img, err = edit(img, recipe)
@@ -261,21 +270,24 @@ type MaskMark struct {
 }
 
 type Recipe struct {
-	Operation  string     `json:"operation"`
-	Marks      []MaskMark `json:"marks"`
-	Rotation   int        `json:"rotation"`
-	X          float64    `json:"x"`
-	Y          float64    `json:"y"`
-	Width      float64    `json:"width"`
-	Height     float64    `json:"height"`
-	Brightness float64    `json:"brightness"`
-	Contrast   float64    `json:"contrast"`
-	Saturation float64    `json:"saturation"`
+	Operation      string     `json:"operation"`
+	Marks          []MaskMark `json:"marks"`
+	Rotation       int        `json:"rotation"`
+	X              float64    `json:"x"`
+	Y              float64    `json:"y"`
+	Width          float64    `json:"width"`
+	Height         float64    `json:"height"`
+	Brightness     float64    `json:"brightness"`
+	Contrast       float64    `json:"contrast"`
+	Saturation     float64    `json:"saturation"`
+	FlipHorizontal bool       `json:"flip_horizontal"`
+	Warmth         float64    `json:"warmth"`
+	Straighten     float64    `json:"straighten"`
 }
 
 func edit(img image.Image, raw []byte) (image.Image, error) {
 	var r Recipe
-	if len(raw) > 128*1024 || json.Unmarshal(raw, &r) != nil || r.Rotation < 0 || r.Rotation > 3 || r.X < 0 || r.Y < 0 || r.Width <= 0 || r.Height <= 0 || r.X+r.Width > 100 || r.Y+r.Height > 100 || math.Abs(r.Brightness) > 50 || math.Abs(r.Contrast) > 50 || math.Abs(r.Saturation) > 100 {
+	if len(raw) > 128*1024 || json.Unmarshal(raw, &r) != nil || r.Rotation < 0 || r.Rotation > 3 || r.X < 0 || r.Y < 0 || r.Width <= 0 || r.Height <= 0 || r.X+r.Width > 100 || r.Y+r.Height > 100 || math.Abs(r.Brightness) > 50 || math.Abs(r.Contrast) > 50 || math.Abs(r.Saturation) > 100 || math.Abs(r.Warmth) > 50 || math.Abs(r.Straighten) > 15 {
 		return nil, errors.New("invalid_recipe")
 	}
 	if r.Operation == "mask" {
@@ -288,6 +300,16 @@ func edit(img image.Image, raw []byte) (image.Image, error) {
 		img = imaging.Rotate180(img)
 	case 3:
 		img = imaging.Rotate90(img)
+	}
+	if r.FlipHorizontal {
+		img = imaging.FlipH(img)
+	}
+	if r.Straighten != 0 {
+		var err error
+		img, err = straighten(img, r.Straighten)
+		if err != nil {
+			return nil, err
+		}
 	}
 	w, h := float64(img.Bounds().Dx()), float64(img.Bounds().Dy())
 	rect := image.Rect(int(math.Round(w*r.X/100)), int(math.Round(h*r.Y/100)), int(math.Round(w*(r.X+r.Width)/100)), int(math.Round(h*(r.Y+r.Height)/100)))
@@ -304,7 +326,61 @@ func edit(img image.Image, raw []byte) (image.Image, error) {
 	if r.Saturation != 0 {
 		img = imaging.AdjustSaturation(img, r.Saturation)
 	}
+	if r.Warmth != 0 {
+		pixels := imaging.Clone(img)
+		for i := 0; i < len(pixels.Pix); i += 4 {
+			for c, shift := range []float64{0.6, 0.08, -0.6} {
+				pixels.Pix[i+c] = uint8(math.Round(math.Max(0, math.Min(255, float64(pixels.Pix[i+c])+r.Warmth*shift))))
+			}
+		}
+		img = pixels
+	}
 	return img, nil
+}
+
+// Inverse sampling avoids an expanded rotate canvas for very wide photos.
+func straighten(img image.Image, degrees float64) (image.Image, error) {
+	source := imaging.Clone(img)
+	w, h := float64(source.Bounds().Dx()), float64(source.Bounds().Dy())
+	angle := degrees * math.Pi / 180
+	cos, sin := math.Cos(angle), math.Sin(angle)
+	scale := math.Min(w/(w*cos+h*math.Abs(sin)), h/(w*math.Abs(sin)+h*cos))
+	cw, ch := int(math.Floor(w*scale))-2, int(math.Floor(h*scale))-2
+	if cw < 1 || ch < 1 {
+		return nil, errors.New("invalid_recipe")
+	}
+	result := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+	for y := 0; y < ch; y++ {
+		for x := 0; x < cw; x++ {
+			dx, dy := float64(x)-float64(cw-1)/2, float64(y)-float64(ch-1)/2
+			sx, sy := cos*dx+sin*dy+(w-1)/2, -sin*dx+cos*dy+(h-1)/2
+			ix, iy := int(math.Floor(sx)), int(math.Floor(sy))
+			fx, fy := sx-float64(ix), sy-float64(iy)
+			var sum [4]float64
+			for _, sample := range []struct {
+				x, y   int
+				weight float64
+			}{
+				{ix, iy, (1 - fx) * (1 - fy)}, {ix + 1, iy, fx * (1 - fy)},
+				{ix, iy + 1, (1 - fx) * fy}, {ix + 1, iy + 1, fx * fy},
+			} {
+				pixel := source.NRGBAAt(sample.x, sample.y)
+				alpha := float64(pixel.A) * sample.weight
+				sum[0] += float64(pixel.R) * alpha
+				sum[1] += float64(pixel.G) * alpha
+				sum[2] += float64(pixel.B) * alpha
+				sum[3] += alpha
+			}
+			at := result.PixOffset(x, y)
+			if sum[3] > 0 {
+				for c := 0; c < 3; c++ {
+					result.Pix[at+c] = uint8(math.Round(sum[c] / sum[3]))
+				}
+			}
+			result.Pix[at+3] = uint8(math.Round(sum[3]))
+		}
+	}
+	return result, nil
 }
 
 func mask(img image.Image, marks []MaskMark) (image.Image, error) {

@@ -76,6 +76,37 @@ def test_unsupported_name_is_not_silently_accepted():
     assert normalize_mime("photo.heic", "text/html") is None
 
 
+def test_edit_raster_bounds_large_oriented_input_and_drops_source_tags(tmp_path):
+    script = '''from PIL import Image,ImageCms
+from pathlib import Path
+import sys
+root=Path(sys.argv[1]);exif=Image.Exif();exif[274]=6;exif[271]='Synthetic camera'
+Image.new('RGB',(6000,4000),(40,90,160)).save(root/'original',format='JPEG',exif=exif,icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes())
+'''
+    subprocess.run([DECODER, "-c", script, str(tmp_path)], check=True, capture_output=True)
+    before = hashlib.sha256((tmp_path / "original").read_bytes()).hexdigest()
+    decoded = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/jpeg", "edit"],
+                             cwd=SOURCE, capture_output=True, timeout=90)
+    assert decoded.returncode == 0, decoded.stderr.decode()
+    metadata = json.loads((tmp_path / "edit-source.json").read_text())
+    assert (metadata["width"], metadata["height"]) == (4000, 6000)
+    raster = tmp_path / "edit-source.png"
+    width, height = __import__("struct").unpack(">II", raster.read_bytes()[16:24])
+    assert width < height and width * height <= 8_000_000
+    assert b"iCCP" not in raster.read_bytes() and b"eXIf" not in raster.read_bytes()
+    assert not (tmp_path / "preview-source.json").exists()
+    assert hashlib.sha256((tmp_path / "original").read_bytes()).hexdigest() == before
+
+
+def test_raw_alias_edit_raster_loads_native_decoder_before_sandbox(tmp_path):
+    from photo_raw_fixture import dng
+    (tmp_path / "original").write_bytes(dng())
+    decoded = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/dng", "edit"],
+                             cwd=SOURCE, capture_output=True, timeout=90)
+    assert decoded.returncode == 0, decoded.stderr.decode()
+    assert (tmp_path / "edit-source.png").is_file()
+
+
 def test_16_bit_tiff_preserves_gray_levels(tmp_path):
     script='''from PIL import Image
 from server.photo_decode import working_image
@@ -118,14 +149,21 @@ def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path
     from test_photos import configure,start
     from server.worker import execute
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
-    client,user=account();folder=configure(client,user['workspace_id'])
-    original=tmp_path/'original';make_still(original,format);data=original.read_bytes()
+    client, user = account()
+    folder = configure(client, user['workspace_id'])
+    original = tmp_path / 'original'
+    make_still(original, format)
+    data = original.read_bytes()
     response=client.post('/api/files',data={'folder':folder,'photos':'true'},
         files={'file':('Photo.'+extension,data,'application/octet-stream')})
     assert response.status_code==200,response.text
-    photo=response.json();assert photo['mime']==mime
-    task=start(client,photo).json();execute(task['id'])
-    state=client.get('/api/tasks/'+task['id']).json();assert state['state']=='completed',state
-    detail=client.get('/api/photos/'+photo['id']).json();assert detail['ready']
+    photo = response.json()
+    assert photo['mime'] == mime
+    task = start(client, photo).json()
+    execute(task['id'])
+    state = client.get('/api/tasks/' + task['id']).json()
+    assert state['state'] == 'completed', state
+    detail = client.get('/api/photos/' + photo['id']).json()
+    assert detail['ready']
     assert client.get('/api/photos/'+photo['id']+'/preview').content.startswith(b'\xff\xd8')
     assert client.get('/api/files/'+photo['id']+'/content').content==data
