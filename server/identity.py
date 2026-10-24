@@ -8,6 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 from fastapi import HTTPException
 from .db import connection
+from .data_ownership import DataOwner
 
 _password_slots = BoundedSemaphore(2)
 
@@ -54,14 +55,12 @@ def create_user(email, name, password, *, admin=False, db=None):
     if db is None:
         with connection() as current:
             return create_user(email, name, password, admin=admin, db=current)
-    identity, workspace = uuid.uuid4(), uuid.uuid4()
+    identity = uuid.uuid4()
     db.execute(
         "INSERT INTO users(id,email,name,password_hash,admin) VALUES (%s,%s,%s,%s,%s)",
         (identity, email.lower().strip(), name.strip(), passwords.hash(password), admin),
     )
-    db.execute("INSERT INTO workspaces(id,title,owner_id) VALUES (%s,%s,%s)", (workspace, "Privat", identity))
-    db.execute("INSERT INTO memberships VALUES (%s,%s,%s)", (workspace, identity, "manager"))
-    return dict(id=identity, workspace_id=workspace, email=email, name=name, admin=admin)
+    return dict(id=identity, data_owner=DataOwner(identity), email=email, name=name, admin=admin)
 
 
 def new_session(db, user_id):

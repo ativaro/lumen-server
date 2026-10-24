@@ -12,6 +12,7 @@ from .auth import current_user
 from .db import connection
 from .devices import device_user, require
 from .files import file_record, _consumer_file
+from .data_ownership import DataOwner
 
 router = APIRouter()
 SAFE_TYPES = {
@@ -40,10 +41,11 @@ def send(identity: UUID, body: OpenArtifact, user=Depends(current_user)):
             db.execute("RESET ROLE")
             active = db.execute("SELECT 1 FROM users WHERE id=%s AND active FOR SHARE", (user["id"],)).fetchone()
             target = db.execute(
-                """SELECT d.id FROM devices d JOIN workspaces w ON w.owner_id=d.user_id AND w.private
-                WHERE d.id=%s AND d.user_id=%s AND w.id=%s AND NOT d.revoked
+                """SELECT d.id FROM devices d
+                WHERE d.id=%s AND d.user_id=%s AND NOT d.revoked
+                AND (%s::lumen_data_owner).user_id=d.user_id AND (%s::lumen_data_owner).project_id IS NULL
                 AND ARRAY['desktop','artifacts']::text[] <@ d.capabilities FOR UPDATE OF d""",
-                (identity, user["id"], file["workspace_id"]),
+                (identity, user["id"], file["data_owner"], file["data_owner"]),
             ).fetchone()
             db.execute("SET LOCAL ROLE lumen_app")
         if not active:
@@ -51,7 +53,7 @@ def send(identity: UUID, body: OpenArtifact, user=Depends(current_user)):
         if not target:
             raise HTTPException(403, "Gerät oder Dateibereich ist nicht freigegeben.")
         current = _consumer_file(db, body.file_id, user)
-        if current["workspace_id"] != file["workspace_id"]:
+        if current["data_owner"] != file["data_owner"]:
             raise HTTPException(409, "Der Dateibereich wurde während der Anfrage geändert.")
         if current["mime"] not in SAFE_TYPES or current["size"] > 64 * 1024**2:
             raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
@@ -176,10 +178,7 @@ def _file_action_reader(db, identity, user, expected=None):
         raise HTTPException(400, "Dieser Dateityp ist für die Desktop-Vorschau nicht freigegeben.")
     with db.transaction():
         db.execute("RESET ROLE")
-        private = db.execute(
-            "SELECT id FROM workspaces WHERE id=%s AND owner_id=%s AND private FOR SHARE",
-            (file["workspace_id"], user["id"]),
-        ).fetchone()
+        private = file['data_owner'] == DataOwner(UUID(str(user['id'])))
         candidate = expected[0] if expected else None
         if candidate is None:
             found = db.execute(

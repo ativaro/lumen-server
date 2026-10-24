@@ -123,12 +123,12 @@ def test_notification_ack_is_per_device_and_cannot_ack_foreign_data():
     second = TestClient(app, headers={"Authorization": "Bearer " + two["token"]})
     with connection() as db:
         n = db.execute(
-            "INSERT INTO notifications(user_id,workspace_id,title) VALUES (%s,%s,%s) RETURNING id",
-            (user["id"], user["workspace_id"], "Test notice"),
+            "INSERT INTO notifications(user_id,data_owner,title) VALUES (%s,%s,%s) RETURNING id",
+            (user["id"], user["data_owner"], "Test notice"),
         ).fetchone()["id"]
         foreign = db.execute(
-            "INSERT INTO notifications(user_id,workspace_id,title) VALUES (%s,%s,%s) RETURNING id",
-            (other["id"], other["workspace_id"], "Private"),
+            "INSERT INTO notifications(user_id,data_owner,title) VALUES (%s,%s,%s) RETURNING id",
+            (other["id"], other["data_owner"], "Private"),
         ).fetchone()["id"]
     assert first.post("/bridge/ack", json={"notification_id": foreign}).status_code == 404
     assert first.post("/bridge/ack", json={"notification_id": n}).status_code == 200
@@ -146,8 +146,8 @@ def test_memory_pages_do_not_silently_truncate():
     with connection() as db:
         with db.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed) VALUES (%s,%s,%s,'memory','Test','Body',true)",
-                [(uuid4(), user["workspace_id"], user["id"]) for _ in range(101)],
+                "INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed) VALUES (%s,%s,%s,'memory','Test','Body',true)",
+                [(uuid4(), user["data_owner"], user["id"]) for _ in range(101)],
             )
     client = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     first = client.get("/bridge/sync").json()
