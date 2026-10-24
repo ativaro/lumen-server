@@ -86,8 +86,8 @@ def check_staging(db, additional=0):
         raise HTTPException(507, 'Zwischenspeicherreserve oder Budget erreicht. Übertragung kann später fortgesetzt werden.')
 
 
-def identity(user, workspace, request_id):
-    return uuid5(principal(user), str(workspace) + ":" + str(request_id))
+def identity(user, owner, request_id):
+    return uuid5(principal(user), str(owner) + ":" + str(request_id))
 
 
 def result(row):
@@ -139,10 +139,24 @@ def reconcile():
                 discard(key)
 
 
-def assert_destination(row,user):
+def legacy_session(row, user):
+    metadata = row["metadata"]
+    return bool({"workspace", "workspace_id"} & set(metadata)) or row["id"] != identity(
+        user, row["data_owner"], UUID(metadata["request_id"]))
+
+
+def assert_destination(row,user,db=None):
+    if legacy_session(row, user):
+        from .drive_binding_migration import authorize_resume
+        if db is None:
+            with connection(user["id"]) as visible:
+                authorize_resume(visible, row, user)
+        else:
+            authorize_resume(db, row, user)
+        return
     metadata=row["metadata"]
     destination=files.upload_destination(user, UUID(metadata["folder"]) if metadata.get("folder") else None, UUID(metadata["replaces"]) if metadata.get("replaces") else None)
-    if destination!=row["workspace_id"]:
+    if destination!=row["data_owner"]:
         raise HTTPException(409,"Die Freigabe des Uploadziels wurde geändert.")
 
 
@@ -169,7 +183,7 @@ def session(key, user, *, destination_write=True):
 def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
     check_device(user)
     from .sync_migration import legacy_model_scope
-    legacy = legacy_model_scope(body, user)
+    legacy_model_scope(body, user)
     reconcile()
     try:
         files.FolderName(name=body.name)
@@ -181,13 +195,13 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
     with connection() as db:
         # One intent cannot be redirected after an uncertain response or folder change.
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,1))", (f"drive-request:{principal(user)}:{request_id}",))
-        previous = db.execute("SELECT * FROM drive_uploads WHERE user_id=%s AND device_id=%s AND metadata->>'request_id'=%s AND (%s::uuid IS NULL OR workspace_id=%s) LIMIT 2", (user["id"], principal(user), str(request_id), legacy, legacy)).fetchall()
+        previous = db.execute("SELECT * FROM drive_uploads WHERE user_id=%s AND device_id=%s AND metadata->>'request_id'=%s LIMIT 2", (user["id"], principal(user), str(request_id))).fetchall()
         if previous:
             if len(previous) != 1 or previous[0]["metadata"] != metadata:
                 raise HTTPException(409, "Anfragekennung bereits anders verwendet.")
             assert_destination(previous[0],user)
             return result(previous[0])
-        destination = files.upload_destination(user, body.folder, body.replaces, legacy)
+        destination = files.upload_destination(user, body.folder, body.replaces)
         key = identity(user, destination, request_id)
         from .drive_binding_migration import validate_upload
         fingerprint = hashlib.sha256(json.dumps([str(destination),body.name,str(body.folder),str(body.replaces),body.revision,body.sha256]).encode()).hexdigest()
@@ -196,21 +210,18 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
             raise HTTPException(409, "Übertragung wird gerade verarbeitet. Bitte kurz warten.")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(destination),))
         with connection(user["id"]) as visible:
-            if legacy is not None and body.folder is None:
-                from .drive_binding_migration import validate_legacy_root
-                validate_legacy_root(visible,destination)
             files.check_folder(visible, destination, body.folder)
             if body.replaces:
                 previous = visible.execute(
-                    "SELECT revision,folder_id,workspace_id FROM files WHERE id=%s AND current AND NOT trashed AND purpose='user'",
+                    "SELECT revision,folder_id,data_owner FROM files WHERE id=%s AND current AND NOT trashed AND purpose='user'",
                     (body.replaces,),
                 ).fetchone()
-                if not previous or (previous['revision'], previous['folder_id'], previous['workspace_id']) != (
+                if not previous or (previous['revision'], previous['folder_id'], previous['data_owner']) != (
                     body.revision, body.folder, destination
                 ):
                     raise HTTPException(409, 'Die zu ersetzende Datei wurde inzwischen geändert. Originalübertragung und Zuordnung zuerst prüfen.')
         pending = db.execute(
-            "SELECT coalesce(sum(size),0) n FROM drive_uploads WHERE workspace_id=%s AND NOT completed",
+            "SELECT coalesce(sum(size),0) n FROM drive_uploads WHERE data_owner=%s AND NOT completed",
             (destination,),
         ).fetchone()["n"]
         files.check_quota(db, destination, pending + body.size)
@@ -221,7 +232,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
             raise HTTPException(409, "Bitte zuerst laufende Übertragungen abschließen oder abbrechen.")
         check_staging(db, body.size)
         row = db.execute(
-            "INSERT INTO drive_uploads(id,user_id,device_id,workspace_id,size,metadata) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,metadata) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
             (key, user["id"], principal(user), destination, body.size, Jsonb(metadata)),
         ).fetchone()
     return result(row)
@@ -280,15 +291,31 @@ async def finish(key: UUID, user=Depends(upload_user)):
             return files.metadata(key, user)
         if row["received"] != row["size"]:
             raise HTTPException(409, "Übertragung noch unvollständig.")
+        from .drive_binding_migration import completed_upload
+        if completed_upload(db, row) is not None:
+            db.execute("UPDATE drive_uploads SET completed=true,updated=now() WHERE id=%s", (key,))
+            discard(key)
+            return files.metadata(key, user)
         meta = row["metadata"]
         path = stage(key)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | (os.O_CREAT if not row["size"] else 0), 0o600)
         upload = UploadFile(
             os.fdopen(fd, "rb"), filename=meta["name"], headers=Headers({"content-type": meta["mime"]})
         )
+        def authorize(visible):
+            with connection() as staged:
+                current = staged.execute(
+                    "SELECT * FROM drive_uploads WHERE id=%s AND user_id=%s AND device_id=%s",
+                    (key, user["id"], principal(user)),
+                ).fetchone()
+            if not current or (current["metadata"], current["data_owner"], current["size"]) != (
+                    row["metadata"], row["data_owner"], row["size"]):
+                raise HTTPException(409, "Die Originalübertragung wurde geändert.")
+            assert_destination(current, user, visible)
+
         await files.accept_upload(
             upload,
-            row["workspace_id"],
+            row["data_owner"],
             UUID(meta["replaces"]) if meta["replaces"] else None,
             user,
             UUID(meta["folder"]) if meta["folder"] else None,
@@ -296,6 +323,8 @@ async def finish(key: UUID, user=Depends(upload_user)):
             meta["revision"],
             meta["sha256"],
             staged=True,
+            transfer_id=key,
+            authorize=authorize,
         )
         db.execute("UPDATE drive_uploads SET completed=true,updated=now() WHERE id=%s", (key,))
     discard(key)
@@ -305,9 +334,7 @@ async def finish(key: UUID, user=Depends(upload_user)):
 @router.delete("/{key}")
 def cancel(key: UUID, request: Request, user=Depends(upload_user)):
     from .sync_migration import legacy_query_scope
-    legacy = legacy_query_scope(request, user, True)
-    if legacy is not None:
-        key = identity(user, legacy, key)
+    legacy_query_scope(request, user, True)
     with session(key, user, destination_write=False) as (db, row):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))

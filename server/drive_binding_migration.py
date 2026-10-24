@@ -2,14 +2,14 @@
 
 import hashlib
 import json
-from uuid import UUID
+from uuid import UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 from psycopg.errors import UniqueViolation
 from . import files, drive_folders, drive_uploads
-from .content import access, event, personal_storage
+from .content import access, event
 from .db import connection
 from .devices import device_user, require
 
@@ -19,6 +19,7 @@ router = APIRouter(prefix="/migrations")
 class Pending(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
+    transfer_id: UUID | None = None
     body: drive_uploads.Upload
 
 
@@ -80,8 +81,70 @@ def validate_upload(db, user, identity, fingerprint):
         )
 
 
+def legacy_upload_scope(body):
+    """Read saved transport metadata only; never turn it into a destination."""
+    extra = body.model_extra or {}
+    if set(extra) - {"workspace", "workspace_id"}:
+        raise HTTPException(422, "Unbekannte alte Übertragungsfelder.")
+    try:
+        scopes = {UUID(str(value)) for value in extra.values() if value is not None}
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "Ungültige ursprüngliche Übertragungskennung.") from None
+    if len(scopes) > 1:
+        raise HTTPException(409, "Widersprüchliche ursprüngliche Übertragungskennungen.")
+    return next(iter(scopes), None)
+
+
+def members(db, owner):
+    return db.execute("SELECT user_id,role FROM lumen_data_members(%s) ORDER BY user_id", (owner,)).fetchall()
+
+
+def resume_proof(db, row):
+    return digest([str(row["data_owner"]), row["metadata"], row["size"], members(db, row["data_owner"])])
+
+
+def completed_upload(db, row):
+    """An uncertain old finish keeps its original file ID and fingerprint."""
+    saved = db.execute("SELECT * FROM files WHERE id=%s", (row["id"],)).fetchone()
+    if saved is None:
+        return None
+    meta = row["metadata"]
+    old = legacy_upload_scope(drive_uploads.Upload.model_validate({k:v for k,v in meta.items() if k != "request_id"}))
+    fingerprints = {hashlib.sha256(json.dumps([str(owner),meta["name"],str(meta.get("folder")),
+        str(meta.get("replaces")),meta.get("revision"),meta["sha256"]]).encode()).hexdigest()
+        for owner in (row["data_owner"], old) if owner is not None}
+    if (saved["data_owner"] != row["data_owner"] or saved["purpose"] != "user" or not saved["current"]
+            or saved["trashed"] or saved["sha256"] != meta["sha256"] or saved["size"] != row["size"]
+            or saved["name"] != meta["name"] or saved["upload_fingerprint"] not in fingerprints):
+        raise HTTPException(409, "Das ursprüngliche Upload-Receipt wurde verändert. Keine neue Datei erstellt.")
+    return saved
+
+
+def authorize_resume(db, row, user):
+    """A saved old body is usable only under an explicit, current-device approval."""
+    check(user)
+    current = db.execute("SELECT * FROM lumen_drive_migration_upload(%s,%s)",
+                         (row["id"],user["device_id"])).fetchone()
+    if not current or (current["metadata"],current["data_owner"]) != (row["metadata"],row["data_owner"]):
+        raise HTTPException(403, "Die ursprüngliche Gerätefreigabe ist nicht mehr verfügbar.")
+    access(user, row["data_owner"], True)
+    db.execute("SELECT lumen_lock_data_owner(%s,true)", (row["data_owner"],))
+    files.upload_access(db, row["data_owner"],
+                        folder=UUID(row["metadata"]["folder"]) if row["metadata"].get("folder") else None,
+                        replaces=UUID(row["metadata"]["replaces"]) if row["metadata"].get("replaces") else None)
+    approved = db.execute(
+        """SELECT 1 FROM drive_binding_receipts WHERE user_id=%s AND device_id=%s
+        AND result->'resume_upload'->>'id'=%s AND result->'resume_upload'->>'proof'=%s LIMIT 1""",
+        (user["id"], user["device_id"], str(row["id"]), resume_proof(db, row)),
+    ).fetchone()
+    if not approved:
+        raise HTTPException(409, "Diese alte Übertragung zuerst mit aktueller Vorschau ausdrücklich fortsetzen.")
+
+
 def validate_legacy_root(db, target):
-    if db.execute("SELECT lumen_drive_migration_moved(%s) moved", (target,)).fetchone()["moved"]:
+    if db.execute("""SELECT 1 FROM drive_binding_receipts r JOIN file_folders f
+        ON f.id=(r.result->'folder'->>'id')::uuid WHERE f.data_owner=%s
+        AND r.result->>'applied'='true' LIMIT 1""", (target,)).fetchone():
         raise HTTPException(
             409,
             "Die ursprüngliche Gesamtablage wurde einem Ordner zugeordnet. Diese ausstehende Übertragung zuerst in der Drive-Umstellung prüfen und bestätigen.",
@@ -105,12 +168,12 @@ def inspect(db, body, user):
         raise HTTPException(
             409, "Eine Originaldatei oder ein Ordner ist nicht mehr verfügbar. Vorschau erneut prüfen."
         )
-    targets = {r["workspace_id"] for r in [*source_files, *source_dirs]}
+    targets = {r["data_owner"] for r in [*source_files, *source_dirs]}
     destination = db.execute(
         "SELECT * FROM file_folders WHERE id=%s AND NOT trashed", (body.folder,)
     ).fetchone()
     if destination:
-        targets.add(destination["workspace_id"])
+        targets.add(destination["data_owner"])
         if body.new_name is not None:
             raise HTTPException(409, "Die neue Ordnerkennung ist bereits vergeben.")
     elif body.new_name is None:
@@ -118,24 +181,27 @@ def inspect(db, body, user):
     # Existing upload receipts may be the only surviving concrete source.
     upload_rows = []
     for item in body.uploads:
-        key = drive_uploads.identity(user, body.legacy_target, item.request_id)
+        key = item.transfer_id or drive_uploads.identity(user, body.legacy_target, item.request_id)
         row = db.execute(
             "SELECT * FROM lumen_drive_migration_upload(%s,%s)", (key, user["device_id"])
         ).fetchone()
         completed = db.execute("SELECT * FROM files WHERE id=%s", (key,)).fetchone()
+        if item.transfer_id is not None and not row:
+            raise HTTPException(409, "Die bestätigte Originalübertragung ist nicht mehr verfügbar.")
         if row:
-            targets.add(row["workspace_id"])
+            targets.add(row["data_owner"])
         if completed:
-            targets.add(completed["workspace_id"])
+            targets.add(completed["data_owner"])
         upload_rows.append((item, key, row, completed))
     if not targets:
-        targets.add(personal_storage(user))
-    if targets != {body.legacy_target}:
+        raise HTTPException(409, "Die ursprüngliche Freigabe ist nicht mehr belegbar. Bitte einen bestehenden freigegebenen Zielordner ausdrücklich wählen.")
+    if len(targets) != 1:
         raise HTTPException(
             409, "Das Ziel hat andere Freigaben als die ursprünglichen Dateien. Keine Umleitung erfolgt."
         )
     target = next(iter(targets))
     access(user, target, True)
+    db.execute("SELECT lumen_lock_data_owner(%s,true)", (target,))
     tree = drive_folders.tree(db, target)
     if body.new_name is not None:
         name = files.FolderName(name=body.new_name).name
@@ -183,10 +249,8 @@ def inspect(db, body, user):
     uploads = []
     for item, key, row, completed in upload_rows:
         meta = dict(item.body.model_dump(mode="json"), request_id=str(item.request_id))
-        from .sync_migration import legacy_model_scope
-
-        legacy = legacy_model_scope(item.body, user)
-        if legacy is not None and legacy != target:
+        legacy = legacy_upload_scope(item.body)
+        if legacy is not None and legacy != body.legacy_target:
             raise HTTPException(
                 409, "Eine ausstehende Übertragung gehört zu einem anderen ursprünglichen Ziel."
             )
@@ -206,10 +270,16 @@ def inspect(db, body, user):
         ).hexdigest()
         if completed:
             if (
-                completed["purpose"] != "user"
+                completed["data_owner"] != target
+                or completed["purpose"] != "user"
                 or not completed["current"]
                 or completed["trashed"]
-                or completed["upload_fingerprint"] != fingerprint
+                or completed["upload_fingerprint"] not in {
+                    fingerprint,
+                    hashlib.sha256(json.dumps([str(body.legacy_target), item.body.name,
+                        str(item.body.folder), str(item.body.replaces), item.body.revision,
+                        item.body.sha256]).encode()).hexdigest(),
+                }
             ):
                 raise HTTPException(
                     409,
@@ -227,7 +297,7 @@ def inspect(db, body, user):
             previous = db.execute(
                 "SELECT * FROM files WHERE id=%s AND current AND NOT trashed", (item.body.replaces,)
             ).fetchone()
-            if not previous or previous["workspace_id"] != target:
+            if not previous or previous["data_owner"] != target:
                 raise HTTPException(
                     409, "Die zu ersetzende Datei wurde geändert. Upload-Konflikt zuerst lösen."
                 )
@@ -327,9 +397,7 @@ def inspect(db, body, user):
         ready=all(r["state"] != "uploading" for r in uploads),
     )
     # Include current recipients in consent verification, without exposing their identities.
-    grants = db.execute(
-        "SELECT user_id,role FROM memberships WHERE workspace_id=%s ORDER BY user_id", (target,)
-    ).fetchall()
+    grants = members(db, target)
     result["fingerprint"] = digest(
         [user["id"], user["device_id"], body.model_dump(mode="json"), result, grants]
     )
@@ -341,6 +409,25 @@ def preview(body: Plan, user=Depends(device_user)):
     check(user)
     with connection(user["id"]) as db:
         return inspect(db, body, user)[0]
+
+
+@router.post("/uploads/{key}/resume")
+def resume_upload(key: UUID, body: Apply, user=Depends(device_user)):
+    check(user)
+    with drive_uploads.session(key, user, destination_write=False) as (_, row), connection(user["id"]) as db:
+        view = inspect(db, body.plan, user)[0]
+        match = next((item for item in view["uploads"] if item["id"] == key), None)
+        if (not match or match["state"] not in ("uploading", "completed") or view["fingerprint"] != body.fingerprint):
+            raise HTTPException(409, "Originalübertragung oder Vorschau geändert. Erneut prüfen.")
+        identity = uuid5(key, "resume:" + body.fingerprint)
+        result = dict(resume_upload=dict(id=str(key), proof=resume_proof(db, row)),
+                      upload=drive_uploads.result(row))
+        db.execute("""INSERT INTO drive_binding_receipts(id,user_id,device_id,fingerprint,request,result)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""",
+            (identity,user["id"],user["device_id"],body.fingerprint,
+             Jsonb(body.plan.model_dump(mode="json")),Jsonb(jsonable_encoder(result))))
+        authorize_resume(db, row, user)
+        return {"upload": drive_uploads.result(row)}
 
 
 @router.get("/{identity}")
@@ -393,7 +480,7 @@ def apply(identity: UUID, body: Apply, user=Depends(device_user)):
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,1))",
                     (f"drive-request:{user['device_id']}:{item.request_id}",),
                 )
-                key = drive_uploads.identity(user, body.plan.legacy_target, item.request_id)
+                key = item.transfer_id or drive_uploads.identity(user, body.plan.legacy_target, item.request_id)
                 if (
                     not db.execute(
                         "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)
@@ -411,7 +498,7 @@ def apply(identity: UUID, body: Apply, user=Depends(device_user)):
                 )
             if body.plan.new_name is not None:
                 db.execute(
-                    "INSERT INTO file_folders(id,workspace_id,name) VALUES(%s,%s,%s)",
+                    "INSERT INTO file_folders(id,data_owner,name) VALUES(%s,%s,%s)",
                     (body.plan.folder, target, result["folder"]["name"]),
                 )
                 event(db, target, "folder.created", {"id": str(body.plan.folder)})
@@ -430,7 +517,7 @@ def apply(identity: UUID, body: Apply, user=Depends(device_user)):
                 versions = db.execute(
                     """UPDATE files SET folder_id=%s,revision=revision+1,updated=now()
                     WHERE family=(SELECT family FROM files WHERE id=%s AND revision=%s AND current)
-                    AND workspace_id=%s RETURNING *""",
+                    AND data_owner=%s RETURNING *""",
                     (body.plan.folder, row["id"], row["revision"], target),
                 ).fetchall()
                 changed = next((r for r in versions if r["id"] == row["id"]), None)
@@ -442,7 +529,8 @@ def apply(identity: UUID, body: Apply, user=Depends(device_user)):
                 if upload["state"] != "not_started":
                     continue
                 original = next(item for item in body.plan.uploads if item.request_id == upload["request_id"])
-                next_body = original.body.model_dump(mode="json")
+                next_body = original.body.model_dump(mode="json", exclude={"workspace", "workspace_id"})
+                upload["id"] = drive_uploads.identity(user, target, original.request_id)
                 if next_body["folder"] is None:
                     next_body["folder"] = str(body.plan.folder)
                 replacement = next((r for r in changed_files if str(r["id"]) == next_body["replaces"]), None)
