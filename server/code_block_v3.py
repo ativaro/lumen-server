@@ -85,9 +85,12 @@ def source(value):
         project_ref({k: value[k] for k in ('project_id', 'revision') if k in value})
     if 'trigger' in value:
         trigger = value['trigger']
-        if not isinstance(trigger, dict) or trigger.get('kind') not in ('clock', 'file', 'project', 'folder'):
+        if not isinstance(trigger, dict) or trigger.get('kind') not in ('clock', 'file', 'project', 'folder', 'note', 'message', 'calendar', 'service'):
             raise ValueError('Einen verfügbaren Auslöser wählen.')
-        if trigger['kind'] == 'clock':
+        if trigger['kind'] in ('note', 'message', 'calendar', 'service'):
+            from .code_event_sources import validate
+            validate(trigger, kind)
+        elif trigger['kind'] == 'clock':
             from .code_clock import validate as clock_validate
             if not {'kind', 'clock'} <= set(trigger) <= {'kind', 'clock', 'timezone'}:
                 raise ValueError('Ungültige Auslöserfelder.')
@@ -103,10 +106,12 @@ def source(value):
             if trigger['clock']['kind'] == 'manual':
                 raise ValueError('Für einen Zeitplan eine Wiederholung wählen.')
         elif trigger['kind'] == 'folder':
-            if (set(trigger) != {'kind', 'folder_id', 'revision'} or kind != 'file'
+            if (not {'kind', 'folder_id', 'revision'} <= set(trigger) <= {'kind', 'folder_id', 'revision', 'event', 'recursive'} or kind != 'file'
                     or not isinstance(trigger['folder_id'], str) or type(trigger['revision']) is not int
                     or trigger['revision'] < 0):
                 raise ValueError('Einen Drive-Ordner mit seiner Fassung auswählen.')
+            if trigger.get('event', 'any') not in ('any', 'created', 'changed') or type(trigger.get('recursive', False)) is not bool:
+                raise ValueError('Dateiereignis und Unterordner ausdrücklich wählen.')
             if trigger['folder_id']:
                 UUID(trigger['folder_id'])
                 if trigger['revision'] < 1:
@@ -116,8 +121,10 @@ def source(value):
             if value.get('ref') is not None and value['ref']['kind'] != 'file':
                 raise ValueError('Eine Testdatei aus dem Drive-Ordner auswählen.')
         else:
-            if set(trigger) != {'kind'} or kind != trigger['kind']:
+            if set(trigger) - ({'kind', 'event'} if trigger['kind'] == 'project' else {'kind'}) or kind != trigger['kind']:
                 raise ValueError('Auslöser und Eingabequelle passen nicht zusammen.')
+            if trigger['kind'] == 'project' and trigger.get('event', 'any') not in ('any', 'task_status', 'task_created', 'material'):
+                raise ValueError('Projektänderung auswählen.')
             if kind == 'file' and value.get('ref') is not None and value['ref']['kind'] != 'file':
                 raise ValueError('Für Dateiänderungen eine einzelne Drive-Datei wählen.')
     return value

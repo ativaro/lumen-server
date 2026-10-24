@@ -534,6 +534,7 @@ async def dispatch():
                 "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
                 ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
             )
+            db.execute("INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",('code-events-producer-enabled' if os.getenv('LUMEN_CODE_EVENTS','true')=='true' else 'code-events-producer-paused',))
             db.execute(
                 "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
             )

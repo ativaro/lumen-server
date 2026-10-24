@@ -54,11 +54,17 @@ def folder_binding(db,source):
     row=db.execute('SELECT id,workspace_id,revision FROM file_folders WHERE id=%s AND NOT trashed',(UUID(chosen['folder_id']),)).fetchone()
     if not row:raise HTTPException(404,'Der Drive-Ordner ist nicht mehr freigegeben.')
     if row['revision']!=chosen['revision']:raise HTTPException(409,'Der Drive-Ordner wurde geändert. Bitte erneut auswählen und testen.')
+    if chosen.get('recursive'):
+        from .context import FOLDER_TREE
+        descendants=db.execute(FOLDER_TREE+'SELECT id FROM source_folders LIMIT 1001',([row['id']],)).fetchall()
+        if len(descendants)>1000:raise HTTPException(413,'Bis zu 1.000 freigegebene Unterordner auswählen.')
+        row={**row,'folders':[v['id'] for v in descendants]}
     return row
 
 
 def folder_file(db,folder,ref):
-    row=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=%s AND workspace_id=%s AND folder_id=%s AND purpose='user' AND current AND NOT trashed",(UUID(ref['id']),folder['workspace_id'],folder['id'])).fetchone()
+    folders=folder.get('folders',[folder['id']])
+    row=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=%s AND workspace_id=%s AND folder_id=ANY(%s::uuid[]) AND purpose='user' AND current AND NOT trashed",(UUID(ref['id']),folder['workspace_id'],folders)).fetchone()
     if not row or row['version']!=ref['revision']:raise HTTPException(409,'Die ausgewählte Datei gehört nicht mehr in dieser Fassung zum Drive-Ordner.')
     return dict(id=str(row['id']),family=str(row['family']),revision=row['version'],file_revision=row['revision'],sha256=row['sha256'])
 
@@ -102,7 +108,11 @@ def device_grants(user,plan):
     if not user.get('device_id'):return
     from .devices import require
     require(user,'tasks');areas=set()
-    for ref in references(plan):areas.add({'note':'memory','file':'artifacts','conversation':'tasks'}[ref['kind']])
+    from .code_app_access import REVISION
+    # Bound Code principals already lock concrete source areas in effects(),
+    # including the canonical Mobile notes/Desktop memory mapping.
+    if REVISION not in user:
+        for ref in references(plan):areas.add({'note':'memory','file':'artifacts','conversation':'tasks'}[ref['kind']])
     for node in plan['nodes']:
         if node['kind'] in ('project_note','create_task') or node['kind']=='manual' and config(node)['kind']=='project':areas.add('projects')
         elif node['kind']=='save_note':areas.add('notes')
@@ -116,6 +126,8 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
     effects(db,user,plan)
     device_grants(user,plan)
     source=config(plan['nodes'][0]);folder=folder_binding(db,source)
+    from .code_event_sources import checked
+    checked(db,source,user)
     if 'blocks' in source:
         from .code_content import resolve
         current=resolve(db,source['blocks'],user,since=contents['since'] if contents else None,until=contents['until'] if contents else None,metadata_only=True,destination=destination,zone=contents['zone'] if contents else source.get('trigger',{}).get('timezone','Europe/Zurich'))
@@ -144,6 +156,9 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
 def input_value(db,node,user,*,revisions=None,contents=None):
     value=config(node);kind=value['kind'];now=datetime.now(ZoneInfo(value.get('trigger',{}).get('timezone','Europe/Zurich')))
     result=dict(weekday=now.weekday(),hour=now.hour,success=True)
+    from .code_event_sources import sample
+    remote=sample(db,value,user) if value.get('trigger',{}).get('kind') in ('message','calendar','service') else None
+    if remote is not None:return {**result,**remote}
     if 'blocks' in value:
         if contents is None:
             from .code_content import resolve

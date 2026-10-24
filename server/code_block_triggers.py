@@ -2,8 +2,12 @@
 import copy
 import hashlib
 import json
+import logging
+import os
 from datetime import datetime,timedelta,timezone
 from time import monotonic
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from uuid import UUID
 from fastapi import APIRouter,Depends,HTTPException
 from pydantic import BaseModel,ConfigDict,Field
@@ -19,6 +23,61 @@ from .code_app_access import request as app_request,device as app_device,REVISIO
 
 router=APIRouter(prefix='/api/code-library')
 FOLDER_EVENT_PAGE=100
+_connector_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='lumen-code-events')
+_connector_lock=Lock()
+_connector_polls={}
+
+
+def poll_connector(row,now):
+    # Network deadlines belong to the reviewed IMAP/CalDAV transports. They never
+    # hold the global scheduler lock or block other accounts' local transitions.
+    if os.getenv('LUMEN_CODE_EVENTS','true')!='true':return
+    try:
+        with connection(row['owner_id']) as db:
+            db.execute("SET LOCAL lock_timeout='250ms'")
+            item=record(db,row['entry_id'],True);current=trigger(db,item,True)
+            if not current['enabled'] or current['revision']!=row['revision'] or current['entry_revision']!=row['entry_revision'] or not current['next_run'] or current['next_run']>now:return
+            try:
+                with db.transaction():dispatch(db,item,current,{'id':row['owner_id']},now)
+            except (HTTPException,ValueError) as error:stop_trigger(db,current,error)
+            db.execute('UPDATE code_block_triggers SET updated=now() WHERE entry_id=%s',(item['id'],))
+    except LockNotAvailable:return
+    except (HTTPException,ValueError) as error:
+        with connection() as db:stop_trigger(db,row,error)
+
+
+def queue_connector(row,now):
+    queue_io(('trigger',row['entry_id']),poll_connector,row,now)
+
+
+def poll_remote_run(row,now):
+    if os.getenv('LUMEN_CODE_EVENTS','true')!='true':return
+    try:
+        with connection(row['owner_id']) as db:
+            db.execute("SET LOCAL lock_timeout='250ms'")
+            item=record(db,row['entry_id'],True)
+            run=db.execute("SELECT * FROM code_block_runs WHERE id=%s AND state='running' AND revision=%s FOR UPDATE",(row['id'],row['revision'])).fetchone()
+            if not run:return
+            from .code_block_runtime import advance
+            try:
+                with db.transaction():updated=advance(db,item,run,'next',{'id':row['owner_id']},now)
+            except HTTPException as error:fail_run(db,run,error);return
+            if updated['revision']==run['revision']:db.execute('UPDATE code_block_runs SET updated=now() WHERE id=%s',(run['id'],))
+    except LockNotAvailable:return
+    except HTTPException as error:
+        with connection() as db:fail_run(db,row,error)
+
+
+def queue_io(key,operation,row,now):
+    with _connector_lock:
+        for identity,future in list(_connector_polls.items()):
+            if future.done():
+                del _connector_polls[identity]
+                try:future.result()
+                except Exception as error:
+                    logging.getLogger('lumen.code').error('Connector poll failed: %s',type(error).__name__)
+        if key not in _connector_polls and len(_connector_polls)<2:
+            _connector_polls[key]=_connector_pool.submit(operation,dict(row),now)
 
 
 def configure(db,item):
@@ -26,6 +85,8 @@ def configure(db,item):
       ON CONFLICT(entry_id) DO UPDATE SET entry_revision=excluded.entry_revision,
       revision=code_block_triggers.revision+1,enabled=false,test_run_id=NULL,device_id=NULL,device_revision=NULL,desktop_bound=false,next_run=NULL,observed='{}',error='',updated=now()''',(item['id'],item['owner_id'],item['revision']))
     db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval')",(item['id'],))
+    from .code_approval_notices import close_paused
+    close_paused(db,item['id'])
 
 
 def trigger(db,item,lock=False):
@@ -60,8 +121,11 @@ def next_time(plan,now):
     return datetime.fromtimestamp(dates[0],timezone.utc) if dates else None
 
 
-def observation(db,plan,previous=None):
+def observation(db,plan,previous=None,user=None,now=None):
     source=config(plan['nodes'][0]);kind=source['trigger']['kind']
+    if kind in ('note','message','calendar','service'):
+        from .code_event_sources import observe
+        return observe(db,source,user,previous,now)
     if kind=='folder':
         folder=sources.folder_binding(db,source)
         # Cursor/run insertion share Drive's event lock; effects use separate writers.
@@ -77,13 +141,21 @@ def observation(db,plan,previous=None):
             if event['kind'] not in ('file.created','file.updated','file.restored') or not isinstance(event['payload'],dict):continue
             try:identity=UUID(event['payload'].get('id',''))
             except (ValueError,TypeError,AttributeError):continue
-            candidates.append((event['id'],identity))
+            candidates.append((event['id'],identity,event['kind'],event['payload']))
         if not candidates:return result
-        rows=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=ANY(%s::uuid[]) AND workspace_id=%s AND folder_id=%s AND purpose='user' AND current AND NOT trashed",([identity for _,identity in candidates],folder['workspace_id'],folder['id'])).fetchall()
-        current={row['id']:row for row in rows}
-        for event_id,identity in candidates:
+        rows=db.execute("""SELECT original.id AS event_file_id,original.version AS event_version,
+            head.id,head.family,head.version,head.revision,head.sha256 FROM files original
+            JOIN files head ON head.family=original.family AND head.current
+            WHERE original.id=ANY(%s::uuid[]) AND head.workspace_id=%s
+            AND head.folder_id=ANY(%s::uuid[]) AND head.purpose='user' AND NOT head.trashed""",([v[1] for v in candidates],folder['workspace_id'],folder.get('folders',[folder['id']]))).fetchall()
+        current={row['event_file_id']:row for row in rows}
+        for event_id,identity,event_kind,payload in candidates:
             if identity not in current:continue
             row=current[identity]
+            moved='previous_folder_id' in payload and payload['previous_folder_id']!=payload.get('folder_id')
+            added=event_kind=='file.restored' or event_kind=='file.created' and row['event_version']==1 or moved
+            selected=source['trigger'].get('event','any')
+            if selected=='created' and not added or selected=='changed' and added:continue
             result.update(event_id=event_id,id=str(row['id']),family=str(row['family']),revision=row['version'],file_revision=row['revision'],sha256=row['sha256'])
             break
         return result
@@ -97,12 +169,17 @@ def observation(db,plan,previous=None):
         from .project_collections import project
         row=project(db,UUID(source['project_id']))
         if row['archived']:raise HTTPException(409,'Das ausgewählte Projekt ist archiviert.')
-        return dict(revision=row['revision'],event_id=sources.project_event(db,source['project_id']),metadata_signature=sources.project_state(db,row['id'])['signature'])
+        result=dict(revision=row['revision'],event_id=sources.project_event(db,source['project_id']),metadata_signature=sources.project_state(db,row['id'])['signature'])
+        if source['trigger'].get('event','any')!='any':
+            result['task_states']={v['id']:v['state'] for v in sources.project_state(db,row['id'])['rows']}
+            result['materials']=[str(v['kind'])+':'+str(v['resource_id']) for v in db.execute("SELECT kind,resource_id FROM project_collection_links WHERE project_id=%s AND kind!='project_task' ORDER BY kind,resource_id",(row['id'],)).fetchall()]
+        return result
     return {}
 
 
 @router.patch('/{identity}/block-trigger')
 def enable(identity:UUID,body:Enabled,user=Depends(current_user)):
+    if body.enabled and os.getenv('LUMEN_CODE_EVENTS','true')!='true':raise HTTPException(503,'Automationen werden gerade gewartet. Bitte später erneut versuchen.')
     if body.enabled and body.pause_runs:raise HTTPException(422,'Durchläufe pausieren und Aktivieren bleiben getrennte Aktionen.')
     with connection(user['id']) as db,app_request(db,user) as user:
         item=record(db,identity,True);row=trigger(db,item,True)
@@ -114,14 +191,19 @@ def enable(identity:UUID,body:Enabled,user=Depends(current_user)):
             except (ValueError,TypeError,KeyError):raise HTTPException(422,'Bitte alle Bausteine und Ziele einrichten.') from None
             if not config(plan['nodes'][0]).get('trigger'):raise HTTPException(422,'Bitte zuerst einen automatischen Auslöser auswählen.')
             sources.check(db,plan,user)
-            tested=db.execute("SELECT id FROM code_block_runs WHERE entry_id=%s AND entry_revision=%s AND testing AND state='completed' AND value->'plan'=%s ORDER BY created DESC LIMIT 1",(identity,item['revision'],Jsonb(plan))).fetchone()
+            tested=db.execute("SELECT id,value FROM code_block_runs WHERE entry_id=%s AND entry_revision=%s AND testing AND state='completed' AND value->'plan'=%s ORDER BY created DESC LIMIT 1",(identity,item['revision'],Jsonb(plan))).fetchone()
             if not tested:raise HTTPException(409,'Diese gespeicherte Fassung zuerst erfolgreich testen.')
+            if tested['value'].get('remote_proof'):
+                from .code_event_sources import check_snapshot
+                check_snapshot(db,config(plan['nodes'][0]),user,tested['value']['remote_proof'])
             if db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state NOT IN ('completed','cancelled')",(identity,)).fetchone():raise HTTPException(409,'Bitte zuerst offene Durchläufe abschließen oder abbrechen.')
             date=next_time(plan,now)
             if date is None:raise HTTPException(422,'Bitte eine zukünftige Startzeit wählen.')
-            observed=observation(db,plan)
+            observed=observation(db,plan,user=user,now=now)
         else:
             db.execute("UPDATE code_block_runs SET state='paused',revision=revision+1,updated=now() WHERE entry_id=%s AND state IN ('running','waiting_approval') AND (%s OR value->'event'->>'background'='true')",(identity,body.pause_runs))
+            from .code_approval_notices import close_paused
+            close_paused(db,identity)
         return db.execute('UPDATE code_block_triggers SET enabled=%s,revision=revision+1,test_run_id=%s,device_id=%s,device_revision=%s,desktop_bound=%s,next_run=%s,observed=%s,error=\'\',updated=now() WHERE entry_id=%s RETURNING *',(body.enabled,tested['id'] if tested else row['test_run_id'],user.get('device_id') if body.enabled else row['device_id'],user.get(REVISION) if body.enabled else row['device_revision'],REVISION in user if body.enabled else row['desktop_bound'],date,Jsonb(observed),identity)).fetchone()
 
 
@@ -141,7 +223,7 @@ def fence(db,run):
 def ignore_own_project_change(db,run,identity,revision):
     source=config(run['value']['plan']['nodes'][0])
     if source['kind']=='project' and source.get('trigger',{}).get('kind')=='project' and source['project_id']==str(identity):
-        observed=dict(revision=revision,event_id=sources.project_event(db,identity),metadata_signature=run['value']['project_metadata'][str(identity)])
+        observed=observation(db,run['value']['plan'])
         db.execute('UPDATE code_block_triggers SET observed=%s WHERE entry_id=%s AND entry_revision=%s AND enabled',(Jsonb(observed),run['entry_id'],run['entry_revision']))
 
 
@@ -164,21 +246,34 @@ def dispatch(db,item,row,user,now):
     if kind=='folder':sources.folder_binding(db,source)
     if db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state NOT IN ('completed','cancelled')",(item['id'],)).fetchone():return
     if db.execute("SELECT count(*) AS n FROM code_block_runs WHERE owner_id=%s AND created>now()-interval '24 hours' AND value->'event'->>'background'='true'",(user['id'],)).fetchone()['n']>=24:return
-    observed=observation(db,plan,row['observed'] if kind=='folder' else None);revisions={}
+    observed=observation(db,plan,row['observed'] if kind in ('folder','note','message','calendar','service') else None,user=user,now=now);revisions={}
     if kind!='clock':
         db.execute('UPDATE code_block_triggers SET next_run=%s WHERE entry_id=%s',(now+timedelta(seconds=15),item['id']))
+        if kind in ('note','message','calendar','service') and 'key' not in observed:
+            db.execute('UPDATE code_block_triggers SET observed=%s WHERE entry_id=%s',(Jsonb(observed),item['id']))
+            return
         if kind=='folder' and 'id' not in observed:
             db.execute('UPDATE code_block_triggers SET observed=%s WHERE entry_id=%s',(Jsonb(observed),item['id']))
             return
         if observed==row['observed']:return
-        if kind=='folder':source['ref']=dict(id=observed['id'],kind='file',revision=observed['revision'],mode='reference')
+        if kind=='project' and source['trigger'].get('event','any')!='any':
+            old=row['observed'];mode=source['trigger']['event']
+            current_states=observed['task_states'];prior_states=old.get('task_states',{})
+            matches=(any(current_states[k]!=prior_states[k] for k in current_states.keys() & prior_states.keys()) if mode=='task_status' else bool(current_states.keys()-prior_states.keys()) if mode=='task_created' else observed['materials']!=old.get('materials',[]))
+            if not matches:
+                db.execute('UPDATE code_block_triggers SET observed=%s WHERE entry_id=%s',(Jsonb(observed),item['id']))
+                return
+        if kind=='note':source['ref']=observed['ref']
+        elif kind in ('message','calendar'):source['trigger']['sample']=observed['sample']
+        elif kind=='service':source['trigger']['sample_id']=observed['sample_id']
+        elif kind=='folder':source['ref']=dict(id=observed['id'],kind='file',revision=observed['revision'],mode='reference')
         elif kind=='file':
             if observed['family']!=row['observed']['family']:raise HTTPException(409,'Die ausgewählte Dateifolge wurde geändert. Bitte erneut auswählen.')
             source['ref'].update(id=observed['id'],revision=observed['revision'])
         else:source['revision']=observed['revision'];revisions[source['project_id']]=observed['revision']
         plan=copy.deepcopy(plan);plan['nodes'][0]['config']=json.dumps(source,ensure_ascii=False,separators=(',',':'))
         # A later event for the same current head must not duplicate its run.
-        stamp=json.dumps({key:value for key,value in observed.items() if kind!='folder' or key!='event_id'},sort_keys=True)
+        stamp=json.dumps({'kind':kind,'key':observed['key']} if kind in ('note','message','calendar','service') else {key:value for key,value in observed.items() if kind!='folder' or key!='event_id'},sort_keys=True)
     else:
         stamp=row['next_run'].astimezone(timezone.utc).isoformat()
     key='trigger:'+str(item['revision'])+':'+hashlib.sha256(stamp.encode()).hexdigest()[:32]
@@ -204,6 +299,7 @@ def fail_run(db,row,error):
 
 
 def tick(now=None):
+    if os.getenv('LUMEN_CODE_EVENTS','true')!='true':return
     now=now or datetime.now(timezone.utc);deadline=monotonic()+10
     with connection() as coordinator:
         if not coordinator.execute('SELECT pg_try_advisory_xact_lock(86249008) AS ok').fetchone()['ok']:return
@@ -217,6 +313,9 @@ def tick(now=None):
                     if item is None:continue
                     current=trigger(db,item,True)
                     if not current['enabled'] or not current['next_run'] or current['next_run']>now:continue
+                    if config(parse(item['definition']['flow'])['nodes'][0]).get('trigger',{}).get('kind') in ('message','calendar'):
+                        queue_connector(row,now)
+                        continue
                     try:
                         with db.transaction():dispatch(db,item,current,{'id':row['owner_id']},now)
                     except (HTTPException,ValueError) as error:stop_trigger(db,current,error)
@@ -235,6 +334,9 @@ def tick(now=None):
                     if item is None:continue
                     run=db.execute("SELECT * FROM code_block_runs WHERE id=%s AND state='running' FOR UPDATE SKIP LOCKED",(row['id'],)).fetchone()
                     if not run:continue
+                    if run['value'].get('remote_proof',{}).get('kind') in ('message','calendar'):
+                        queue_io(('run',row['id']),poll_remote_run,row,now)
+                        continue
                     from .code_block_runtime import advance
                     try:
                         with db.transaction():updated=advance(db,item,run,'next',{'id':row['owner_id']},now)

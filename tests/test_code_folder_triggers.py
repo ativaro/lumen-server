@@ -53,7 +53,8 @@ def test_folder_trigger_contract_is_explicit_and_preserves_unbound_drafts():
         {"revision": "1"},
         {"revision": -1},
         {"path": "/tmp/files"},
-        {"recursive": True},
+        {"recursive": "yes"},
+        {"event": "unknown"},
     ):
         bad = copy.deepcopy(value)
         config = json.loads(bad["nodes"][0]["config"])

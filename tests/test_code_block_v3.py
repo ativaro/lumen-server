@@ -98,11 +98,12 @@ class Drafts(unittest.TestCase):
         for source in ({'kind': 'text', 'trigger': {'kind': 'clock', 'clock': clock}},
                        {'kind': 'file', 'ref': {'id': str(uuid4()), 'kind': 'file', 'revision': 1},
                         'trigger': {'kind': 'file'}},
-                       {'kind': 'project', 'trigger': {'kind': 'project'}}):
+                       {'kind': 'project', 'trigger': {'kind': 'project'}},
+                       {'kind': 'message', 'trigger': {'kind': 'message'}}):
             value = plan(source)
             self.assertEqual(validate(value), value)
         bad = [{'kind': 'text', 'trigger': {'kind': 'file'}},
-               {'kind': 'message', 'trigger': {'kind': 'message'}},
+               {'kind': 'message', 'trigger': {'kind': 'file'}},
                {'kind': 'file', 'trigger': {'kind': 'file', 'folder': str(uuid4())}},
                {'kind': 'file', 'trigger': {'kind': 'project'}},
                {'kind': 'text', 'trigger': {'kind': 'clock', 'clock': {**clock, 'kind': 'manual'}}},

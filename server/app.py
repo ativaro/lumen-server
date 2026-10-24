@@ -51,6 +51,8 @@ from .code_app_drafts import router as code_app_drafts_router
 from .code_app_assets import router as code_app_assets_router
 from .code_block_runs import router as code_block_runs_router
 from .code_block_triggers import router as code_block_triggers_router
+from .code_event_api import router as code_event_router
+from .code_service_events import router as code_service_events_router
 from .code_schedule import router as code_schedule_router
 from .backups import router as backup_router, LOCK_UPLOAD
 from .mcp import transport, PairedMCP
@@ -129,7 +131,8 @@ async def invalid_request(request: Request, error: RequestValidationError):
 @app.middleware("http")
 async def boundaries(request: Request, call_next):
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
-        if request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
+        service_event = re.fullmatch(r'/api/code-library/service-events/[0-9a-fA-F-]{36}', request.url.path) and request.method == 'POST' and request.headers.get('Authorization', '').startswith('Bearer ')
+        if not service_event and request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
             return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
     request_id = uuid4().hex
     try:
@@ -203,6 +206,7 @@ app.include_router(vault_catalogue_router)
 app.include_router(vault_remote_unlock_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
+app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_project_router)
 app.include_router(code_project_bridge)
@@ -211,6 +215,7 @@ app.include_router(code_app_assets_router)
 app.include_router(code_schedule_router)
 app.include_router(code_block_runs_router)
 app.include_router(code_block_triggers_router)
+app.include_router(code_service_events_router)
 app.include_router(backup_router)
 app.mount("/mcp", PairedMCP())
 

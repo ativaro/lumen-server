@@ -304,7 +304,9 @@ def edit_file(identity: UUID, body: FileEdit, user=Depends(current_user)):
                 if body.trashed
                 else "file.updated"
             )
-            event(db, row["workspace_id"], kind, {"id": str(identity), "family": str(row["family"])})
+            event(db, row["workspace_id"], kind, {"id": str(identity), "family": str(row["family"]),
+                "folder_id": str(body.folder_id) if body.folder_id else None,
+                "previous_folder_id": str(row["folder_id"]) if row["folder_id"] else None})
             return public_file({**db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone(), "can_write": True})
     except UniqueViolation:
         raise HTTPException(409, "Im Zielordner existiert bereits eine Datei mit diesem Namen.") from None

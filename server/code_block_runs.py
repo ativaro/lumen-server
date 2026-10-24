@@ -1,6 +1,7 @@
 """Foreground block runs: durable checkpoints, private input and replay-safe actions."""
 import hashlib
 import json
+import os
 from uuid import UUID,uuid4,uuid5
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,ConfigDict,Field
@@ -95,7 +96,37 @@ def listing(identity:UUID,selected:UUID|None=None,user=Depends(current_user)):
         return [public_run(db,run,user) for run in runs]
 
 
+def reader_sources(db,run,user):
+    from .code_block_sources import references
+    from .code_event_sources import checked
+    from .context import read
+    plan=run['value']['plan']
+    refs=references(plan) if plan['version']==3 else [json.loads(n['config']) for n in plan['nodes'] if n['kind']=='read_file']
+    if REVISION in user:
+        from .code_app_access import source_access
+        source_access(db,user,[],refs)
+    for ref in refs:read(db,ref,metadata_only=True)
+    if plan['version']==3:
+        from .code_block_v3 import config
+        source=config(plan['nodes'][0]);checked(db,source,user)
+        if source['kind']=='project' and user.get('device_id'):
+            from .devices import require
+            require(user,'projects')
+
+
 def public_run(db,run,user):
+    try:
+        with db.transaction():
+            origin=run_actor(db,run,user)
+            reader_sources(db,run,user);reader_sources(db,run,origin)
+            if run['value']['plan']['version']==3:
+                from .code_block_v3 import config
+                source=config(run['value']['plan']['nodes'][0])
+                if run['value'].get('remote_proof'):
+                    from .code_event_sources import check_snapshot
+                    check_snapshot(db,source,origin,run['value']['remote_proof'])
+    except HTTPException:
+        return {**run,'value':dict(redacted=True,text='',initial='',steps=[],plan=dict(version=3,nodes=[]))}
     if run['value'].get('contents'):
         from .code_content import authorize_snapshot
         from psycopg.errors import InsufficientPrivilege
@@ -124,6 +155,7 @@ def start(identity:UUID,body:Start,user=Depends(current_user)):
 
 
 def start_entry(db, identity, body, user):
+    if os.getenv('LUMEN_CODE_EVENTS','true')!='true':raise HTTPException(503,'Automationen werden gerade gewartet. Bitte später erneut versuchen.')
     item=record(db,identity,True)
     replay=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND idempotency_key=%s',(identity,body.idempotency_key)).fetchone()
     if replay:
@@ -143,6 +175,8 @@ def start_entry(db, identity, body, user):
 
 
 def save(db,run):
+    from .code_approval_notices import update
+    update(db,run)
     return db.execute('UPDATE code_block_runs SET state=%s,cursor=%s,value=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(run['state'],run['cursor'],Jsonb(run['value']),run['id'])).fetchone()
 
 
@@ -208,10 +242,12 @@ def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
 
 
 def advance_entry(db, identity, run_id, body, user,*,request_user=None):
+    if body.action not in ('pause','cancel') and os.getenv('LUMEN_CODE_EVENTS','true')!='true':raise HTTPException(503,'Automationen werden gerade gewartet. Bitte später erneut versuchen.')
     item=record(db,identity,True)
     run=db.execute('SELECT * FROM code_block_runs WHERE id=%s AND entry_id=%s FOR UPDATE',(run_id,identity)).fetchone()
     if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
     if run['revision']!=body.revision:raise HTTPException(409,'Durchlauf inzwischen geändert. Bitte neu laden.')
+    if body.action=='approve':reader_sources(db,run,user)
     if run['value']['plan']['version']==3:
         from .code_block_runtime import advance as advance_v3
         return public_run(db,advance_v3(db,item,run,body.action,user,request_user=request_user),user)

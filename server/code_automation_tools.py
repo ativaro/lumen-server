@@ -54,7 +54,7 @@ def prepare(user,title,plan,request_id,identity=None,revision=None):
         with connection(user['id']) as db:return public(insert_entry(db,body,user,identity))
     old=typed_entry(user,identity)
     body={key:old[key] for key in ('kind','description','definition','project_id','favorite','archived')}
-    result=edit(identity,Edit(**{**body,'title':title,'revision':revision,'definition':{**old['definition'],'flow':plan}}),user)
+    result=edit(identity,Edit(**{**body,'title':title,'revision':revision,'definition':{**old['definition'],'flow':plan},'event_settings_version':1}),user)
     return {**result,'previous_revision':revision}
 
 
