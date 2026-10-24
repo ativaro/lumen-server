@@ -14,6 +14,19 @@ SPEC.loader.exec_module(check)
 
 
 class LiveCheckContract(unittest.TestCase):
+    def test_real_upload_uses_the_servers_folder_form_field(self):
+        folder = str(uuid4())
+        class Fixture:
+            def client(self, role): return self
+            def request(self, path, body, method, **kwargs):
+                assert path == "/api/files" and method == "POST"
+                assert (f'name="folder"\r\n\r\n{folder}\r\n').encode() in body
+                assert b'name="folder_id"' not in body
+                return dict(id=str(uuid4()), folder_id=folder)
+        with TemporaryDirectory() as directory:
+            acceptance = check.Acceptance(Fixture(), Path(directory)/"result.json")
+            self.assertEqual(acceptance.upload(dict(id=folder), "sample.txt", "Real sample")["folder_id"], folder)
+
     def test_native_fixture_uses_existing_synthetic_session_and_matching_real_sample(self):
         calls = []
         class Fixture:

@@ -88,7 +88,7 @@ class Acceptance:
 
     def upload(self, folder, name, text):
         boundary = "lumen-events-" + uuid4().hex
-        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="folder_id"\r\n\r\n{folder["id"]}\r\n'
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="folder"\r\n\r\n{folder["id"]}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="request_id"\r\n\r\n{uuid4()}\r\n'
                 f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\nContent-Type: text/plain\r\n\r\n{text}\r\n--{boundary}--\r\n').encode()
         return self.created("files", self.owner.request("/api/files", body, "POST",
