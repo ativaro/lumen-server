@@ -20,6 +20,7 @@ import { VirtualGrid } from "./photo-grid";
 import PhotoLightbox from "./photo-lightbox";
 import PhotoPlayback from "./photo-playback";
 import { AttachPhoto } from "./photo-material";
+import { restorePhotoFeed, type PhotoFeed as Feed } from "./photo-feed";
 
 const LockedPhotos = lazy(() => import("./photo-locked"));
 
@@ -37,7 +38,6 @@ type Place = PhotoPlace & { cover_id: string };
 type PlacePage = { items: Place[]; next_cursor: string | null };
 type Scope = "timeline" | "duplicates" | "import" | "discover" | "people" | "motifs" | "discovery" | "library" | "collections" | "favorites" | "trash" | "album" | "places" | "locked";
 type Counts = { library: number; favorites: number; trash: number };
-type Feed = { items: Photo[]; next_cursor: string | null; processor_ready: boolean };
 export type PhotoNavigation = {
   scope: Scope; album: Album | null; place: Place | null; discovery: DiscoveryFilter | null;
   q: string; query: string; detailMode: boolean; selectedId?: string; initialId?: string;
@@ -79,7 +79,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const [detailMode, setDetailMode] = useState(saved?.detailMode ?? false);
   const [restoreFocus, setRestoreFocus] = useState<{ index: number; request: number }>();
   const feedBase = useRef("");
-  const [feed, setFeed] = useState<Feed | null>(null), [selected, setSelected] = useState<Photo | null>(null);
+  const feedGeneration = useRef(0), metadataGeneration = useRef(0), feedRequest = useRef<AbortController | null>(null);
+  const [storedFeed, setFeed] = useState<Feed | null>(null), [storedSelected, setSelected] = useState<Photo | null>(null);
   const [q, setQ] = useState(saved?.q ?? ""), [query, setQuery] = useState(saved?.query ?? ""), [localRevision, setRevision] = useState(0);
   const revision = localRevision + serverRevision;
   const [error, setError] = useState(""), [detailError, setDetailError] = useState(""), [imageError, setImageError] = useState(false);
@@ -92,15 +93,33 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const [modal, setModal] = useState(""), [value, setValue] = useState(""), [notice, setNotice] = useState("");
   const [modalError, setModalError] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
-  const writable = selected?.can_write === true;
   const request = useRef<{ file: string; id: string } | null>(null);
   const pagination = useRef<AbortController | null>(null), title = useRef<HTMLHeadingElement>(null);
   const paginationRevision = useRef(0);
   const base = `/photos?q=${encodeURIComponent(query)}&trash=${scope === "trash"}&favorites=${scope === "favorites"}${scope === "album" && album ? "&album=" + album.id : ""}${scope === "places" && place ? "&place=" + encodeURIComponent(place.id) : ""}${scope === "discovery" && discovery?.person ? "&person=" + discovery.person : ""}${scope === "discovery" && discovery?.category ? "&category=" + discovery.category : ""}${scope === "discovery" && discovery?.year ? "&year=" + discovery.year : ""}${scope === "discovery" && discovery?.anniversary ? "&anniversary=" + discovery.anniversary : ""}${scope === "discovery" && discovery?.undated ? "&undated=true" : ""}`;
   const showFeed = !["timeline", "duplicates", "import", "discover", "people", "motifs", "collections", "places", "locked"].includes(scope) || (scope === "places" && !!place);
+  const feedContext = JSON.stringify([user, base]);
   const feedIdentity = JSON.stringify([user, base, revision]);
+  const currentIdentity = useRef(feedIdentity); currentIdentity.current = feedIdentity;
+  const authorization = JSON.stringify([user, revision]);
+  const currentAuthorization = useRef(authorization); currentAuthorization.current = authorization;
+  const deniedAuthorization = useRef("");
+  const openedInitialSelection = useRef("");
+  const authorized = () => deniedAuthorization.current !== authorization;
+  const feed = feedBase.current === feedContext ? storedFeed : null;
+  const selected = feedBase.current === feedContext ? storedSelected : null;
+  const writable = selected?.can_write === true;
   const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";
   const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
+  function clearProtectedPhotos(denied = true) {
+    if (denied) deniedAuthorization.current = authorization;
+    feedGeneration.current++;
+    metadataGeneration.current++;
+    feedRequest.current?.abort(); pagination.current?.abort(); pagination.current = null;
+    setFeed(null); setSelected(null); setChosen([]); setPreparedFeed(""); setLoading(false);
+    setAlbums(null); setPlaces(null); setCounts(null); setAlbum(null); setPlace(null); setToLock([]);
+  }
+  const accessDenied = (error: { status?: number }) => error.status === 401 || error.status === 403;
 
   // Only navigation survives an app switch; photo data and unlocked keys do not.
   useLayoutEffect(() => {
@@ -121,22 +140,26 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
 
   useEffect(() => {
     const c = new AbortController();
+    const generation = metadataGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === metadataGeneration.current && currentAuthorization.current === authorization;
     Promise.all([
       api<AlbumPage>(`/photos/albums`, undefined, undefined, c.signal),
       api<Counts>(`/photos/collections`, undefined, undefined, c.signal),
       api<PlacePage>(`/photos/places`, undefined, undefined, c.signal),
-    ]).then(([a, n, p]) => { if (!c.signal.aborted) { setAlbums(a); setCounts(n); setPlaces(p); } })
-      .catch(e => { if (!c.signal.aborted) setError(e.message); });
+    ]).then(([a, n, p]) => { if (valid()) { setAlbums(a); setCounts(n); setPlaces(p); } })
+      .catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); setError(e.message); } });
     return () => c.abort();
   }, [user, revision]);
   useEffect(() => {
     if (!album) return;
     const c = new AbortController();
+    const generation = metadataGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === metadataGeneration.current && currentAuthorization.current === authorization;
     api<Album>(`/photos/albums/${album.id}`, undefined, undefined, c.signal)
-      .then(fresh => { if (!c.signal.aborted) setAlbum(fresh); })
-      .catch(e => { if (!c.signal.aborted) { if (e.status === 404) navigate("collections"); setError(e.message); } });
+      .then(fresh => { if (valid()) setAlbum(fresh); })
+      .catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); if (e.status === 404) navigate("collections"); setError(e.message); } });
     return () => c.abort();
-  }, [album?.id, revision]);
+  }, [album?.id, user, revision]);
   useEffect(() => { if (modal) dialog.current?.showModal(); else dialog.current?.close(); }, [modal]);
   function navigate(next: Scope, target?: Album) {
     restoring.current = false;
@@ -174,46 +197,63 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     }, () => setModal(""));
   }
   async function moreAlbums() {
-    if (!albums?.next_cursor) return;
+    if (!albums?.next_cursor || busy) return;
+    const generation = metadataGeneration.current;
+    const valid = () => authorized() && generation === metadataGeneration.current && currentAuthorization.current === authorization;
     setBusy(true);
     try {
       const next = await api<AlbumPage>(`/photos/albums?after=${albums.next_cursor}`);
-      setAlbums(old => old && ({ ...next, items: [...old.items, ...next.items] }));
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+      if (valid()) setAlbums(old => valid() && old ? { ...next, items: [...old.items, ...next.items] } : old);
+    } catch (e) { if (valid()) { if (accessDenied(e as {status?:number})) clearProtectedPhotos(); setError((e as Error).message); } }
+    finally { setBusy(false); }
+  }
+  async function morePlaces() {
+    if (!places?.next_cursor || busy) return;
+    const generation = metadataGeneration.current;
+    const valid = () => authorized() && generation === metadataGeneration.current && currentAuthorization.current === authorization;
+    setBusy(true);
+    try {
+      const next = await api<PlacePage>(`/photos/places?after=${encodeURIComponent(places.next_cursor)}`);
+      if (valid()) setPlaces(old => valid() && old ? { ...next, items: [...old.items, ...next.items] } : old);
+    } catch (e) { if (valid()) { if (accessDenied(e as {status?:number})) clearProtectedPhotos(); setError((e as Error).message); } }
+    finally { setBusy(false); }
   }
 
   useEffect(() => {
     const c = new AbortController(); pagination.current?.abort(); pagination.current = null;
-    const target = restoring.current ? saved?.loaded ?? 0 : feedBase.current === base ? feed?.items.length ?? 0 : 0;
-    if (feedBase.current !== base) { setFeed(null); feedBase.current = base; }
-    if (!showFeed) { setLoading(false); return () => c.abort(); }
-    setLoading(true); setError("");
-    (async () => {
-      let data = await api<Feed>(base, undefined, undefined, c.signal);
-      // Reload only the previously visited pages, with fresh authorization.
-      while (!c.signal.aborted && data.next_cursor && data.items.length < target) {
-        const next = await api<Feed>(base + "&after=" + data.next_cursor, undefined, undefined, c.signal);
-        if (!next.items.length || next.next_cursor === data.next_cursor) break;
-        data = { ...next, items: [...data.items, ...next.items] };
-      }
-      if (!c.signal.aborted) {
-        setFeed(data);
-        setPreparedFeed(feedIdentity);
-        setSelected(old => old && (old.trashed || feed?.items.some(photo => photo.id === old.id))
-          ? data.items.find(photo => photo.id === old.id) ?? null : old);
-        setChosen(old => old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)));
-      }
-    })()
-      .catch(e => { if (!c.signal.aborted) {
-        setFeed(null); setSelected(null); setChoosingOff(); setError(e.message);
+    const generation = ++feedGeneration.current; feedRequest.current = c;
+    const valid = () => authorized() && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
+    const target = restoring.current ? saved?.loaded ?? 0 : feed?.items.length ?? 0;
+    if (feedBase.current !== feedContext) { setFeed(null); setSelected(null); setChosen([]); feedBase.current = feedContext; }
+    setPreparedFeed(""); if (authorized()) setError("");
+    if (!showFeed || !valid()) { setLoading(false); return () => c.abort(); }
+    setLoading(true);
+    void restorePhotoFeed(cursor => api<Feed>(base + (cursor ? "&after=" + cursor : ""), undefined, undefined, c.signal), target,
+      (data, complete) => {
+        if (!valid()) return;
+        setFeed(old => valid() ? data : old);
+        if (complete) setPreparedFeed(old => valid() ? feedIdentity : old);
+        setSelected(old => {
+          if (!valid() || !old) return old;
+          const fresh = data.items.find(photo => photo.id === old.id);
+          return fresh ?? (complete && (old.trashed || feed?.items.some(photo => photo.id === old.id)) ? null : old);
+        });
+        setChosen(old => !valid() ? old : old.filter(photo => {
+          const fresh = data.items.find(item => item.id === photo.id);
+          return fresh ? fresh.revision === photo.revision : !complete;
+        }));
+      }, valid)
+      .catch(e => { if (valid()) {
+        clearProtectedPhotos(accessDenied(e)); setChoosingOff(); setError(e.message);
       } })
-      .finally(() => { if (!c.signal.aborted) setLoading(false); });
-    return () => { c.abort(); pagination.current?.abort(); };
-  }, [base, revision, showFeed]);
+      .finally(() => { if (valid()) setLoading(false); });
+    return () => { c.abort(); if (feedRequest.current === c) feedRequest.current = null; pagination.current?.abort(); };
+  }, [user, base, revision, showFeed]);
   useEffect(() => {
     const c = new AbortController();
     let current = true;
-    const valid = () => current && !c.signal.aborted;
+    const generation = feedGeneration.current;
+    const valid = () => authorized() && current && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
     setPreviewStatus(""); setPreviewError("");
     if (!showFeed || preparedFeed !== feedIdentity || !feed) return () => { current = false; c.abort(); };
     if (!feed.processor_ready) {
@@ -244,44 +284,51 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
         }
         if (!valid()) return;
         if (pagination.current || paginationRevision.current !== pageRevision) continue;
-        setFeed(data);
-        setSelected(old => old && feed.items.some(photo => photo.id === old.id)
+        setFeed(old => valid() ? data : old);
+        setSelected(old => valid() && old && feed.items.some(photo => photo.id === old.id)
           ? data.items.find(photo => photo.id === old.id) ?? null : old);
-        setChosen(old => old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)));
+        setChosen(old => valid() ? old.filter(photo => data.items.some(fresh => fresh.id === photo.id && fresh.revision === photo.revision)) : old);
         if (!data.items.some(waiting)) { setPreviewStatus(""); return; }
       }
     })().catch(e => { if (valid()) {
       setPreviewStatus(""); setPreviewError((e as Error).message);
-      if ([403, 404].includes(e.status)) { setFeed(null); setSelected(null); setChosen([]); }
+      if (accessDenied(e)) clearProtectedPhotos();
+      else if (e.status === 404) { setFeed(null); setSelected(null); setChosen([]); setPreparedFeed(""); }
     } });
     return () => { current = false; c.abort(); };
   }, [user, base, revision, showFeed, preparedFeed, feedIdentity, loadedPhotos]);
   useEffect(() => {
     const resume = saved && (!initialId || initialId === saved.initialId);
     const identity = resume ? saved.selectedId : initialId;
-    if (!identity) return;
+    const selection = JSON.stringify([user, initialId, identity]);
+    if (!identity || openedInitialSelection.current === selection) return;
     const c = new AbortController();
+    const generation = feedGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
     api<Photo>("/photos/" + identity, undefined, undefined, c.signal).then(photo => {
-      if (!c.signal.aborted) { if (!resume) navigate("library"); setSelected(photo); }
-    }).catch(e => { if (!c.signal.aborted) setError(e.message); });
+      if (valid()) { openedInitialSelection.current = selection; if (!resume) navigate("library"); setSelected(old => valid() ? photo : old); }
+    }).catch(e => { if (valid()) { if (accessDenied(e)) clearProtectedPhotos(); setError(e.message); } });
     return () => c.abort();
-  }, [initialId, user]);
+  }, [initialId, user, revision]);
   useEffect(() => { setImageError(false); setDetailError(""); if (detailMode) title.current?.focus(); }, [selected?.id, detailMode]);
   useEffect(() => {
     if (!selected || selected.trashed) return;
     const c = new AbortController(); let pending = false;
+    const generation = feedGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
     async function refreshPhoto() {
       if (document.hidden || pending) return;
       pending = true;
       try {
         const photo = await api<Photo>("/photos/" + selected!.id, undefined, undefined, c.signal);
-        if (c.signal.aborted) return;
-        setSelected(old => old?.id === photo.id ? photo : old); setDetailError("");
-        setFeed(old => old && ({ ...old, items: old.items.map(item => item.id === photo.id ? photo : item) }));
+        if (!valid()) return;
+        setSelected(old => valid() && old?.id === photo.id ? photo : old); setDetailError("");
+        setFeed(old => valid() && old ? { ...old, items: old.items.map(item => item.id === photo.id ? photo : item) } : old);
       } catch (e) {
-        if (!c.signal.aborted) {
+        if (valid()) {
           const error = e as Error & { status?: number };
-          if (error.status === 403 || error.status === 404) { setSelected(null); setError(error.message); }
+          if (accessDenied(error)) { clearProtectedPhotos(); setError(error.message); }
+          else if (error.status === 404) { setSelected(null); setError(error.message); }
           else setDetailError(error.message);
         }
       } finally { pending = false; }
@@ -289,17 +336,19 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
     setImageError(false); void refreshPhoto();
     const timer = active(selected) ? window.setInterval(refreshPhoto, 2000) : undefined;
     return () => { c.abort(); window.clearInterval(timer); };
-  }, [selected?.id, selected?.task?.state, revision]);
+  }, [selected?.id, selected?.task?.state, feedIdentity, showFeed]);
 
   async function more() {
-    if (!feed?.next_cursor || loading || pagination.current) return;
+    if (!feed?.next_cursor || preparedFeed !== feedIdentity || loading || pagination.current) return;
     paginationRevision.current++;
     const c = new AbortController(); pagination.current = c; setLoading(true); setError("");
+    const generation = feedGeneration.current;
+    const valid = () => authorized() && !c.signal.aborted && generation === feedGeneration.current && currentIdentity.current === feedIdentity;
     try {
       const data = await api<Feed>(base + "&after=" + feed.next_cursor, undefined, undefined, c.signal);
-      if (!c.signal.aborted) setFeed(old => old && ({ ...data, items: [...old.items, ...data.items] }));
-    } catch (e) { if (!c.signal.aborted) setError((e as Error).message); }
-    finally { if (pagination.current === c) pagination.current = null; if (!c.signal.aborted) setLoading(false); }
+      if (valid()) setFeed(old => valid() && old ? { ...data, items: [...old.items, ...data.items] } : old);
+    } catch (e) { if (valid()) { if (accessDenied(e as {status?:number})) clearProtectedPhotos(); setError((e as Error).message); } }
+    finally { if (pagination.current === c) pagination.current = null; if (valid()) setLoading(false); }
   }
   async function process() {
     if (!selected || busy) return;
@@ -391,7 +440,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       {places && places.items.length > 0 && <PhotoMap places={places.items} select={item => { setChoosingOff(); setPlace(item); setSelected(null); }}/>}
       <div className="photos-collections">{places?.items.map(item => <button className="photos-album" key={item.id} onClick={() => { setChoosingOff(); setPlace(item); setSelected(null); }}><span className="photos-tile"><img src={`/api/photos/${item.cover_id}/thumbnail`} alt="" loading="lazy"/></span><strong><MapPin size={16}/> {placeTitle(item)}</strong><small>{item.count} {tr("Fotos")}</small></button>)}</div>
       {places && !places.items.length && <Empty icon={MapPin} title={tr("Noch keine Orte")} text={tr("Erstelle Fotovorschauen, um vorhandene GPS-Koordinaten zu lesen. Fotos ohne Standort bleiben in Alle Fotos.")}/>}
-      {places?.next_cursor && <button disabled={busy} onClick={async () => { setBusy(true); try { const next = await api<PlacePage>(`/photos/places?after=${encodeURIComponent(places.next_cursor!)}`); setPlaces(old => old && ({...next, items:[...old.items,...next.items]})); } catch(e) {setError((e as Error).message);} finally {setBusy(false);} }}>{tr("Weitere Orte laden")}</button>}
+      {places?.next_cursor && <button disabled={busy} onClick={morePlaces}>{tr("Weitere Orte laden")}</button>}
     </>}
     {scope === "places" && place && <button onClick={() => { setChoosingOff(); setPlace(null); setSelected(null); }}>{tr("Alle Orte anzeigen")}</button>}
     {notice && <p role="status">{notice}</p>}
@@ -413,14 +462,14 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       {!query && scope === "library" && <button className="secondary" onClick={() => openDrive()}><Folder size={18}/>{tr("Lumen Drive öffnen")}</button>}</>}
     <div className={"photos-layout" + (selected && detailMode ? " has-selection" : "")}>
       <div><VirtualGrid key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} minTileWidth={170} aspect={0.8} gap={6}
-        onEndReached={feed?.next_cursor && !loading ? more : undefined}
+        onEndReached={feed?.next_cursor && preparedFeed === feedIdentity && !loading ? more : undefined}
         renderItem={photo => <button id={"photo-" + photo.id} className={"photos-card" + (!photo.ready || photo.trashed ? " is-unready" : "")} aria-label={photo.name} aria-pressed={selecting?chosen.some(p=>p.id===photo.id):selected?.id === photo.id} onClick={() => {if(selecting){setChosen(old=>old.some(p=>p.id===photo.id)?old.filter(p=>p.id!==photo.id):old.length<100?[...old,photo]:old);}else setSelected(photo);}}>
           <span className="photos-tile"><Camera size={32} strokeWidth={1}/>{photo.ready && !photo.trashed && <img key={`${photo.processed_at}:${localRevision}`} src={imageURL(photo, "thumbnail")} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }}/>}</span>
           {photo.favorite && <span className="photos-favorite" aria-label={tr("Favorit")}><Star size={13} fill="currentColor"/></span>}<strong>{photo.name}</strong><small>{photo.ready ? `${photo.width} × ${photo.height}` : tr("Noch keine Vorschau")}</small>
         </button>}/>{feed?.next_cursor && <button className="secondary photos-more" disabled={loading} onClick={more}>{tr(loading ? "Wird geladen …" : "Weitere Fotos laden")}</button>}</div>
       {selected && detailMode && details}
     </div></>}
-    {error && <p className="error" role="alert">{error}</p>}
+    {error && <><p className="error" role="alert">{error}</p>{!authorized() && <button onClick={() => setRevision(n => n + 1)}>{tr("Neu laden")}</button>}</>}
     </div></div>
     {selected && !detailMode && <PhotoLightbox photo={selected} list={feed?.items ?? []} source={imageURL} select={setSelected} close={close}
       details={details} actions={<>{organize}{links}{error && <p className="error" role="alert">{error}</p>}{detailError && <p className="error" role="alert">{detailError}</p>}{notice && <p role="status">{notice}</p>}</>} loading={loading} hasMore={!!feed?.next_cursor} more={more}/>}

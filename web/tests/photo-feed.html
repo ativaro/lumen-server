@@ -1,0 +1,35 @@
+<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Photos progressive feed regression</title><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module">
+import React,{useRef,useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import Photos from '../src/photos.tsx';
+import '../src/style.css';
+const h=React.createElement, mode=new URLSearchParams(location.search).get('mode')||'feed';
+let denied=0, revision=0, held={};
+const photo=id=>({id,name:`Photo ${id}.png`,mime:'image/png',favorite:false,revision:revision+1,folder_id:'pictures',trashed:false,can_write:true,size:100,created:'2026-10-24',version:1,width:1,height:1,ready:true,processed_at:'2026-10-24',metadata:null,task:null});
+const album={id:'album',title:'Synthetic album',can_write:true,revision:1,count:1,covers:['1']};
+const place={id:'place',title:'Synthetic place',latitude:47,longitude:8,count:1,cover_id:'2'};
+const pause=(key,response)=>new Promise(resolve=>{held[key]=status=>resolve(status?Response.json({detail:'Access revoked'},{status}):Response.json(response));});
+window.__feed={get pending(){return Object.keys(held);},release(key,status){const done=held[key];delete held[key];done?.(status);},deny(status){denied=status;}};
+window.fetch=async(input,options={})=>{
+ if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
+ const u=new URL(input,location.origin),p=u.pathname;
+ if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,libraries:[]});
+ if(denied)return Response.json({detail:'Access revoked'},{status:denied});
+ if(p==='/api/photos/albums')return u.searchParams.has('after')?pause('albums',{items:[{...album,id:'late'}],next_cursor:null}):Response.json({items:[album],next_cursor:'next'});
+ if(p==='/api/photos/places')return u.searchParams.has('after')?pause('places',{items:[{...place,id:'late'}],next_cursor:null}):Response.json({items:[place],next_cursor:'next'});
+ if(p==='/api/photos/collections')return Response.json({library:4,favorites:1,trash:0});
+ if(p==='/api/photos'){
+  if(u.searchParams.get('favorites')==='true')return Response.json({items:[photo('favorite')],next_cursor:null,processor_ready:true});
+  const data={items:(u.searchParams.has('after')?['3','4']:['1','2']).map(photo),next_cursor:u.searchParams.has('after')?null:'2',processor_ready:true};
+  return u.searchParams.has('after')?pause('page',data):Response.json(data);
+ }
+ if(/^\/api\/photos\/[^/]+$/.test(p))return Response.json(photo(p.split('/').pop()));
+ return Response.json({items:[]});
+};
+function Harness(){
+ const [version,setVersion]=useState(0);
+ const navigation=useRef({scope:mode.startsWith('covers')?'collections':mode.startsWith('places')?'places':'library',album:null,place:null,discovery:null,q:'',query:'',detailMode:false,loaded:4,scrollY:0});
+ return h(React.Fragment,null,h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
+}
+createRoot(document.getElementById('root')).render(h(Harness));
+</script></body></html>
