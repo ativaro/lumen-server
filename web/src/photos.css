@@ -187,7 +187,7 @@
 .photos-motif-choice input { width:auto; }
 .photos-annotation-faces > div { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:16px 0; }
 .photos-annotation-faces .photos-face { width:56px; }
-.photos-analysis-tasks span { display:block; font-size:13px; color:var(--muted); }
+.photos-analysis-tasks span { display:block; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
 @media(max-width:480px) { .photos-people { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 .photos-discover .photos-album { justify-content:flex-start; }
 .photos-discover .photos-album > .photos-tile { position:relative; display:block; aspect-ratio:4/3; flex:none; min-height:0; }

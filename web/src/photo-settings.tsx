@@ -3,7 +3,7 @@ import { api, type Profile } from "./api";
 import { tr } from "./i18n";
 import "./photo-settings.css";
 
-export type PhotoLibrary = { id: string | null; can_manage: boolean; enabled: boolean; folder_id: string | null; revision: number; available: boolean };
+export type PhotoLibrary = { id: string | null; can_manage: boolean; enabled: boolean; auto_analysis: boolean; folder_id: string | null; revision: number; available: boolean };
 export type PhotoLibraries = { libraries: PhotoLibrary[]; can_create: boolean; enabled: boolean; available: boolean };
 export type PhotoFolder = { id: string; name: string; parent_id: string | null; trashed?: boolean; can_write?: boolean };
 export function inPhotoLibrary(folder: string | null, folders: PhotoFolder[], library: PhotoLibrary | null): boolean {
@@ -45,7 +45,7 @@ export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: 
   if (error) return <><p role="alert">{error}</p><button onClick={() => setRetry(n => n + 1)}>{tr("Neu laden")}</button></>;
   if (!data) return <p role="status">{tr("Wird geladen …")}</p>;
   const targets = [...data.libraries];
-  if (data.can_create) targets.push({id:null,enabled:false,folder_id:null,revision:0,available:false,can_manage:true});
+  if (data.can_create) targets.push({id:null,enabled:false,auto_analysis:true,folder_id:null,revision:0,available:false,can_manage:true});
   return <>{targets.map(row => <PhotoSettings key={row.id ?? "new"} library={row} onLibraryDirty={dirty} changed={changed}/>)}
     {!targets.length && <p>{tr("Keine Fotobibliothek verfügbar.")}</p>}</>;
 }
@@ -53,10 +53,11 @@ export function AccountPhotoSettings({ profile, onDirty, changed }: { profile?: 
 export default function PhotoSettings({ library, changed, onDirty, onLibraryDirty }: { library: PhotoLibrary; changed?: () => void; onDirty?: (dirty: boolean) => void; onLibraryDirty?: (id: string, dirty: boolean) => void }) {
   const [saved, setSaved] = useState<PhotoLibrary | null>(null), [folders, setFolders] = useState<PhotoFolder[]>([]);
   const [enabled, setEnabled] = useState(false), [folder, setFolder] = useState("");
+  const [autoAnalysis, setAutoAnalysis] = useState(true);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
   const [reload, setReload] = useState(0);
   const writable = saved?.can_manage === true;
-  const dirty = !!saved && (saved.enabled !== enabled || (saved.folder_id ?? "") !== folder);
+  const dirty = !!saved && (saved.enabled !== enabled || (saved.auto_analysis !== false) !== autoAnalysis || (saved.folder_id ?? "") !== folder);
   const key = library.id ?? "new";
   useEffect(() => {
     onDirty?.(dirty); onLibraryDirty?.(key, dirty);
@@ -65,7 +66,7 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
   useEffect(() => {
     const c = new AbortController(); setError("");
     Promise.all([library.id ? api<PhotoLibrary>(`/photos/settings?library_id=${library.id}`, undefined, undefined, c.signal) : Promise.resolve(library), api<PhotoFolder[]>(library.id && library.can_manage ? "/file-destinations?library=" + library.id : "/file-folders", undefined, undefined, c.signal)])
-      .then(([s, f]) => { if (!c.signal.aborted) { setSaved(s); setEnabled(s.enabled); setFolder(s.folder_id ?? ""); setFolders(f); } })
+      .then(([s, f]) => { if (!c.signal.aborted) { setSaved(s); setEnabled(s.enabled); setAutoAnalysis(s.auto_analysis !== false); setFolder(s.folder_id ?? ""); setFolders(f); } })
       .catch(e => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
   }, [library.id, reload]);
@@ -77,7 +78,7 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
     {saved && <form onSubmit={async e => {
       e.preventDefault(); if (busy || !writable) return; setBusy(true); setError(""); setNotice("");
       try {
-        const s = await api<PhotoLibrary>("/photos/settings", { library_id: saved.id, enabled, folder_id: folder || null, revision: saved.revision }, "PUT");
+        const s = await api<PhotoLibrary>("/photos/settings", { library_id: saved.id, enabled, auto_analysis: autoAnalysis, folder_id: folder || null, revision: saved.revision }, "PUT");
         setSaved(s); setNotice(tr("Photos-Einstellungen gespeichert.")); changed?.();
       } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
     }}>
@@ -88,6 +89,10 @@ export default function PhotoSettings({ library, changed, onDirty, onLibraryDirt
           {folder && !folders.some(f => f.id === folder) && <option value={folder} disabled>{tr("Verzeichnis nicht verfügbar")}</option>}
           {folders.filter(f => f.can_write || f.id === saved.folder_id).map(f => <option key={f.id} value={f.id}>{photoFolderPath(f, folders)}</option>)}
         </select></label>
+        <div>
+          <label><input type="checkbox" checked={autoAnalysis} aria-describedby={`photo-analysis-${key}`} onChange={e => setAutoAnalysis(e.target.checked)}/>{tr("Personen und Motive automatisch lokal erkennen")}</label>
+          <p id={`photo-analysis-${key}`} className="muted">{tr("Lumen analysiert vorhandene und neue Fotos dieser Bibliothek im Hintergrund auf deinem Server. Gesperrte Fotos bleiben ausgeschlossen. Ausschalten entfernt keine bisherigen Zuordnungen.")}</p>
+        </div>
         {!folders.length && <p>{tr("Erstelle zuerst einen Ordner in Lumen Drive.")}</p>}
         <p>{tr("Ein Wechsel verschiebt oder löscht keine Dateien. Alben und Bearbeitungen bleiben erhalten. Der gesperrte Ordner bleibt separat verschlüsselt.")}</p>
         {saved.enabled && !saved.available && <p role="alert">{tr("Das bisherige Photos-Verzeichnis ist nicht verfügbar. Bitte einen gültigen Ordner auswählen.")}</p>}
