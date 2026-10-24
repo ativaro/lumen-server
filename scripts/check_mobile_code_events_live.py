@@ -207,6 +207,40 @@ def seed_native(fixture, output, public_path):
     return dict(seeded=True, evidence=str(output), public_fixture=str(public_path))
 
 
+def desktop_compatibility(fixture, output):
+    """Existing native Code PKCE sessions A/B; only fresh fixture devices change."""
+    check = Acceptance(fixture, output)
+    first, second = fixture.client("desktop_a"), fixture.client("desktop_b")
+    label = "Lumen-Events-Desktop-" + check.result["run_id"]
+    entry = check.created("entries", check.mobile.request("/api/code-library", dict(kind="automation", title=label,
+          definition=dict(flow=json.dumps(dict(version=3,nodes=[node("manual",dict(kind="text",text="Synthetic compatibility input")),node("notify")])))), "POST"))
+    base = "/api/code-library/" + entry["id"]
+    for role, client in (("A", first), ("B", second)):
+        observed = client.request(base)
+        check.check("Native Code " + role + " reads saved mobile v3 unchanged", observed["definition"] == entry["definition"])
+        check.check("Native Code " + role + " reads actual run history", client.request(base + "/block-runs") == [])
+    routine = check.created("routines", check.mobile.request("/api/routines", dict(name=label,kind="assistant",prompt="Synthetic compatibility only"), "POST"))
+    check.check("Routine is initially paused", routine["enabled"] is False)
+    linked = check.created("entries", check.mobile.request("/api/code-library", dict(kind="automation",title=label + " routine",
+                           definition=dict(routine_id=routine["id"],editor="routine")), "POST"))
+    for role, client in (("A", first), ("B", second)):
+        value = client.request("/api/code-library/" + linked["id"])
+        check.check("Native Code " + role + " retains separate routine editor", value["editor"] == "routine" and value["definition"]["routine_id"] == routine["id"])
+    own = fixture.state["devices"]["desktop_a"]
+    devices = check.owner.request("/api/devices")
+    current = next(row for row in devices if row["id"] == own)
+    require(current["name"].startswith("CodeEvents-") and current["kind"] == "desktop" and not current["revoked"], "Only fresh own Desktop A may be revoked")
+    check.owner.request("/api/devices/" + own + "/permissions", dict(capabilities=[v for v in current["capabilities"] if v != "code"],protocol=1), "PUT")
+    first.request(base, expected=403)
+    check.check("Revoked native A cannot reuse its Code session")
+    check.check("Independent native B remains authorized", second.request(base)["id"] == entry["id"])
+    check.check("Mobile keeps its independent Code grant", check.mobile.request(base)["id"] == entry["id"])
+    fixture.guard()
+    check.result["passed"] = True
+    check.record()
+    return dict(passed=True,checks=len(check.result["checks"]),evidence=str(output),scope="native-session-api; no desktop GUI claim")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
@@ -214,6 +248,7 @@ def main():
     parser.add_argument("--receipt-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--native-seed", type=Path, help="Public native fixture destination; creates only scoped simulator records")
+    parser.add_argument("--desktop-compat", action="store_true", help="Existing native Code A/B sessions and paused routine contract")
     args = parser.parse_args()
     require(not args.fixture.is_symlink() and stat.S_IMODE(args.fixture.stat().st_mode) == 0o600, "Private fixture file must be mode 0600")
     helper = Path(__file__).resolve().parents[2] / "release/staging_fixture.py"
@@ -221,7 +256,10 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     fixture = module.Fixture.load(args.fixture, args.receipt, args.receipt_sha256)
-    result = seed_native(fixture, args.output, args.native_seed) if args.native_seed else Acceptance(fixture, args.output).execute()
+    require(not (args.native_seed and args.desktop_compat), "Choose one explicit acceptance flow")
+    if args.native_seed:result = seed_native(fixture, args.output, args.native_seed)
+    elif args.desktop_compat:result = desktop_compatibility(fixture, args.output)
+    else:result = Acceptance(fixture, args.output).execute()
     print(json.dumps(result))
 
 
