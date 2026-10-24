@@ -176,9 +176,9 @@ def test_connection_local_adapters_and_rollback_preserve_existing_ids(canary):
         assert first.adapters.types[c.name + '.lumen_data_owner'].oid == a.oid
         with psycopg.connect(c.dsn) as unregistered:
             assert unregistered.adapters.types.get(a.oid) is None
-            assert register_owner(unregistered, required=False) is None
+            assert register_owner(unregistered, required=False, type_name=c.name+'.missing_owner') is None
             with pytest.raises(ValueError, match='not installed'):
-                register_owner(unregistered)
+                register_owner(unregistered, type_name=c.name+'.missing_owner')
         before = first.execute(content(c) + sql.SQL(' ORDER BY id')).fetchall()
         with first.transaction(force_rollback=True):
             first.execute(sql.SQL('DELETE FROM {}.content WHERE id=%s').format(sql.Identifier(c.name)), (c.ids[0],))
