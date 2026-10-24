@@ -1,5 +1,5 @@
 import { uploadDrive } from "./drive-upload";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
@@ -18,7 +18,6 @@ const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
 const photoFile = (f: FileRow) => !f.trashed && ["image/jpeg", "image/png"].includes(f.mime);
 const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/json", "text/csv"].includes(f.mime) && f.size <= 60000;
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
-const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
 const url = (f: FileRow) => "/api/files/" + f.id + "/content";
 type MenuTarget = { id: string; opener: HTMLElement; x: number; y: number };
 
@@ -61,6 +60,12 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
   const photoInLibrary = (f: FileRow) => photoFile(f) && !f.trashed && inPhotoLibrary(f.folder_id, folders, photoLibraries.find(library => inPhotoLibrary(f.folder_id, folders, library)) ?? null);
   const [files, setFiles] = useState<FileRow[]>([]), [trash, setTrash] = useState<FileRow[]>([]);
   const [folders, setFolders] = useState<FolderRow[]>([]), [usage, setUsage] = useState({ used: 0, limit: 0, files: 0, application: 0 });
+  const foldersById = useMemo(() => new Map(folders.map(folder => [folder.id, folder])), [folders]);
+  const language = locale();
+  const date = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(language, { day: "2-digit", month: "short" });
+    return (s: string) => { const value = new Date(s); return Number.isNaN(value.getTime()) ? value.toLocaleDateString(language) : formatter.format(value); };
+  }, [language]);
   const [selected, setSelected] = useState<FileRow | null>(null), [scope, setScope] = useState(initialFolder ?? "all");
   const [q, setQ] = useState(""), [filter, setFilter] = useState("all"), [view, setView] = useState("list"), [sort, setSort] = useState("updated");
   const [checked, setChecked] = useState<string[]>([]), [busy, setBusy] = useState(false), [loaded, setLoaded] = useState(false);
@@ -78,7 +83,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
   const [pending, setPending] = useState<{ file: File; previous: FileRow } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null), picker = useRef<HTMLInputElement>(null);
   const sourceSelection = useCallback(() => {}, []);
-  const currentFolder = folders.find(f => f.id === scope && !f.trashed);
+  const currentFolder = foldersById.get(scope)?.trashed ? undefined : foldersById.get(scope);
   const folderRequested = !["all", "recent", "favorites", "trash", "sources", "shared"].includes(scope);
   const missingFolder = folderRequested && !currentFolder;
   const writable = scope === "shared" ? false : folderRequested ? currentFolder?.can_write === true : account?.can_create === true;
@@ -107,7 +112,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
 
   function folderPath(folder: FolderRow): string {
     const parts = [folder.name]; let parent = folder.parent_id;
-    for (let n = 0; parent && n < 32; n++) { const row = folders.find(f => f.id === parent); if (!row) break; parts.unshift(row.name); parent = row.parent_id; }
+    for (let n = 0; parent && n < 32; n++) { const row = foldersById.get(parent); if (!row) break; parts.unshift(row.name); parent = row.parent_id; }
     return parts.join(" / ");
   }
   const sharedScope = scope === "shared" || currentFolder?.shared_with_me === true;
@@ -121,20 +126,25 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
   const title = currentFolder?.name ?? tr(({ all: "Meine Dateien", shared: "Mit mir geteilt", recent: "Zuletzt geändert", favorites: "Favoriten", trash: "Papierkorb", sources: "Server-Verzeichnisse" } as Record<string, string>)[scope] || "Meine Dateien");
 
   async function load(signal?: AbortSignal) {
-    const root = "?";
-    const profile = await api<Profile>("/me", undefined, undefined, signal);
-    const collected: FileRow[] = []; let dirs: FolderRow[] = [], after: string | null = null;
-    do {
-      const page: Inventory = await api<Inventory>("/drive/inventory" + root + (after ? "&after=" + after : ""), undefined, undefined, signal);
-      collected.push(...page.items); if (!after) dirs = page.folders; after = page.next;
-    } while (after && !signal?.aborted);
-    const active = collected.filter(f => !f.trashed), deleted = collected.filter(f => f.trashed);
-    dirs = dirs.map(f => ({...f, count: active.filter(row => row.folder_id === f.id).length}));
-    const stored = await api<{used: number; limit: number; files: number; application: number}>("/files-storage" + root, undefined, undefined, signal);
-    const library = await api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal);
+    const inventory = async () => {
+      const collected: FileRow[] = []; let dirs: FolderRow[] = [], after: string | null = null;
+      do {
+        const page: Inventory = await api<Inventory>("/drive/inventory?limit=500" + (after ? "&after=" + after : ""), undefined, undefined, signal);
+        collected.push(...page.items); if (!after) dirs = page.folders; after = page.next;
+      } while (after && !signal?.aborted);
+      return {collected, dirs};
+    };
+    const [{collected, dirs}, profile, stored, library] = await Promise.all([
+      inventory(), api<Profile>("/me", undefined, undefined, signal),
+      api<{used: number; limit: number; files: number; application: number}>("/files-storage", undefined, undefined, signal),
+      api<{libraries: PhotoLibrary[]}>("/photos/settings", undefined, undefined, signal),
+    ]);
     if (signal?.aborted) return;
+    const active = collected.filter(f => !f.trashed), deleted = collected.filter(f => f.trashed);
+    const counts = new Map<string | null, number>();
+    for (const file of active) counts.set(file.folder_id, (counts.get(file.folder_id) ?? 0) + 1);
     setPhotoLibraries(library.libraries); setAccount(profile);
-    setFiles(active); setTrash(deleted); setFolders(dirs); setUsage(stored); setLoaded(true);
+    setFiles(active); setTrash(deleted); setFolders(dirs.map(f => ({...f, count: counts.get(f.id) ?? 0}))); setUsage(stored); setLoaded(true);
     setSelected(old => [...active, ...deleted].find(f => (old ? f.family === old.family : f.id === initialId)) ?? null);
   }
   useEffect(() => {
@@ -276,7 +286,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
           </div>
           <div className="lf-tabs">{[["details", "Details"], ["versions", "Versionen"], ["activity", "Aktivität"]].map(([id, name]) => <button key={id} aria-pressed={tab === id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{tr(name)}</button>)}</div>
           {detailsError && <p className="error" role="alert">{detailsError}</p>}
-          {tab === "details" && <dl><dt>{tr("Speicherort")}</dt><dd>{folders.find(f => f.id === selected.folder_id)?.name ?? tr("Alle Dateien")}</dd><dt>{tr("Zugriff")}</dt><dd>{tr(selected.can_write ? "Du kannst bearbeiten" : "Du kannst ansehen")}</dd><dt>{tr("Typ")}</dt><dd>{selected.mime}</dd><dt>{tr("Erstellt")}</dt><dd>{date(selected.created)}</dd><dt>{tr("Geändert")}</dt><dd>{date(selected.updated)}</dd></dl>}
+          {tab === "details" && <dl><dt>{tr("Speicherort")}</dt><dd>{foldersById.get(selected.folder_id ?? "")?.name ?? tr("Alle Dateien")}</dd><dt>{tr("Zugriff")}</dt><dd>{tr(selected.can_write ? "Du kannst bearbeiten" : "Du kannst ansehen")}</dd><dt>{tr("Typ")}</dt><dd>{selected.mime}</dd><dt>{tr("Erstellt")}</dt><dd>{date(selected.created)}</dd><dt>{tr("Geändert")}</dt><dd>{date(selected.updated)}</dd></dl>}
           {tab === "versions" && <div className="lf-versions">{versions.map(v => <div key={v.id}><strong>{tr("Version")} {v.version} {v.current && "· " + tr("Aktuell")}</strong><small>{new Date(v.created).toLocaleString(locale())} · {bytes(v.size)}</small><a href={url(v)}>{tr("Herunterladen")}</a>{!v.current && selectedWritable && !selected.trashed && <button disabled={busy} onClick={() => run(async () => { const head = versions.find(x => x.current); if (!head) throw Error(tr("Bitte neu laden.")); const restored = await api<FileRow>("/files/" + v.id + "/restore?replaces=" + head.id, {}); await load(); setSelected(restored); setNotice(tr("Ältere Fassung als neue Version wiederhergestellt.")); })}>{tr("Als neue Fassung")}</button>}</div>)}</div>}
           {tab === "activity" && <div className="lf-activity">{events.map((e, i) => <div key={i}><span>{tr(labels[e.kind] ?? "Datei geändert")}</span><small>{new Date(e.created).toLocaleString(locale())}</small></div>)}{!events.length && <p className="lf-small">{tr("Noch keine Aktivitäten aufgezeichnet.")}</p>}</div>}
 
@@ -295,7 +305,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
       </aside>
       <div className="lf-main" onDragOver={e => { if (writable && !busy) e.preventDefault(); }} onDrop={e => { e.preventDefault(); if (!writable || busy || scope === "trash" || scope === "sources") return; if (e.dataTransfer.files.length !== 1) { setError(tr("Bitte jeweils eine Datei ablegen.")); return; } void run(() => receive(e.dataTransfer.files[0])); }}>
         <div className="lf-eyebrow">{tr("DEINE DATEIEN")}</div>
-        <div className="lf-title"><div>{currentFolder && <button className="lf-back" onClick={() => changeScope(currentFolder?.parent_id ?? "all")}><ArrowLeft size={13}/>{folders.find(f => f.id === currentFolder?.parent_id)?.name ?? tr("Alle Dateien")}</button>}<h1>{currentFolder ? folderPath(currentFolder) : title}</h1><p>{scope === "trash" ? tr("Wiederherstellen ist jederzeit möglich. Dateien werden hier nicht endgültig gelöscht.") : tr("Deine Dateien. Gemeinsam nutzbar. Unter deiner Kontrolle.")}</p></div>{currentFolder && <button aria-label={tr("Ordner teilen")} disabled={busy} onClick={()=>setShareTarget({kind:"folder",id:currentFolder.id,name:currentFolder.name})}><Share2 size={16}/></button>}{currentFolder && writable && <><button disabled={busy} onClick={() => show("edit-folder")} aria-label={tr("Ordner bearbeiten")}><Pencil size={16}/></button><button disabled={busy} aria-label={tr("Leeren Ordner in Papierkorb legen")} onClick={() => run(async () => { await api("/file-folders/" + currentFolder.id, {name:currentFolder.name, parent_id:currentFolder.parent_id, revision:currentFolder.revision, trashed:true}, "PATCH"); changeScope(currentFolder.parent_id ?? "all"); await load(); })}><Trash2 size={16}/></button></>}<button className="secondary" aria-label={tr("Aktualisieren")} disabled={busy} onClick={() => run(() => load())}><RefreshCw size={16}/></button></div>
+        <div className="lf-title"><div>{currentFolder && <button className="lf-back" onClick={() => changeScope(currentFolder?.parent_id ?? "all")}><ArrowLeft size={13}/>{foldersById.get(currentFolder?.parent_id ?? "")?.name ?? tr("Alle Dateien")}</button>}<h1>{currentFolder ? folderPath(currentFolder) : title}</h1><p>{scope === "trash" ? tr("Wiederherstellen ist jederzeit möglich. Dateien werden hier nicht endgültig gelöscht.") : tr("Deine Dateien. Gemeinsam nutzbar. Unter deiner Kontrolle.")}</p></div>{currentFolder && <button aria-label={tr("Ordner teilen")} disabled={busy} onClick={()=>setShareTarget({kind:"folder",id:currentFolder.id,name:currentFolder.name})}><Share2 size={16}/></button>}{currentFolder && writable && <><button disabled={busy} onClick={() => show("edit-folder")} aria-label={tr("Ordner bearbeiten")}><Pencil size={16}/></button><button disabled={busy} aria-label={tr("Leeren Ordner in Papierkorb legen")} onClick={() => run(async () => { await api("/file-folders/" + currentFolder.id, {name:currentFolder.name, parent_id:currentFolder.parent_id, revision:currentFolder.revision, trashed:true}, "PATCH"); changeScope(currentFolder.parent_id ?? "all"); await load(); })}><Trash2 size={16}/></button></>}<button className="secondary" aria-label={tr("Aktualisieren")} disabled={busy} onClick={() => run(() => load())}><RefreshCw size={16}/></button></div>
         {error && !modal && <p className="error" role="alert">{error}</p>}{notice && <p className="lf-notice" role="status">{notice}</p>}
         {missingFolder && loaded && <p role="alert">{tr("Dieser Ordner ist nicht mehr verfügbar.")} <button onClick={() => changeScope("all")}>{tr("Alle Dateien")}</button></p>}
         {scope === "sources" ? <Sources onActive={sourceSelection}/> : <>
@@ -309,7 +319,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
             onContextMenu={e => { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!,e.clientX,e.clientY); }}
             onKeyDown={e => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!); } }}>
             <input type="checkbox" aria-label={f.name + " " + tr("auswählen")} checked={checked.includes(f.id)} onChange={e => setChecked(ids => e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id))}/>
-            <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
+            <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{foldersById.get(f.folder_id ?? "")?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
             <button className="lf-more" aria-label={tr("Aktionen für") + " " + f.name} aria-haspopup="menu" aria-expanded={menu?.id === f.id} disabled={busy} onClick={e => openMenu(f,e.currentTarget)}><MoreHorizontal size={19}/></button>
           </div>)}</div>
           {!loaded ? <p role="status">{tr("Dateien werden geladen …")}</p> : !rows.length && !(scope === "shared" && children.length) && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : scope === "shared" ? "Noch keine Freigaben." : "Platz für deine Dateien")}</h3><p>{tr(scope === "shared" ? "Mit dir geteilte Dateien und Ordner erscheinen hier." : "Dateien hochladen oder hier ablegen.")}</p>{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
