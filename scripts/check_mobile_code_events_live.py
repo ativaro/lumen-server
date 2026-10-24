@@ -241,6 +241,27 @@ def desktop_compatibility(fixture, output):
     return dict(passed=True,checks=len(check.result["checks"]),evidence=str(output),scope="native-session-api; no desktop GUI claim")
 
 
+def real_creation_suggestion(fixture, output):
+    """Exercise the real configured model with a synthetic goal and no data access."""
+    check = Acceptance(fixture, output)
+    task = check.created("tasks", check.mobile.request("/api/code-library/creation-plan", dict(
+        goal="Ich möchte jeden Montag einen kurzen Überblick meiner Projektaufgaben erhalten. Schlage mir einen passenden Helfer vor; lege noch nichts an.",
+        idempotency_key=uuid4().hex), "POST"))
+    current = wait_for(lambda: check.mobile.request("/api/tasks/" + task["id"]),
+                       lambda r: r["state"] in ("completed","failed","cancelled","interrupted"),
+                       label="real configured model suggestion",timeout=90)
+    check.check("Real model creation-plan task completes", current["state"] == "completed")
+    proposal = check.mobile.request("/api/code-library/creation-plan/" + task["id"])
+    check.check("Validated real suggestion names a supported dedicated editor", proposal["kind"] in ("automation","tool","app","code")
+                and bool(proposal["title"].strip()) and bool(proposal["reason"].strip()) and bool(proposal["checks"]))
+    check.check("Suggestion does not create or activate Code entries", check.mobile.request("/api/code-library")["items"] == [])
+    fixture.guard()
+    check.result["passed"] = True
+    check.result["suggested_kind"] = proposal["kind"]
+    check.record()
+    return dict(passed=True,checks=len(check.result["checks"]),evidence=str(output),real_model=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
@@ -249,6 +270,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--native-seed", type=Path, help="Public native fixture destination; creates only scoped simulator records")
     parser.add_argument("--desktop-compat", action="store_true", help="Existing native Code A/B sessions and paused routine contract")
+    parser.add_argument("--creation", action="store_true", help="Real configured model suggestion with synthetic goal; run before entry fixtures")
     args = parser.parse_args()
     require(not args.fixture.is_symlink() and stat.S_IMODE(args.fixture.stat().st_mode) == 0o600, "Private fixture file must be mode 0600")
     helper = Path(__file__).resolve().parents[2] / "release/staging_fixture.py"
@@ -256,9 +278,10 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     fixture = module.Fixture.load(args.fixture, args.receipt, args.receipt_sha256)
-    require(not (args.native_seed and args.desktop_compat), "Choose one explicit acceptance flow")
+    require(sum(bool(v) for v in (args.native_seed,args.desktop_compat,args.creation)) <= 1, "Choose one explicit acceptance flow")
     if args.native_seed:result = seed_native(fixture, args.output, args.native_seed)
     elif args.desktop_compat:result = desktop_compatibility(fixture, args.output)
+    elif args.creation:result = real_creation_suggestion(fixture, args.output)
     else:result = Acceptance(fixture, args.output).execute()
     print(json.dumps(result))
 
