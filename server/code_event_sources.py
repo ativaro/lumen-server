@@ -143,29 +143,37 @@ def calendar(trigger, user, sample=False, previous=None, now=None):
     end = start + timedelta(days=90)
     rows = events(UUID(trigger['account_id']), start, end, trigger['calendar'], user)
     known = (previous or {}).get('known', {})
-    current = {row['uid'] + ':' + row['start']:signature(row) for row in rows}
+    mode = trigger.get('event', 'upcoming')
+    def identity(row):
+        return json.dumps([row['uid'],row['start']],separators=(',',':')) if mode=='upcoming' else row['uid']
+    def fingerprint(row):
+        if mode!='upcoming' and row.get('recurring'):
+            if not row.get('etag'):raise HTTPException(422,'Für Serienänderungen muss der Kalender eine Ereignisfassung (ETag) liefern.')
+            return signature(dict(uid=row['uid'],path=row['path'],etag=row['etag']))
+        return signature(row)
+    current = {identity(row):fingerprint(row) for row in rows}
     if sample:
         selected = trigger['sample']
         row = next((v for v in rows if v['uid'] == selected['uid'] and v['start'] == selected['start']), None)
         if row is None:raise HTTPException(409, 'Das Terminbeispiel ist nicht mehr verfügbar. Neu auswählen.')
         return dict(key=signature(row),proof=signature(row),known=current, sample=dict(uid=row['uid'],start=row['start']), data=calendar_data(row))
     if previous is None:return dict(known=current, fired=[],checked_at=now.isoformat())
-    fired = set(previous.get('fired', [])); mode = trigger.get('event', 'upcoming')
+    fired = set(previous.get('fired', []))
     for row in rows:
-        key = row['uid'] + ':' + row['start']; fingerprint = current[key]
+        key = identity(row); observed_fingerprint = current[key]
         if mode == 'upcoming':
             when = datetime.fromisoformat(row['start']) if len(row['start']) > 10 else datetime.combine(date.fromisoformat(row['start']), datetime.min.time(), timezone.utc)
             if when.tzinfo is None:raise HTTPException(422, 'Der Termin braucht eine Zeitzone.')
             due=when-timedelta(minutes=trigger.get('minutes',30))
             last=datetime.fromisoformat(previous.get('checked_at',now.isoformat()))
             occurrence='upcoming:'+key
-            matches = max(last,now-timedelta(hours=24)) < due <= now and occurrence not in fired and fingerprint not in fired
-        else:matches = key not in known if mode == 'created' else key in known and known[key] != fingerprint
+            matches = max(last,now-timedelta(hours=24)) < due <= now and occurrence not in fired and observed_fingerprint not in fired
+        else:matches = key not in known if mode == 'created' else key in known and known[key] != observed_fingerprint
         if matches:
-            fired.add(occurrence if mode=='upcoming' else fingerprint)
+            fired.add(occurrence if mode=='upcoming' else observed_fingerprint)
             # Keep unconsumed changes in the previous baseline for the next tick.
-            accepted = {**known, key:fingerprint}
-            return dict(key=signature(occurrence) if mode=='upcoming' else fingerprint,proof=fingerprint,known=accepted, fired=sorted(fired)[-1000:], checked_at=previous.get('checked_at',now.isoformat()),sample=dict(uid=row['uid'],start=row['start']), data=calendar_data(row))
+            accepted = {**known, key:observed_fingerprint}
+            return dict(key=signature(occurrence) if mode=='upcoming' else observed_fingerprint,proof=signature(row),known=accepted, fired=sorted(fired)[-1000:], checked_at=previous.get('checked_at',now.isoformat()),sample=dict(uid=row['uid'],start=row['start']), data=calendar_data(row))
     return dict(known=current, fired=sorted(fired)[-1000:],checked_at=now.isoformat())
 
 

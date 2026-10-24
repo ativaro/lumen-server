@@ -137,6 +137,35 @@ def test_calendar_background_pool_drives_real_due_event_and_later_decision(monke
     assert len([r for r in owner.get(url).json() if not r['testing']])==1
 
 
+@pytest.mark.parametrize('mode',['created','changed'])
+def test_calendar_moving_existing_time_preserves_event_identity(monkeypatch,tmp_path,mode):
+    _,user,source,rows,now=calendar_case(monkeypatch,tmp_path)
+    trigger={**source['trigger'],'event':mode};baseline=observe_calendar(trigger,user,now=now)
+    rows[0].update(start=(now+timedelta(hours=2)).isoformat(),etag='"time-moved"')
+    observed=observe_calendar(trigger,user,previous=baseline,now=now)
+    assert ('key' in observed)==(mode=='changed')
+    if mode=='changed':
+        assert observed['sample']['start']==rows[0]['start']
+        assert 'key' not in observe_calendar(trigger,user,previous=observed,now=now)
+
+
+def test_calendar_series_uses_resource_revision_once_and_not_rolling_occurrences(monkeypatch,tmp_path):
+    _,user,source,rows,now=calendar_case(monkeypatch,tmp_path)
+    rows[0]['recurring']=True
+    rows.append({**rows[0],'start':(now+timedelta(days=1)).isoformat()})
+    changed={**source['trigger'],'event':'changed'};created={**source['trigger'],'event':'created'}
+    before_changed=observe_calendar(changed,user,now=now);before_created=observe_calendar(created,user,now=now)
+    # Expansion of the same unchanged series is neither a new calendar entry nor
+    # a source edit. The reviewed CalDAV transport supplies recurring+ETag.
+    rows.append({**rows[0],'start':(now+timedelta(days=2)).isoformat()})
+    assert 'key' not in observe_calendar(created,user,previous=before_created,now=now)
+    assert 'key' not in observe_calendar(changed,user,previous=before_changed,now=now)
+    for row in rows:row.update(title='Series was edited',etag='"series-two"')
+    observed=observe_calendar(changed,user,previous=before_changed,now=now)
+    assert observed['data']['subject']=='Series was edited'
+    assert 'key' not in observe_calendar(changed,user,previous=observed,now=now)
+
+
 def test_service_ingress_is_authenticated_revision_bound_and_replay_safe(monkeypatch,tmp_path):
     from test_service_access import setup_service
     monkeypatch.setenv('LUMEN_SERVICE_KEY_FILE',str(tmp_path/'service-key'))

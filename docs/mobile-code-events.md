@@ -91,6 +91,12 @@ Dienst-Eingang: `POST /api/code-library/service-inputs/{serviceID}` mit `{revisi
 
 Remote-Eingaben speichern eine Quellen-Signatur (Kalender einschließlich ETag und Inhalt). Vor KI, Ergebnisaktionen, Freigabe, Aktivierung und Anzeige wird die tatsächliche Quelle erneut geprüft; Änderungen/Löschung stoppen den Lauf. Auch der aktuelle Leser braucht zusätzlich zur ursprünglichen Ausführungsfreigabe die passenden Inbox-/Dienstrechte.
 
+Kalender werden im vorhandenen begrenzten 90-Tage-Fenster gelesen (höchstens
+500 Termine). Angelegt/geändert folgt der stabilen Termin-UID, damit eine
+Zeitverschiebung als Änderung gilt. Serien verwenden dafür ihre Ressourcen-ETag;
+ohne diese Fassung ist Serienüberwachung ausdrücklich nicht aktivierbar.
+Steht-bevor bleibt je UID/Vorkommen und fälligem Zeitpunkt dedupliziert.
+
 Betrieb: `LUMEN_CODE_EVENTS=false` pausiert Producer/Connectorpolls und sperrt neue Starts/Aktivierung/Fortsetzen/Ingress (503), während Pause/Abbrechen erreichbar bleiben. Worker meldet `code-events-producer-paused`. Es gibt höchstens zwei gleichzeitige Connector-/Remoteprüfungen; bestehende Transportzeit- und Größenlimits gelten. Kalender-Vorlauf nutzt fällige Zeitpunkte mit gespeichertem Prüfcursor, einschließlich null Minuten und höchstens 24 Stunden Nachholen.
 
 Praktische Grenzen des bestehenden Runners bleiben erhalten: höchstens 24
