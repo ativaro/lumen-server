@@ -66,14 +66,14 @@ def organize(body: Organize, user=Depends(current_user)):
         raise HTTPException(422, "Ungültige Fotoauswahl oder Albumangabe.")
     try:
         with connection(user["id"]) as db:
-            scopes = db.execute("SELECT DISTINCT workspace_id FROM files WHERE id=ANY(%s) ORDER BY workspace_id", (list(chosen),)).fetchall()
+            scopes = db.execute("SELECT DISTINCT data_owner FROM files WHERE id=ANY(%s) ORDER BY data_owner", (list(chosen),)).fetchall()
             for scope in scopes:
-                access(user, scope["workspace_id"], not body.action.startswith("album-"))
-                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(scope["workspace_id"]),))
+                access(user, scope["data_owner"], not body.action.startswith("album-"))
+                db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(scope["data_owner"]),))
             if body.album_id:
                 get_album(db, body.album_id, write=True)
             rows = db.execute(
-                "SELECT f.id,f.workspace_id,f.family,f.revision,f.trashed,f.folder_id FROM files f WHERE f.id=ANY(%s) AND "
+                "SELECT f.id,f.data_owner,f.family,f.revision,f.trashed,f.folder_id FROM files f WHERE f.id=ANY(%s) AND "
                 + CATALOG
                 + " ORDER BY f.id" + ("" if body.album_id else " FOR UPDATE"),
                 (list(chosen),),
@@ -89,8 +89,8 @@ def organize(body: Organize, user=Depends(current_user)):
                 for row in rows:
                     if body.action == "album-add":
                         count += db.execute(
-                            "INSERT INTO photo_album_items(album_id,workspace_id,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                            (body.album_id, row["workspace_id"], row["family"], row["id"]),
+                            "INSERT INTO photo_album_items(album_id,data_owner,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                            (body.album_id, row["data_owner"], row["family"], row["id"]),
                         ).rowcount
                     else:
                         count += db.execute(
@@ -103,15 +103,15 @@ def organize(body: Organize, user=Depends(current_user)):
                 trashed = body.action == "trash"
                 if not trashed:
                     for row in rows:
-                        check_folder(db, row["workspace_id"], row["folder_id"])
+                        check_folder(db, row["data_owner"], row["folder_id"])
                 for row in rows:
                     db.execute(
-                        "UPDATE files SET trashed=%s,revision=revision+1,updated=now() WHERE workspace_id=%s AND family=%s",
-                        (trashed, row["workspace_id"], row["family"]),
+                        "UPDATE files SET trashed=%s,revision=revision+1,updated=now() WHERE data_owner=%s AND family=%s",
+                        (trashed, row["data_owner"], row["family"]),
                     )
                     event(
                         db,
-                        row["workspace_id"],
+                        row["data_owner"],
                         "file.trashed" if trashed else "file.restored",
                         {"id": str(row["id"]), "family": str(row["family"])},
                     )

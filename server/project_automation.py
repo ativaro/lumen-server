@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4, uuid5
 from fastapi import HTTPException
 from psycopg.errors import LockNotAvailable
-from .content import personal_storage
+from .content import personal_owner
 from .project_collections import project as collection, changed
 from .context import prepare
 from .db import connection
@@ -59,25 +59,25 @@ def configure(project_id, identity, body, user):
             if not item["goal"].strip():
                 raise HTTPException(400, "Bitte zuerst das gewünschte Ergebnis beschreiben.")
             _, attachments, _ = run_context(db, project_id, item, items)
-            prepare(db, attachments, destination=personal_storage(user))
+            prepare(db, attachments, destination=personal_owner(user))
         if not routine and not body.enabled:
             return None
         if not routine:
             routine = db.execute(
-                """INSERT INTO routines(id,workspace_id,project_id,user_id,name,kind,prompt,trigger,
+                """INSERT INTO routines(id,data_owner,project_id,user_id,name,kind,prompt,trigger,
                 interval_minutes,cron,timezone,quiet_start,quiet_end,project_item_id)
                 VALUES(%s,%s,%s,%s,%s,'assistant','','interval',%s,'0 9 * * *','Europe/Zurich',0,0,%s)
                 RETURNING *""",
-                (uuid4(), personal_storage(user), project_id, user["id"], item["title"][:100], item["interval_minutes"], identity),
+                (uuid4(), personal_owner(user), project_id, user["id"], item["title"][:100], item["interval_minutes"], identity),
             ).fetchone()
         result = db.execute(
-            """UPDATE routines SET enabled=%s,user_id=%s,workspace_id=%s,name=%s,interval_minutes=%s,
+            """UPDATE routines SET enabled=%s,user_id=%s,data_owner=%s,name=%s,interval_minutes=%s,
             next_run=%s,revision=revision+1,project_error=''
             WHERE id=%s RETURNING project_item_id,enabled,next_run,revision,user_id,project_error""",
             (
                 body.enabled,
                 user["id"] if body.enabled else routine["user_id"],
-                personal_storage(user) if body.enabled else routine["workspace_id"],
+                personal_owner(user) if body.enabled else routine["data_owner"],
                 item["title"][:100],
                 item["interval_minutes"],
                 datetime.now(timezone.utc) + timedelta(minutes=item["interval_minutes"]),

@@ -159,19 +159,14 @@ def turn(body: Turn, request: Request, user=Depends(admin_user)):
         guard()
         if not engine.load_config(user["id"]):
             raise HTTPException(409, "Bitte zuerst einen KI-Anbieter in den Einstellungen einrichten.")
-        with connection() as db:
-            workspace = db.execute(
-                "SELECT id FROM workspaces WHERE owner_id=%s AND private ORDER BY created LIMIT 1",
-                (user["id"],),
-            ).fetchone()
-        if not workspace:
-            raise HTTPException(409, "Ein privates Projekt ist erforderlich.")
+        from .content import personal_owner
+        owner = personal_owner(user)
         history.append({"role": "user", "text": body.message})
         evidence = []
         task = {
             "id": uuid4(),
             "actor_id": user["id"],
-            "workspace_id": workspace["id"],
+            "data_owner": owner,
             "title": "Lumen Speicher einrichten",
             "prompt": body.message,
             "_ephemeral": True,

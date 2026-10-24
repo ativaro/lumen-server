@@ -228,7 +228,7 @@ def disconnect_self(request: Request):
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
     from .auth import me
-    return {**{k:v for k,v in user.items() if k != "data_owner"}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
+    return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
 @bridge.get("/sync")
@@ -274,7 +274,7 @@ def sync(user=Depends(device_user), after: UUID | None = None, memory_version: s
         "memory_version": version,
         "capabilities": user["capabilities"],
         "tasks": tasks,
-        "notifications": [{k:v for k,v in row.items() if k != "data_owner"} for row in notifications],
+        "notifications": [{k:v for k,v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in notifications],
         "notification_protocol": 1,
         "user_id": str(user['id']),
     }

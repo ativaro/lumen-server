@@ -120,7 +120,7 @@ def _request_reader(db, user):
 
 def submit(data, options, idempotency_key, user):
     """One explicit uploaded PDF; no extra Drive grant or model-selected source IDs."""
-    from .content import personal_storage, event
+    from .content import personal_owner, event
     from .files import immutable_file
     from .jobs import check_limits, public_task
     from .storage import target, dedicated
@@ -131,7 +131,7 @@ def submit(data, options, idempotency_key, user):
     options = Options.model_validate(options).model_dump()
     fingerprint = hashlib.sha256(json.dumps(dict(source=hashlib.sha256(data).hexdigest(),
         size=len(data), options=options), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    workspace = personal_storage(user)
+    owner = personal_owner(user)
     with connection(user['id']) as db:
         _request_reader(db, user)
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('task-user:' + str(user['id']),))
@@ -142,21 +142,21 @@ def submit(data, options, idempotency_key, user):
                 raise HTTPException(409, 'Auftrags-ID wurde bereits anders verwendet.')
             lock(db, previous['id'], user)
             return public_task(previous)
-        check_limits(db, user['id'], workspace)
+        check_limits(db, user['id'], owner)
         dedicated(target(category='app_data'))
         identity = uuid4()
         input_id = uuid5(identity, 'compose-pdf-input')
-        immutable_file(input_id, workspace, user, 'Lumen-Compose-Original-' + str(identity) + '.pdf',
+        immutable_file(input_id, owner, user, 'Lumen-Compose-Original-' + str(identity) + '.pdf',
                        data, 'application/pdf', purpose='context', transaction=db, require_dedicated=True)
-        task = db.execute('''INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,
+        task = db.execute('''INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,
             idempotency_key,request_hash,conversation_id,tools_enabled,tool_device_id)
             VALUES(%s,%s,%s,'Lumen Compose PDF','PDF layout transformation','compose_pdf','server',
-            %s,%s,%s,false,%s) RETURNING *''', (identity, workspace, user['id'], idempotency_key,
+            %s,%s,%s,false,%s) RETURNING *''', (identity, owner, user['id'], idempotency_key,
             fingerprint, identity, user.get('device_id'))).fetchone()
         db.execute('SELECT lumen_bind_compose_pdf_task(%s,%s,%s,%s,%s)',
                    (identity, input_id, Jsonb(options), origin(), user['csrf']))
         db.execute('INSERT INTO outbox(task_id) VALUES(%s)', (identity,))
-        event(db, workspace, 'task.created', {'id': str(identity)})
+        event(db, owner, 'task.created', {'id': str(identity)})
         lock(db, identity, user)
         return public_task(task)
 
@@ -233,12 +233,12 @@ def process(task, check, progress, respond):
                 raise RuntimeError('Der PDF-Auftrag ist nicht mehr aktuell.')
             dedicated(target(category='app_data'))
             identity = uuid5(UUID(str(task['id'])), 'compose-pdf-result:' + str(task['generation']))
-            immutable_file(identity, task['workspace_id'], {'id': task['actor_id']},
+            immutable_file(identity, task['data_owner'], {'id': task['actor_id']},
                            'Lumen-Compose-' + str(task['id']) + '.pdf', content, 'application/pdf',
                            purpose='task_result', saved_from=UUID(proof['input_id']), transaction=db)
             db.execute('SELECT lumen_finish_compose_pdf_task(%s,%s,%s,%s,%s)',
                        (task['id'], origin(), task['generation'], identity, Jsonb(report)))
-            event(db, task['workspace_id'], 'task.completed', {'id': str(task['id'])})
+            event(db, task['data_owner'], 'task.completed', {'id': str(task['id'])})
             lock(db, task['id'])
 
 
@@ -337,9 +337,9 @@ def cancel_pdf(identity: UUID, user=Depends(current_user)):
         _request_reader(db, user)
         if read(db, identity, user) is None:
             raise HTTPException(404, 'PDF-Auftrag nicht gefunden.')
-        changed = db.execute("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now(),lease_until=NULL WHERE id=%s AND kind='compose_pdf' AND state IN ('queued','running') RETURNING workspace_id",
+        changed = db.execute("UPDATE tasks SET state='cancelled',revision=revision+1,updated=now(),lease_until=NULL WHERE id=%s AND kind='compose_pdf' AND state IN ('queued','running') RETURNING data_owner",
                              (identity,)).fetchone()
         if changed:
-            event(db, changed['workspace_id'], 'task.changed', {'id': str(identity), 'state': 'cancelled'})
+            event(db, changed['data_owner'], 'task.changed', {'id': str(identity), 'state': 'cancelled'})
         read(db, identity, user)
     return result(identity, user)

@@ -101,19 +101,19 @@ def effect(db,run,node,previous,user):
     if run['testing']:return {**output,'effect':dict(test=True,kind=kind,title=node['title'])}
     token=uuid5(run['id'],effect_key(node,previous))
     if kind in ('save_note','save_file','notify'):
-        from .content import personal_storage
-        sources.check(db,value['plan'],user,destination=personal_storage(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'),contents=value.get('contents'))
+        from .content import personal_owner
+        sources.check(db,value['plan'],user,destination=personal_owner(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'),contents=value.get('contents'))
     if kind=='save_note':
         from .content import create_document,DocumentRequest
         row=create_document(DocumentRequest(operation_id=token,title=(node['config'] or node['title'])[:200],body=text,ai_allowed=False),user)
         output['effect']=dict(kind=kind,id=str(row['id']))
     elif kind=='save_file':
         from .files import immutable_file
-        row=immutable_file(token,personal_storage(user),user,node['config'],text.encode(),mime='text/plain')
+        row=immutable_file(token,personal_owner(user),user,node['config'],text.encode(),mime='text/plain')
         output['effect']=dict(kind=kind,id=str(row['id']))
     elif kind=='notify':
         from .notifications import publish
-        publish(db,user['id'],personal_storage(user),node['title'],text[:2000],kind='result',
+        publish(db,user['id'],personal_owner(user),node['title'],text[:2000],kind='result',
                 key='code-notify:'+str(token),origin={'kind':'code_run','id':str(run['id'])})
         output['effect']=dict(kind=kind,id=str(token))
     elif kind in ('create_task','project_note'):

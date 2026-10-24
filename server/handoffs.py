@@ -43,7 +43,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
         if existing:
             if existing["request_hash"] != digest:
                 raise HTTPException(409, "Diese Übergabe-ID wurde anders verwendet.")
-            return {k: v for k, v in existing.items() if k != "data_owner"}
+            return {k: v for k, v in existing.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
         check_limits(db, user["id"], task["data_owner"])
         if task["revision"] != body.revision or task["state"] not in ("completed", "paused", "interrupted"):
             raise HTTPException(
@@ -116,7 +116,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
                 (identity,),
             )
         event(db, task["data_owner"], "task.handoff", {"id": str(identity), "generation": generation})
-        return {k: v for k, v in row.items() if k != "data_owner"}
+        return {k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.get("/api/tasks/{identity}/handoffs")

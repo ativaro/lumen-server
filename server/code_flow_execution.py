@@ -6,7 +6,7 @@ from .code_flow import parse,prompt
 
 
 def configure(db,body,user,identity=None):
-    from .content import personal_storage
+    from .content import personal_owner
     from .routines import Routine,validate_sources
     from .service_tasks import references
     plan=parse(body.definition['flow'])
@@ -15,7 +15,7 @@ def configure(db,body,user,identity=None):
         trigger='interval' if plan['clock']['kind'] in ('manual','interval') else 'schedule'
         cron='0 9 * * *'
     if plan['trigger']=='directory' or plan['watch']:raise HTTPException(422,'Ordnerauslöser werden in Lumen Desktop eingerichtet.')
-    storage=personal_storage(user)
+    storage=personal_owner(user)
     try:
         value=Routine(name=body.title[:100],kind='assistant',prompt=prompt(plan),trigger=trigger,interval_minutes=plan.get('clock',{}).get('minutes',plan['minutes']),cron=cron,timezone=plan['timezone'],source_ids=plan['source_ids'],service_ids=plan['service_ids'])
     except ValueError:raise HTTPException(422,'Zeitplan oder Quellen ungültig.') from None
@@ -28,7 +28,7 @@ def configure(db,body,user,identity=None):
                    (value.name,value.prompt,value.trigger,value.interval_minutes,value.cron,value.timezone,Jsonb(plan['source_ids']),Jsonb(refs),Jsonb(plan),UUID(identity)))
         return UUID(identity)
     identity=uuid4()
-    db.execute('''INSERT INTO routines(id,user_id,workspace_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,code_plan)
+    db.execute('''INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,source_ids,service_refs,code_plan)
       VALUES(%s,%s,%s,%s,'assistant',%s,%s,%s,%s,%s,%s,%s,%s)''',
       (identity,user['id'],storage,value.name,value.prompt,value.trigger,value.interval_minutes,value.cron,value.timezone,Jsonb(plan['source_ids']),Jsonb(refs),Jsonb(plan)))
     return identity
@@ -50,12 +50,12 @@ def finish(db,task,routine,result,changed):
             continue
         if action in ('note','task_draft'):
             from .memory_lifecycle import lock
-            lock(db,task['workspace_id'])
+            lock(db,task['data_owner'])
             body=('# Aufgabenentwurf\n\n' if action=='task_draft' else '')+result
-            row=db.execute('''INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,source_task)
+            row=db.execute('''INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,source_task)
               VALUES(%s,%s,%s,'note',%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING id''',
-              (identity,task['workspace_id'],task['actor_id'],task['title'][:200],body,'Automationen/'+str(identity)+'.md',task['id'])).fetchone()
+              (identity,task['data_owner'],task['actor_id'],task['title'][:200],body,'Automationen/'+str(identity)+'.md',task['id'])).fetchone()
             if row:
                 from .content import event
-                event(db,task['workspace_id'],'document.changed',{'id':str(identity),'kind':'note','revision':1})
+                event(db,task['data_owner'],'document.changed',{'id':str(identity),'kind':'note','revision':1})
     return 'notify' in plan['outputs']

@@ -167,7 +167,7 @@ def read(db, run, task):
 def finalize(db, task_id, generation, files, diff, test):
     """Own transaction/savepoint: a missing mandatory manifest rolls back candidate and task metadata."""
     from .files import immutable_file
-    from .content import event, personal_storage
+    from .content import event, personal_owner
     with db.transaction():
         run=db.execute('SELECT * FROM code_project_runs WHERE task_id=%s AND generation=%s',(task_id,generation)).fetchone()
         if not run:conflict()
@@ -194,7 +194,7 @@ def finalize(db, task_id, generation, files, diff, test):
         raw=json.dumps(report,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode()
         if len(raw)>MAX_MANIFEST:raise HTTPException(413,'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
         user={'id':run['owner_id']}
-        row=immutable_file(identity,personal_storage(user),user,'Lumen-Code-'+str(run['id'])+'.json',raw,MIME,
+        row=immutable_file(identity,personal_owner(user),user,'Lumen-Code-'+str(run['id'])+'.json',raw,MIME,
                            purpose='task_result',transaction=db,encrypt=True)
         with connection() as objects:
             encrypted=objects.execute('SELECT header FROM storage_objects WHERE target_id=%s AND key=%s',(row['storage_target'],str(identity))).fetchone()
@@ -208,7 +208,7 @@ def finalize(db, task_id, generation, files, diff, test):
             AND lumen_code_account_active() AND EXISTS(SELECT 1 FROM code_project_runs r WHERE r.task_id=tasks.id AND r.created>clock_timestamp()-interval '10 minutes')
              RETURNING id''',(report['state'],summary,identity,task_id,run['owner_id'],generation,origin[1])).fetchone()
         if not changed:conflict()
-        event(db,task['workspace_id'],'task.'+report['state'],{'id':str(task_id)})
+        event(db,task['data_owner'],'task.'+report['state'],{'id':str(task_id)})
         return dict(artifact_id=str(identity),manifest=report)
 
 
@@ -352,7 +352,7 @@ def apply(db, identity, run_id, user, *, entry_revision, repo_revision, sha256, 
             WHERE id=%s AND applied_revision IS NULL RETURNING *''', (changed['revision'], run_id)).fetchone()
         if not run:
             conflict()
-        event(db, task['workspace_id'], 'code.applied', {'id': str(identity), 'run_id': str(run_id)})
+        event(db, task['data_owner'], 'code.applied', {'id': str(identity), 'run_id': str(run_id)})
     runs.origin(db, run_id)
     current_reader(db, user, result=True)
     return dict(run_id=str(run_id), publication='applied', applied_revision=run['applied_revision'], sha256=sha256)

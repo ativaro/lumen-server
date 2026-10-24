@@ -70,19 +70,19 @@ class DailyNote(BaseModel):
 
 
 def daily_note(body: DailyNote, user=Depends(current_user)):
-    from .content import personal_storage, event, public_document
+    from .content import personal_owner, event, public_document
     from .memory_lifecycle import lock
     from .mobile_devices import lock as lock_mobile
-    storage = personal_storage(user)
+    storage = personal_owner(user)
     day = body.day.isoformat()
     path = 'Journal/' + day + '.md'
     with connection(user['id']) as db:
         lock_mobile(db, user, 'notes')
         lock(db, storage)
-        row = db.execute("SELECT * FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND note_path=%s", (storage, path)).fetchone()
+        row = db.execute("SELECT * FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND note_path=%s", (storage, path)).fetchone()
         if row:
             return public_document({**note_tags.annotated(row), "can_write": True})
-        row = db.execute("""INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path)
+        row = db.execute("""INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path)
           VALUES(%s,%s,%s,'note',%s,%s,%s) RETURNING *""", (uuid4(), storage, user['id'], day,
           '# ' + day + '\n\n## Heute wichtig\n\n- [ ] \n\n## Notizen\n\n', path)).fetchone()
         event(db, storage, 'document.changed', {'id': str(row['id']), 'kind': 'note', 'revision': 1})

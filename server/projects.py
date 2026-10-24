@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import personal_storage
+from .content import personal_owner
 from .context import ContextRef, prepare, validate
 from .db import connection
 from .jobs import NewTask, submit, public_task
@@ -341,7 +341,7 @@ def item_runs(project_id: UUID, identity: UUID, user=Depends(current_user)):
         ).fetchone():
             raise HTTPException(404, "Projekteintrag nicht gefunden.")
         rows = db.execute(
-            """SELECT t.*,r.snapshot,lumen_role(t.workspace_id) IN ('manager','editor') AS can_write FROM project_runs r JOIN tasks t ON t.id=r.task_id
+            """SELECT t.*,r.snapshot,lumen_data_role(t.data_owner) IN ('manager','editor') AS can_write FROM project_runs r JOIN tasks t ON t.id=r.task_id
             WHERE r.project_id=%s AND r.item_id=%s ORDER BY t.created DESC,t.id DESC""",
             (project_id, identity),
         ).fetchall()
@@ -392,20 +392,20 @@ def _prepare_run(db, project_id, identity, body, user):
     from .jobs import _request, _replay
 
     request, request_hash = _request(NewTask(
-        workspace_id=personal_storage(user),
+        data_owner=personal_owner(user),
         prompt=prompt,
         attachments=attachments,
         idempotency_key="project:" + str(body.request_id),
     ), user)
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(request.workspace_id),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(request.data_owner),))
     replay = _replay(db, request, user, request_hash)
     prepared = None
     if not replay:
         from .jobs import check_limits
 
-        check_limits(db, user["id"], request.workspace_id)
-        prepared = prepare(db, request.attachments, destination=request.workspace_id)
+        check_limits(db, user["id"], request.data_owner)
+        prepared = prepare(db, request.attachments, destination=request.data_owner)
     return replay, request, snapshot, prepared
 
 
@@ -421,7 +421,7 @@ def _publish_run(db, project_id, identity, body, user, prepared):
         if not task:
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
     else:
-        validate(db, attachments, destination=request.workspace_id)
+        validate(db, attachments, destination=request.data_owner)
         task = submit(request, user, transaction=db, snapshots=attachments)
     db.execute(
         "INSERT INTO project_runs(task_id,project_id,item_id,request_id,snapshot) VALUES(%s,%s,%s,%s,%s)",

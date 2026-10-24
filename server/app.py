@@ -136,6 +136,9 @@ async def boundaries(request: Request, call_next):
             return JSONResponse({"detail": "Ungültiger Ursprung."}, status_code=403)
     request_id = uuid4().hex
     try:
+        if request.url.path.startswith(('/api/', '/bridge/')):
+            from .sync_migration import reject_scope
+            reject_scope(request)
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         buffered = request.method in ("POST", "PUT") and (

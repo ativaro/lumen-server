@@ -29,7 +29,7 @@ class Labels(BaseModel):
 @router.put("/{identity}/labels")
 def save(identity: UUID, body: Labels, user=Depends(current_user)):
     row = original(identity, user)
-    access(user, row["workspace_id"], True)
+    access(user, row["data_owner"], True)
     with connection(user["id"]) as db:
         current = db.execute(
             "SELECT family FROM files WHERE id=%s AND current AND NOT trashed FOR UPDATE", (identity,)
@@ -38,8 +38,8 @@ def save(identity: UUID, body: Labels, user=Depends(current_user)):
             raise HTTPException(409, "Dieses Foto wurde inzwischen ersetzt oder entfernt.")
         if body.revision == 0:
             result = db.execute(
-                "INSERT INTO photo_labels(family,workspace_id,caption,rating) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING revision,updated",
-                (row["family"], row["workspace_id"], body.caption, body.rating),
+                "INSERT INTO photo_labels(family,data_owner,caption,rating) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING revision,updated",
+                (row["family"], row["data_owner"], body.caption, body.rating),
             ).fetchone()
         else:
             result = db.execute(

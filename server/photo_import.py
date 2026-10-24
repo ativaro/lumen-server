@@ -38,10 +38,10 @@ class Scan(BaseModel):
 
 
 def manifest(db, identity, write=False):
-    row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=%s", (identity,)).fetchone()
+    row = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM photo_imports WHERE id=%s", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Import nicht gefunden.")
-    if write and db.execute("SELECT lumen_role(%s) AS role", (row["workspace_id"],)).fetchone()[
+    if write and db.execute("SELECT lumen_data_role(%s) AS role", (row["data_owner"],)).fetchone()[
         "role"
     ] not in ("manager", "editor"):
         raise HTTPException(403, "Dieser Bereich ist schreibgeschützt.")
@@ -61,10 +61,10 @@ def source_root(row, user):
 
 @router.post("")
 def scan(body: Scan, user=Depends(current_user)):
-    workspace = upload_destination(user, body.folder_id)
+    owner = upload_destination(user, body.folder_id)
     destination = target(category="photos")
     with connection(user["id"]) as db:
-        body.folder_id = library_destination(db, workspace, body.folder_id)
+        body.folder_id = library_destination(db, owner, body.folder_id)
         if body.album_id:
             get_album(db, body.album_id, write=True)
     fd, source, root_info = open_source(body.source_id, body.path, user, True)
@@ -123,18 +123,18 @@ def scan(body: Scan, user=Depends(current_user)):
     try:
         from .context import ensure_audience
         with connection(user["id"]) as db:
-            ensure_audience(db, [source["workspace_id"]], workspace)
+            ensure_audience(db, [source["data_owner"]], owner)
         walk(fd, body.path)
     finally:
         os.close(fd)
     identity = uuid4()
     with connection(user["id"]) as db:
-        check_quota(db, workspace, 0)
+        check_quota(db, owner, 0)
         db.execute(
-            "INSERT INTO photo_imports(id,workspace_id,source_id,source_path,source_device,source_inode,storage_target,folder_id,album_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO photo_imports(id,data_owner,source_id,source_path,source_device,source_inode,storage_target,folder_id,album_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 identity,
-                workspace,
+                owner,
                 body.source_id,
                 body.path,
                 root_info.st_dev,
@@ -146,10 +146,10 @@ def scan(body: Scan, user=Depends(current_user)):
         )
         for position, item in enumerate(sorted(items, key=lambda v: v["path"])):
             db.execute(
-                "INSERT INTO photo_import_items(import_id,workspace_id,position,path,size,stamp,mime,state,error) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                "INSERT INTO photo_import_items(import_id,data_owner,position,path,size,stamp,mime,state,error) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     identity,
-                    workspace,
+                    owner,
                     position,
                     item["path"],
                     item["size"],
@@ -196,7 +196,7 @@ def report(identity: UUID, after: int = Query(-1, ge=-1), user=Depends(current_u
             "SELECT name FROM storage_targets WHERE id=%s", (row["storage_target"],)
         ).fetchone()
     return {
-        **{key:value for key,value in row.items() if key != "workspace_id"},
+        **{key:value for key,value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")},
         "storage_name": storage["name"],
         "summary": summary,
         "previews_pending": pending_previews,
@@ -220,7 +220,7 @@ def start(identity: UUID, body: Start, user=Depends(current_user)):
         row = manifest(db, identity, True)
         task = submit(
             NewTask(
-                workspace_id=row["workspace_id"],
+                data_owner=row["data_owner"],
                 kind="photo_import",
                 photo_import_id=identity,
                 prompt="Lumen Fotos: Ordner importieren",
@@ -233,10 +233,10 @@ def start(identity: UUID, body: Start, user=Depends(current_user)):
         return result
 
 
-def validate(identity, workspace, user):
+def validate(identity, owner, user):
     with connection(user["id"]) as db:
         row = manifest(db, identity, True)
-        if row["workspace_id"] != workspace:
+        if row["data_owner"] != owner:
             raise HTTPException(403, "Import gehört zu einem anderen Projekt.")
         copying = db.execute(
             "SELECT 1 FROM photo_import_items WHERE import_id=%s AND state IN ('pending','failed') LIMIT 1",
@@ -245,9 +245,9 @@ def validate(identity, workspace, user):
         if copying:
             if row["folder_id"] is None:
                 raise HTTPException(409, "Dieser Import hat noch kein Photos-Verzeichnis. Bitte eine neue Importvorschau erstellen.")
-            library_destination(db, workspace, row["folder_id"])
+            library_destination(db, owner, row["folder_id"])
             if row["album_id"]:
-                get_album(db, row["album_id"], workspace, write=True)
+                get_album(db, row["album_id"], owner, write=True)
     if copying:
         os.close(source_root(row, user))
         target(row["storage_target"])
@@ -256,7 +256,7 @@ def validate(identity, workspace, user):
 
 def process(task, check, progress):
     user = {"id": task["actor_id"]}
-    row = validate(task["photo_import_id"], task["workspace_id"], user)
+    row = validate(task["photo_import_id"], task["data_owner"], user)
     with connection(user["id"]) as db:
         items = db.execute(
             "SELECT * FROM photo_import_items WHERE import_id=%s AND state IN ('pending','failed') ORDER BY position",
@@ -349,15 +349,15 @@ def copy_item(row, item, task, user, check):
             ).fetchone()
             if not valid:
                 raise RuntimeError("Auftrag abgebrochen.")
-            check_quota(db, row["workspace_id"], 0)
+            check_quota(db, row["data_owner"], 0)
             source_row = db.execute(
-                "SELECT id,workspace_id FROM sources WHERE id=%s FOR SHARE",
+                "SELECT id,data_owner FROM sources WHERE id=%s FOR SHARE",
                 (row["source_id"],),
             ).fetchone()
             if not source_row:
                 raise HTTPException(403, "Die Importquelle ist nicht mehr freigegeben.")
             from .context import ensure_audience
-            ensure_audience(db, [source_row["workspace_id"]], row["workspace_id"])
+            ensure_audience(db, [source_row["data_owner"]], row["data_owner"])
             os.close(source_root(row, user))
             current = db.execute(
                 "SELECT state FROM photo_import_items WHERE import_id=%s AND position=%s FOR UPDATE",
@@ -365,34 +365,34 @@ def copy_item(row, item, task, user, check):
             ).fetchone()
             if current["state"] not in ("pending", "failed"):
                 return
-            library_destination(db, row["workspace_id"], row["folder_id"])
+            library_destination(db, row["data_owner"], row["folder_id"])
             if row["album_id"]:
                 get_album(db, row["album_id"], write=True)
             old = db.execute(
-                f"SELECT id,family FROM files WHERE workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
-                (row["workspace_id"], digest),
+                f"SELECT id,family FROM files WHERE data_owner=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) AND sha256=%s ORDER BY created,id LIMIT 1",
+                (row["data_owner"], digest),
             ).fetchone()
             state = "duplicate" if old else "imported"
             if not old:
                 name = PurePosixPath(item["path"]).name
                 if db.execute(
-                    "SELECT id FROM files WHERE workspace_id=%s AND name=%s AND folder_id IS NOT DISTINCT FROM %s AND current AND NOT trashed AND purpose='user'",
-                    (row["workspace_id"], name, row["folder_id"]),
+                    "SELECT id FROM files WHERE data_owner=%s AND name=%s AND folder_id IS NOT DISTINCT FROM %s AND current AND NOT trashed AND purpose='user'",
+                    (row["data_owner"], name, row["folder_id"]),
                 ).fetchone():
                     raise HTTPException(
                         409, "Dateiname bereits vorhanden. Bitte einen anderen Zielordner wählen."
                     )
                 identity = uuid5(row["id"], str(item["position"]))
-                check_quota(db, row["workspace_id"], size)
+                check_quota(db, row["data_owner"], size)
                 object_key = str(
                     uuid5(UUID(str(task["id"])), f"import:{task['generation']}:{item['position']}")
                 )
                 Objects(target(row["storage_target"])).put(object_key, out)
                 old = db.execute(
-                    "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,folder_id,storage_target,storage_key) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,family",
+                    "INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,folder_id,storage_target,storage_key) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id,family",
                     (
                         identity,
-                        row["workspace_id"],
+                        row["data_owner"],
                         user["id"],
                         name,
                         item["mime"],
@@ -404,11 +404,11 @@ def copy_item(row, item, task, user, check):
                         object_key,
                     ),
                 ).fetchone()
-                event(db, row["workspace_id"], "file.created", {"id": str(identity)})
+                event(db, row["data_owner"], "file.created", {"id": str(identity)})
             if row["album_id"]:
                 changed = db.execute(
-                    "INSERT INTO photo_album_items(album_id,workspace_id,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                    (row["album_id"], row["workspace_id"], old["family"], old["id"]),
+                    "INSERT INTO photo_album_items(album_id,data_owner,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (row["album_id"], row["data_owner"], old["family"], old["id"]),
                 ).rowcount
                 if changed:
                     db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (row["album_id"],))

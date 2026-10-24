@@ -51,7 +51,7 @@ def configured(plan):
 def folder_binding(db,source):
     chosen=source.get('trigger',{})
     if chosen.get('kind')!='folder':return None
-    row=db.execute('SELECT id,workspace_id,revision FROM file_folders WHERE id=%s AND NOT trashed',(UUID(chosen['folder_id']),)).fetchone()
+    row=db.execute('SELECT id,data_owner,revision FROM file_folders WHERE id=%s AND NOT trashed',(UUID(chosen['folder_id']),)).fetchone()
     if not row:raise HTTPException(404,'Der Drive-Ordner ist nicht mehr freigegeben.')
     if row['revision']!=chosen['revision']:raise HTTPException(409,'Der Drive-Ordner wurde geändert. Bitte erneut auswählen und testen.')
     if chosen.get('recursive'):
@@ -64,7 +64,7 @@ def folder_binding(db,source):
 
 def folder_file(db,folder,ref):
     folders=folder.get('folders',[folder['id']])
-    row=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=%s AND workspace_id=%s AND folder_id=ANY(%s::uuid[]) AND purpose='user' AND current AND NOT trashed",(UUID(ref['id']),folder['workspace_id'],folders)).fetchone()
+    row=db.execute("SELECT id,family,version,revision,sha256 FROM files WHERE id=%s AND data_owner=%s AND folder_id=ANY(%s::uuid[]) AND purpose='user' AND current AND NOT trashed",(UUID(ref['id']),folder['data_owner'],folders)).fetchone()
     if not row or row['version']!=ref['revision']:raise HTTPException(409,'Die ausgewählte Datei gehört nicht mehr in dieser Fassung zum Drive-Ordner.')
     return dict(id=str(row['id']),family=str(row['family']),revision=row['version'],file_revision=row['revision'],sha256=row['sha256'])
 
@@ -195,17 +195,17 @@ def project_audience(db,plan,target,contents=None):
     recipients=db.execute('SELECT user_id FROM project_collection_members WHERE project_id=%s UNION SELECT owner_id AS user_id FROM project_collections WHERE id=%s',(target,target)).fetchall()
     for ref in references(plan)+([r for r in contents['refs'] if r['kind']!='url'] if contents else []):
         table={'note':'documents','file':'files','conversation':'tasks'}[ref['kind']]
-        row=db.execute('SELECT workspace_id FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
+        row=db.execute('SELECT data_owner FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
         if not row:raise HTTPException(403,'Quelle nicht mehr freigegeben.')
         for member in recipients:
-            if not db.execute('SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s',(row['workspace_id'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
+            if not db.execute('SELECT 1 FROM lumen_data_members(%s) WHERE user_id=%s',(row['data_owner'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
     source=config(plan['nodes'][0])
     if contents:
         for member in recipients:
             for identity in contents['projects']:
                 if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(identity),member['user_id'],UUID(identity),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')
             for ref in contents['refs']:
-                if ref['kind']=='url' and not db.execute('SELECT 1 FROM project_web_links w JOIN memberships m ON m.workspace_id=w.workspace_id WHERE w.id=%s AND m.user_id=%s',(UUID(ref['id']),member['user_id'])).fetchone():raise HTTPException(403,'Die Webadresse ist nicht für alle Zielprojektmitglieder freigegeben.')
+                if ref['kind']=='url' and not db.execute('SELECT 1 FROM project_web_links w CROSS JOIN LATERAL lumen_data_members(w.data_owner) m WHERE w.id=%s AND m.user_id=%s',(UUID(ref['id']),member['user_id'])).fetchone():raise HTTPException(403,'Die Webadresse ist nicht für alle Zielprojektmitglieder freigegeben.')
     if source['kind']=='project':
         for member in recipients:
             if not db.execute('SELECT 1 FROM project_collections WHERE id=%s AND (owner_id=%s OR EXISTS(SELECT 1 FROM project_collection_members WHERE project_id=%s AND user_id=%s))',(UUID(source['project_id']),member['user_id'],UUID(source['project_id']),member['user_id'])).fetchone():raise HTTPException(403,'Das Quellprojekt ist nicht für alle Zielprojektmitglieder freigegeben.')

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from server import jobs
 from server.app import app
-from server.content import personal_storage
+from server.content import personal_owner
 from server.db import connection
 from test_auth import account
 from test_desktop_app_session import paired
@@ -34,7 +34,7 @@ def creation(request, monkeypatch, tmp_path):
         return client, principal(client), '/api/tasks', {
             'kind': 'summary', 'prompt': 'Synthetic creation 世界', 'idempotency_key': str(uuid4()),
         }
-    photo = upload(client, user['workspace_id'])
+    photo = upload(client, user['data_owner'])
     routes = {'analyze': '/api/photos/discover/analyze/' + photo['id'],
               'edit': '/api/photos/' + photo['id'] + '/variants',
               'ocr': '/api/photos/' + photo['id'] + '/text',
@@ -88,7 +88,7 @@ def test_normal_response_preserves_enrichment_and_replay(creation):
     assert task['can_write'] is True and task['can_control'] is True
     assert {'routine_name', 'routine_enabled', 'current_routine_revision', 'project_item_id',
             'project_item_title', 'project_kind', 'conversation_title', 'project_context'} <= task.keys()
-    assert not {'workspace_id', 'workspace_title', 'session_hash', 'contract_hash'} & task.keys()
+    assert not {'data_owner', 'workspace_title', 'session_hash', 'contract_hash'} & task.keys()
     after = snapshot()
     assert len(after['tasks']) == len(before['tasks']) + 1
     assert len(after['outbox']) == len(before['outbox']) + 1
@@ -215,7 +215,7 @@ def test_task_request_conflict_remains_409(creation):
         other.raise_for_status()
         path = path.replace(manifest['id'], other.json()['id'])
     else:
-        other = upload(client, personal_storage(actor), 'Other.png')
+        other = upload(client, personal_owner(actor), 'Other.png')
         path = path.replace(first.json()['media_file'], other['id'])
     before = snapshot()
     response = client.post(path, json=body)
@@ -240,8 +240,8 @@ def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, 
     monkeypatch.setattr('server.photo_analysis.ready', lambda: True)
     monkeypatch.setattr('server.photo_ocr.ready', lambda: True)
     client, user = account()
-    photo = upload(client, user['workspace_id'])
-    task = jobs.submit(jobs.NewTask(workspace_id=user['workspace_id'], kind=kind,
+    photo = upload(client, user['data_owner'])
+    task = jobs.submit(jobs.NewTask(data_owner=user['data_owner'], kind=kind,
                        media_file=photo['id'], prompt='Existing preview', idempotency_key=str(uuid4())), principal(client))
     before = snapshot()
     if expire:
@@ -286,7 +286,7 @@ def test_native_photo_submission_keeps_its_explicit_tasks_gate(monkeypatch, tmp_
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setattr('server.photos.ready', lambda: True)
     owner, user, device, native = paired()
-    photo = upload(owner, user['workspace_id'])
+    photo = upload(owner, user['data_owner'])
     grant = '/api/devices/' + device['id'] + '/data-access'
     body = {'kind': 'photo_process', 'media_file': photo['id'], 'prompt': 'Native photo', 'idempotency_key': str(uuid4())}
     for areas in [['photos'], ['photos', 'tasks']]:

@@ -40,7 +40,7 @@ def personal_manager(user):
 
 def mobile_access(db, user, kind, row):
     from .files import mobile_folder_access
-    mobile_folder_access(db, user, row['workspace_id'], row['id'] if kind == 'folder' else row['folder_id'])
+    mobile_folder_access(db, user, row['data_owner'], row['id'] if kind == 'folder' else row['folder_id'])
 
 
 def manager(db, kind, identity, revision, user):
@@ -51,7 +51,7 @@ def manager(db, kind, identity, revision, user):
         lock(db, user, 'drive'); lock(db, user, 'drive_sharing')
     row, resource = target(db, kind, identity)
     mobile_access(db, user, kind, row)
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["workspace_id"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
     row, resource = target(db, kind, identity)
     if not db.execute("SELECT lumen_drive_can_share(%s,%s) AS allowed", (kind,resource)).fetchone()["allowed"]:
         raise HTTPException(403, "Nur der Eigentümer kann diese Freigaben ändern.")
@@ -65,7 +65,7 @@ def manager(db, kind, identity, revision, user):
 def view(db, kind, identity, user):
     row, resource = target(db, kind, identity)
     mobile_access(db, user, kind, row)
-    db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["workspace_id"]),))
+    db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
     row, resource = target(db, kind, identity)
     mobile_access(db, user, kind, row)
     direct = db.execute("SELECT id,recipient_id,created,role FROM drive_shares WHERE resource_kind=%s AND resource_id=%s ORDER BY created,id", (kind,resource)).fetchall()
@@ -79,7 +79,7 @@ def view(db, kind, identity, user):
     people = {r["recipient_id"] for r in direct+inherited}
     # Resolve only authorized IDs, never offer a server-wide account directory.
     with connection() as lookup:
-        owner = lookup.execute("SELECT u.id,u.name FROM users u JOIN workspaces w ON w.owner_id=u.id WHERE w.id=%s", (row["workspace_id"],)).fetchone()
+        owner = lookup.execute("SELECT id,name FROM users WHERE id=%s", (row["data_owner"].user_id,)).fetchone()
         names = {r["id"]:r for r in lookup.execute("SELECT id,name,email FROM users WHERE id=ANY(%s::uuid[])", (list(people),)).fetchall()}
     def member(grant):
         return dict(id=grant["id"],recipient=names[grant["recipient_id"]],created=grant["created"],role=grant["role"])
@@ -108,7 +108,7 @@ def add(kind: Kind, identity: UUID, body: Share, user=Depends(current_user)):
         share = db.execute("""INSERT INTO drive_shares(id,resource_kind,resource_id,owner_id,recipient_id,role)
             VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(resource_kind,resource_id,recipient_id)
             DO UPDATE SET role=excluded.role,id=CASE WHEN drive_shares.role=excluded.role THEN drive_shares.id ELSE excluded.id END RETURNING id,created,role""", (uuid4(),kind,resource,user["id"],person["id"],body.role)).fetchone()
-        event(db,row["workspace_id"],"drive.share_changed",{"kind":kind,"id":str(identity)})
+        event(db,row["data_owner"],"drive.share_changed",{"kind":kind,"id":str(identity)})
         return dict(share,recipient=person)
 
 
@@ -118,13 +118,13 @@ def remove(kind: Kind, identity: UUID, share: UUID, revision: int = Query(ge=1),
         row, resource = manager(db,kind,identity,revision,user)
         if not db.execute("DELETE FROM drive_shares WHERE id=%s AND resource_kind=%s AND resource_id=%s RETURNING id", (share,kind,resource)).fetchone():
             raise HTTPException(409, "Freigabe inzwischen geändert. Bitte neu laden.")
-        event(db,row["workspace_id"],"drive.share_changed",{"kind":kind,"id":str(identity)})
+        event(db,row["data_owner"],"drive.share_changed",{"kind":kind,"id":str(identity)})
     return {"ok":True}
 
 
 def write_access(db, scope, *, file=None, folder=None):
     if file is not None:
-        allowed=db.execute("SELECT lumen_drive_file_write(workspace_id,family) AS yes FROM files WHERE id=%s AND workspace_id=%s AND purpose='user'",(file,scope)).fetchone()
+        allowed=db.execute("SELECT lumen_drive_file_write(data_owner,family) AS yes FROM files WHERE id=%s AND data_owner=%s AND purpose='user'",(file,scope)).fetchone()
     else:
         allowed=db.execute("SELECT lumen_drive_folder_write(%s,%s) AS yes",(scope,folder)).fetchone()
     if not allowed or not allowed["yes"]:

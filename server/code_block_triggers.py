@@ -129,12 +129,12 @@ def observation(db,plan,previous=None,user=None,now=None):
     if kind=='folder':
         folder=sources.folder_binding(db,source)
         # Cursor/run insertion share Drive's event lock; effects use separate writers.
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(folder['workspace_id']),))
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(str(folder['data_owner']),))
         folder=sources.folder_binding(db,source)
-        high=db.execute('SELECT coalesce(max(id),0) AS id FROM events WHERE workspace_id=%s',(folder['workspace_id'],)).fetchone()['id']
+        high=db.execute('SELECT coalesce(max(id),0) AS id FROM events WHERE data_owner=%s',(folder['data_owner'],)).fetchone()['id']
         result=dict(folder_id=str(folder['id']),folder_revision=folder['revision'],event_id=high)
         if previous is None:return result
-        page=db.execute('SELECT id,kind,payload FROM events WHERE workspace_id=%s AND id>%s AND id<=%s ORDER BY id LIMIT %s',(folder['workspace_id'],previous['event_id'],high,FOLDER_EVENT_PAGE)).fetchall()
+        page=db.execute('SELECT id,kind,payload FROM events WHERE data_owner=%s AND id>%s AND id<=%s ORDER BY id LIMIT %s',(folder['data_owner'],previous['event_id'],high,FOLDER_EVENT_PAGE)).fetchall()
         result['event_id']=page[-1]['id'] if page else high
         candidates=[]
         for event in page:
@@ -146,8 +146,8 @@ def observation(db,plan,previous=None,user=None,now=None):
         rows=db.execute("""SELECT original.id AS event_file_id,original.version AS event_version,
             head.id,head.family,head.version,head.revision,head.sha256 FROM files original
             JOIN files head ON head.family=original.family AND head.current
-            WHERE original.id=ANY(%s::uuid[]) AND head.workspace_id=%s
-            AND head.folder_id=ANY(%s::uuid[]) AND head.purpose='user' AND NOT head.trashed""",([v[1] for v in candidates],folder['workspace_id'],folder.get('folders',[folder['id']]))).fetchall()
+            WHERE original.id=ANY(%s::uuid[]) AND head.data_owner=%s
+            AND head.folder_id=ANY(%s::uuid[]) AND head.purpose='user' AND NOT head.trashed""",([v[1] for v in candidates],folder['data_owner'],folder.get('folders',[folder['id']]))).fetchall()
         current={row['event_file_id']:row for row in rows}
         for event_id,identity,event_kind,payload in candidates:
             if identity not in current:continue

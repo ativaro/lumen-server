@@ -34,7 +34,7 @@ def selections(db, category, user):
     if category=='file':
         drive,photos=file_permissions(db,user)
         return db.execute("""SELECT id,name AS title,version AS revision FROM files WHERE purpose='user'
-            AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(workspace_id,folder_id) THEN %s ELSE %s END
+            AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN %s ELSE %s END
             ORDER BY name,id LIMIT 100""",(photos,drive)).fetchall()
     queries = {
         'file': "SELECT id,name AS title,version AS revision FROM files WHERE purpose='user' AND current AND NOT trashed ORDER BY name,id LIMIT 100",
@@ -86,12 +86,12 @@ def event_sources(category:Literal['file','note','project','message','calendar',
             if category=='file':
                 drive,photos=file_permissions(db,principal)
                 folders=db.execute('''SELECT id,name AS title,revision FROM file_folders WHERE NOT trashed
-                    AND CASE WHEN lumen_photo_contains(workspace_id,id) THEN %s ELSE %s END ORDER BY name,id LIMIT 100''',(photos,drive)).fetchall()
+                    AND CASE WHEN lumen_photo_contains(data_owner,id) THEN %s ELSE %s END ORDER BY name,id LIMIT 100''',(photos,drive)).fetchall()
                 if folder_id:
                     folder=next((f for f in folders if f['id']==folder_id),None)
                     if not folder:raise HTTPException(404,'Drive-Ordner nicht verfügbar.')
                     allowed=db.execute("""SELECT id,name AS title,version AS revision FROM files WHERE folder_id=%s
-                        AND purpose='user' AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(workspace_id,folder_id)
+                        AND purpose='user' AND current AND NOT trashed AND CASE WHEN lumen_photo_contains(data_owner,folder_id)
                         THEN %s ELSE %s END ORDER BY name,id LIMIT 100""",(folder_id,photos,drive)).fetchall()
             for row in allowed:
                 if category=='project':value=dict(kind='project',project_id=str(row['id']),revision=row['revision'],trigger=dict(kind='project',event='any'))

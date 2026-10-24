@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
-from .content import personal_storage
+from .content import personal_owner
 from .project_collections import project as collection
 from .db import connection
 from .findings import Finding
@@ -100,7 +100,7 @@ def configuration(project_id: UUID, user=Depends(current_user)):
             if row
             else None
         )
-        return dict(routine={k: v for k, v in row.items() if k != "workspace_id"} if row else None, latest=latest)
+        return dict(routine={k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} if row else None, latest=latest)
 
 
 @router.put("/{project_id}/watch")
@@ -132,11 +132,11 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
                 raise HTTPException(409, "Das Projektziel wurde geändert. Bitte neu laden.")
         if not row:
             row = db.execute(
-                """INSERT INTO routines(id,user_id,workspace_id,project_id,name,kind,prompt,trigger,interval_minutes,
+                """INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,
                 cron,timezone,watch_project) VALUES(%s,%s,%s,%s,'Lumen Mitdenken','assistant',
                 'Prüfe die Auswirkungen auf das Projektziel.','document.changed',15,'0 9 * * *',%s,true)
                 RETURNING *""",
-                (uuid4(), user["id"], personal_storage(user), project_id, body.timezone),
+                (uuid4(), user["id"], personal_owner(user), project_id, body.timezone),
             ).fetchone()
         saved = db.execute(
             """UPDATE routines SET enabled=%s,source_ids=%s,timezone=%s,quiet_start=%s,quiet_end=%s,
@@ -150,7 +150,7 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
                 row["id"],
             ),
         ).fetchone()
-        return {k: v for k, v in saved.items() if k != "workspace_id"}
+        return {k: v for k, v in saved.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 def dispatch(db, routine, now):
@@ -162,7 +162,7 @@ def dispatch(db, routine, now):
     if latest <= routine["last_event"]:
         return
     try:
-        destination = personal_storage({"id": routine["user_id"]})
+        destination = personal_owner({"id": routine["user_id"]})
         # Scheduler's connection is privileged; read context under the real actor's RLS.
         with connection(routine["user_id"]) as scoped:
             snapshot, _, _ = capture(scoped, routine["project_id"], routine["source_ids"])
@@ -178,7 +178,7 @@ def dispatch(db, routine, now):
     task_id = uuid4()
     occurrence = f"watch:{routine['id']}:{routine['revision']}:{latest}"
     inserted = db.execute(
-        """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,
+        """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
         routine_id,routine_revision,context_ids,conversation_id,watch_snapshot)
         VALUES(%s,%s,%s,'Lumen Mitdenken',%s,'assistant',%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
@@ -259,8 +259,8 @@ def record(db, task, evaluation):
     if not routine:
         raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(routine["project_id"]),))
-    for row in db.execute("SELECT DISTINCT workspace_id FROM documents WHERE id=ANY(%s::uuid[]) ORDER BY workspace_id", (task["context_ids"],)).fetchall():
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["workspace_id"]),))
+    for row in db.execute("SELECT DISTINCT data_owner FROM documents WHERE id=ANY(%s::uuid[]) ORDER BY data_owner", (task["context_ids"],)).fetchall():
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
     validate(db, task)
     old = {
         r["key"]: r
@@ -274,14 +274,14 @@ def record(db, task, evaluation):
         previous = old.get(item.key)
         changed |= not previous or (not previous["active"] and previous["feedback"] == "open")
         db.execute(
-            """INSERT INTO routine_findings(routine_id,workspace_id,key,title,detail,due,evidence,next_step,task_id)
+            """INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,due,evidence,next_step,task_id)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(routine_id,key) DO UPDATE SET
             title=excluded.title,detail=excluded.detail,due=excluded.due,evidence=excluded.evidence,
             next_step=excluded.next_step,task_id=excluded.task_id,active=true,updated=now(),
             revision=routine_findings.revision+1""",
             (
                 task["routine_id"],
-                task["workspace_id"],
+                task["data_owner"],
                 item.key,
                 item.title,
                 item.detail,
@@ -318,7 +318,7 @@ def suggestions(project_id: UUID, user=Depends(current_user)):
         except (RuntimeError, HTTPException):
             return []
         return [
-            {k: v for k, v in row.items() if k not in ("watch_snapshot", "context_ids", "routine_revision", "workspace_id")}
+            {k: v for k, v in row.items() if k not in ("watch_snapshot", "context_ids", "routine_revision", "data_owner")}
             for row in rows
         ]
 

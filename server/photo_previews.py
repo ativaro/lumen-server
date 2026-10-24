@@ -42,7 +42,7 @@ def analysis_task(db, photo, user, *, key, background=False):
     existing = db.execute("""SELECT * FROM tasks WHERE media_file=%s AND kind='photo_analyze'
       AND state IN ('queued','running','paused','pause_requested') ORDER BY created DESC,id DESC LIMIT 1""",
       (photo['id'],)).fetchone() if not replay else None
-    return existing or submit(NewTask(workspace_id=photo['workspace_id'], kind='photo_analyze',
+    return existing or submit(NewTask(data_owner=photo['data_owner'], kind='photo_analyze',
         prompt='Personen und Motive erkennen: ' + photo['name'], media_file=photo['id'],
         idempotency_key=key, photo_background=background), user, transaction=db)
 
@@ -66,14 +66,14 @@ def tick():
                 CASE WHEN p.file_id IS NULL THEN 'photo_process' ELSE 'photo_analyze' END AS kind,
                 CASE WHEN p.file_id IS NULL THEN 0 ELSE 1 END AS priority,
                 (SELECT max(prior.created) FROM tasks prior WHERE prior.actor_id=actor.id AND prior.photo_background) AS last_scheduled
-              FROM files f JOIN workspaces w ON w.id=f.workspace_id
-              JOIN photo_libraries library ON library.workspace_id=f.workspace_id AND library.enabled
+              FROM files f
+              JOIN photo_libraries library ON library.data_owner=f.data_owner AND library.enabled
               LEFT JOIN photos p ON p.file_id=f.id
               LEFT JOIN photo_analysis a ON a.file_id=f.id
               """ + ANALYSIS_HISTORY + """
-              JOIN LATERAL (SELECT u.id FROM memberships m JOIN users u ON u.id=m.user_id
-                WHERE m.workspace_id=w.id AND m.role='manager' AND u.active
-                ORDER BY (u.id=w.owner_id) DESC,u.id LIMIT 1) actor ON true
+              JOIN LATERAL (SELECT u.id FROM users u
+                WHERE u.active AND lumen_data_actor_role(f.data_owner,u.id)='manager'
+                ORDER BY (u.id=(f.data_owner).user_id) DESC,u.id LIMIT 1) actor ON true
               WHERE """ + photos.ELIGIBLE + """ AND f.mime LIKE 'image/%%'
               AND ((p.file_id IS NULL AND NOT EXISTS(SELECT 1 FROM tasks t WHERE
                   (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
@@ -102,10 +102,10 @@ def tick():
                         task = photos.submit_preview(db, photo, user,
                             key="photo-auto-v1:" + str(photo["id"]), background=True)
                     else:
-                        if not db.execute("SELECT 1 FROM photo_libraries WHERE workspace_id=%s AND enabled AND auto_analysis",
-                                          (photo['workspace_id'],)).fetchone():
+                        if not db.execute("SELECT 1 FROM photo_libraries WHERE data_owner=%s AND enabled AND auto_analysis",
+                                          (photo['data_owner'],)).fetchone():
                             continue
-                        if not db.execute("SELECT 1 FROM files f JOIN photo_libraries library ON library.workspace_id=f.workspace_id "
+                        if not db.execute("SELECT 1 FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner "
                                           + ANALYSIS_HISTORY + " WHERE f.id=%s AND (" + ANALYSIS_STATE + ")='pending'"
                                           " AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)",
                                           (photo['id'],)).fetchone():

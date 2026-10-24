@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from .auth import current_user
 from .db import connection
-from .content import personal_storage, event
+from .content import personal_owner, event
 from .devices import device_user, require
 from psycopg.types.json import Jsonb
 
@@ -35,7 +35,7 @@ def publish(db, user_id, storage, title, body='', *, kind: Kind = 'message', key
     reference = Origin.model_validate(origin).model_dump(mode='json',exclude_none=True) if origin else {}
     from .notification_delivery import settings, schedule
     delivery=delivery or settings(db,{'id':user_id})
-    row = db.execute('''INSERT INTO notifications(user_id,workspace_id,title,body,kind,source_key,task_id,origin,attention,proactive,visible_after)
+    row = db.execute('''INSERT INTO notifications(user_id,data_owner,title,body,kind,source_key,task_id,origin,attention,proactive,visible_after)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(user_id,source_key) WHERE source_key IS NOT NULL DO UPDATE SET
         title=excluded.title,body=excluded.body,kind=excluded.kind,task_id=excluded.task_id,origin=excluded.origin,
@@ -77,10 +77,10 @@ def send(body, user, key, task_id=None):
         get_task(task_id, user)
         reference = {'kind': 'task', 'id': str(task_id)}
     with connection(user['id']) as db:
-        identity = publish(db, user['id'], personal_storage(user), body.title, body.body,
+        identity = publish(db, user['id'], personal_owner(user), body.title, body.body,
                            kind=body.kind, key=key, task_id=task_id, origin=reference,
                            attention=body.kind in ('question', 'problem'))
-        return {key: value for key, value in db.execute('SELECT * FROM notifications WHERE id=%s', (identity,)).fetchone().items() if key != 'workspace_id'}
+        return {key: value for key, value in db.execute('SELECT * FROM notifications WHERE id=%s', (identity,)).fetchone().items() if key not in ('data_owner', 'owner_user_id', 'owner_project_id')}
 
 
 class Preferences(BaseModel):
@@ -131,7 +131,7 @@ def proactive(db, task, evaluation, visible_after, summary=""):
     findings = evaluation.findings if evaluation is not None else []
     title = findings[0].title if len(findings) == 1 else task["title"]
     body = ("\n\n".join(item.title + "\n" + item.detail for item in findings) or summary)[:2000]
-    identity = publish(db, task['actor_id'], task['workspace_id'], title[:300], body,
+    identity = publish(db, task['actor_id'], task['data_owner'], title[:300], body,
                        kind='suggestion', key='routine:' + str(task['routine_id']) if task.get('routine_id') else None,
                        task_id=task['id'], attention=True, proactive=True, visible_after=visible_after)
     from .notification_delivery import settings
@@ -161,7 +161,7 @@ def remind(body, user):
             422, "Bitte einen zukünftigen Zeitpunkt mit Zeitzone innerhalb eines Jahres wählen."
         )
     with connection(user["id"]) as db:
-        storage = personal_storage(user)
+        storage = personal_owner(user)
         from .notification_delivery import settings, schedule
         delivery=settings(db,user)
         existing = db.execute(
@@ -169,14 +169,14 @@ def remind(body, user):
             (user["id"], body.idempotency_key),
         ).fetchone()
         if existing:
-            return {k: v for k, v in existing.items() if k != "workspace_id"}
+            return {k: v for k, v in existing.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
         created = db.execute(
-            """INSERT INTO notifications(user_id,workspace_id,title,snoozed_until,reminder_key,kind)
+            """INSERT INTO notifications(user_id,data_owner,title,snoozed_until,reminder_key,kind)
             VALUES (%s,%s,%s,%s,%s,'reminder') ON CONFLICT(user_id,reminder_key) DO UPDATE SET reminder_key=EXCLUDED.reminder_key RETURNING *""",
             (user["id"], storage, body.title, body.due, body.idempotency_key),
         ).fetchone()
         schedule(db,user['id'],created['id'],'reminder',body.due,delivery)
-        return {k: v for k, v in created.items() if k != "workspace_id"}
+        return {k: v for k, v in created.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.post("/api/notifications/reminders")
@@ -264,7 +264,7 @@ def update(identity, body, user):
             if reference.get('kind') == 'service_call' and db.execute("SELECT 1 FROM service_calls WHERE id=%s AND user_id=%s AND state='pending'", (UUID(reference['id']), user['id'])).fetchone():
                 raise HTTPException(409, 'Bitte zuerst die konkrete Anfrage bestätigen oder ablehnen.')
         if all(row[key] == value for key, value in fields.items()):
-            return {k: v for k, v in row.items() if k != "workspace_id"}  # Retry after a lost response is harmless.
+            return {k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}  # Retry after a lost response is harmless.
         if row["state_revision"] != body.revision:
             raise HTTPException(
                 409, "Der Meldungszustand wurde auf einem anderen Gerät geändert. Bitte erneut wählen."
@@ -275,7 +275,7 @@ def update(identity, body, user):
             + " WHERE id=%s RETURNING *",
             (*fields.values(), identity),
         ).fetchone()
-        return {k: v for k, v in updated.items() if k != "workspace_id"}
+        return {k: v for k, v in updated.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.post("/api/notifications/{identity}")
@@ -353,7 +353,7 @@ def feed(view: Literal['open','attention','proactive','later','done','history']=
         more=len(rows)>100;rows=rows[:100]
         next_cursor=base64.urlsafe_b64encode(json.dumps([rows[-1]['rank'].isoformat(),rows[-1]['id']]).encode()).decode().rstrip('=') if more else None
         for row in rows:
-            row.pop('workspace_id');row.pop('rank')
+            row.pop('data_owner');row.pop('rank')
         return {'items':rows,'next':next_cursor}
 
 
@@ -362,4 +362,4 @@ def single(identity: int, user=Depends(current_user)):
     authorize(user)
     with connection(user['id']) as db:
         row=owned(db,identity,user)
-        return {k:v for k,v in row.items() if k!='workspace_id'}
+        return {k:v for k,v in row.items() if k!='data_owner'}

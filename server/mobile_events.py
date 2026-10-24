@@ -33,11 +33,11 @@ def resource(db, row, user):
         if found:
             area = {'note': 'notes', 'memory': 'memory_sync', 'project': 'projects'}[found['kind']]
     elif kind.startswith('file.') and identity:
-        found = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s', (identity,)).fetchone()
+        found = db.execute('SELECT purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=%s', (identity,)).fetchone()
         if found:
             area = file_area(found)
     elif kind.startswith('folder.') and identity:
-        found = db.execute('SELECT lumen_photo_contains(workspace_id,id) AS photo FROM file_folders WHERE id=%s', (identity,)).fetchone()
+        found = db.execute('SELECT lumen_photo_contains(data_owner,id) AS photo FROM file_folders WHERE id=%s', (identity,)).fetchone()
         if found:
             area = 'photos' if found['photo'] else 'drive'
     elif kind.startswith('task.') and identity and 'tasks' in user['capabilities']:
@@ -96,7 +96,7 @@ def batch(user, after, revision=None, *, session_hash, scope=None):
         db.execute("SELECT set_config('lumen.user_id',%s,true)", (str(user['id']),))
         # Writers allocate durable IDs under these same locks. Wait for existing
         # writers before advancing, including separately authorized projects.
-        keys = [str(r['id']) for r in db.execute('SELECT id FROM workspaces ORDER BY id').fetchall()]
+        keys = [str(r['data_owner']) for r in db.execute('SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner').fetchall()]
         keys += ['project:' + str(r['id']) for r in db.execute('SELECT id FROM project_collections ORDER BY id').fetchall()]
         for key in keys:
             db.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))', (key,))

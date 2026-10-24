@@ -39,10 +39,10 @@ def context_file(identity: UUID, body: TextFile, user=Depends(device_user)):
     content = body.text.encode("utf-8")
     if len(content) > 60000:
         raise HTTPException(413, "Kontextdateien dürfen höchstens 60 KB groß sein.")
-    identity = uuid5(user["workspace_id"], str(identity))
+    identity = uuid5(user["id"], "context-file:" + str(identity))
     return immutable_file(
         identity,
-        user["workspace_id"],
+        user["data_owner"],
         user,
         body.name[:140] + " · " + str(identity) + ".txt",
         content,

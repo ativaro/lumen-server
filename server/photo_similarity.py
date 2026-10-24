@@ -45,7 +45,7 @@ def prepare(body: Prepare, user=Depends(current_user)):
         if replay:
             return [public_task(row) for row in replay]
         rows = db.execute(
-            "SELECT f.id,f.workspace_id,f.name FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_role(f.workspace_id) IN ('manager','editor') AND "
+            "SELECT f.id,f.data_owner,f.name FROM files f LEFT JOIN photos p ON p.file_id=f.id WHERE lumen_data_role(f.data_owner) IN ('manager','editor') AND "
             + ELIGIBLE
             + " AND "
             + MISSING
@@ -56,7 +56,7 @@ def prepare(body: Prepare, user=Depends(current_user)):
         return [
             public_task(submit(
                 NewTask(
-                    workspace_id=row["workspace_id"],
+                    data_owner=row["data_owner"],
                     kind="photo_process",
                     media_file=row["id"],
                     prompt="Fotovergleich vorbereiten: " + row["name"],

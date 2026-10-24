@@ -27,7 +27,7 @@ def root():
 
 def process(task, check, progress):
     user = {"id": task["actor_id"]}
-    row = original(task["media_file"], user, task["workspace_id"])
+    row = original(task["media_file"], user, task["data_owner"])
     check()
     progress("Foto wird auf deinem Server verarbeitet …")
     root().mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -59,7 +59,7 @@ def process(task, check, progress):
                 try:
                     while child.poll() is None:
                         check()
-                        original(row["id"], user, task["workspace_id"])
+                        original(row["id"], user, task["data_owner"])
                         if time.monotonic() - began > timeout:
                             raise RuntimeError("Die Bildverarbeitung hat das Zeitlimit erreicht.")
                         time.sleep(0.2)
@@ -237,13 +237,13 @@ def output_ids(task):
 
 
 def publish(db, task, processed):
-    check_quota(db, task["workspace_id"], 0)
+    check_quota(db, task["data_owner"], 0)
     # The caller holds the successful generation/state transition on the task.
     # Lock the current original until metadata and both previews commit together.
     row = db.execute(
-        f"""SELECT * FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed
-                        AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE""",
-        (task["media_file"], task["workspace_id"]),
+        f"""SELECT * FROM files WHERE id=%s AND data_owner=%s AND current AND NOT trashed
+                        AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) FOR UPDATE""",
+        (task["media_file"], task["data_owner"]),
     ).fetchone()
     if not row:
         raise RuntimeError("Dieses Foto wurde während der Verarbeitung ersetzt oder entfernt.")
@@ -254,7 +254,7 @@ def publish(db, task, processed):
         identity = (previous['metadata'].get('playback_id') if previous else None) or output_ids(task)['playback']
         old = db.execute('SELECT * FROM files WHERE id=%s FOR UPDATE', (identity,)).fetchone()
         digest = hashlib.sha256(content).hexdigest()
-        check_quota(db, task['workspace_id'], max(0, len(content) - (old['size'] if old else 0)))
+        check_quota(db, task['data_owner'], max(0, len(content) - (old['size'] if old else 0)))
         destination = target(old['storage_target']) if old else target(category='photos')
         old_key = (old['storage_key'] or str(old['id'])) if old else None
         key = old_key if old and old['sha256'] == digest else str(output_ids(task)['playback'])
@@ -265,9 +265,9 @@ def publish(db, task, processed):
             if key != old_key:
                 db.execute('INSERT INTO storage_gc(target_id,key) VALUES(%s,%s) ON CONFLICT DO NOTHING', (destination['id'], old_key))
         else:
-            db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from)
+            db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,purpose,saved_from)
                           VALUES(%s,%s,%s,'playback.mp4','video/mp4',%s,%s,%s,%s,'photo_preview',%s)""",
-                       (identity, task['workspace_id'], task['actor_id'], len(content), digest, identity, destination['id'], row['id']))
+                       (identity, task['data_owner'], task['actor_id'], len(content), digest, identity, destination['id'], row['id']))
         data['playback_id'] = str(identity)
     if previous:
         old_images = {
@@ -277,7 +277,7 @@ def publish(db, task, processed):
             for kind in images
         }
         check_quota(
-            db, task["workspace_id"], max(0, sum(len(images[k]) - old_images[k]["size"] for k in images))
+            db, task["data_owner"], max(0, sum(len(images[k]) - old_images[k]["size"] for k in images))
         )
         for kind, content in images.items():
             old = old_images[kind]
@@ -299,19 +299,19 @@ def publish(db, task, processed):
             (data["width"], data["height"], Jsonb(data), VERSION, row["id"]),
         )
         return
-    check_quota(db, task["workspace_id"], sum(map(len, images.values())))
+    check_quota(db, task["data_owner"], sum(map(len, images.values())))
     destination = target(category="photos")
     identities = output_ids(task)
     for kind, content in images.items():
         identity = identities[kind]
         Objects(destination).put(str(identity), io.BytesIO(content))
         db.execute(
-            """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,
+            """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,
                       storage_target,purpose,saved_from)
                       VALUES(%s,%s,%s,%s,'image/jpeg',%s,%s,%s,%s,'photo_preview',%s)""",
             (
                 identity,
-                task["workspace_id"],
+                task["data_owner"],
                 task["actor_id"],
                 kind + ".jpg",
                 len(content),
@@ -322,14 +322,14 @@ def publish(db, task, processed):
             ),
         )
     db.execute(
-        """INSERT INTO photos(file_id,workspace_id,thumbnail_id,preview_id,width,height,metadata,processor_version)
+        """INSERT INTO photos(file_id,data_owner,thumbnail_id,preview_id,width,height,metadata,processor_version)
                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(file_id) DO UPDATE SET
                   thumbnail_id=excluded.thumbnail_id,preview_id=excluded.preview_id,width=excluded.width,
                   height=excluded.height,metadata=excluded.metadata,processor_version=excluded.processor_version,
                   processed_at=now()""",
         (
             row["id"],
-            row["workspace_id"],
+            row["data_owner"],
             identities["thumbnail"],
             identities["preview"],
             data["width"],

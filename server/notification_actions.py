@@ -26,7 +26,7 @@ class Reply(BaseModel):
 
 
 def public(row):
-    return {key: value for key, value in row.items() if key != 'workspace_id'}
+    return {key: value for key, value in row.items() if key not in ('data_owner', 'owner_user_id', 'owner_project_id')}
 
 
 @router.post('/{identity}/reply')

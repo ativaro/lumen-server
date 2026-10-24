@@ -202,7 +202,7 @@ def archive(project_id:UUID,identity:UUID,body:projects.ArchiveItem,user=Depends
 def remind(project_id:UUID,identity:UUID,body:Reminder,user=Depends(current_user)):
     from .notifications import publish
     from .notification_delivery import settings,schedule
-    from .content import personal_storage
+    from .content import personal_owner
     with access(user,project_id) as (db,project):
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('project:'+str(project_id),))
         row=item(db,project_id,identity,body.revision)
@@ -218,7 +218,7 @@ def remind(project_id:UUID,identity:UUID,body:Reminder,user=Depends(current_user
                 db.execute('DELETE FROM project_task_reminders WHERE item_id=%s AND user_id=%s',(identity,user['id']))
         else:
             reference={'kind':'project','id':str(project_id),'item_id':str(identity)}
-            notice=publish(db,user['id'],personal_storage(user),row['title'],project['title'],kind='reminder',
+            notice=publish(db,user['id'],personal_owner(user),row['title'],project['title'],kind='reminder',
                 key='project-task:'+str(identity),origin=reference,visible_after=body.due,delivery=prefs)
             db.execute('''UPDATE notifications SET visible_after=%s,resolved=false,archived=false,read=false,
                 snoozed_until=NULL,state_revision=state_revision+1,updated=clock_timestamp() WHERE id=%s''',(body.due,notice))

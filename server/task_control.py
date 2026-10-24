@@ -40,7 +40,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
     old = get_task(identity, user)
     if old['kind']=='compose_pdf':
         raise HTTPException(409,'PDF-Aufträge in Lumen Compose mit der gewünschten Bearbeitung erneut anlegen.')
-    access(user, old["workspace_id"], True)
+    access(user, old["data_owner"], True)
     key = f"rerun:{identity}:{body.request_id}"
     with connection(user["id"]) as db:
         _control_access(db, identity, user)
@@ -69,7 +69,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             )
             db.execute(
                 "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-                ("task-space:" + str(old["workspace_id"]),),
+                ("task-space:" + str(old["data_owner"]),),
             )
         replay = db.execute(
             "SELECT * FROM tasks WHERE actor_id=%s AND rerun_of=%s AND idempotency_key IN (%s,%s)",
@@ -84,7 +84,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             return result
         candidate = db.execute("SELECT * FROM tasks WHERE id=%s", (identity,)).fetchone()
         association = db.execute("SELECT item_id FROM project_runs WHERE task_id=%s", (identity,)).fetchone()
-        if (not candidate or candidate["workspace_id"] != old["workspace_id"]
+        if (not candidate or candidate["data_owner"] != old["data_owner"]
             or (association["item_id"] if association else None) != old["project_item_id"]):
             raise HTTPException(409, "Auftrag oder Quellen inzwischen geändert. Bitte neu laden.")
         _check_rerun(db, candidate, body, old["project_item_id"])
@@ -108,7 +108,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                     raise HTTPException(503, "Die Automation wird gerade bearbeitet. Bitte gleich erneut versuchen.",
                                         headers={"Retry-After": "1"}) from None
             snapshots = [] if candidate["routine_id"] else candidate["attachments"]
-            validate(db, snapshots, destination=candidate["workspace_id"])
+            validate(db, snapshots, destination=candidate["data_owner"])
         current = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         _check_rerun(db, current, body, old["project_item_id"])
         if old["project_item_id"]:
@@ -139,22 +139,22 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
                 ).fetchone():
                     raise HTTPException(409, "Ein Durchlauf dieser Automation ist bereits aktiv.")
             selected_fields = (
-                "workspace_id", "actor_id", "routine_id", "attachments", "service_refs",
+                "data_owner", "actor_id", "routine_id", "attachments", "service_refs",
                 "kind", "prompt", "target", "model", "persona_choice", "context_ids",
                 "media_file", "photo_import_id", "photo_recipe", "speech_language",
             )
             if routine != selected_routine or any(current[field] != candidate[field] for field in selected_fields):
                 raise HTTPException(409, "Auftrag oder Quellen inzwischen geändert. Bitte neu laden.")
             # Recheck only the same fixed references after the task wait; copies stay untouched.
-            validate(db, snapshots, destination=current["workspace_id"])
+            validate(db, snapshots, destination=current["data_owner"])
             refs = routine["service_refs"] if routine else current["service_refs"]
             from .service_tasks import references
 
-            if references(db, [UUID(ref["id"]) for ref in refs], user, current["workspace_id"]) != refs:
+            if references(db, [UUID(ref["id"]) for ref in refs], user, current["data_owner"]) != refs:
                 raise HTTPException(409, "Dienstfreigabe geändert. Bitte die Quellen erneut prüfen.")
             result = submit(
                 NewTask(
-                    workspace_id=current["workspace_id"],
+                    data_owner=current["data_owner"],
                     kind=routine["kind"] if routine else current["kind"],
                     prompt=(routine["prompt"] or routine["name"]) if routine else current["prompt"],
                     target=current["target"],
@@ -189,7 +189,7 @@ def rerun(identity: UUID, body: Rerun, user=Depends(current_user)):
             )
         if project_scope:project_chat.inherit(db,result,project_scope,user)
         db.execute("UPDATE tasks SET rerun_of=%s WHERE id=%s", (identity, result["id"]))
-        event(db, old["workspace_id"], "task.rerun", {"id": str(result["id"]), "previous": str(identity)})
+        event(db, old["data_owner"], "task.rerun", {"id": str(result["id"]), "previous": str(identity)})
         response = public_task(get_task(result['id'], user, transaction=db))
         check_reader(db, user)
         _control_access(db, identity, user)
@@ -203,7 +203,7 @@ class AutomationRevision(BaseModel):
 @router.post("/{identity}/disable-automation")
 def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(current_user)):
     task = get_task(identity, user)
-    access(user, task["workspace_id"], True)
+    access(user, task["data_owner"], True)
     with connection(user["id"]) as db:
         _control_access(db, identity, user)
         check_reader(db, user)
@@ -220,8 +220,8 @@ def disable_automation(identity: UUID, body: AutomationRevision, user=Depends(cu
             (row["id"],),
         ).fetchall()
         for item in stopped:
-            event(db, task["workspace_id"], "task.changed", {"id": str(item["id"]), "state": "cancelled"})
-        event(db, task["workspace_id"], "routine.changed", {"id": str(row["id"])})
+            event(db, task["data_owner"], "task.changed", {"id": str(item["id"]), "state": "cancelled"})
+        event(db, task["data_owner"], "routine.changed", {"id": str(row["id"])})
         response = public_task(get_task(identity, user, transaction=db))
         check_reader(db, user)
         _control_access(db, identity, user)
@@ -234,9 +234,9 @@ def activity(identity: UUID, user=Depends(current_user)):
         task = get_task(identity, user, transaction=db)
         rows = db.execute(
             """SELECT id,kind,created,payload FROM events
-                          WHERE workspace_id=%s AND payload->>'id'=%s AND kind LIKE 'task.%%'
+                          WHERE data_owner=%s AND payload->>'id'=%s AND kind LIKE 'task.%%'
                           ORDER BY id DESC LIMIT 30""",
-            (task["workspace_id"], str(identity)),
+            (task["data_owner"], str(identity)),
         ).fetchall()
         get_task(identity, user, transaction=db)
         return rows

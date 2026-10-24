@@ -7,7 +7,7 @@ from server import assistant_tools as tools
 
 def task_for(user):
     return dict(
-        id=uuid4(), actor_id=user["id"], workspace_id=user["workspace_id"], attachments=[], generation=1
+        id=uuid4(), actor_id=user["id"], data_owner=user["data_owner"], attachments=[], generation=1
     )
 
 
@@ -41,7 +41,7 @@ def test_notes_exclude_blocked_and_other_workspaces():
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
-        tools.invoke(task, "lumen_notes_search", {"workspace": str(stranger["workspace_id"])}, uuid4())
+        tools.invoke(task, "lumen_notes_search", {"workspace": str(uuid4())}, uuid4())
 
 
 def test_unavailable_files_are_rejected_and_tool_schemas_are_bounded():
@@ -182,7 +182,7 @@ def test_drafts_are_paused_and_private_tools_do_not_enter_shared_workspace():
     from test_account_assistant_context import legacy_content
     _, reader = account()
     storage, _ = legacy_content(user, reader)
-    task["workspace_id"] = storage
+    task["data_owner"] = storage
     names = {item["name"] for item in tools.catalogue(task)}
     assert "lumen_backups_status" not in names and "lumen_inbox_draft" not in names
     with pytest.raises(HTTPException):

@@ -30,14 +30,14 @@ def cache(user):
     )
 
 
-def revoke(workspace, user=None):
+def revoke(owner, user=None):
     root = cache("")
     if user is not None:
         invalidate(cache(user))
-        invalidate(root.parent / str(workspace) / str(user))
+        invalidate(root.parent / str(owner) / str(user))
     else:
         # Existing ACL events invalidate account caches as well as legacy per-scope caches.
-        for directory in [*root.glob("*"), *(root.parent / str(workspace)).glob("*")]:
+        for directory in [*root.glob("*"), *(root.parent / str(owner)).glob("*")]:
             if directory.is_dir():
                 invalidate(directory)
 
@@ -122,15 +122,15 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
     if not user:
         raise HTTPException(403, "Die Suche benötigt ein angemeldetes Konto.")
     # Match ACL event locks so a revoked snapshot cannot refill an account cache.
-    for row in db.execute("SELECT workspace_id FROM memberships WHERE user_id=%s ORDER BY workspace_id", (user,)).fetchall():
-        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["workspace_id"]),))
+    for row in db.execute("SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner").fetchall():
+        db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
     permission = 'confirmed' if kind == 'memory' else 'ai_allowed'
     from .context import audience_storages
     allowed = audience_storages(db, destination)
     rows = db.execute(
-        'SELECT id,workspace_id,title,body,revision,updated,memory_meta,collection FROM documents '
+        'SELECT id,data_owner,title,body,revision,updated,memory_meta,collection FROM documents '
         f'WHERE kind=%s AND {permission} AND NOT deleted '
-        'AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s::uuid[])) ORDER BY id LIMIT 5001',
+        'AND (%s::lumen_data_owner[] IS NULL OR data_owner=ANY(%s::lumen_data_owner[])) ORDER BY id LIMIT 5001',
         (kind, allowed, allowed),
     ).fetchall()
     if len(rows) > 5000:
@@ -165,7 +165,7 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         matches = [entry for entry in matches if memory_category_matches(metadata[entry.id], category)]
     # Recheck current RLS, confirmation and revision after the model worker returns.
     fresh = db.execute(
-        'SELECT id,workspace_id,title,body,revision,collection,updated FROM documents WHERE kind=%s '
+        'SELECT id,data_owner,title,body,revision,collection,updated FROM documents WHERE kind=%s '
         f'AND {permission} AND NOT deleted AND id=ANY(%s)',
         (kind, [UUID(e.id) for e in matches[offset : offset + limit]]),
     ).fetchall()
@@ -173,8 +173,8 @@ def documents(db, query, *, kind, limit, offset=0, browse=False, destination=Non
         return []
     if destination is not None:
         from .context import ensure_audience
-        ensure_audience(db, [row["workspace_id"] for row in fresh], destination)
-    fresh = [{key: value for key, value in row.items() if key != "workspace_id"} for row in fresh]
+        ensure_audience(db, [row["data_owner"] for row in fresh], destination)
+    fresh = [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in fresh]
     sources = {str(row["id"]): row for row in fresh}
     result = []
     for entry in matches[offset : offset + limit]:
@@ -217,7 +217,7 @@ def search_memories(
         diagnostics = {'mode': 'text'}
         matches = memories(db, q, limit=51, offset=offset, category=category, diagnostics=diagnostics)
         rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents "
+            "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents "
             "WHERE id=ANY(%s::uuid[]) AND kind='memory' AND confirmed AND NOT deleted",
             ([row['id'] for row in matches[:50]],),
         ).fetchall()

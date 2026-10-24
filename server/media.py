@@ -77,7 +77,7 @@ async def upload_recording(request: Request, name: str = Query(min_length=1, max
         name = files.FolderName(name=name).name
     except ValueError:
         raise HTTPException(422, 'Ungültiger Dateiname.') from None
-    workspace = files.upload_destination(user)
+    owner = files.upload_destination(user)
 
     def authorize(db):
         if user.get('desktop_app') == 'audio':
@@ -109,7 +109,7 @@ async def upload_recording(request: Request, name: str = Query(min_length=1, max
                 raise HTTPException(422, 'Die Aufnahme ist leer.')
             temporary.seek(0)
             upload = UploadFile(temporary, filename=name, headers=Headers({'content-type': mime}))
-            row = await files.accept_upload(upload, workspace, None, actor, request_id=request_id,
+            row = await files.accept_upload(upload, owner, None, actor, request_id=request_id,
                                             staged=True, authorize=authorize)
             return files.public_file(dict(row, can_write=True))
     except OSError as error:
@@ -131,7 +131,7 @@ def recording_record(db, identity, user):
     if not 0 <= row['size'] <= MAX_RECORDING:
         raise HTTPException(413, 'Maximal 64 MB pro Datei.')
     if user.get('desktop_app') == 'audio':
-        photo = db.execute('SELECT lumen_photo_contains(%s,%s) AS photo', (row['workspace_id'], row['folder_id'])).fetchone()['photo']
+        photo = db.execute('SELECT lumen_photo_contains(%s,%s) AS photo', (row['data_owner'], row['folder_id'])).fetchone()['photo']
         audio_app_access.grant(db, user, file_area(dict(row, photo=photo)))
         audio_app_access.reader(db, user)
     check_reader(db, user)
@@ -163,8 +163,8 @@ def list_library(user, *, destination=None, name=None):
         areas = audio_app_access.source_areas(db, actor) if audio_app_access.REVISION in actor else None
         allowed = audience_storages(db, destination)
         rows = db.execute(
-            """SELECT id,name,mime,size,created,version,sha256,purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE current AND NOT trashed
-            AND (%s::uuid[] IS NULL OR workspace_id=ANY(%s::uuid[]))
+            """SELECT id,name,mime,size,created,version,sha256,purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE current AND NOT trashed
+            AND (%s::lumen_data_owner[] IS NULL OR data_owner=ANY(%s::lumen_data_owner[]))
             AND mime IN ('audio/wav','audio/x-wav','audio/wave','audio/mpeg','audio/ogg','audio/webm','audio/mp4','audio/flac')
             AND (%s::text IS NULL OR name=%s)
             ORDER BY created DESC LIMIT 200""", (allowed, allowed, name, name),
@@ -206,7 +206,7 @@ def tasks(user=Depends(current_user)):
             identities.append(candidate['id'])
         selection = "id,title,state,kind,revision,conversation_id" if mobile else "*"
         rows = db.execute(
-            "SELECT " + selection + ",lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM tasks WHERE id=ANY(%s::uuid[]) AND " + condition + order,
+            "SELECT " + selection + ",lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM tasks WHERE id=ANY(%s::uuid[]) AND " + condition + order,
             (identities,),
         ).fetchall()
         result = [public_task(row) for row in rows]

@@ -102,7 +102,7 @@ def catalog(db, user, kind, project_id=None, offset=0):
             SELECT 1 FROM project_collection_links l WHERE l.project_id=%s AND l.kind='note' AND l.resource_id=d.id))
           UNION ALL SELECT f.id,'file',f.name,f.version,f.updated FROM files f WHERE f.purpose='user' AND f.current AND NOT f.trashed
           AND ((%s::uuid IS NULL AND f.author_id=%s) OR EXISTS(SELECT 1 FROM project_collection_links l JOIN files a ON a.id=l.resource_id
-            WHERE l.project_id=%s AND l.kind='file' AND a.family=f.family AND a.workspace_id=f.workspace_id AND NOT a.trashed))
+            WHERE l.project_id=%s AND l.kind='file' AND a.family=f.family AND a.data_owner=f.data_owner AND NOT a.trashed))
           UNION ALL SELECT w.id,'url',w.title,w.revision,w.updated FROM project_web_links w
           WHERE ((%s::uuid IS NULL AND w.owner_id=%s) OR EXISTS(SELECT 1 FROM project_collection_links l
             WHERE l.project_id=%s AND l.kind='url' AND l.resource_id=w.id))) s
@@ -141,11 +141,11 @@ def reference(db, user, ref, project_id, destination):
             (UUID(project_id),kind,identity)).fetchone()
         if not linked:raise HTTPException(403, 'Diese Quelle gehört nicht mehr zum gewählten Projekt.')
     if kind == 'url':
-        row=db.execute('SELECT id,title,url,revision,workspace_id,updated FROM project_web_links WHERE id=%s',(identity,)).fetchone()
+        row=db.execute('SELECT id,title,url,revision,data_owner,updated FROM project_web_links WHERE id=%s',(identity,)).fetchone()
         if not row:raise HTTPException(404, 'Die Webadresse ist nicht mehr freigegeben.')
-        ensure_audience(db,[row['workspace_id']],destination)
+        ensure_audience(db,[row['data_owner']],destination)
         return dict(id=str(identity),kind=kind,title=row['title'],revision=row['revision'],url=row['url'],updated=row['updated'])
-    row=db.execute("SELECT id,revision,updated FROM documents WHERE id=%s AND kind='note' AND NOT deleted",(identity,)).fetchone() if kind=='note' else db.execute("""SELECT f.id,f.version AS revision,f.updated FROM files a JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+    row=db.execute("SELECT id,revision,updated FROM documents WHERE id=%s AND kind='note' AND NOT deleted",(identity,)).fetchone() if kind=='note' else db.execute("""SELECT f.id,f.version AS revision,f.updated FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
       WHERE a.id=%s AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND f.current AND NOT f.trashed""",(identity,)).fetchone()
     if not row:raise HTTPException(404, 'Die ausgewählte Quelle ist nicht mehr freigegeben.')
     value=dict(id=str(row['id']),kind=kind,revision=row['revision'],mode='reference')

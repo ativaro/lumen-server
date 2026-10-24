@@ -140,14 +140,14 @@ def approve(identity, value, user):
                     or any(remote_mcp.alias(r['id']) == remote_mcp.alias(action.connection_id) for r in remote)):
                 raise HTTPException(429, 'Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.')
             cfg = dict(kind='remote_mcp', id=str(action.connection_id), user_id=str(user['id']),
-                       workspace_id=str(remote_mcp.personal_storage(user)), revision=action.revision+1,
+                       data_owner=str(remote_mcp.personal_owner(user)), revision=action.revision+1,
                        origin=row['origin'], enabled=True, allow_tools=True, allow_plaintext=False,
                        headers={}, url='', path=action.path,
                        vault_ref=dict(scope=row['scope'], entry_id=row['entry_id'], version_id=str(row['version_id'])))
-            saved = db.execute('''INSERT INTO service_access(id,user_id,workspace_id,title,origin,config_cipher,revision)
+            saved = db.execute('''INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
                 config_cipher=excluded.config_cipher,revision=excluded.revision RETURNING *''',
-                (action.connection_id, user['id'], cfg['workspace_id'], action.title, row['origin'],
+                (action.connection_id, user['id'], cfg['data_owner'], action.title, row['origin'],
                  broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), cfg['revision'])).fetchone()
             # Bind to the existing authentication session; never persist a reusable session secret here.
             with connection() as auth:
@@ -274,7 +274,7 @@ def authorized(identity, token):
             raise HTTPException(409, 'Dieser Auftrag ist beendet oder wurde ersetzt.')
         remote_mcp.authority(db, task)
         row = db.execute('SELECT * FROM service_access WHERE id=%s AND user_id=%s', (identity, owner)).fetchone()
-        if not row or row['revision'] != value['revision'] or row['workspace_id'] != task['workspace_id']:
+        if not row or row['revision'] != value['revision'] or row['data_owner'] != task['data_owner']:
             raise HTTPException(409, 'Diese Verbindung wurde geändert oder widerrufen.')
         cfg = broker.config(row)
         if cfg.get('kind') != 'remote_mcp' or not cfg.get('vault_ref') or cfg['allow_tools'] is not True:

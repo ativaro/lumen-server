@@ -6,49 +6,46 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
+from .data_ownership import DataOwner
 from . import note_tags
 
 router = APIRouter(prefix="/api")
 
 
-def access(user, workspace, write=False):
+def access(user, owner, write=False):
     with connection(user["id"]) as db:
-        role = db.execute("SELECT lumen_role(%s) AS role", (workspace,)).fetchone()["role"]
+        role = db.execute("SELECT lumen_data_role(%s) AS role", (owner,)).fetchone()["role"]
     if not role or (write and role == "reader"):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     return role
 
 
-def personal_storage(user):
-    # Legacy storage boundary only; projects never select this account destination.
-    with connection(user["id"]) as db:
-        rows = db.execute("SELECT id FROM workspaces WHERE owner_id=%s AND private", (user["id"],)).fetchall()
-    if len(rows) != 1:
-        raise HTTPException(409, "Der persönliche Speicher ist nicht eindeutig zugeordnet.")
-    access(user, rows[0]["id"], True)
-    return rows[0]["id"]
+def personal_owner(user):
+    owner = DataOwner(UUID(str(user["id"])))
+    access(user, owner, True)
+    return owner
 
 
-def event(db, workspace, kind, payload):
-    # Serialize event allocation per workspace so a later committed ID cannot skip an earlier transaction.
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+def event(db, owner, kind, payload):
+    # Serialize allocation per recipient so a later commit cannot skip an earlier transaction.
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
     if kind in ('document.changed','document.deleted') and payload.get('kind') in ('memory', 'note'):
         from .memory_retrieval import revoke
-        revoke(workspace)
+        revoke(owner)
     db.execute(
-        "INSERT INTO events(workspace_id,kind,payload) VALUES (%s,%s,%s)", (workspace, kind, Jsonb(payload))
+        "INSERT INTO events(data_owner,kind,payload) VALUES (%s,%s,%s)", (owner, kind, Jsonb(payload))
     )
 
 
 def public_document(row):
-    return {key: value for key, value in row.items() if key != "workspace_id"}
+    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 def document_view(row, user):
     if "can_write" not in row:
         with connection(user["id"]) as db:
             row = {**row, "can_write": db.execute(
-                "SELECT lumen_role(%s) IN ('manager','editor') AS allowed", (row["workspace_id"],)
+                "SELECT lumen_data_role(%s) IN ('manager','editor') AS allowed", (row["data_owner"],)
             ).fetchone()["allowed"] is True}
     return note_tags.annotated(row)
 
@@ -94,70 +91,70 @@ def collection_storage(user, name, document_id=None):
         row = get_document(document_id, user)
         if row["kind"] != "note" or not (row["collection"] == name or row["collection"].startswith(name + "/")):
             raise HTTPException(409, "Diese Notiz gehört nicht zu dieser Sammlung.")
-        return row["workspace_id"]
+        return row["data_owner"]
     with connection(user["id"]) as db:
-        rows = db.execute("""SELECT workspace_id FROM note_collections WHERE name=%s
-            UNION SELECT workspace_id FROM documents WHERE kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s))
-            UNION SELECT workspace_id FROM knowledge_permissions WHERE collection=%s AND allowed IS NOT NULL""",
+        rows = db.execute("""SELECT data_owner FROM note_collections WHERE name=%s
+            UNION SELECT data_owner FROM documents WHERE kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s))
+            UNION SELECT data_owner FROM knowledge_permissions WHERE collection=%s AND allowed IS NOT NULL""",
             (name, name, name + "/", name)).fetchall()
     if len(rows) != 1:
         raise HTTPException(409, "Bitte zuerst eine Notiz dieser Sammlung auswählen; die Zuordnung ist nicht eindeutig.")
-    return rows[0]["workspace_id"]
+    return rows[0]["data_owner"]
 
 
 @router.get("/note-collections")
 def collections(user=Depends(current_user)):
     with connection(user["id"]) as db:
         return db.execute("""WITH c AS (
-            SELECT workspace_id,name FROM note_collections
-            UNION SELECT workspace_id,collection FROM documents WHERE kind='note' AND NOT deleted
-            UNION SELECT workspace_id,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
+            SELECT data_owner,name FROM note_collections
+            UNION SELECT data_owner,collection FROM documents WHERE kind='note' AND NOT deleted
+            UNION SELECT data_owner,collection FROM knowledge_permissions WHERE allowed IS NOT NULL)
             SELECT c.name,count(d.id) AS count,
-            count(DISTINCT c.workspace_id)=1 AND bool_and(lumen_role(c.workspace_id) IN ('manager','editor')) AS can_write
-            FROM c LEFT JOIN documents d ON d.workspace_id=c.workspace_id AND d.collection=c.name AND d.kind='note' AND NOT d.deleted
+            count(DISTINCT c.data_owner)=1 AND bool_and(lumen_data_role(c.data_owner) IN ('manager','editor')) AS can_write
+            FROM c LEFT JOIN documents d ON d.data_owner=c.data_owner AND d.collection=c.name AND d.kind='note' AND NOT d.deleted
             GROUP BY c.name ORDER BY c.name""").fetchall()
 
 
 @router.post("/note-collections")
 def create_collection(body: Collection, user=Depends(current_user)):
-    workspace = personal_storage(user)
-    access(user, workspace, True)
+    owner = personal_owner(user)
+    access(user, owner, True)
     with connection(user["id"]) as db:
         from .mobile_devices import lock as lock_device
         lock_device(db, user, 'notes')
         from .note_collections_sync import lock
 
-        lock(db, workspace)
+        lock(db, owner)
         db.execute(
-            "INSERT INTO note_collections VALUES(%s,%s) ON CONFLICT DO NOTHING", (workspace, body.collection)
+            "INSERT INTO note_collections(data_owner,name) VALUES(%s,%s) ON CONFLICT DO NOTHING", (owner, body.collection)
         )
     return {"name": body.collection}
 
 
 @router.delete("/note-collections")
 def delete_collection(body: Collection, document_id: UUID | None = None, user=Depends(current_user)):
-    workspace = collection_storage(user, body.collection, document_id)
-    access(user, workspace, True)
+    owner = collection_storage(user, body.collection, document_id)
+    access(user, owner, True)
     with connection(user["id"]) as db:
         from .mobile_devices import lock as lock_device
         lock_device(db, user, 'notes')
         from .note_collections_sync import lock
 
-        lock(db, workspace)
-        if db.execute("SELECT 1 FROM knowledge_permissions WHERE workspace_id=%s AND collection=%s AND allowed IS NOT NULL", (workspace, body.collection)).fetchone():
+        lock(db, owner)
+        if db.execute("SELECT 1 FROM knowledge_permissions WHERE data_owner=%s AND collection=%s AND allowed IS NOT NULL", (owner, body.collection)).fetchone():
             raise HTTPException(409, "Vor dem Entfernen die Sammlungsfreigabe aufheben.")
         if db.execute(
-            "SELECT 1 FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND collection=%s",
-            (workspace, body.collection),
+            "SELECT 1 FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND collection=%s",
+            (owner, body.collection),
         ).fetchone():
             raise HTTPException(409, "Bitte die Notizen zuerst in eine andere Sammlung verschieben.")
         db.execute(
-            "DELETE FROM note_collections WHERE workspace_id=%s AND name=%s", (workspace, body.collection)
+            "DELETE FROM note_collections WHERE data_owner=%s AND name=%s", (owner, body.collection)
         )
     return {"ok": True}
 
 
-def assigned_path(db, workspace, identity, collection, previous=None):
+def assigned_path(db, owner, identity, collection, previous=None):
     if collection is None:
         return previous
     filename = PurePosixPath(previous).name if previous else str(identity) + ".md"
@@ -166,8 +163,8 @@ def assigned_path(db, workspace, identity, collection, previous=None):
     except ValueError as error:
         raise HTTPException(422, str(error)) from None
     if db.execute(
-        "SELECT 1 FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND note_path=%s AND id!=%s",
-        (workspace, path, identity),
+        "SELECT 1 FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND note_path=%s AND id!=%s",
+        (owner, path, identity),
     ).fetchone():
         raise HTTPException(409, "In dieser Sammlung gibt es bereits eine Notiz mit demselben Dateinamen.")
     return path
@@ -205,7 +202,7 @@ class DocumentRequest(NoteOptions):
 
 
 class Document(DocumentRequest):
-    workspace_id: UUID
+    data_owner: DataOwner
 
 
 class Edit(NoteOptions):
@@ -233,12 +230,12 @@ def documents(
             with db.cursor(name='tag_search') as cursor:
                 cursor.itersize = 25
                 cursor.execute(
-                    "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) ORDER BY updated DESC,id",
+                    "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind='note' AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) ORDER BY updated DESC,id",
                     ('%' + q + '%', '%' + q + '%', collection, collection, ai_only),
                 )
                 return [public_document(row) for row in note_tags.page(cursor, selected_tags, offset)]
         rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
+            "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE kind=%s AND NOT deleted AND (title ILIKE %s OR body ILIKE %s) AND (%s::text IS NULL OR collection=%s) AND (NOT %s OR ai_allowed) AND (%s::text IS NULL OR (kind='memory' AND (COALESCE(memory_meta->>'kind','fact')=%s OR (%s='profile' AND COALESCE(memory_meta->>'kind','fact') IN ('fact','preference','decision') AND COALESCE(memory_meta->>'scope','global')='global') OR (%s='correction' AND memory_meta->>'correction'='true')))) ORDER BY updated DESC,id LIMIT 100 OFFSET %s",
             (kind, "%" + q + "%", "%" + q + "%", collection, collection, ai_only, memory_category, memory_category, memory_category, memory_category, offset),
         ).fetchall()
         return [public_document(note_tags.annotated(row)) for row in rows]
@@ -246,7 +243,7 @@ def documents(
 
 @router.post("/documents")
 def create_document(body: DocumentRequest, user=Depends(current_user)):
-    internal = Document(**body.model_dump(exclude_unset=True), workspace_id=personal_storage(user))
+    internal = Document(**body.model_dump(exclude_unset=True), data_owner=personal_owner(user))
     return public_document(store_document(internal, user))
 
 
@@ -254,7 +251,7 @@ def store_document(body: Document, user):
     if user.get('device_kind') == 'mobile':
         from .mobile_devices import area
         area(user, {'note':'notes', 'memory':'memory_sync', 'project':'projects'}[body.kind])
-    access(user, body.workspace_id, True)
+    access(user, body.data_owner, True)
     if body.kind == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
@@ -265,18 +262,18 @@ def store_document(body: Document, user):
         if replay is not None:
             return document_view(replay, user)
         from .memory_lifecycle import lock
-        lock(db, body.workspace_id)
+        lock(db, body.data_owner)
         identity = uuid4()
         path = (
-            assigned_path(db, body.workspace_id, identity, body.collection or "")
+            assigned_path(db, body.data_owner, identity, body.collection or "")
             if body.kind == "note"
             else None
         )
         row = db.execute(
-            "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO documents(id,data_owner,author_id,kind,title,body,confirmed,note_path,ai_override,memory_meta) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 identity,
-                body.workspace_id,
+                body.data_owner,
                 user["id"],
                 body.kind,
                 body.title,
@@ -289,7 +286,7 @@ def store_document(body: Document, user):
         ).fetchone()
         event(
             db,
-            body.workspace_id,
+            body.data_owner,
             "document.changed",
             {"id": str(row["id"]), "kind": body.kind, "revision": 1},
         )
@@ -304,7 +301,7 @@ def document_details(identity: UUID, user=Depends(current_user)):
 
 def get_document(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND NOT deleted", (identity,)).fetchone()
+        row = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE id=%s AND NOT deleted", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Eintrag nicht gefunden.")
     return document_view(row, user)
@@ -313,7 +310,7 @@ def get_document(identity: UUID, user=Depends(current_user)):
 @router.patch("/documents/{identity}")
 def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
     old = get_document(identity, user)
-    access(user, old["workspace_id"], True)
+    access(user, old["data_owner"], True)
     if old["kind"] == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
     with connection(user["id"]) as db:
@@ -324,9 +321,9 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
         if replay is not None:
             return public_document(document_view(replay, user))
         from .memory_lifecycle import lock
-        lock(db, old["workspace_id"])
+        lock(db, old["data_owner"])
         path = (
-            assigned_path(db, old["workspace_id"], identity, body.collection, old["note_path"])
+            assigned_path(db, old["data_owner"], identity, body.collection, old["note_path"])
             if old["kind"] == "note"
             else old["note_path"]
         )
@@ -347,7 +344,7 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
             raise HTTPException(409, "Inzwischen geändert. Bitte den aktuellen Stand laden.")
         event(
             db,
-            row["workspace_id"],
+            row["data_owner"],
             "document.changed",
             {"id": str(identity), "kind": row["kind"], "revision": row["revision"]},
         )
@@ -358,13 +355,13 @@ def edit_document(identity: UUID, body: Edit, user=Depends(current_user)):
 @router.delete("/documents/{identity}")
 def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
     old = get_document(identity, user)
-    access(user, old["workspace_id"], True)
+    access(user, old["data_owner"], True)
     with connection(user["id"]) as db:
         from .mobile_devices import lock as lock_mobile
         lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[old['kind']])
         if old["kind"]=="memory":
             from .memory_lifecycle import lock,forget
-            lock(db,old["workspace_id"])
+            lock(db,old["data_owner"])
         row = db.execute(
             "UPDATE documents SET deleted=true,body=CASE WHEN kind='note' THEN body ELSE '' END,title=CASE WHEN kind='note' THEN title ELSE '' END,memory_meta=CASE WHEN kind='memory' THEN '{}'::jsonb ELSE memory_meta END,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
             (identity, revision),
@@ -372,10 +369,10 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
         if not row:
             raise HTTPException(409, "Inzwischen geändert.")
         if old["kind"] == "memory":
-            forget(db, old["workspace_id"], old)
+            forget(db, old["data_owner"], old)
         event(
             db,
-            row["workspace_id"],
+            row["data_owner"],
             "document.deleted",
             {"id": str(identity), "kind": row["kind"], "revision": row["revision"]},
         )
@@ -386,10 +383,10 @@ def delete_document(identity: UUID, revision: int, user=Depends(current_user)):
 def events(after: int = Query(0, ge=0), user=Depends(current_user)):
     with connection(user["id"]) as db:
         # All authorized writers finish before the account cursor advances.
-        for row in db.execute("SELECT id FROM workspaces ORDER BY id").fetchall():
-            db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["id"]),))
+        for row in db.execute("SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner").fetchall():
+            db.execute("SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(row["data_owner"]),))
         rows = db.execute("SELECT * FROM events WHERE id>%s ORDER BY id LIMIT 200", (after,)).fetchall()
-    return [{key: value for key, value in row.items() if key != "workspace_id"} for row in rows]
+    return [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
 
 
 @router.get("/search")
@@ -431,8 +428,8 @@ class RenameCollection(Collection):
 
 @router.patch("/note-collections")
 def rename_collection(body: RenameCollection, document_id: UUID | None = None, user=Depends(current_user)):
-    workspace = collection_storage(user, body.collection, document_id)
-    access(user, workspace, True)
+    owner = collection_storage(user, body.collection, document_id)
+    access(user, owner, True)
     source, target = body.collection, body.target
     if source == target:
         return {"name": target}
@@ -444,15 +441,15 @@ def rename_collection(body: RenameCollection, document_id: UUID | None = None, u
         from .mobile_devices import lock as lock_device
         lock_device(db, user, 'notes')
         from .memory_lifecycle import lock as permission_lock
-        permission_lock(db, workspace)
-        lock(db, workspace)
-        if db.execute("SELECT 1 FROM knowledge_permissions WHERE workspace_id=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(collection,%s))", (workspace, source, source + "/")).fetchone():
+        permission_lock(db, owner)
+        lock(db, owner)
+        if db.execute("SELECT 1 FROM knowledge_permissions WHERE data_owner=%s AND allowed IS NOT NULL AND (collection=%s OR starts_with(collection,%s))", (owner, source, source + "/")).fetchone():
             raise HTTPException(409, "Vor dem Umbenennen die Sammlungsfreigabe entfernen.")
         known = {
             r["name"]
             for r in db.execute(
-                "SELECT name FROM note_collections WHERE workspace_id=%s UNION SELECT collection AS name FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted",
-                (workspace, workspace),
+                "SELECT name FROM note_collections WHERE data_owner=%s UNION SELECT collection AS name FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted",
+                (owner, owner),
             ).fetchall()
         }
         moved = {name for name in known if name == source or name.startswith(source + "/")}
@@ -461,8 +458,8 @@ def rename_collection(body: RenameCollection, document_id: UUID | None = None, u
         if any(name == target or name.startswith(target + "/") for name in known - moved):
             raise HTTPException(409, "Die Zielsammlung existiert bereits.")
         rows = db.execute(
-            "SELECT id,note_path FROM documents WHERE workspace_id=%s AND kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s)) FOR UPDATE",
-            (workspace, source, source + "/"),
+            "SELECT id,note_path FROM documents WHERE data_owner=%s AND kind='note' AND NOT deleted AND (collection=%s OR starts_with(collection,%s)) FOR UPDATE",
+            (owner, source, source + "/"),
         ).fetchall()
         for row in rows:
             path = note_path(target + row["note_path"][len(source) :])
@@ -472,11 +469,11 @@ def rename_collection(body: RenameCollection, document_id: UUID | None = None, u
             )
         for name in moved:
             renamed = Collection(collection=target + name[len(source) :]).collection
-            db.execute("DELETE FROM note_collections WHERE workspace_id=%s AND name=%s", (workspace, name))
+            db.execute("DELETE FROM note_collections WHERE data_owner=%s AND name=%s", (owner, name))
             db.execute(
-                "INSERT INTO note_collections VALUES(%s,%s) ON CONFLICT DO NOTHING", (workspace, renamed)
+                "INSERT INTO note_collections(data_owner,name) VALUES(%s,%s) ON CONFLICT DO NOTHING", (owner, renamed)
             )
-        event(db, workspace, "collection.renamed", {"from": source, "to": target})
+        event(db, owner, "collection.renamed", {"from": source, "to": target})
     return {"name": target}
 
 
