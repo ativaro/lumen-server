@@ -142,10 +142,13 @@ def test_learning_trace_preserves_foreground_and_ephemeral_skips(monkeypatch):
     from server.engine import record_native_trace
     client, user = account()
     task = completed(client, user, 'Synthetic preference')
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running' WHERE id=%s", (task['id'],))
     record_native_trace(task, [], 'foreground-model')
     record_native_trace(dict(task, _memory_learning=True), [], 'learning-model')
     with connection() as db:
         trace = db.execute('SELECT engine_trace FROM tasks WHERE id=%s', (task['id'],)).fetchone()['engine_trace']
+        db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
     assert trace['model'] == 'foreground-model'
     assert trace['learning']['model'] == 'learning-model'
     settings = client.get('/api/memory/preferences').json()

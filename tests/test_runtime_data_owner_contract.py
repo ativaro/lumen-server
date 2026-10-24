@@ -55,6 +55,28 @@ class RuntimeOwnershipTests(unittest.TestCase):
         for name in ('data_owner','workspace_id','workspace'):
             with self.subTest(field=name),self.assertRaises(ValidationError):models['TaskRequest'](**fields,**{name:owner})
 
+    def test_mobile_source_guard_receives_the_internal_owner_value_not_its_json_array(self):
+        import hashlib
+        import json
+        import sys
+        from types import ModuleType
+        from unittest.mock import patch
+        models=definition('jobs.py',{'TaskRequest','NewTask'},BaseModel=BaseModel,Field=Field,ConfigDict=ConfigDict,
+                          Literal=Literal,ContextRef=dict,Choice=str,Recipe=dict)
+        for name in ('TaskRequest','NewTask'):models[name].model_rebuild(_types_namespace=models)
+        owner=DataOwner(uuid4())
+        task=models['NewTask'](prompt='Synthetic mobile request',idempotency_key='own-mobile-operation',data_owner=owner)
+        seen=[]
+        mobile=ModuleType('server.mobile_devices')
+        mobile.task_sources=lambda db,value:seen.append(value)
+        mobile.AUDIO_KINDS=mobile.PHOTO_KINDS=()
+        request=definition('jobs.py',{'_request'},resolve_task=lambda body,user:body,access=lambda *args:None,
+                           connection=lambda identity:nullcontext(Database()),check_private_sources=lambda *args:None,
+                           hashlib=hashlib,json=json)['_request']
+        with patch.dict(sys.modules,{'server.mobile_devices':mobile}):
+            request(task,dict(id=owner.user_id,device_id=uuid4(),device_kind='mobile'))
+        self.assertIs(seen[0]['data_owner'],task.data_owner)
+
     def test_device_actor_gets_its_user_owner_and_never_exposes_a_container(self):
         actor,device=uuid4(),uuid4()
         db=Database(dict(id=actor,name='Synthetic'),dict(device_id=device,capabilities=['desktop']))
@@ -65,7 +87,10 @@ class RuntimeOwnershipTests(unittest.TestCase):
         self.assertIn('FOR SHARE OF u',db.calls[0][0])
         self.assertIn('FOR UPDATE',db.calls[1][0])
         public=definition('jobs.py',{'public_task'})['public_task']
-        self.assertNotIn('data_owner',public(result))
+        self.assertTrue({'data_owner','owner_user_id','owner_project_id'}.isdisjoint(public({**result,
+            'owner_user_id':actor,'owner_project_id':None})))
+        file=definition('files.py',{'public_file'})['public_file']
+        self.assertEqual(file(dict(id=device,data_owner=DataOwner(actor),owner_user_id=actor,owner_project_id=None)),{'id':device})
 
     def test_revoked_or_unavailable_device_and_wrong_backup_grant_stop_before_last_seen(self):
         for answers,backup,code in (((None,),False,401),((dict(id=uuid4()),None),False,401),
@@ -87,7 +112,8 @@ class RuntimeOwnershipTests(unittest.TestCase):
             self.assertNotIn('data_owner',result['user'])
 
     def test_runtime_sql_cannot_reintroduce_workspace_or_membership_tables(self):
-        for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','worker.py','handoffs.py'):
+        for name in ('identity.py','auth.py','devices.py','jobs.py','desktop_actions.py','worker.py','handoffs.py',
+                     'files.py','audio_app_access.py','inbox.py','calendar.py','remote_mcp.py','memory_learner.py','photo_locked.py'):
             for node in ast.walk(ast.parse((ROOT/name).read_text())):
                 if isinstance(node,ast.Constant) and isinstance(node.value,str):
                     with self.subTest(module=name,line=node.lineno):

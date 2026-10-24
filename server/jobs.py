@@ -77,7 +77,7 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    return {key: value for key, value in row.items() if key not in ("data_owner", "photo_background")}
+    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "photo_background")}
 
 
 def check_private_sources(kind, data_owner, user_id):
@@ -126,7 +126,8 @@ def _request(body, user):
         if body.kind in PHOTO_KINDS and (not body.media_file or body.context_ids or body.attachments or body.parent_id or body.model or body.photo_background):
             raise HTTPException(403, "Fotoaufträge benötigen genau ein freigegebenes Bild ohne weiteren Kontext.")
         with connection(user["id"]) as scope_db:
-            task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})
+            task_sources(scope_db, {**body.model_dump(mode="json"), "data_owner":body.data_owner,
+                                    "actor_id":user["id"], "tool_device_id":user["device_id"]})
     check_private_sources(body.kind, body.data_owner, user["id"])
     if body.service_ids and (body.target != "server" or body.kind != "assistant"):
         raise HTTPException(400, "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.")

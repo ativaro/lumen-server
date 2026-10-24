@@ -7,6 +7,7 @@ from fastapi import HTTPException
 
 from server import service_access as broker
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 from test_native_tools import running
 
@@ -115,17 +116,29 @@ def test_alias_collision_and_current_address_and_ref_validation(monkeypatch):
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])
 
 
-def test_current_task_lease_actor_and_personal_audience_are_enforced():
+@pytest.mark.parametrize('destination', ['project','foreign_user'])
+def test_current_task_lease_actor_and_personal_audience_are_enforced(destination):
     from server import remote_mcp
     owner,user,body=setup();save(owner,body);task=running(owner,user);cfg=remote_mcp.configuration(task)
     other,stranger=account()
     with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')",(task["workspace_id"],stranger["id"]))
-    assert remote_mcp.configuration(task)==dict(entries={},refs=[],ports=[])
+        if destination == 'project':
+            project=uuid4()
+            db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Synthetic project')", (project,user['id']))
+            db.execute("INSERT INTO project_collection_members(project_id,user_id,role) VALUES(%s,%s,'reader')", (project,stranger['id']))
+            task['data_owner']=DataOwner(user['id'],project)
+        else:
+            task['data_owner']=stranger['data_owner']
+        db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s', (task['data_owner'],task['id']))
+    if destination == 'foreign_user':
+        with pytest.raises(HTTPException) as error:remote_mcp.configuration(task)
+        assert error.value.status_code == 409
+    else:
+        assert remote_mcp.configuration(task)==dict(entries={},refs=[],ports=[])
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])
     with connection() as db:
-        db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s",(task["workspace_id"],stranger["id"]))
-        db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s",(task["id"],))
+        task['data_owner']=user['data_owner']
+        db.execute("UPDATE tasks SET data_owner=%s,lease_until=now()-interval '1 second' WHERE id=%s",(task['data_owner'],task['id']))
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])
 
 
