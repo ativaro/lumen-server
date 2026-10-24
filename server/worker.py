@@ -62,6 +62,9 @@ def execute(task_id, generation=1):
         with connection(task["actor_id"]) as scope_db:
             desktop_app_tasks.lock(scope_db, task_id)
             task_sources(scope_db, task)
+            if task['kind']=='photo_analyze':
+                from .photo_analysis import check_background
+                check_background(scope_db, task)
             from .code_block_runtime import check_child
             check_child(scope_db,task)
         with connection() as db:
@@ -528,7 +531,8 @@ async def dispatch():
     while True:
         with connection() as db:
             db.execute(
-                "INSERT INTO service_health(name) VALUES ('worker') ON CONFLICT(name) DO UPDATE SET seen=now()"
+                "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
+                ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
             )
             db.execute(
                 "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"

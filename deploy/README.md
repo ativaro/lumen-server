@@ -84,6 +84,31 @@ Containerpaket zuerst den installierten Starter mit `status` bzw. `logs` verwend
 - Modell liefert HTTP 401/403: eigene Zugangsdaten, Anbieterfreigabe und Verfügbarkeit prüfen. Ein Eintrag im Modellkatalog beweist noch keine erfolgreiche Inferenz.
 - Backup schlägt fehl: freien Speicher/Quota, Gerätewiderruf und CA-Vertrauen prüfen. `restic check --read-data` und Restore-Probe liefern stärkere Evidenz als ein Upload-Erfolgsbericht.
 
+## Auftragslimits
+
+`LUMEN_USER_PENDING_TASKS` begrenzt offene interaktive Aufträge je ausführendem
+Konto auf standardmäßig 20. Unabhängig davon begrenzt
+`LUMEN_TASK_SCOPE_PENDING_TASKS` Aufträge im bestehenden internen Daten- und
+Rechtebereich (`tasks.workspace_id`) über alle Ausführenden auf standardmäßig 100.
+Zählung, Zuordnungen und Zugriffsrechte bleiben unverändert. Bereits konfigurierte
+Grenzwerte für diesen gemeinsamen Bereich müssen von `LUMEN_WORKSPACE_PENDING_TASKS`
+unter den neuen Schlüsselnamen übernommen werden; ein Alias für den bisherigen
+Namen besteht nicht.
+`LUMEN_USER_TASKS_PER_HOUR` begrenzt neu angelegte interaktive Aufträge je Konto
+weiterhin auf standardmäßig 100 pro Stunde. Automatische Photos-Aufträge zählen
+nicht zu diesen interaktiven Budgets.
+
+`LUMEN_PHOTO_PREVIEWS=false` hält die automatische Planung von Vorschauen und
+lokaler Personen-/Motivanalyse gemeinsam an. Bereits eingeplante Aufträge dürfen
+auslaufen; vor Backup oder Migration sind zusätzlich die bestehenden Idle- und
+Drain-Prüfungen nötig. Die Hintergrundspur bleibt auf zwei offene Aufgaben,
+eine je ausführendem Konto und einen ausführenden Worker begrenzt. Fehlgeschlagene
+Analysen werden höchstens dreimal automatisch versucht, mit einer bzw. zwei
+Minuten Abstand; ein manueller neuer Versuch setzt dieses Fehlerbudget zurück.
+Manuelle Pausen und Abbrüche werden nicht automatisch aufgehoben. Eine aktivierte
+Bibliothek kann `auto_analysis` ausschalten; alte Settings-Clients ohne dieses
+Feld erhalten einen bereits gesetzten Opt-out.
+
 ## Entwicklungsumgebung und Tests
 
 Python 3.14 und Node 24 verwenden. Tests benötigen PostgreSQL. Eine getrennte lokale Entwicklungsinstanz läuft über `compose.dev.yaml` auf 127.0.0.1:18672. Werte für `LUMEN_DB_PASSWORD`, `LUMEN_SETUP_TOKEN`, `LUMEN_SECRET_KEY` gehören in `.runtime/dev.env` (0600), nicht in Git.

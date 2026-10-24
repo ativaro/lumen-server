@@ -31,6 +31,14 @@ def ready():
     return Path(python()).is_file() and all((models() / name).is_file() for name in MODEL_FILES)
 
 
+def check_background(db, task):
+    if task.get('photo_background') and not db.execute(
+        "SELECT 1 FROM photo_libraries WHERE workspace_id=%s AND enabled AND auto_analysis FOR SHARE",
+        (task['workspace_id'],),
+    ).fetchone():
+        raise RuntimeError('Die automatische Fotoanalyse wurde für diese Bibliothek deaktiviert.')
+
+
 def validate(data):
     faces, categories = data.get("faces"), data.get("categories")
     if (
@@ -126,6 +134,7 @@ def publish(db, task, data):
     from .photo_discover import lock
 
     lock(db, task["workspace_id"])
+    check_background(db, task)
     row = db.execute(
         f"SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE",
         (task["media_file"], task["workspace_id"]),

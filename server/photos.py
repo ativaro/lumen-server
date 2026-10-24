@@ -29,7 +29,9 @@ PROJECTION = """SELECT f.id,lumen_role(f.workspace_id) IN ('manager','editor') A
  p.width,p.height,p.metadata,p.processed_at,
  (p.thumbnail_id IS NOT NULL) AS ready,
  (SELECT json_build_object('id',t.id,'state',t.state,'error',t.error)
-  FROM tasks t WHERE t.media_file=f.id AND t.kind='photo_process' ORDER BY t.created DESC,t.id DESC LIMIT 1) AS task
+  FROM tasks t WHERE (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
+    OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=f.id AND i.import_id=t.photo_import_id))
+  ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1) AS task
  FROM files f LEFT JOIN photos p ON p.file_id=f.id"""
 
 

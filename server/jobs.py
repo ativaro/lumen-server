@@ -105,7 +105,7 @@ def check_limits(db, user_id, workspace_id):
     ).fetchone()["n"]
     if (
         active >= int(os.getenv("LUMEN_USER_PENDING_TASKS", "20"))
-        or workspace_active >= int(os.getenv("LUMEN_WORKSPACE_PENDING_TASKS", "100"))
+        or workspace_active >= int(os.getenv("LUMEN_TASK_SCOPE_PENDING_TASKS", "100"))
         or recent >= int(os.getenv("LUMEN_USER_TASKS_PER_HOUR", "100"))
     ):
         raise HTTPException(
@@ -115,8 +115,8 @@ def check_limits(db, user_id, workspace_id):
 
 def _request(body, user):
     body = resolve_task(body, user)
-    if body.photo_background and (body.kind != "photo_process" or body.target != "server"):
-        raise HTTPException(422, "Hintergrundaufträge sind ausschließlich lokale Fotovorschauen.")
+    if body.photo_background and (body.kind not in ("photo_process", "photo_analyze") or body.target != "server"):
+        raise HTTPException(422, "Hintergrundaufträge sind ausschließlich lokale Fotovorschauen und Fotoanalysen.")
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
         from .mobile_devices import task_sources, AUDIO_KINDS

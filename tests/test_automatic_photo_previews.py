@@ -115,7 +115,7 @@ def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
     client, user = account()
     upload(client, user["workspace_id"])
     monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "1")
-    monkeypatch.setenv("LUMEN_WORKSPACE_PENDING_TASKS", "1")
+    monkeypatch.setenv("LUMEN_TASK_SCOPE_PENDING_TASKS", "1")
     monkeypatch.setenv("LUMEN_USER_TASKS_PER_HOUR", "1")
     tick()
     assert len(attempts()) == 1

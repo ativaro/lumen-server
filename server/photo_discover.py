@@ -21,6 +21,7 @@ def lock(db, workspace):
 @router.get("")
 def overview(user=Depends(current_user)):
     from .photo_analysis import ready, VERSION
+    from .photo_previews import ANALYSIS_HISTORY, ANALYSIS_STATE, producer_paused
 
     with connection(user["id"]) as db:
         counts = db.execute(
@@ -44,6 +45,21 @@ def overview(user=Depends(current_user)):
             + """
             ORDER BY t.created DESC,t.id DESC LIMIT 10""",
         ).fetchall()
+        automatic = db.execute("""SELECT count(*) AS total,count(*) FILTER(WHERE auto_analysis) AS enabled
+            FROM photo_libraries WHERE enabled AND lumen_photo_contains(workspace_id,folder_id)""").fetchone()
+        statuses = db.execute("""SELECT status,count(*) AS count FROM (
+            SELECT CASE WHEN NOT coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) THEN 'read_only'
+              ELSE """ + ANALYSIS_STATE + """ END AS status
+            FROM files f JOIN photo_libraries library ON library.workspace_id=f.workspace_id
+            """ + ANALYSIS_HISTORY + " WHERE " + ANALYZABLE + """
+            AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
+            ) remaining GROUP BY status""").fetchall()
+        retry = db.execute("""SELECT analysis_task.id,f.id AS media_file,f.name,analysis_task.state,analysis_task.error,
+            coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) AS can_write
+            FROM files f """ + ANALYSIS_HISTORY + " WHERE " + ANALYZABLE + """
+            AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
+            AND analysis_task.state IN ('failed','interrupted','cancelled')
+            ORDER BY analysis_task.updated DESC,analysis_task.id DESC LIMIT 10""").fetchall()
         categories = db.execute(
             """SELECT c->>'category' AS key,count(*) AS count,
             (array_agg(f.id ORDER BY f.created DESC,f.id DESC))[1] AS cover_id
@@ -60,6 +76,10 @@ def overview(user=Depends(current_user)):
         "model": VERSION,
         "pending": [row["id"] for row in pending],
         "tasks": tasks,
+        "automatic": {**automatic, "paused": producer_paused()},
+        "analysis": {**dict.fromkeys(('pending','queued','running','paused','cancelled','retry_waiting','failed','disabled','read_only'), 0),
+                     **{row['status']: row['count'] for row in statuses}},
+        "retry": retry,
         "categories": [
             dict(
                 key=key,
@@ -74,22 +94,15 @@ def overview(user=Depends(current_user)):
 
 @router.post("/analyze/{identity}")
 def analyze(identity: UUID, body: Process, user=Depends(current_user)):
-    from .jobs import NewTask, submit, get_task, public_task
+    from .jobs import get_task, public_task
+    from .photo_previews import analysis_task
+    from .photos import processing_original
     from .desktop_app_tasks import check_reader, read_result
 
     with connection(user['id']) as db:
         check_reader(db, user)
-        photo = original(identity, user)
-        task = submit(
-            NewTask(
-                workspace_id=photo["workspace_id"],
-                kind="photo_analyze",
-                prompt="Personen und Motive erkennen: " + photo["name"],
-                media_file=identity,
-                idempotency_key="photo-analyze:" + str(body.request_id),
-            ),
-            user, transaction=db,
-        )
+        photo = processing_original(db, identity, user)
+        task = analysis_task(db, photo, user, key="photo-analyze:" + str(body.request_id))
         result = public_task(get_task(task['id'], user, transaction=db))
         read_result(db, task['id'], user)
         return result

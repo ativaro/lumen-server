@@ -93,6 +93,8 @@ Ein verbundener Desktop kann ausdrücklich ausgewählte Ordner abgleichen. Das �
 
 Wähle ein Verzeichnis aus Drive als Fotobibliothek, importiere Aufnahmen und organisiere sie in Alben. Die Bibliothek bietet Vorschauen, Suche und Detailansichten sowie Funktionen für Duplikate, Orte und Bildanalysen. Ein persönlicher gesperrter Ordner ist separat verschlüsselt.
 
+Vorschauen entstehen auch bei geschlossenem Photos. Sind die lokalen Fotomodelle eingerichtet, läuft auch die Erkennung von Personen und Motiven im Hintergrund weiter. Die automatische Erkennung ist für aktivierte Bibliotheken standardmäßig eingeschaltet und lässt sich je Bibliothek in den Photos-Einstellungen ausschalten. Gesperrte Fotos bleiben ausgeschlossen. Entdecken zeigt den Fortschritt und einzelne fehlgeschlagene Analysen zum erneuten Versuchen; automatische Fehlerwiederholungen sind begrenzt. Bereits korrigierte Zuordnungen bleiben erhalten.
+
 Unterstützt werden neben JPEG und PNG unter anderem HEIC/HEIF, WebP, AVIF, JPEG XL, verschiedene RAW-Formate und Videoformate. Ob ein Video direkt abspielt, hängt auch vom Browser und seinen Codecs ab. RAW-Dateien erhalten Vorschauen; Lumen ist kein vollständiger RAW-Entwickler. Die vorhandene Bildbearbeitung ist auf JPEG/PNG begrenzt. Analyse- und Modellfunktionen benötigen ihre jeweiligen eingerichteten Komponenten.
 
 ### Lumen Reader – Dokumente lesen und Stellen festhalten
