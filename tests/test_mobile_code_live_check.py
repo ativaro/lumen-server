@@ -1,0 +1,49 @@
+"""The live acceptance must preserve its event binding and bounded polling."""
+import importlib.util
+import json
+from pathlib import Path
+import stat
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+SPEC = importlib.util.spec_from_file_location("mobile_code_live_check", Path(__file__).resolve().parents[1] / "scripts/check_mobile_code_events_live.py")
+check = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(check)
+
+
+class LiveCheckContract(unittest.TestCase):
+    def test_saved_plan_binds_explicit_folder_real_sample_and_approval_before_write(self):
+        folder, sample = dict(id=str(uuid4()), revision=4), dict(id=str(uuid4()), version=2)
+        plan = check.file_plan(folder, sample, "Synthetic result")
+        from server.code_block_v3 import validate
+        self.assertEqual(validate(plan), plan)
+        source = json.loads(plan["nodes"][0]["config"])
+        self.assertEqual(source["ref"]["id"], sample["id"])
+        self.assertEqual(source["ref"]["revision"], 2)
+        self.assertEqual(source["trigger"], dict(kind="folder", folder_id=folder["id"], revision=4, event="created", recursive=False))
+        self.assertEqual([n["kind"] for n in plan["nodes"]][-2:], ["approval", "save_note"])
+        self.assertIn("any", json.loads(plan["nodes"][1]["config"])["all"][1])
+
+    def test_wait_is_bounded_and_preserves_return_value(self):
+        with patch.object(check.time, "sleep"), patch.object(check.time, "monotonic", side_effect=[0, 1, 2]):
+            with self.assertRaisesRegex(RuntimeError, "Timed out: worker"):
+                check.wait_for(lambda: None, bool, label="worker", timeout=1)
+        value = {"id": "one", "state": "completed"}
+        self.assertIs(check.wait_for(lambda: value, lambda r: r["state"] == "completed", label="run"), value)
+
+    def test_evidence_is_private_and_refuses_symlinks(self):
+        with TemporaryDirectory() as directory:
+            target = Path(directory) / "result.json"
+            check.private_write(target, {"passed": False})
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+            linked = target.with_name("linked.json")
+            linked.symlink_to(target)
+            with self.assertRaisesRegex(RuntimeError, "symlink"):
+                check.private_write(linked, {"passed": True})
+            self.assertEqual(json.loads(target.read_text()), {"passed": False})
+
+
+if __name__ == "__main__":
+    unittest.main()
