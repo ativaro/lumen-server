@@ -118,12 +118,17 @@ def test_adopt_and_rebind_lock_complete_oppositely_ordered_sets(monkeypatch):
     from test_code_creation import plan
     client,user=account();tool=make(client)
     flow=plan();flow['steps'][0].update(tool_id=tool['id'],tool_revision=1)
-    targets=[make(client,'automation',definition={'flow':json.dumps(flow)}) for _ in range(2)]
-    targets.sort(key=lambda e:e['definition']['routine_id'],reverse=True)
+    # Fix identities at actual API insertion, before immutable version FKs exist.
     # Entry order A1<A2 deliberately opposes routine order R1>R2.
-    with connection() as db:
-        for n,target in enumerate(targets,1):
-            identity=str(UUID(int=n));db.execute('UPDATE code_library SET id=%s WHERE id=%s',(identity,target['id']));target['id']=identity
+    from server import code_library,code_flow_execution
+    entry_ids=iter([UUID(int=1),UUID(int=2)])
+    routine_ids=iter([UUID(int=1002),UUID(int=1001)])
+    with monkeypatch.context() as fixed:
+        fixed.setattr(code_library,'uuid4',lambda:next(entry_ids))
+        fixed.setattr(code_flow_execution,'uuid4',lambda:next(routine_ids))
+        targets=[make(client,'automation',definition={'flow':json.dumps(flow)}) for _ in range(2)]
+    assert targets[0]['id']<targets[1]['id']
+    assert targets[0]['definition']['routine_id']>targets[1]['definition']['routine_id']
     first,second=targets;r1=first['definition']['routine_id'];r2=second['definition']['routine_id']
     linked=make(client,'automation',definition={'routine_id':r2})
     adopt=payload(tool,definition={'prompt':'New reviewed instruction'},adopt=[{'id':e['id'],'revision':e['revision']} for e in targets])

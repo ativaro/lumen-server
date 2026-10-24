@@ -10,6 +10,7 @@ import pytest
 from server.code_block_v3 import validate
 from server.code_block_triggers import tick
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry
@@ -86,12 +87,28 @@ def upload(client, target, name="test.txt", text=b"Explicit sample", **extra):
     return response.json()
 
 
-def prepared():
+def prepared(*,project_source=False):
     client, user = account()
     target = folder(client, "Watched")
+    if project_source:
+        _,owner=account()
+        project=uuid4()
+        with connection() as db:
+            db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Selected source project')",(project,owner['id']))
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(project,user['id']))
+            db.execute('UPDATE file_folders SET data_owner=%s WHERE id=%s',(DataOwner(owner['id'],project),target['id']))
     sample = upload(client, target)
     item = entry(client, plan(source(target, sample), node("save_note", "From folder")))
     return client, user, target, sample, item
+
+
+def revoke_project_source(user,target):
+    with connection() as db:
+        owner=db.execute('SELECT data_owner FROM file_folders WHERE id=%s',(target['id'],)).fetchone()['data_owner']
+        assert owner.project_id is not None and owner.user_id!=user['id']
+        removed=db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s RETURNING role',
+                           (owner.project_id,user['id'])).fetchone()
+        assert removed['role']=='editor'
 
 
 def poll(item, now=None, count=3):
@@ -213,8 +230,11 @@ def test_empty_folder_and_wrong_test_source_never_claim_success_or_activate():
 
 @pytest.mark.usefixtures("bounded_database")
 def test_move_out_and_revoked_folder_fence_pending_results():
-    client, user, target, sample, item = prepared()
+    client, user, target, sample, item = prepared(project_source=True)
     other = folder(client, "Elsewhere")
+    with connection() as db:
+        db.execute('UPDATE file_folders SET data_owner=(SELECT data_owner FROM file_folders WHERE id=%s) WHERE id=%s',
+                   (target['id'],other['id']))
     test_saved(client, item)
     assert enable(client, item).status_code == 200
     created = upload(client, target, "leave.txt", b"Must never be saved")
@@ -231,9 +251,8 @@ def test_move_out_and_revoked_folder_fence_pending_results():
     assert run["state"] == "failed"
     with connection(user["id"]) as db:
         assert not db.execute("SELECT 1 FROM documents WHERE title='From folder'").fetchone()
-    # Revoke the entire technical account storage before a later poll; no scope bypass.
-    with connection() as db:
-        db.execute("DELETE FROM memberships WHERE user_id=%s", (user["id"],))
+    # Revoke only the selected project source; the automation's own account stays active.
+    revoke_project_source(user,target)
     poll(item)
     status = client.get("/api/code-library/" + item["id"] + "/block-trigger").json()
     assert not status["enabled"] and status["error"]
@@ -294,7 +313,7 @@ def test_move_into_folder_is_real_metadata_event_and_pause_skips_old_backlog():
 @pytest.mark.usefixtures("bounded_database")
 @pytest.mark.parametrize("change", ["rename", "replace", "trash", "folder_revision", "membership"])
 def test_changed_or_revoked_event_is_fenced_before_pending_result(change):
-    client, user, target, sample, item = prepared()
+    client, user, target, sample, item = prepared(project_source=change=='membership')
     test_saved(client, item)
     base = "/api/code-library/" + item["id"] + "/block-trigger"
     before = client.get(base).json()
@@ -326,8 +345,7 @@ def test_changed_or_revoked_event_is_fenced_before_pending_result(change):
         )
         assert response.status_code == 200, response.text
     else:
-        with connection() as db:
-            db.execute("DELETE FROM memberships WHERE user_id=%s", (user["id"],))
+        revoke_project_source(user,target)
     poll(item)
     runs = live_runs(user, item)
     assert len(runs) == 1 and runs[0]["state"] == "failed"
@@ -353,7 +371,7 @@ def test_bounded_event_pages_and_interleaved_a_b_a_never_lose_or_duplicate_a_fil
     # Unrelated committed events fill exactly one page, without new files.
     with connection(user["id"]) as db:
         for _ in range(FOLDER_EVENT_PAGE):
-            event(db, user["workspace_id"], "folder.changed", {"id": target["id"]})
+            event(db, DataOwner(user['id']), "folder.changed", {"id": target["id"]})
         boundary = db.execute("SELECT max(id) AS n FROM events").fetchone()["n"]
     a = upload(client, target, "A.txt", b"A current content")
     b = upload(client, target, "B.txt", b"B current content")

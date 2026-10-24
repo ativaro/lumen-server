@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from server import calendar,calendar_dav,inbox
 from server.code_event_sources import calendar as observe_calendar
 from test_auth import account
@@ -222,7 +223,7 @@ def test_catalog_and_folder_picker_never_reveal_photos_without_current_source_gr
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account()
     visible=owner.post('/api/files',files={'file':('Visible drive.txt',b'Drive','text/plain')}).json()
-    photo=upload(owner,user['workspace_id'],'Private photo fixture.png')
+    photo=upload(owner,DataOwner(user['id']),'Private photo fixture.png')
     regular=folder(owner,'Visible folder')
     with connection(user['id']) as db:
         photo_folder=str(db.execute('SELECT folder_id FROM files WHERE id=%s',(photo['id'],)).fetchone()['folder_id'])
