@@ -6,6 +6,7 @@ from .db import connection
 from .identity import digest
 
 AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'drive_sharing', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media', 'services', 'inbox', 'household', 'backup', 'device_control')
+PHOTO_KINDS = ('photo_process', 'photo_analyze', 'photo_edit', 'photo_ocr')
 TOOL_AREAS = {
     'lumen_app_diagnose': ('tasks',),
     'lumen_media_list': ('media',),
@@ -174,8 +175,9 @@ def authorize(request, user):
     if path in ('/api/tasks/{identity}', '/api/tasks/{identity}/history', '/api/tasks/{identity}/tools', '/api/tasks/{identity}/proposals'):
         with connection(user['id']) as db:
             job = db.execute('SELECT * FROM tasks WHERE id=%s', (object_id(request),)).fetchone()
-        if job and job['kind'] in AUDIO_KINDS:
-            area(user, 'media')
+        if job and job['kind'] in (*AUDIO_KINDS, *PHOTO_KINDS):
+            area(user, 'tasks')
+            area(user, 'photos' if job['kind'] in PHOTO_KINDS else 'media')
             with connection(user['id']) as db:
                 task_sources(db, {**job, 'actor_id': user['id'], 'tool_device_id': user['device_id']})
     if method == 'GET':
@@ -222,7 +224,13 @@ def task_sources(db, task):
     if scopes is None:
         return
     kinds = db.execute('SELECT DISTINCT kind FROM documents WHERE id=ANY(%s::uuid[])', (task['context_ids'],)).fetchall()
-    required = {'translate'} if task.get('kind') == 'text_transform' else {'media'} if task.get('kind') in AUDIO_KINDS else set()
+    required = {'translate'} if task.get('kind') == 'text_transform' else {'media'} if task.get('kind') in AUDIO_KINDS else {'photos'} if task.get('kind') in PHOTO_KINDS else set()
+    if task.get('kind') in PHOTO_KINDS:
+        if not task.get('media_file'):
+            raise HTTPException(403, 'Der Fotoauftrag hat keine freigegebene Quelle.')
+        from .photos import original
+        workspace = task.get('workspace_id')
+        original(task['media_file'], {'id': task['actor_id']}, UUID(str(workspace)) if workspace else None)
     if task.get('kind') == 'text_transform' and task.get('id'):
         # Only an immutable server-created Code proof replaces the Translate grant.
         # A caller-supplied kind or idempotency prefix is never sufficient.
@@ -236,7 +244,8 @@ def task_sources(db, task):
     required |= {areas[a['kind']] for a in task['attachments'] if areas[a['kind']] is not None}
     from .context import read
     for ref in task['attachments']:
-        if ref['kind']=='conversation' and ref['mode']=='reference':read(db,ref,metadata_only=True,destination=task.get('workspace_id'))
+        if ref['kind'] == 'conversation' and ref['mode'] == 'reference':
+            read(db, ref, metadata_only=True, destination=task.get('workspace_id'))
     files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
     if task.get('media_file'):
         files.append(task['media_file'])

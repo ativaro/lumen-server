@@ -9,7 +9,7 @@ import signal
 import sys
 
 
-def working_image(path, mime=None):
+def working_image(path, mime=None, *, editing=False):
     from PIL import Image, ImageOps, ImageCms
     from .photo_formats import RAW_MIMES, ALIASES
     from .photo_exec import run_codec
@@ -33,7 +33,8 @@ def working_image(path, mime=None):
         source_path = Path(path).with_name("heif-source.png")
         run_codec(["/usr/bin/convert", "-limit", "memory", "512MiB", "-limit", "map", "0",
                         "-limit", "disk", "0", "-limit", "thread", "2",
-                        "heic:" + str(path) + "[0]", "-auto-orient", "-depth", "8", str(source_path)], Path(path).parent, 60)
+                        "heic:" + str(path) + "[0]", "-auto-orient", *(["-colorspace", "sRGB"] if editing else []),
+                        "-depth", "8", str(source_path)], Path(path).parent, 60)
     if mime == "image/jxl":
         source_path = Path(path).with_name("jxl-source.png")
         run_codec(["/usr/bin/djxl", str(path), str(source_path), "--num_threads=2", "--bits_per_sample=8"], Path(path).parent, 60)
@@ -43,6 +44,14 @@ def working_image(path, mime=None):
     with Image.open(source_path) as source:
         if source.format not in ("JPEG", "PNG", "GIF", "BMP", "TIFF", "WEBP", "HEIF", "AVIF", "JPEGXL", "JXL"):
             raise ValueError("Unsupported image")
+        if editing and not source.info.get("icc_profile"):
+            if source.info.get("gamma", 0.45455) not in (0.45455, 0.4545):
+                raise ValueError("Unqualified transfer curve")
+            if source.info.get("chromaticity") and "srgb" not in source.info:
+                # Only our explicit HEIF→sRGB codec output may use canonical unprofiled primaries.
+                standard = (0.3127, 0.329, 0.64, 0.33, 0.3, 0.6, 0.15, 0.06)
+                if mime not in ("image/heic", "image/heif") or tuple(source.info["chromaticity"]) != standard:
+                    raise ValueError("Unqualified color primaries")
         width, height, format = source.width, source.height, source.format.lower()
         if mime == "image/jxl" or format == "jpegxl":
             format = "jxl"
@@ -107,7 +116,7 @@ def run(directory, parent, mime=None, mode="preview"):
         with Image.open(Path(directory) / "original") as source:
             if source.format in ("JPEG", "PNG") and source.width * source.height <= 8000000:
                 return
-    image, metadata = working_image(Path(directory) / "original", mime)
+    image, metadata = working_image(Path(directory) / "original", mime, editing=mode == "edit")
     resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024**2, 64 * 1024**2))
     stem = "edit-source" if mode == "edit" else "preview-source"
     if mode == "edit":

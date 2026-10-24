@@ -107,6 +107,25 @@ def test_raw_alias_edit_raster_loads_native_decoder_before_sandbox(tmp_path):
     assert (tmp_path / "edit-source.png").is_file()
 
 
+@pytest.mark.parametrize("tag,profile,success", [("gamma", False, False), ("chromaticity", False, False), ("gamma", True, True), ("standard", False, True)])
+def test_edit_never_drops_unqualified_color_interpretation(tmp_path, tag, profile, success):
+    script = '''from PIL import Image,ImageCms,PngImagePlugin
+from pathlib import Path
+import sys,struct
+info=PngImagePlugin.PngInfo()
+if sys.argv[2]=='chromaticity':info.add(b'cHRM',struct.pack('>8I',31270,32900,64000,33000,30000,60000,15000,6000))
+else:info.add(b'gAMA',struct.pack('>I',45455 if sys.argv[2]=='standard' else 100000))
+kwargs={'icc_profile':ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()} if sys.argv[3]=='True' else {}
+Image.new('RGB',(16,16),(128,128,128)).save(Path(sys.argv[1])/'original',format='PNG',pnginfo=info,**kwargs)
+'''
+    subprocess.run([DECODER, "-c", script, str(tmp_path), tag, str(profile)], check=True, capture_output=True)
+    before = (tmp_path / "original").read_bytes()
+    result = subprocess.run([DECODER, "-m", "server.photo_decode", str(tmp_path), str(os.getpid()), "image/png", "edit"], cwd=SOURCE, capture_output=True, timeout=90)
+    assert (result.returncode == 0) is success, result.stderr.decode()
+    assert (tmp_path / "edit-source.png").exists() is success
+    assert (tmp_path / "original").read_bytes() == before
+
+
 def test_16_bit_tiff_preserves_gray_levels(tmp_path):
     script='''from PIL import Image
 from server.photo_decode import working_image

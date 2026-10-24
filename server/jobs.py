@@ -119,9 +119,11 @@ def _request(body, user):
         raise HTTPException(422, "Hintergrundaufträge sind ausschließlich lokale Fotovorschauen und Fotoanalysen.")
     access(user, body.workspace_id, True)
     if user.get("device_kind") == "mobile":
-        from .mobile_devices import task_sources, AUDIO_KINDS
-        if body.kind not in ("assistant", "text_transform", *AUDIO_KINDS) or body.target != "server" or body.service_ids or (body.media_file and body.kind != "transcription"):
+        from .mobile_devices import task_sources, AUDIO_KINDS, PHOTO_KINDS
+        if body.kind not in ("assistant", "text_transform", *AUDIO_KINDS, *PHOTO_KINDS) or body.target != "server" or body.service_ids or (body.media_file and body.kind not in ("transcription", *PHOTO_KINDS)):
             raise HTTPException(403, "Dieser Auftrag ist für mobile Geräte nicht freigegeben.")
+        if body.kind in PHOTO_KINDS and (not body.media_file or body.context_ids or body.attachments or body.parent_id or body.model or body.photo_background):
+            raise HTTPException(403, "Fotoaufträge benötigen genau ein freigegebenes Bild ohne weiteren Kontext.")
         with connection(user["id"]) as scope_db:
             task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})
     check_private_sources(body.kind, body.workspace_id, user["id"])
@@ -466,8 +468,13 @@ def task_details(identity: UUID, user=Depends(current_user)):
 def _task_result(db, identity, user, selection):
     from .desktop_app_tasks import read_result
     # Preserve RLS 404 before the private provenance fence can reveal existence.
-    if not db.execute('SELECT id FROM tasks WHERE id=%s', (identity,)).fetchone():
+    authority = db.execute('SELECT id,kind,context_ids,attachments,media_file,workspace_id FROM tasks WHERE id=%s', (identity,)).fetchone()
+    if not authority:
         raise HTTPException(404, "Auftrag nicht gefunden.")
+    if user.get('device_kind') == 'mobile':
+        from .mobile_devices import PHOTO_KINDS, task_sources
+        if authority['kind'] in PHOTO_KINDS:
+            task_sources(db, {**authority, 'actor_id': user['id'], 'tool_device_id': user['device_id']})
     bound = read_result(db, identity, user)
     root_join = 'LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id'
     contributor = db.execute(
