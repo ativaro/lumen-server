@@ -13,6 +13,8 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (300000, 300000))
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from document_errors import DocumentReadError, error_code
+
 
 def parts(stream, format):
     if format == "text":
@@ -22,14 +24,20 @@ def parts(stream, format):
         yield decoder.decode(b"", final=True)
     elif format == "pdf":
         from pypdf import PdfReader
+        from pypdf.errors import FileNotDecryptedError, LimitReachedError, WrongPasswordError
 
-        reader = PdfReader(stream, strict=True)
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDF")
-        for index, page in enumerate(reader.pages, 1):
-            text = page.extract_text() or ""
-            if text.strip():
-                yield f"Page {index}\n{text}\n"
+        try:
+            reader = PdfReader(stream, strict=False)
+            if reader.is_encrypted:
+                raise DocumentReadError("encrypted")
+            for index, page in enumerate(reader.pages, 1):
+                text = page.extract_text() or ""
+                if text.strip():
+                    yield f"Page {index}\n{text}\n"
+        except (FileNotDecryptedError, WrongPasswordError):
+            raise DocumentReadError("encrypted") from None
+        except LimitReachedError:
+            raise DocumentReadError("budget") from None
     else:
         from office_text import iter_text
 
@@ -53,7 +61,7 @@ def portion(stream, format, offset):
             return dict(text="".join(output), next_offset=offset + used)
     text = "".join(output)
     if format != "text" and offset == 0 and not text.strip():
-        raise ValueError("Missing text")
+        raise DocumentReadError("no_text")
     return dict(text=text, next_offset=None)
 
 
@@ -62,5 +70,6 @@ if __name__ == "__main__":
         with os.fdopen(int(sys.argv[1]), "rb", closefd=False) as stream:
             stream.seek(0)
             print(json.dumps(portion(stream, sys.argv[2], int(sys.argv[3])), ensure_ascii=False))
-    except Exception:
+    except Exception as error:
+        print(json.dumps({"error": error_code(error)}))
         raise SystemExit(2)

@@ -9,6 +9,8 @@ import tempfile
 
 from fastapi import HTTPException
 
+from .document_errors import MESSAGES, failure_message
+
 TEXT_MIMES = {"text/plain", "text/markdown", "application/json", "text/csv"}
 OFFICE_MIMES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
@@ -74,9 +76,13 @@ def read_portion(stream, format, offset=0):
             )
             output.seek(0)
             raw = output.read(300001)
-        if result.returncode or len(raw) > 300000:
-            raise ValueError("Parser resource budget or invalid document")
+        if len(raw) > 300000:
+            raise HTTPException(422, MESSAGES["budget"])
+        if result.returncode:
+            raise HTTPException(422, failure_message(raw, result.returncode))
         value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("Invalid portion")
         text, cursor = value["text"], value["next_offset"]
         if (
             not isinstance(text, str)
@@ -89,11 +95,12 @@ def read_portion(stream, format, offset=0):
         ):
             raise ValueError("Invalid portion")
         return dict(text=text, next_offset=cursor, truncated=cursor is not None)
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        raise HTTPException(
-            422,
-            "Dieser Abschnitt konnte nicht gelesen werden. Die Datei ist ungültig, verschlüsselt oder die Verarbeitung benötigt mehr Arbeitsspeicher beziehungsweise Zeit.",
-        ) from None
+    except subprocess.TimeoutExpired:
+        raise HTTPException(422, MESSAGES["budget"]) from None
+    except OSError:
+        raise HTTPException(422, MESSAGES["unavailable"]) from None
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(422, MESSAGES["parser_error"]) from None
 
 
 def extract(data, format):
