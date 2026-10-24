@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from server.app import app
-from server.db import migrate
+from server.db import connection, migrate
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -73,3 +73,25 @@ def test_existing_installation_does_not_gain_an_onboarding_flow(monkeypatch):
     assert client.post("/api/auth/setup", json=body).status_code == 200
     assert not client.get("/api/me").json()["installation_pending"]
     assert client.get("/api/installation").status_code == 404
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_device_identity_does_not_inherit_installation_setup_status(admin):
+    owner, user = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=%s WHERE id=%s", (admin, user["id"]))
+        db.execute("INSERT INTO installation_setup(user_id) VALUES(%s)", (user["id"],))
+    assert owner.get("/api/me").json()["installation_pending"] is admin
+    paired = owner.post("/api/devices", json={"name": "Pending setup desktop", "capabilities": []})
+    assert paired.status_code == 200, paired.text
+    device = TestClient(app, headers={"Authorization": "Bearer " + paired.json()["token"]})
+    identity = device.get("/bridge/me")
+    assert identity.status_code == 200, identity.text
+    payload = identity.json()
+    assert payload["id"] == str(user["id"])
+    assert payload["device_id"] == paired.json()["id"]
+    assert payload["capabilities"] == []
+    assert payload["can_create"] is True
+    assert "admin" not in payload
+    assert "installation_pending" not in payload
+    assert "workspace_id" not in payload

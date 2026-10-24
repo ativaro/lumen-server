@@ -149,7 +149,7 @@ def me(user=Depends(current_user)):
             "SELECT lumen_role(id) AS role FROM workspaces WHERE owner_id=%s AND private",
             (user["id"],),
         ).fetchall()
-        pending = db.execute("SELECT 1 FROM installation_setup WHERE user_id=%s AND NOT completed", (user["id"],)).fetchone() if user["admin"] else None
+        pending = db.execute("SELECT 1 FROM installation_setup WHERE user_id=%s AND NOT completed", (user["id"],)).fetchone() if user.get("admin", False) else None
     return {"user": user, "can_create": len(rows) == 1 and rows[0]["role"] in ("manager", "editor"), "installation_pending": bool(pending)}
 
 
