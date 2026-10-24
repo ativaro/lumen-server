@@ -2,7 +2,7 @@
 .photo-settings fieldset { border: 0; padding: 0; display: grid; gap: 18px; min-width: 0; }
 .photo-settings label { display: flex; flex-direction: row; justify-content: flex-start; gap: 10px; align-items: center; }
 .photo-settings label:has(select) { display: grid; }
-.photo-settings input[type="checkbox"] { width: auto; }
+.photo-settings input[type="checkbox"] { width: auto; accent-color: var(--accent); }
 .photo-settings select { width: 100%; }
 .photo-settings p { line-height: 1.6; }
 .photo-settings button { justify-self: start; }
