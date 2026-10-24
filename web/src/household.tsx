@@ -188,7 +188,7 @@ export function Household({
       </div>
       <p className="muted">
         {tr(
-          "Belege und Fristen bleiben in diesem Projekt. Erinnerungen aktivierst du ausdrücklich unter Routinen.",
+          "Belege und Fristen bleiben in deinem persönlichen Haushalt. Erinnerungen aktivierst du ausdrücklich unter Routinen.",
         )}
       </p>
       {error && (
