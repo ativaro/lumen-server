@@ -39,7 +39,7 @@ def test_private_photo_validator_saves_body_and_does_not_open_storage(monkeypatc
         assert initial.headers["cache-control"] == "private, no-store"
         assert initial.headers["vary"] == "Cookie"
         with monkeypatch.context() as patch:
-            patch.setattr(photos, "download", lambda *a, **k: pytest.fail("304 opened object storage"))
+            patch.setattr(photos, "_download", lambda *a, **k: pytest.fail("304 opened object storage"))
             cached = owner.get(path, headers={"If-None-Match": etag})
         assert cached.status_code == 304 and cached.content == b""
         assert cached.headers["etag"] == etag

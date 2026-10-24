@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
 from .content import personal_storage
 from .db import connection
-from .files import _download, file_record, public_file
+from .files import _download, _read_file, public_file
 from .photo_formats import FORMATS, MIMES, SQL_MIMES
 
 router = APIRouter(prefix="/api/photos")
@@ -72,7 +72,12 @@ def formats(user=Depends(current_user)):
 
 
 def original(identity, user, workspace=None):
-    row = file_record(identity, user)
+    with connection(user["id"]) as db:
+        return _original(db, identity, user, workspace)
+
+
+def _original(db, identity, user, workspace=None):
+    row = _read_file(db, identity, user)[0]
     if (
         row["purpose"] != "user"
         or not row["current"]
@@ -81,9 +86,8 @@ def original(identity, user, workspace=None):
         or (workspace is not None and row["workspace_id"] != workspace)
     ):
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
-    with connection(user["id"]) as db:
-        if not db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (row["workspace_id"], row["folder_id"])).fetchone()["allowed"]:
-            raise HTTPException(404, "Dieses Bild liegt außerhalb der Fotobibliothek. Bitte in Lumen Reader öffnen.")
+    if not db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (row["workspace_id"], row["folder_id"])).fetchone()["allowed"]:
+        raise HTTPException(404, "Dieses Bild liegt außerhalb der Fotobibliothek. Bitte in Lumen Reader öffnen.")
     return row
 
 
@@ -392,16 +396,16 @@ def start(identity: UUID, body: Process, user=Depends(current_user)):
 
 @router.get("/{identity}/{kind}")
 def preview(identity: UUID, kind: Literal["thumbnail", "preview", "playback"], request: Request, user=Depends(current_user)):
-    original(identity, user)
     with connection(user["id"]) as db:
+        _original(db, identity, user)
         row = db.execute(
             "SELECT thumbnail_id,preview_id,metadata FROM photos WHERE file_id=%s", (identity,)
         ).fetchone()
-    variant_id = (row['metadata'].get('playback_id') if kind == 'playback' else row[kind + '_id']) if row else None
-    if not variant_id:
-        raise HTTPException(404, "Für dieses Foto wurde noch keine Vorschau erstellt.")
-    # Authenticate both original and current variant before acknowledging a cached private image.
-    variant = file_record(variant_id, user)
+        variant_id = (row['metadata'].get('playback_id') if kind == 'playback' else row[kind + '_id']) if row else None
+        if not variant_id:
+            raise HTTPException(404, "Für dieses Foto wurde noch keine Vorschau erstellt.")
+        # Authenticate both original and current variant before acknowledging a cached private image.
+        variant = _read_file(db, variant_id, user)[0]
     if variant['saved_from'] != identity or variant['purpose'] != 'photo_preview':
         raise HTTPException(404, 'Diese Vorschau gehört nicht zur aktuellen Datei.')
     headers = {"ETag": '"' + variant["sha256"] + '"',
@@ -410,8 +414,8 @@ def preview(identity: UUID, kind: Literal["thumbnail", "preview", "playback"], r
     if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
     def authorize(db):
-        original(identity, user)
-        current = file_record(variant_id, user)
+        _original(db, identity, user)
+        current = _read_file(db, variant_id, user)[0]
         if current['saved_from'] != identity or current['purpose'] != 'photo_preview':
             raise HTTPException(404, 'Diese Vorschau gehört nicht zur aktuellen Datei.')
         return current
