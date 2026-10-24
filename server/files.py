@@ -238,7 +238,7 @@ def usage(user=Depends(current_user)):
         "cache": cache_usage(user["id"], workspace) if workspace else None,
         "backups": backups,
         "backups_complete": not bool(legacy),
-        "limit": 0 if workspace is None else int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))),
+        "limit": 0 if workspace is None else int(os.getenv("LUMEN_USER_QUOTA_BYTES", str(10 * 1024**3))),
     }
 
 
@@ -440,7 +440,7 @@ async def _accept_upload(file, workspace, replaces, user, folder=None, request_i
         with (nullcontext(file.file) if staged else tempfile.TemporaryFile()) as out:
             while chunk := await file.read(1024 * 1024):
                 count += len(chunk)
-                if count > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
+                if count > int(os.getenv("LUMEN_USER_QUOTA_BYTES", str(10 * 1024**3))):
                     raise HTTPException(413, "Speicherlimit erreicht.")
                 hasher.update(chunk)
                 if not staged:
@@ -543,7 +543,7 @@ def check_quota(db, workspace, size):
     with db.transaction(force_rollback=True):
         db.execute("RESET ROLE")
         stored = db.execute("SELECT COALESCE(sum(size),0) AS n FROM files WHERE workspace_id=%s",(workspace,)).fetchone()["n"]
-    if stored + size > int(os.getenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(10 * 1024**3))):
+    if stored + size > int(os.getenv("LUMEN_USER_QUOTA_BYTES", str(10 * 1024**3))):
         raise HTTPException(413, "Speicherlimit erreicht.")
 
 

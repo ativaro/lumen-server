@@ -66,7 +66,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
         "/api/files", params={"workspace": str(user["workspace_id"]), "name": "report.txt"}
     ).json()
     assert len(visible) == 1 and visible[0]["id"] == restored.json()["id"]
-    monkeypatch.setenv("LUMEN_WORKSPACE_QUOTA_BYTES", "1")
+    monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", "1")
     assert upload(b"full", restored.json()["id"]).status_code == 413
     collect_unpublished({first["id"]: (1, False), current["id"]: (2, False), restored.json()["id"]: (3, True)})
     assert len(list(storage().iterdir())) == 3

@@ -297,7 +297,7 @@ def test_revocation_stops_an_already_streaming_download(monkeypatch,tmp_path,iso
 
 
 def test_editor_upload_counts_hidden_owner_files_towards_quota(monkeypatch,tmp_path,isolated_database):
-    monkeypatch.setenv('LUMEN_DATA',str(tmp_path));monkeypatch.setenv('LUMEN_WORKSPACE_QUOTA_BYTES','100')
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path));monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','100')
     owner,who=account();editor,recipient=account()
     private=create(who,'Private.txt')
     with connection() as db:db.execute('UPDATE files SET size=95 WHERE id=%s',(private['id'],))

@@ -600,7 +600,7 @@ def test_successful_trylock_keeps_both_real_quota_checks(source, monkeypatch, ch
     with connection() as db:
         current = db.execute('SELECT sum(size) n FROM files WHERE workspace_id=%s',
                              (source.user['workspace_id'],)).fetchone()['n']
-    monkeypatch.setenv('LUMEN_WORKSPACE_QUOTA_BYTES', str(0 if check == 'existing' else current))
+    monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES', str(0 if check == 'existing' else current))
     monkeypatch.setattr(files.Objects, 'put', lambda *a, **kw: pytest.fail('Quota denial precedes any target put'))
     response = source.owner.post(source.path, json={})
     assert response.status_code == 413, response.text

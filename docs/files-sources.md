@@ -3,9 +3,9 @@
 Uploads liegen als unveränderliche UUID-Objekte auf dem Server. Gleicher Name ist
 ein Konflikt; eine bestätigte neue Fassung benötigt die aktuelle Datei-ID.
 Parallele Änderungen überschreiben sich nicht. Frühere Fassungen bleiben
-herunterladbar und zählen weiter zum logischen Speicherlimit der internen
-Speicher-/Rechtezuordnung (`LUMEN_WORKSPACE_QUOTA_BYTES`). Das ist keine globale
-Arbeitsraumauswahl. Fehlgeschlagene Uploads entfernen ihren temporären Inhalt.
+herunterladbar und zählen weiter zur Benutzer-Dateiquote
+(`LUMEN_USER_QUOTA_BYTES`, standardmäßig 10 GiB). Fehlgeschlagene Uploads
+entfernen ihren temporären Inhalt.
 Datei- und Ordnerfreigaben beschreibt [Lumen Drive](files.md).
 
 ## Server-/NAS-Quellen bereitstellen
@@ -55,8 +55,8 @@ verwenden ihren bestehenden Compose-Aufruf. Vorhandene Mounts nicht ungeprüft e
 
 Die Serveradministration wählt in **Lumen Drive → Herkunft → Quelle verbinden**
 einen der bereitgestellten Namen. `POST /api/sources` akzeptiert nur `root_key`
-und ordnet die Quelle dem persönlichen Konto des Administrators zu. Weder ein
-freier Serverpfad noch eine Arbeitsraum-ID wird im Browser eingegeben. Andere
+und ordnet die Quelle dem persönlichen Konto des Administrators zu. Freie
+Serverpfade werden nicht im Browser eingegeben. Andere
 Konten erhalten dadurch keinen Zugriff. `GET /api/source-options` ist ebenfalls
 administrativ; Listen und Inhalte prüfen die vorhandenen Ressourcenrechte.
 

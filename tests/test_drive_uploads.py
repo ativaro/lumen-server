@@ -77,7 +77,7 @@ def test_upload_cancel_quota_checksum_and_empty(isolated_database, tmp_path, mon
     assert client.delete(path).status_code == 200
     assert client.get(path).status_code == 404
     assert not (tmp_path / "drive-uploads" / first["id"]).exists()
-    monkeypatch.setenv("LUMEN_WORKSPACE_QUOTA_BYTES", "6")
+    monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", "6")
     assert begin().status_code == 200
     assert begin({**base, "name": "another.bin"}).status_code == 413
     empty = begin({**base, "size": 0, "name": "empty", "sha256": hashlib.sha256(b"").hexdigest()}).json()

@@ -69,7 +69,7 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
     assert owner.put(route,content=b'LMPHOT01'+struct.pack('>IIQ',1,1,1)+bytes(19),headers={"Content-Type":"application/octet-stream"}).status_code==422
     from test_photos import configure
     configure(owner,user['workspace_id'])
-    monkeypatch.setenv('LUMEN_WORKSPACE_QUOTA_BYTES','1')
+    monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','1')
     assert owner.put(route,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==413
     assert owner.get('/api/photos/locked/assets').json()['items']==[]
 

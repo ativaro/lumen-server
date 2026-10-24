@@ -235,7 +235,7 @@ def test_duplicate_rescan_at_quota_and_non_photo_bytes(source, monkeypatch):
         stored = db.execute(
             "SELECT sum(size) AS n FROM files WHERE workspace_id=%s", (user["workspace_id"],)
         ).fetchone()["n"]
-    monkeypatch.setenv("LUMEN_WORKSPACE_QUOTA_BYTES", str(stored))
+    monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", str(stored))
     again = scan(source)
     execute(start(client, again)["id"])
     assert {r["state"]: r["count"] for r in report(client, again)["summary"]} == {
