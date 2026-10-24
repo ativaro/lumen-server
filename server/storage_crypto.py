@@ -124,7 +124,7 @@ class ObjectStream(io.RawIOBase):
 
 
 class S3Stream(io.RawIOBase):
-    """Seekable range reader; no complete download or temporary copy for S3 reads."""
+    """Seekable S3 ranges; sequential reads grow from 1 MiB to one 4 MiB cache."""
 
     def __init__(self, client, bucket, key):
         self.client, self.bucket, self.key = client, bucket, key
@@ -134,6 +134,7 @@ class S3Stream(io.RawIOBase):
             raise ValueError("Object too large")
         self.position = 0
         self.cached = (-1, b"")
+        self.window = 0
 
     def readable(self):
         return True
@@ -150,6 +151,8 @@ class S3Stream(io.RawIOBase):
         value = offset + (self.position if whence == 1 else self.size if whence == 2 else 0)
         if value < 0:
             raise ValueError("Invalid seek")
+        if value != self.position:
+            self.window = 0
         self.position = value
         return value
 
@@ -160,9 +163,12 @@ class S3Stream(io.RawIOBase):
             return b""
         result = bytearray()
         while len(result) < size:
-            start = self.position // (1024**2) * (1024**2)
-            if self.cached[0] != start:
-                count = min(1024**2, self.size - start)
+            start, cached = self.cached
+            if not start <= self.position < start + len(cached):
+                sequential = self.window and self.position == start + len(cached)
+                window = min(self.window * 2, 4 * 1024**2) if sequential else 1024**2
+                start = self.position if sequential else self.position // (1024**2) * (1024**2)
+                count = min(window, self.size - start)
                 response = self.client.get_object(
                     Bucket=self.bucket,
                     Key=self.key,
@@ -174,6 +180,7 @@ class S3Stream(io.RawIOBase):
                 if len(data) != count:
                     raise ValueError("Invalid object range")
                 self.cached = (start, data)
+                self.window = window
             offset = self.position - start
             data = self.cached[1][offset : offset + size - len(result)]
             result.extend(data)
