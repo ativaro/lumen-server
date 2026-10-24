@@ -2,6 +2,7 @@
 
 import ctypes
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import signal
 import sys
 
 
-def run(directory, models, parent):
+def run(directory, models, parent, mime):
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != int(parent):
         raise RuntimeError("Parent disappeared")
     # Import libraries before Landlock; decoded pixels and weights are read only after restriction.
@@ -21,6 +22,12 @@ def run(directory, models, parent):
     from .sandbox import restrict
     from .photo_categories import CATEGORIES, select_categories
     from .photo_models import MODEL_FILES
+    from .photo_formats import ALIASES, RAW_MIMES
+
+    # Native codecs must load before restriction, as in photo_decode.run.
+    mime = ALIASES.get(mime, mime)
+    if mime in RAW_MIMES:
+        importlib.import_module('rawpy')
 
     restrict(
         directory,
@@ -39,8 +46,6 @@ def run(directory, models, parent):
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 raise RuntimeError("Model checksum mismatch")
     from .photo_decode import working_image
-    source_info = Path(directory) / 'source-mime.json'
-    mime = json.loads(source_info.read_text())['mime'] if source_info.exists() else None
     image, _ = working_image(Path(directory) / 'original', mime)
     resource.setrlimit(resource.RLIMIT_FSIZE, (512 * 1024, 512 * 1024))
     image = image.convert('RGB')

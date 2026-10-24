@@ -89,10 +89,9 @@ def process(task, check, progress):
         from .source_stream import verified_copy
         with open_content(row["id"]) as source, (directory / "original").open("xb") as out:
             verified_copy(source, out, row, directory, check)
-        (directory / 'source-mime.json').write_text(json.dumps({'mime':row['mime']}))
         with (directory / "result.json").open("wb") as output:
             child = subprocess.Popen(
-                [python(), "-m", "server.photo_inference", temporary, str(models()), str(os.getpid())],
+                [python(), "-m", "server.photo_inference", temporary, str(models()), str(os.getpid()), row['mime']],
                 stdout=output,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
