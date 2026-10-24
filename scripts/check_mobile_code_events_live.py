@@ -62,12 +62,12 @@ def wait_for(fetch, predicate, *, label, timeout=55, interval=1):
 
 
 class Acceptance:
-    def __init__(self, fixture, output):
+    def __init__(self, fixture, output, roles=("owner_a", "mobile_a", "owner_b")):
         self.fixture, self.output = fixture, Path(output)
         require(not self.output.exists(), "Use fresh evidence; never replay a mutating acceptance")
-        self.owner = fixture.client("owner_a")
-        self.mobile = fixture.client("mobile_a")
-        self.other = fixture.client("owner_b")
+        self.owner = fixture.client(roles[0])
+        self.mobile = fixture.client(roles[1])
+        self.other = fixture.client(roles[2]) if roles[2] else None
         self.result = dict(format="lumen-mobile-code-events-live-v1", passed=False,
                            run_id=uuid4().hex, created={}, checks=[])
         self.record()
@@ -185,12 +185,35 @@ class Acceptance:
         return dict(passed=True, checks=len(self.result["checks"]), evidence=str(self.output))
 
 
+def seed_native(fixture, output, public_path):
+    """Only own records in the existing synthetic simulator account; no profile edit."""
+    require(not Path(public_path).exists(), "Never replace a native fixture binding")
+    fixture.simulator_fixture()
+    check = Acceptance(fixture, output, roles=("simulator_owner", "simulator_mobile", None))
+    title = "Lumen Events QA " + check.result["run_id"]
+    folder = check.created("folders", check.owner.request("/api/file-folders", dict(name=title, parent_id=None), "POST"))
+    sample = check.upload(folder, "Lumen-Events-" + check.result["run_id"] + "-sample.txt", "Lumen event: native real sample")
+    plan = file_plan(folder, sample, title)
+    # Changing the text example must fail even though the filename is unchanged.
+    plan["nodes"][1]["config"] = json.dumps({"all": [dict(field="text", op="contains", value="Lumen event"),
+        {"any": [dict(field="extension", op="equals", value="txt"), dict(field="size", op="greater", value=0)]}]})
+    entry = check.created("entries", check.mobile.request("/api/code-library", dict(kind="automation", title=title,
+                    definition=dict(flow=json.dumps(plan, ensure_ascii=False))), "POST"))
+    check.result.update(phase="native_seeded", title=title, entry_revision=entry["revision"], folder=folder, entry=entry)
+    check.record()
+    private_write(public_path, dict(origin="https://lumen-staging.example.com", simulator="F58534D2-C6C3-4CFE-900A-9EF5B38C4A52",
+                  entryId=entry["id"], title=title, nonMatchingText="Dieser Text passt nicht."))
+    fixture.guard()
+    return dict(seeded=True, evidence=str(output), public_fixture=str(public_path))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--receipt-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--native-seed", type=Path, help="Public native fixture destination; creates only scoped simulator records")
     args = parser.parse_args()
     require(not args.fixture.is_symlink() and stat.S_IMODE(args.fixture.stat().st_mode) == 0o600, "Private fixture file must be mode 0600")
     helper = Path(__file__).resolve().parents[2] / "release/staging_fixture.py"
@@ -198,7 +221,8 @@ def main():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     fixture = module.Fixture.load(args.fixture, args.receipt, args.receipt_sha256)
-    print(json.dumps(Acceptance(fixture, args.output).execute()))
+    result = seed_native(fixture, args.output, args.native_seed) if args.native_seed else Acceptance(fixture, args.output).execute()
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

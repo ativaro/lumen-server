@@ -14,6 +14,34 @@ SPEC.loader.exec_module(check)
 
 
 class LiveCheckContract(unittest.TestCase):
+    def test_native_fixture_uses_existing_synthetic_session_and_matching_real_sample(self):
+        calls = []
+        class Fixture:
+            def simulator_fixture(self):calls.append("scoped_sessions")
+            def guard(self):calls.append("guard")
+            def client(self, role):
+                self.assert_role(role)
+                return self
+            def assert_role(self, role):
+                if role not in ("simulator_owner", "simulator_mobile"):raise AssertionError(role)
+            def request(self, path, body, method, **kwargs):
+                if method != "POST":raise AssertionError(method)
+                row = dict(id=str(uuid4()), revision=1, version=1)
+                if path == "/api/code-library":row.update(body)
+                elif path not in ("/api/files", "/api/file-folders"):raise AssertionError(path)
+                calls.append((path, row))
+                return row
+        with TemporaryDirectory() as directory:
+            receipt, public = Path(directory)/"private.json", Path(directory)/"public.json"
+            check.seed_native(Fixture(), receipt, public)
+            result=json.loads(receipt.read_text());binding=json.loads(public.read_text())
+            self.assertEqual(binding["entryId"],result["entry"]["id"])
+            from server.code_conditions import evaluate
+            condition=json.loads(json.loads(result["entry"]["definition"]["flow"])["nodes"][1]["config"])
+            self.assertTrue(evaluate(condition,dict(text="Lumen event: native real sample",extension="txt",size=33)))
+            self.assertFalse(evaluate(condition,dict(text=binding["nonMatchingText"],extension="txt",size=33)))
+            self.assertEqual([c[0] for c in calls if isinstance(c,tuple)], ["/api/file-folders","/api/files","/api/code-library"])
+
     def test_saved_plan_binds_explicit_folder_real_sample_and_approval_before_write(self):
         folder, sample = dict(id=str(uuid4()), revision=4), dict(id=str(uuid4()), version=2)
         plan = check.file_plan(folder, sample, "Synthetic result")
