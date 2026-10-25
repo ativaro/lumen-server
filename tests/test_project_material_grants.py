@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Actor object access is not a device grant for project materials."""
 from uuid import uuid4
 import pytest
@@ -21,7 +22,7 @@ def test_native_project_material_needs_its_source_area_without_copying_or_remapp
         with connection() as db:row=db.execute("UPDATE tasks SET state='completed',result='Previous analysis' WHERE id=%s RETURNING context_revision",(source['id'],)).fetchone()
         ref=dict(id=source['id'],kind=kind,revision=row['context_revision'],mode='reference')
     else:
-        source=immutable_file(uuid4(),user['workspace_id'],user,'Photo.png' if kind=='photo' else 'Data.txt',b'Synthetic source', 'image/png' if kind=='photo' else 'text/plain')
+        source=immutable_file(uuid4(),DataOwner(user['id']),user,'Photo.png' if kind=='photo' else 'Data.txt',b'Synthetic source', 'image/png' if kind=='photo' else 'text/plain')
         ref=dict(id=str(source['id']),kind=kind,revision=source['version'],mode='reference')
     native,device=paired(owner,['projects'])
     path='/bridge/projects/'+project['id']+'/items/'+initiative['id']

@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Real routine/actor waits; no fake task bindings, reader identities or locks."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -188,7 +189,7 @@ def test_watch_busy_rolls_back_outer_transaction_then_preserves_original409(monk
             record_property('rerun_backend', actor['pid'])
             with connection() as probe:
                 assert try_quota(probe, user)
-                for name, value in [('task-space', user['workspace_id']), ('desktop-task', old['id'])]:
+                for name, value in [('task-space', DataOwner(user['id'])), ('desktop-task', old['id'])]:
                     assert probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', (name+':'+str(value),)).fetchone()['ok']
                 probe.execute('SELECT id FROM users WHERE id=%s FOR UPDATE NOWAIT', (user['id'],))
                 probe.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE NOWAIT', (old['id'],))

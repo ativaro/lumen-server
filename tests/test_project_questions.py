@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from uuid import uuid4
 
 from test_auth import account
@@ -31,7 +32,7 @@ def test_question_uses_explicit_sources_private_output_citations_and_atomic_link
     changed={**body,'question':'Different question'}
     assert client.post(root+'/questions',json=changed).status_code==409
     with connection(user['id']) as db:
-        assert db.execute('SELECT workspace_id FROM tasks WHERE id=%s',(task['id'],)).fetchone()['workspace_id']==user['workspace_id']
+        assert db.execute('SELECT data_owner FROM tasks WHERE id=%s',(task['id'],)).fetchone()['data_owner']==DataOwner(user['id'])
         assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s',(task['id'],)).fetchone()['n']==1
     assert len(client.get(root).json()['links'])==2
 
