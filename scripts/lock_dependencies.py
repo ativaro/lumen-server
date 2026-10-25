@@ -39,6 +39,7 @@ while todo:
             todo.append(child)
 Path("requirements.lock").write_text("".join(f"{n}=={distribution(n).version}\n" for n in sorted(seen)))
 Path("requirements-dev.txt").write_text(
-    "-r requirements.lock\npytest==9.1.1\npytest-asyncio==1.4.0\nruff==0.16.10\npip-audit==2.10.1\npython-dotenv==1.2.4\n"
+    '-r requirements.lock\npytest==9.1.1\npytest-asyncio==1.4.0\nruff==0.16.10\npip-audit==2.10.1\npython-dotenv==1.2.4\npypdf==6.19.0\n'
 )
+
 print(f"{len(seen)} runtime packages pinned.")
