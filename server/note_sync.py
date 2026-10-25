@@ -3,18 +3,18 @@
 from uuid import UUID, uuid5
 import hashlib
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 from pathlib import PurePosixPath
 from .devices import device_user, require
 from .content import access, event, note_path, personal_owner, public_document
 from .db import connection
 from psycopg.types.json import Jsonb
+from .sync_migration import ResourceRequest
 
 router = APIRouter(prefix="/bridge/notes")
 
 
-class Change(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Change(ResourceRequest):
     revision: int = Field(ge=0)
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(max_length=200000)

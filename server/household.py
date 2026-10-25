@@ -5,10 +5,11 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 from .auth import current_user
 from .content import access, event, personal_owner
 from .db import connection
+from .sync_migration import ResourceRequest
 
 router = APIRouter(prefix="/api/household")
 
@@ -20,8 +21,7 @@ def check_device(user):
         require(user, "household")
 
 
-class Entry(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Entry(ResourceRequest):
     id: UUID
     kind: Literal["device", "contract", "event"] = "contract"
     title: str = Field(min_length=1, max_length=160)

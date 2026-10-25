@@ -10,10 +10,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from urllib.parse import quote
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 from .auth import current_user, admin_user
 from .content import access, personal_owner
 from .db import connection
+from .sync_migration import ResourceRequest
 
 router = APIRouter(prefix="/api")
 
@@ -28,8 +29,7 @@ def options(user=Depends(admin_user)):
     return [{"key": key, "title": value.get("title", key)} for key, value in roots().items()]
 
 
-class Source(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Source(ResourceRequest):
     root_key: str = Field(min_length=1, max_length=80)
 
 

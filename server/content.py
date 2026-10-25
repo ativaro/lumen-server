@@ -7,6 +7,7 @@ from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
 from .data_ownership import DataOwner
+from .sync_migration import ResourceRequest
 from . import note_tags
 
 router = APIRouter(prefix="/api")
@@ -66,8 +67,7 @@ def note_path(value):
     return str(path)
 
 
-class NoteOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class NoteOptions(ResourceRequest):
     collection: str | None = Field(default=None, max_length=512)
     ai_allowed: bool | None = None
     ai_override: bool | None = None

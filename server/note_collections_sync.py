@@ -2,10 +2,11 @@
 
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import Field, field_validator
 from .content import Collection, access, personal_owner
 from .db import connection
 from .devices import device_user, require
+from .sync_migration import ResourceRequest
 
 router = APIRouter(prefix="/bridge/note-collections")
 
@@ -23,8 +24,7 @@ def names(db):
     ]
 
 
-class Folders(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class Folders(ResourceRequest):
     before: list[str] = Field(max_length=5000)
     after: list[str] = Field(max_length=5000)
 
