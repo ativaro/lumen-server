@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject, type ComponentProps } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject, type ComponentProps } from "react";
 import { Compass, ScanFace, Shapes, Camera, Folder, FolderHeart, Images, LoaderCircle, LockKeyhole, MapPin, Maximize2, PanelRight, Plus, RefreshCw, Search, Star, Trash2, X } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { locale, tr } from "./i18n";
@@ -21,6 +21,8 @@ import PhotoLightbox from "./photo-lightbox";
 import PhotoPlayback from "./photo-playback";
 import { AttachPhoto } from "./photo-material";
 import { restorePhotoFeed, type PhotoFeed as Feed } from "./photo-feed";
+import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
+import PhotoThumbnail from "./photo-thumbnail";
 
 const LockedPhotos = lazy(() => import("./photo-locked"));
 
@@ -102,6 +104,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const feedIdentity = JSON.stringify([user, base, revision]);
   const currentIdentity = useRef(feedIdentity); currentIdentity.current = feedIdentity;
   const authorization = JSON.stringify([user, revision]);
+  const thumbnails = useMemo(() => new PhotoThumbnailCache(), [authorization]);
+  useLayoutEffect(() => () => thumbnails.clear(), [thumbnails]);
   const currentAuthorization = useRef(authorization); currentAuthorization.current = authorization;
   const deniedAuthorization = useRef("");
   const openedInitialSelection = useRef("");
@@ -112,6 +116,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const loadedPhotos = feed?.items.map(photo => `${photo.id}:${photo.revision}`).join(",") ?? "";
   const heading = scope === "discovery" ? discovery?.label : scope === "album" ? album?.title : scope === "places" && place ? placeTitle(place) : tr({timeline: "Rückblicke", duplicates: "Duplikate", import: "Importieren", discover: "Entdecken", people: "Personen", motifs: "Motive", discovery: "Entdecken", library: "Alle Fotos", collections: "Sammlungen", favorites: "Favoriten", trash: "Papierkorb", places: "Orte", album: "Album", locked: "Gesperrter Ordner"}[scope]);
   function clearProtectedPhotos(denied = true) {
+    thumbnails.clear();
     if (denied) deniedAuthorization.current = authorization;
     feedGeneration.current++;
     metadataGeneration.current++;
@@ -464,7 +469,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       <div><VirtualGrid key={base} className="photos-grid" restoreFocus={restoreFocus} items={feed?.items ?? []} keyOf={photo => photo.id} minTileWidth={170} aspect={0.8} gap={6}
         onEndReached={feed?.next_cursor && preparedFeed === feedIdentity && !loading ? more : undefined}
         renderItem={photo => <button id={"photo-" + photo.id} className={"photos-card" + (!photo.ready || photo.trashed ? " is-unready" : "")} aria-label={photo.name} aria-pressed={selecting?chosen.some(p=>p.id===photo.id):selected?.id === photo.id} onClick={() => {if(selecting){setChosen(old=>old.some(p=>p.id===photo.id)?old.filter(p=>p.id!==photo.id):old.length<100?[...old,photo]:old);}else setSelected(photo);}}>
-          <span className="photos-tile"><Camera size={32} strokeWidth={1}/>{photo.ready && !photo.trashed && <img key={`${photo.processed_at}:${localRevision}`} src={imageURL(photo, "thumbnail")} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }}/>}</span>
+          <span className="photos-tile"><Camera size={32} strokeWidth={1}/>{photo.ready && !photo.trashed && <PhotoThumbnail source={imageURL(photo, "thumbnail")} cache={thumbnails} denied={() => { clearProtectedPhotos(); setError(tr("Der Zugriff auf diese Fotos wurde verweigert. Bitte lade die Ansicht neu.")); }}/>}</span>
           {photo.favorite && <span className="photos-favorite" aria-label={tr("Favorit")}><Star size={13} fill="currentColor"/></span>}<strong>{photo.name}</strong><small>{photo.ready ? `${photo.width} × ${photo.height}` : tr("Noch keine Vorschau")}</small>
         </button>}/>{feed?.next_cursor && <button className="secondary photos-more" disabled={loading} onClick={more}>{tr(loading ? "Wird geladen …" : "Weitere Fotos laden")}</button>}</div>
       {selected && detailMode && details}
