@@ -6,12 +6,15 @@ const referenceApps: Record<string, string> = { notes: "note", projects: "projec
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const ref = value as Record<string, unknown>;
-  if (Object.keys(ref).sort().join(",") !== "app,id" || ref.app !== referenceApps[app] ||
-      typeof ref.id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(ref.id)) return null;
-  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code" } };
+  const hasTask = Object.hasOwn(ref, "item_id"), keys = Object.keys(ref).sort().join(",");
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  if (keys !== (hasTask && app === "projects" ? "app,id,item_id" : "app,id") ||
+      ref.app !== referenceApps[app] || typeof ref.id !== "string" || !uuid.test(ref.id) ||
+      hasTask && (typeof ref.item_id !== "string" || !uuid.test(ref.item_id))) return null;
+  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
 }
 
-declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null } }
+declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown } }
 export function useDesktopReferenceNavigation(app: string | undefined, enabled: boolean, choose: (route: AppRoute) => boolean | null) {
   const current = useRef(choose); current.current = choose;
   useEffect(() => {

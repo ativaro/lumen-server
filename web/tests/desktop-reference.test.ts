@@ -14,6 +14,18 @@ test("native selection is bounded to the current app and canonical object identi
   for (const [app, page, kind] of [["notes", "note", "note"], ["projects", "projects", "project"], ["code", "code", "code"], ["audio", "media", "record"]])
     assert.deepEqual(desktopReferenceRoute({app: page, id}, app), {page, jump: {id, kind}});
 });
+test("native Projects reference can select a task without changing its project", () => {
+  const item_id = "820000ab-0000-4000-8000-000000000002";
+  assert.deepEqual(desktopReferenceRoute({app:"projects",id,item_id},"projects"),
+    {page:"projects",jump:{id,kind:"project",task:item_id}});
+  for (const item_id of [undefined,null,[],"../task",id.toUpperCase(),"javascript:alert(1)"])
+    assert.equal(desktopReferenceRoute({app:"projects",id,item_id},"projects"),null);
+  for (const app of ["note","code","media"])
+    assert.equal(desktopReferenceRoute({app,id,item_id},app === "note" ? "notes" : app === "media" ? "audio" : app),null);
+  assert.equal(desktopReferenceRoute({app:"projects",id,item_id,token:"secret"},"projects"),null);
+  assert.equal(desktopReferenceRoute({app:"projects",id,item_id,path:"/tmp/task"},"projects"),null);
+  assert.equal(desktopReferenceRoute({app:"projects",id,item_id},"code"),null);
+});
 test("selection never supplies credentials, paths, alternate apps or browser code", () => {
   for (const value of [null, [], {}, {app:"note",id,token:"secret"}, {app:"note",id,path:"/tmp/note"},
     {app:"projects",id}, {app:"note",id:"../private"}, {app:"note",id:id.toUpperCase()}, {app:"note",id:[]},
