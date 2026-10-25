@@ -1,4 +1,5 @@
 """Private photo validators must save bytes without bypassing current authorization."""
+from photo_fixtures import private_owner
 import hashlib
 import base64
 from uuid import uuid4
@@ -18,9 +19,9 @@ JPEG = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAY
 
 
 def prepared(client, user):
-    source = upload(client, user["workspace_id"])
+    source = upload(client, private_owner(user))
     payload = JPEG
-    task = dict(id=uuid4(), generation=1, media_file=source["id"], workspace_id=user["workspace_id"], actor_id=user["id"])
+    task = dict(id=uuid4(), generation=1, media_file=source["id"], data_owner=private_owner(user), actor_id=user["id"])
     with connection() as db:
         photo_jobs.publish(db, task, {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=payload, preview=payload)})
     return source, payload, '"' + hashlib.sha256(payload).hexdigest() + '"'
@@ -54,10 +55,10 @@ def test_cached_photo_validator_cannot_escape_account_or_current_original(monkey
     path = f"/api/photos/{source['id']}/thumbnail"
     assert stranger.get(path, headers={"If-None-Match": etag}).status_code == 404
     with connection() as db:
-        db.execute("UPDATE photo_libraries SET enabled=false WHERE workspace_id=%s", (user["workspace_id"],))
+        db.execute("UPDATE photo_libraries SET enabled=false WHERE data_owner=%s", (private_owner(user),))
     assert owner.get(path, headers={"If-None-Match": etag}).status_code == 404
     with connection() as db:
-        db.execute("UPDATE photo_libraries SET enabled=true WHERE workspace_id=%s", (user["workspace_id"],))
+        db.execute("UPDATE photo_libraries SET enabled=true WHERE data_owner=%s", (private_owner(user),))
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (source["id"],))
     assert owner.get(path, headers={"If-None-Match": etag}).status_code == 404
 
@@ -85,7 +86,7 @@ def test_reprocessed_photo_invalidates_old_validator(monkeypatch, tmp_path):
     source, _, etag = prepared(owner, user)
     replacement = JPEG[:-2] + b"\xff\xfe\x00\x05new" + JPEG[-2:]
     with connection() as db:
-        photo_jobs.publish(db, dict(id=uuid4(), generation=1, media_file=source["id"], workspace_id=user["workspace_id"], actor_id=user["id"]),
+        photo_jobs.publish(db, dict(id=uuid4(), generation=1, media_file=source["id"], data_owner=private_owner(user), actor_id=user["id"]),
                            {"metadata": {"width": 16, "height": 12}, "images": dict(thumbnail=replacement, preview=replacement)})
     response = owner.get(f"/api/photos/{source['id']}/thumbnail", headers={"If-None-Match": etag})
     assert response.status_code == 200 and response.content == replacement

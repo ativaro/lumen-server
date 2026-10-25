@@ -1,9 +1,10 @@
+from photo_fixtures import private_owner
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from uuid import uuid4
 import pytest
 
-from legacy_photo_fixtures import revoke, shared_library
+from photo_fixtures import revoke, shared_library,set_role
 from test_auth import account
 from test_photo_import import scan, source, start as start_import
 from test_photos import png, start, upload
@@ -34,7 +35,7 @@ def preview_tasks(photo):
 def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     assert not client.get("/api/photos/" + photo["id"]).json()["ready"]
     assert preview_tasks(photo) == []
     response = prepare(client, photo)
@@ -60,8 +61,8 @@ def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, 
             (photo["id"],),
         ).fetchone()["n"] == 2
         assert not db.execute(
-            "SELECT 1 FROM tasks WHERE workspace_id=%s AND kind IN ('photo_analyze','photo_ocr','photo_edit')",
-            (user["workspace_id"],),
+            "SELECT 1 FROM tasks WHERE data_owner=%s AND kind IN ('photo_analyze','photo_ocr','photo_edit')",
+            (private_owner(user),),
         ).fetchone()
     again = start(client, photo)
     assert again.status_code == 200 and again.json()["id"] != result["task"]["id"]
@@ -71,7 +72,7 @@ def test_prepare_creates_real_previews_once_and_preserves_original(monkeypatch, 
 def test_prepare_never_restarts_an_existing_attempt(monkeypatch, tmp_path, processor_available, state):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     task = start(client, photo).json()
     with connection() as db:
         db.execute("UPDATE tasks SET state=%s,error='Existing attempt' WHERE id=%s", (state, task["id"]))
@@ -90,10 +91,8 @@ def test_prepare_and_manual_requests_share_one_active_task(monkeypatch, tmp_path
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     editor, person = account()
-    shared_library(owner, person, personal=True)
-    with connection() as db:
-        db.execute("UPDATE memberships SET role='editor' WHERE workspace_id=%s AND user_id=%s", (user["workspace_id"], person["id"]))
-    photo = upload(owner, user["workspace_id"])
+    target=shared_library(owner,person,role='editor')
+    photo = upload(owner,target)
     barrier = Barrier(2)
 
     def request(client, use_manual):
@@ -141,7 +140,7 @@ def test_active_import_owns_its_original_previews(source, monkeypatch):
 def test_prepare_and_manual_reuse_other_original_preview_producers(monkeypatch, tmp_path, processor_available, kind):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     task = start(client, photo).json()
     with connection() as db:
         db.execute("UPDATE tasks SET kind=%s WHERE id=%s", (kind, task["id"]))
@@ -153,16 +152,17 @@ def test_prepare_checks_revision_scope_and_revocation(monkeypatch, tmp_path, pro
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, person = account()
-    photo = upload(owner, user["workspace_id"])
+    target=shared_library(owner)
+    photo = upload(owner,target)
     assert prepare(reader, photo).status_code == 404
-    shared_library(owner, person, personal=True)
+    set_role(owner,target,person,'reader')
     assert prepare(reader, photo).status_code == 403
+    set_role(owner,target,person,'editor')
     with connection() as db:
-        db.execute("UPDATE memberships SET role='editor' WHERE workspace_id=%s AND user_id=%s", (user["workspace_id"], person["id"]))
         db.execute("UPDATE files SET revision=revision+1 WHERE id=%s", (photo["id"],))
     assert prepare(owner, photo).status_code == 409
     photo = owner.get("/api/photos/" + photo["id"]).json()
-    revoke(user["workspace_id"], person)
+    revoke(target,person)
     assert prepare(reader, photo).status_code == 404
     with connection() as db:
         db.execute("UPDATE files SET folder_id=NULL WHERE id=%s", (photo["id"],))
@@ -173,7 +173,7 @@ def test_prepare_checks_revision_scope_and_revocation(monkeypatch, tmp_path, pro
 def test_prepare_keeps_central_task_budget(monkeypatch, tmp_path, processor_available):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "0")
     assert prepare(client, photo).status_code == 429
     assert preview_tasks(photo) == []
@@ -184,7 +184,7 @@ def test_prepare_keeps_central_task_budget(monkeypatch, tmp_path, processor_avai
 def test_manual_replay_and_conflicting_request_keep_their_original_contract(monkeypatch, tmp_path, processor_available):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     request = {"request_id": str(uuid4())}
     route = "/api/photos/" + photo["id"] + "/process"
     first = client.post(route, json=request).json()
@@ -192,7 +192,7 @@ def test_manual_replay_and_conflicting_request_keep_their_original_contract(monk
         db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (first["id"],))
     assert start(client, photo).json()["id"] != first["id"]
     assert client.post(route, json=request).json()["id"] == first["id"]
-    other = upload(client, user["workspace_id"], "Other.png")
+    other = upload(client, private_owner(user), "Other.png")
     assert start(client, other).status_code == 200
     assert client.post("/api/photos/" + other["id"] + "/process", json=request).status_code == 409
 
@@ -202,11 +202,11 @@ def test_prepare_revalidates_the_locked_storage_boundary(monkeypatch, tmp_path, 
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     original = photos.original
 
-    def stale_boundary(identity, user, workspace=None):
-        return {**original(identity, user, workspace), "workspace_id": uuid4()}
+    def stale_boundary(identity,user,owner=None):
+        return {**original(identity,user,owner),"data_owner":private_owner({'id':uuid4()})}
 
     monkeypatch.setattr(photos, "original", stale_boundary)
     assert prepare(client, photo).status_code == 404

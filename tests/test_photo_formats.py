@@ -1,4 +1,5 @@
 """One supported format must work across selection, ingestion and preview."""
+from photo_fixtures import private_owner
 import hashlib
 import json
 import os
@@ -61,7 +62,7 @@ def test_real_still_preview_preserves_original(tmp_path, format, extension, mime
                             env={"LANG": "C.UTF-8", "OMP_NUM_THREADS": "1"},
                             capture_output=True, timeout=90)
     assert result.returncode == 0, result.stderr.decode()
-    binary = SOURCE / 'media-tools/.test-lumen-media'
+    binary=Path(os.getenv('LUMEN_PHOTO_BIN',str(SOURCE/'media-tools/.test-lumen-media')))
     result = subprocess.run([str(binary), str(original), str(directory)], capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout
     metadata = json.loads(result.stdout)
@@ -169,7 +170,7 @@ def test_upload_catalog_and_worker_render_the_actual_format(monkeypatch,tmp_path
     from server.worker import execute
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
     client, user = account()
-    folder = configure(client, user['workspace_id'])
+    folder = configure(client, private_owner(user))
     original = tmp_path / 'original'
     make_still(original, format)
     data = original.read_bytes()

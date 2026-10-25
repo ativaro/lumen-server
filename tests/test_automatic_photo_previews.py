@@ -1,4 +1,6 @@
 """Durable library previews without a gallery, interactive budgets, or AI work."""
+from photo_fixtures import private_owner
+from photo_fixtures import shared_library
 import hashlib
 import json
 import os
@@ -37,8 +39,8 @@ def attempts(photo=None):
 
 def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypatch):
     client, user = account()
-    first = upload(client, user["workspace_id"])
-    second = upload(client, user["workspace_id"], "Next.png")
+    first = upload(client, private_owner(user))
+    second = upload(client, private_owner(user), "Next.png")
     learned = []
     monkeypatch.setattr("server.memory_learner.learn", lambda task: learned.append(task["id"]))
     monkeypatch.setattr("server.proposals.finish", lambda task: learned.append(task["id"]))
@@ -58,14 +60,14 @@ def test_library_prepares_existing_and_new_images_without_open_gallery(monkeypat
         assert client.get("/api/files/" + photo["id"] + "/content").content == png()
     assert all(t["artifact_id"] is None and t["state"] == "completed" for t in attempts())
     assert client.get("/api/tasks", params={"include_dismissed": True}).json() == []
-    later = upload(client, user["workspace_id"], "Later.png")
+    later = upload(client, private_owner(user), "Later.png")
     tick()
     assert len(attempts(later)) == 1
 
 
 def test_disabled_library_backfills_only_after_activation(monkeypatch):
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     with connection() as db:
         db.execute("UPDATE photo_libraries SET enabled=false")
     tick()
@@ -82,7 +84,7 @@ def test_disabled_library_backfills_only_after_activation(monkeypatch):
 
 def test_operator_hold_leaves_existing_library_untouched_until_enabled(monkeypatch):
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     monkeypatch.setenv("LUMEN_PHOTO_PREVIEWS", "false")
     tick()
     assert not attempts()
@@ -93,8 +95,8 @@ def test_operator_hold_leaves_existing_library_untouched_until_enabled(monkeypat
 
 def test_failed_image_is_not_retried_and_other_images_continue(monkeypatch):
     client, user = account()
-    broken = upload(client, user["workspace_id"], "Broken.png", data=b"invalid png")
-    good = upload(client, user["workspace_id"], "Good.png")
+    broken = upload(client, private_owner(user), "Broken.png", data=b"invalid png")
+    good = upload(client, private_owner(user), "Good.png")
     tick()
     assert str(attempts()[0]["media_file"]) == broken["id"]
     worker.execute(str(attempts()[0]["id"]))
@@ -113,7 +115,7 @@ def test_failed_image_is_not_retried_and_other_images_continue(monkeypatch):
 
 def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
     client, user = account()
-    upload(client, user["workspace_id"])
+    upload(client, private_owner(user))
     monkeypatch.setenv("LUMEN_USER_PENDING_TASKS", "1")
     monkeypatch.setenv("LUMEN_TASK_SCOPE_PENDING_TASKS", "1")
     monkeypatch.setenv("LUMEN_USER_TASKS_PER_HOUR", "1")
@@ -127,7 +129,7 @@ def test_background_jobs_do_not_spend_interactive_budgets(monkeypatch):
 
 def test_user_tasks_keep_the_existing_request_hash():
     client, user = account()
-    body = jobs.NewTask(workspace_id=user["workspace_id"], prompt="Question", idempotency_key=str(uuid4()))
+    body = jobs.NewTask(data_owner=private_owner(user), prompt="Question", idempotency_key=str(uuid4()))
     request = body.model_dump(mode="json", exclude_none=True, exclude={"photo_background"})
     for field in ("speech_language", "service_ids", "attachments"):
         request.pop(field)
@@ -141,7 +143,7 @@ def test_user_tasks_keep_the_existing_request_hash():
 def test_automatic_and_interactive_queues_do_not_block_each_other(monkeypatch):
     from test_worker_enqueue_db import dispatch_once
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     tick()
     automatic = attempts(photo)[0]
     ordinary = client.post("/api/tasks", json={"kind": "summary", "prompt": "User task", "idempotency_key": str(uuid4())}).json()
@@ -161,8 +163,8 @@ def test_tick_has_global_and_per_user_bounds():
     photos = []
     for _ in range(3):
         client, user = account()
-        photos.append(upload(client, user["workspace_id"]))
-        upload(client, user["workspace_id"], "Second.png")
+        photos.append(upload(client, private_owner(user)))
+        upload(client, private_owner(user), "Second.png")
     tick()
     assert len(attempts()) == 2 and len({t["actor_id"] for t in attempts()}) == 2
     tick()
@@ -172,7 +174,10 @@ def test_tick_has_global_and_per_user_bounds():
 @pytest.mark.parametrize("change", ["trashed", "replaced", "locked", "video", "outside", "inactive", "reader"])
 def test_tick_excludes_ineligible_originals(change):
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    target=private_owner(user)
+    if change=='reader':
+        reader,person=account();target=shared_library(client,person)
+    photo=upload(client,target)
     with connection() as db:
         if change == "trashed":
             db.execute("UPDATE files SET trashed=true WHERE id=%s", (photo["id"],))
@@ -187,14 +192,18 @@ def test_tick_excludes_ineligible_originals(change):
         elif change == "inactive":
             db.execute("UPDATE users SET active=false WHERE id=%s", (user["id"],))
         else:
-            db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user["id"],))
+            # Only a real project reader remains active; private owners cannot be demoted.
+            db.execute('UPDATE users SET active=false WHERE id=%s',(user['id'],))
+    if change=='reader':
+        assert reader.get('/api/photos/'+photo['id']).status_code==200
+        assert reader.post('/api/photos/'+photo['id']+'/process',json={'request_id':str(uuid4())}).status_code==403
     tick()
     assert not attempts()
 
 
 def test_tick_deduplicates_manual_jobs_and_honors_the_scheduler_lock():
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     with connection() as db:
         db.execute("SELECT pg_advisory_xact_lock(86249053)")
         tick()
@@ -209,7 +218,7 @@ def test_tick_deduplicates_manual_jobs_and_honors_the_scheduler_lock():
 
 def test_background_queue_receipt_cannot_acknowledge_a_default_queue_job():
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     tick()
     task = attempts(photo)[0]
     with connection() as db:
@@ -222,7 +231,7 @@ def test_background_queue_receipt_cannot_acknowledge_a_default_queue_job():
 
 def test_ui_race_and_tick_share_one_preview_attempt():
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     barrier = Barrier(2)
     def background():
         barrier.wait(timeout=5)
@@ -241,7 +250,7 @@ def test_ui_race_and_tick_share_one_preview_attempt():
 
 def test_background_preview_fails_closed_when_library_is_revoked():
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     tick()
     task = attempts(photo)[0]
     with connection() as db:
@@ -256,7 +265,7 @@ def test_real_background_queue_keeps_chat_free_and_stops_gracefully(tmp_path):
     from test_queue_process import wait_for
 
     client, user = account()
-    photo = upload(client, user["workspace_id"])
+    photo = upload(client, private_owner(user))
     began, release = tmp_path / "decoder-started", tmp_path / "decoder-release"
     code = """import asyncio,sys,time
 from pathlib import Path

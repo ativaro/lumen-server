@@ -1,4 +1,5 @@
-from legacy_photo_fixtures import shared_library, revoke
+from photo_fixtures import private_owner
+from photo_fixtures import shared_library, revoke
 from test_auth import account
 from test_photos import upload, png
 from test_photo_discover import result, run
@@ -9,7 +10,7 @@ def test_caption_rating_revision_scope_and_file_versions(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account()
     other, _ = account()
-    photo = upload(owner, user['workspace_id'])
+    photo = upload(owner, private_owner(user))
     url = '/api/photos/' + photo['id'] + '/labels'
     initial = owner.get(url).json()
     assert initial['revision'] == 0
@@ -21,9 +22,9 @@ def test_caption_rating_revision_scope_and_file_versions(monkeypatch, tmp_path):
     assert owner.put(url, json={**body, 'rating': 6}).status_code == 422
     assert other.get(url).status_code == 404
     assert other.put(url, json=body).status_code == 404
-    response = owner.get('/api/photos', params={'workspace': str(user['workspace_id']), 'q': 'Bergsee'})
+    response = owner.get('/api/photos', params={'q': 'Bergsee'})
     assert [p['id'] for p in response.json()['items']] == [photo['id']]
-    version = upload(owner, user['workspace_id'], photo['name'], data=png(20), replaces=photo['id'])
+    version = upload(owner, private_owner(user), photo['name'], data=png(20), replaces=photo['id'])
     assert owner.get('/api/photos/' + version['id'] + '/labels').json()['caption'] == body['caption']
     assert owner.get(url).status_code == 404
 
@@ -34,7 +35,7 @@ def test_hidden_faces_leave_people_search_and_matching_but_can_be_restored(monke
     monkeypatch.setattr(photo_analysis, 'process', lambda *args: result())
     owner, user = account()
     other, _ = account()
-    photo = upload(owner, user['workspace_id'])
+    photo = upload(owner, private_owner(user))
     run(owner, photo)
     annotation = owner.get('/api/photos/discover/photo/' + photo['id']).json()
     face = annotation['faces'][0]
@@ -43,10 +44,10 @@ def test_hidden_faces_leave_people_search_and_matching_but_can_be_restored(monke
     assert other.put(url, json=body).status_code == 404
     assert owner.put(url, json=body).status_code == 200
     assert owner.put(url, json=body).status_code == 409
-    params = {'workspace': str(user['workspace_id'])}
+    params = {}
     assert owner.get('/api/photos/discover/people', params=params).json()['items'] == []
     assert owner.get('/api/photos', params={**params, 'person': face['person_id']}).json()['items'] == []
-    second = upload(owner, user['workspace_id'], 'Second.png')
+    second = upload(owner, private_owner(user), 'Second.png')
     run(owner, second)
     person = owner.get('/api/photos/discover/people', params=params).json()['items'][0]
     assert person['id'] != face['person_id']

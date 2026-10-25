@@ -1,4 +1,5 @@
 """Photo reads share a check transaction, then reauthorize each streamed chunk."""
+from photo_fixtures import private_owner
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -13,17 +14,18 @@ from server.db import connection
 from test_auth import account
 from test_photo_cache import JPEG
 from test_photos import upload
-from legacy_photo_fixtures import shared_library
+from photo_fixtures import shared_library
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
 
 
-def prepared(owner, user):
-    source = upload(owner, user["workspace_id"])
+def prepared(owner,user,target=None):
+    target=target or private_owner(user)
+    source = upload(owner,target)
     # Real encrypted storage and multiple chunks; codec behavior is tested separately.
     payload = JPEG + bytes(3 * 128 * 1024)
     task = dict(id=uuid4(), generation=1, media_file=source["id"],
-                workspace_id=user["workspace_id"], actor_id=user["id"])
+                data_owner=target,actor_id=user["id"])
     with connection() as db:
         photo_jobs.publish(db, task, {"metadata": {"width": 16, "height": 12},
                                      "images": dict(thumbnail=JPEG, preview=payload)})
@@ -63,7 +65,7 @@ def test_next_chunk_and_304_recheck_original_variant_and_library(monkeypatch, tm
         assert first == payload[:128 * 1024]
         with connection() as db:
             if change == "library":
-                db.execute("UPDATE photo_libraries SET enabled=false WHERE workspace_id=%s", (user["workspace_id"],))
+                db.execute("UPDATE photo_libraries SET enabled=false WHERE data_owner=%s", (private_owner(user),))
             elif change == "original":
                 db.execute("UPDATE files SET trashed=true WHERE id=%s", (source["id"],))
             elif change == "variant_link":
@@ -84,11 +86,12 @@ def test_next_chunk_and_304_recheck_original_variant_and_library(monkeypatch, tm
 def test_independent_writer_commits_while_the_next_chunk_transaction_is_open(monkeypatch, tmp_path, change):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source, variant, payload = prepared(owner, user)
     reader = user
+    target=private_owner(user)
     if change == "membership":
         _, reader = account()
-        shared_library(owner, reader, personal=True)
+        target=shared_library(owner,reader)
+    source,variant,payload=prepared(owner,user,target)
     paused, done = Event(), Event()
     original = photos._original
     checks = 0
@@ -111,13 +114,13 @@ def test_independent_writer_commits_while_the_next_chunk_transaction_is_open(mon
             with connection() as db:
                 db.execute("SET LOCAL statement_timeout='1500ms'")
                 if change == "library":
-                    db.execute("UPDATE photo_libraries SET enabled=false WHERE workspace_id=%s", (user["workspace_id"],))
+                    db.execute("UPDATE photo_libraries SET enabled=false WHERE data_owner=%s",(target,))
                 elif change == "original":
                     db.execute("UPDATE files SET trashed=true WHERE id=%s", (source["id"],))
                 elif change == "variant_link":
                     db.execute("UPDATE files SET saved_from=NULL WHERE id=%s", (variant,))
                 else:
-                    db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (user["workspace_id"], reader["id"]))
+                    db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s",(target.project_id,reader['id']))
             assert monotonic() - started < 1.5
         finally:
             done.set()

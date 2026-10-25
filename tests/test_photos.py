@@ -1,4 +1,6 @@
-from legacy_photo_fixtures import shared_library, revoke
+from photo_fixtures import private_owner
+from photo_fixtures import system_data
+from photo_fixtures import shared_library, revoke
 import struct
 import zlib
 from uuid import uuid4
@@ -57,15 +59,15 @@ def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_p
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, other = account()
-    photos = [upload(owner, user["workspace_id"], f"Lake {n}.png") for n in range(3)]
-    hidden = upload(stranger, other["workspace_id"], "Private.png")
-    page = owner.get("/api/photos", params={"workspace": str(user["workspace_id"]), "limit": 2})
+    photos = [upload(owner, private_owner(user), f"Lake {n}.png") for n in range(3)]
+    hidden = upload(stranger, private_owner(other), "Private.png")
+    page = owner.get("/api/photos", params={ "limit": 2})
     assert page.status_code == 200, page.text
     body = page.json()
     assert len(body["items"]) == 2 and body["next_cursor"]
     second = owner.get(
         "/api/photos",
-        params={"workspace": str(user["workspace_id"]), "limit": 2, "after": body["next_cursor"]},
+        params={ "limit": 2, "after": body["next_cursor"]},
     ).json()
     assert {f["id"] for f in body["items"] + second["items"]} == {f["id"] for f in photos}
     assert second["next_cursor"] is None
@@ -73,13 +75,13 @@ def test_photo_catalog_is_current_scoped_and_cursor_paginated(monkeypatch, tmp_p
     assert {p["id"] for p in stranger.get("/api/photos").json()["items"]} == {hidden["id"]}
     assert (
         owner.get(
-            "/api/photos", params={"workspace": str(user["workspace_id"]), "after": hidden["id"]}
+            "/api/photos", params={ "after": hidden["id"]}
         ).status_code
         == 404
     )
     assert (
         owner.get(
-            "/api/photos", params={"workspace": str(user["workspace_id"]), "after": "invalid"}
+            "/api/photos", params={ "after": "invalid"}
         ).status_code
         == 422
     )
@@ -92,7 +94,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, _ = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     assert start(stranger, photo).status_code == 404
     task_response = start(owner, photo)
     assert task_response.status_code == 200, task_response.text
@@ -110,7 +112,7 @@ def test_photo_jobs_process_real_bytes_preserve_original_and_reuse_task_controls
         assert response.content.startswith(b"\xff\xd8") and "no-store" in response.headers["cache-control"]
         assert stranger.get("/api/photos/" + photo["id"] + "/" + kind).status_code == 404
     assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
-    assert len(owner.get("/api/files", params={"workspace": str(user["workspace_id"])}).json()) == 1
+    assert len(owner.get("/api/files", params={}).json()) == 1
     newer = owner.post(
         "/api/tasks/" + task["id"] + "/rerun", json={"revision": done["revision"], "request_id": str(uuid4())}
     )
@@ -138,7 +140,7 @@ def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_pat
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     request = {"request_id": str(uuid4())}
     task = owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()
     assert owner.post("/api/photos/" + photo["id"] + "/process", json=request).json()["id"] == task["id"]
@@ -170,28 +172,35 @@ def test_photo_publication_is_fenced_and_rolls_back_objects(monkeypatch, tmp_pat
     with connection() as db:
         assert (
             db.execute(
-                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND workspace_id=%s",
-                (user["workspace_id"],),
+                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND data_owner=%s",
+                (private_owner(user),),
             ).fetchone()["n"]
             == 2
         )
 
 
 def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
-    monkeypatch, tmp_path, isolated_database
+    monkeypatch,tmp_path,isolated_database,system_data
 ):
-    from test_storage import configure
+    import json
     from server.worker import execute
     from server.db import connection
 
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "local"))
+    # NAS lives on the real secondary test volume; primary state is a tiny owned /tmp tree.
+    monkeypatch.setenv('LUMEN_DATA',str(system_data))
     owner, user = account()
-    destination = configure(owner, user, monkeypatch, tmp_path, "filesystem")
+    root=tmp_path/'nas';root.mkdir();(root/'.lumen-storage').write_text('synthetic-volume')
+    assert root.stat().st_dev!=system_data.stat().st_dev
+    monkeypatch.setenv('LUMEN_STORAGE_ROOTS',json.dumps({'nas':{'path':str(root),'marker':'synthetic-volume'}}))
+    with connection() as db:db.execute('UPDATE users SET admin=true WHERE id=%s',(user['id'],))
+    selected=owner.post('/api/storage/targets',json={'name':'Photo NAS','kind':'filesystem','root':'nas'})
+    assert selected.status_code==200,selected.text
+    destination=selected.json()['id']
     with connection() as db:
         db.execute("UPDATE storage_targets SET encryption_enabled=true WHERE id=%s", (destination,))
     for category in ("data", "photos", "app_data"):
         owner.put("/api/storage/classes/" + category, json={"target_id": destination}).raise_for_status()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     task = start(owner, photo).json()
     execute(task["id"])
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "completed"
@@ -210,7 +219,7 @@ def test_photo_processing_reads_encrypted_external_storage_and_fails_closed(
     task = start(owner, photo).json()
     execute(task["id"])
     assert owner.get("/api/tasks/" + task["id"]).json()["state"] == "failed"
-    assert not list((tmp_path / "local/photo-jobs").glob("*"))
+    assert not list((system_data/'photo-jobs').glob('*'))
     (tmp_path / "nas/.lumen-storage").write_text("synthetic-volume")
     assert owner.get("/api/files/" + photo["id"] + "/content").content == png()
     assert owner.get("/api/photos/" + photo["id"] + "/preview").status_code == 200
@@ -232,7 +241,7 @@ def test_running_photo_child_stops_on_cancel_and_timeout(monkeypatch, tmp_path):
     executable.chmod(0o700)
     monkeypatch.setenv("LUMEN_PHOTO_BIN", str(executable))
     owner, user = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     real = photo_jobs.subprocess.Popen
     children = []
 
@@ -304,7 +313,7 @@ def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkey
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     real = photo_jobs.process
 
     def cancel_after_processing(task, check, progress):
@@ -319,7 +328,7 @@ def test_cancelled_photo_job_cannot_publish_and_invalid_image_is_explicit(monkey
     with connection() as db:
         assert not db.execute("SELECT 1 FROM photos WHERE file_id=%s", (photo["id"],)).fetchone()
     monkeypatch.setattr(photo_jobs, "process", real)
-    broken = upload(owner, user["workspace_id"], "Broken.png", b"not an image")
+    broken = upload(owner, private_owner(user), "Broken.png", b"not an image")
     task = start(owner, broken).json()
     execute(task["id"])
     failed = owner.get("/api/tasks/" + task["id"]).json()
@@ -338,7 +347,7 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     slow = tmp_path / "slow-decoder"
     slow.write_text("#!/bin/sh\nexec /usr/bin/sleep 60\n")
     slow.chmod(0o700)
@@ -375,8 +384,20 @@ def test_photo_queue_recovers_after_worker_death(monkeypatch, tmp_path, isolated
             if cancel_first:
                 # Freeze the worker to hit the gap between API cancellation and its finally.
                 import signal
-
-                os.kill(worker.pid, signal.SIGSTOP)
+                # New task authority checks hold their real advisory lock. Stop only
+                # between those short transactions, otherwise cancel waits on a
+                # deliberately suspended lock owner and the test cannot reach kill().
+                def freeze_between_checks():
+                    os.kill(worker.pid,signal.SIGSTOP)
+                    stopped,status=os.waitpid(worker.pid,os.WUNTRACED)
+                    assert stopped==worker.pid and os.WIFSTOPPED(status)
+                    with connection() as db:
+                        idle=db.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok',
+                            ('desktop-task:'+str(task['id']),)).fetchone()['ok']
+                    if idle:return True
+                    os.kill(worker.pid,signal.SIGCONT)
+                    return False
+                wait_for(freeze_between_checks)
                 owner.post("/api/tasks/" + task["id"] + "/cancel").raise_for_status()
             worker.kill()
             worker.wait(timeout=5)
@@ -424,7 +445,7 @@ def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monke
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    source = upload(client, user["workspace_id"])
+    source = upload(client, private_owner(user))
     execute(start(client, source).json()["id"])
     with connection() as db:
         before = db.execute(
@@ -450,8 +471,8 @@ def test_changed_preview_bytes_publish_matching_hash_without_leaking_quota(monke
         ).fetchone()
         assert (
             db.execute(
-                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND workspace_id=%s",
-                (user["workspace_id"],),
+                "SELECT count(*) AS n FROM files WHERE purpose='photo_preview' AND data_owner=%s",
+                (private_owner(user),),
             ).fetchone()["n"]
             == 2
         )
@@ -472,17 +493,17 @@ def test_ten_thousand_photos_have_no_catalog_cutoff(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    folder = configure(client, user["workspace_id"])
+    folder = configure(client, private_owner(user))
     with connection() as db:
         db.execute(
-            """INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256,folder_id)
+            """INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,folder_id)
                SELECT id,id,%s,%s,'Scale ' || n || '.png','image/png',1,repeat('a',64),%s
                FROM (SELECT gen_random_uuid() AS id,n FROM generate_series(1,10001) n) seed""",
-            (user["workspace_id"], user["id"], folder),
+            (private_owner(user), user["id"], folder),
         )
     seen, cursor = set(), None
     for _ in range(101):
-        params = {"workspace": str(user["workspace_id"]), "limit": 100}
+        params = { "limit": 100}
         if cursor:
             params["after"] = cursor
         response = client.get("/api/photos", params=params)

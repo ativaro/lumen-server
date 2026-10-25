@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 from test_auth import account
 from test_photos import configure, upload, png
 
@@ -6,15 +7,15 @@ def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tm
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, outsider = account()
-    a = upload(owner, user["workspace_id"], "a.png")
-    b = upload(owner, user["workspace_id"], "b.png")
-    different = upload(owner, user["workspace_id"], "different.png", data=png(25))
-    secret = upload(other, outsider["workspace_id"])
-    workspace = str(user["workspace_id"])
-    groups = owner.get("/api/photos/duplicates", params={"workspace": workspace}).json()["items"]
+    a = upload(owner, private_owner(user), "a.png")
+    b = upload(owner, private_owner(user), "b.png")
+    different = upload(owner, private_owner(user), "different.png", data=png(25))
+    secret = upload(other, private_owner(outsider))
+    workspace = private_owner(user)
+    groups = owner.get("/api/photos/duplicates", params={}).json()["items"]
     assert len(groups) == 1 and groups[0]["count"] == 2
     compared = owner.get(
-        "/api/photos", params={"workspace": workspace, "digest": groups[0]["sha256"]}
+        "/api/photos", params={ "digest": groups[0]["sha256"]}
     ).json()["items"]
     assert {p["id"] for p in compared} == {a["id"], b["id"]}
     body = {
@@ -39,25 +40,25 @@ def test_duplicate_scope_compare_bulk_trash_restore_and_revision(monkeypatch, tm
     assert not owner.get("/api/files/" + a["id"]).json()["trashed"]
     response = owner.post("/api/photos/organize", json=body)
     assert response.status_code == 200, response.text
-    assert owner.get("/api/photos/duplicates", params={"workspace": workspace}).json()["items"] == []
+    assert owner.get("/api/photos/duplicates", params={}).json()["items"] == []
     assert (
-        owner.get("/api/photos", params={"workspace": workspace}).json()["items"][0]["id"] == different["id"]
+        owner.get("/api/photos", params={}).json()["items"][0]["id"] == different["id"]
     )
     assert owner.post("/api/photos/organize", json={**body, "action": "restore"}).status_code == 409
     restored = {**body, "action": "restore", "files": [{"id": p["id"], "revision": 2} for p in (a, b)]}
     assert owner.post("/api/photos/organize", json=restored).status_code == 200
     assert (
-        owner.get("/api/photos/duplicates", params={"workspace": workspace}).json()["items"][0]["count"] == 2
+        owner.get("/api/photos/duplicates", params={}).json()["items"][0]["count"] == 2
     )
 
 
 def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = str(user["workspace_id"])
+    workspace = private_owner(user)
     a = upload(client, workspace, "a.png")
     b = upload(client, workspace, "b.png")
-    album = client.post("/api/photos/albums", params={"workspace": workspace}, json={"title": "Batch"}).json()
+    album = client.post("/api/photos/albums", params={}, json={"title": "Batch"}).json()
     body = {
         "files": [{"id": p["id"], "revision": 1} for p in (a, b)],
         "action": "album-add",
@@ -78,9 +79,9 @@ def test_album_bulk_and_atomic_restore_conflict(monkeypatch, tmp_path):
 def test_restore_rejects_trashed_destination_atomically(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = str(user["workspace_id"])
+    workspace = private_owner(user)
     folder = client.post(
-        "/api/file-folders", params={"workspace": workspace}, json={"name": "Destination", "parent_id": configure(client, workspace)}
+        "/api/file-folders", params={}, json={"name": "Destination", "parent_id": configure(client, workspace)}
     ).json()
     a = upload(client, workspace, "a.png", folder=folder["id"])
     b = upload(client, workspace, "b.png")
@@ -109,11 +110,11 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, outsider = account()
-    workspace = str(user["workspace_id"])
+    workspace = private_owner(user)
     files = [upload(owner, workspace, f"series-{n}.png", data=png(16 + n)) for n in range(7)]
-    secret = upload(other, outsider["workspace_id"], "secret.png")
+    secret = upload(other, private_owner(outsider), "secret.png")
     folder = owner.post(
-        "/api/file-folders", params={"workspace": workspace}, json={"name": "Elsewhere", "parent_id": configure(owner, workspace)}
+        "/api/file-folders", params={}, json={"name": "Elsewhere", "parent_id": configure(owner, workspace)}
     ).json()
     base = {"captured_local": "2026:10:09 10:00:00", "make": "Test", "model": "Demo"}
     for file in files + [secret]:
@@ -137,22 +138,22 @@ def test_series_reuses_pictus_grouping_without_crossing_folders_or_access(monkey
         )
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (files[6]["id"],))
     assert other.get("/api/photos/series").json()["items"] == []
-    response = owner.get("/api/photos/series", params={"workspace": workspace})
+    response = owner.get("/api/photos/series", params={})
     assert response.status_code == 200, response.text
     groups = response.json()["items"]
     assert len(groups) == 1 and groups[0]["count"] == 2
-    compared = owner.get("/api/photos", params={"workspace": workspace, "series": groups[0]["id"]}).json()[
+    compared = owner.get("/api/photos", params={ "series": groups[0]["id"]}).json()[
         "items"
     ]
     assert {p["id"] for p in compared} == {p["id"] for p in files[:2]}
     assert (
-        owner.get("/api/photos/series", params={"workspace": workspace, "after": groups[0]["id"]}).json()[
+        owner.get("/api/photos/series", params={ "after": groups[0]["id"]}).json()[
             "items"
         ]
         == []
     )
-    assert owner.get("/api/photos", params={"workspace": workspace, "series": "bad"}).status_code == 422
+    assert owner.get("/api/photos", params={ "series": "bad"}).status_code == 422
     # A new version or trash operation must invalidate membership immediately.
     with connection() as db:
         db.execute("UPDATE files SET current=false WHERE id=%s", (files[1]["id"],))
-    assert owner.get("/api/photos/series", params={"workspace": workspace}).json()["items"] == []
+    assert owner.get("/api/photos/series", params={}).json()["items"] == []

@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 import struct
 from uuid import uuid4
 import pytest
@@ -20,7 +21,7 @@ def test_new_adjustments_preserve_zero_recipe_hash_and_validate_combinations(mon
             Recipe(**invalid)
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     caps = owner.get("/api/photos/editing").json()
     assert set(caps["advanced_adjustments"]) == {"warmth", "straighten", "flip_horizontal"}
     recipe = {"warmth": 12, "straighten": 5, "flip_horizontal": True}
@@ -43,7 +44,7 @@ def test_still_edit_normalizes_source_and_preserves_original(monkeypatch, tmp_pa
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user = account()
-    folder = configure(owner, user["workspace_id"])
+    folder = configure(owner, private_owner(user))
     fixture = tmp_path / ("original." + extension)
     if extension == "dng":
         from photo_raw_fixture import dng
@@ -75,7 +76,7 @@ def test_edit_keeps_source_recipe_preview_and_task_controls(monkeypatch, tmp_pat
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, _ = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     route = f"/api/photos/{source['id']}/variants"
     body = {
         "request_id": str(uuid4()),
@@ -129,7 +130,7 @@ def test_edit_failure_rolls_back_variant_and_collects_bytes(monkeypatch, tmp_pat
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     route = f"/api/photos/{source['id']}/variants"
     task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"rotation": 2}}).json()
 
@@ -152,7 +153,7 @@ def test_cancelled_and_replaced_sources_cannot_publish_variants(monkeypatch, tmp
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     route = f"/api/photos/{source['id']}/variants"
     task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"rotation": 1}}).json()
     stopped = owner.post(
@@ -169,7 +170,7 @@ def test_cancelled_and_replaced_sources_cannot_publish_variants(monkeypatch, tmp
         result = process(task, check, progress)
         upload(
             owner,
-            user["workspace_id"],
+            private_owner(user),
             name=source["name"],
             replaces=source["id"],
             expected_revision=source["revision"],
@@ -192,7 +193,7 @@ def test_local_model_variants_use_real_weights(monkeypatch, tmp_path):
         pytest.skip("Explicit local-model qualification environment required")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     assert owner.get("/api/photos/editing").json()["models_ready"]
     route = f"/api/photos/{source['id']}/variants"
     for operation in ("cutout", "upscale", "restore"):
@@ -237,7 +238,7 @@ def test_model_export_strips_exif_and_preserves_palette_transparency(monkeypatch
     )
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "data"))
     owner, user = account()
-    source = upload(owner, user["workspace_id"], data=fixture.read_bytes())
+    source = upload(owner, private_owner(user), data=fixture.read_bytes())
     route = f"/api/photos/{source['id']}/variants"
     for operation in ("cutout", "upscale", "restore"):
         task = owner.post(route, json={"request_id": str(uuid4()), "recipe": {"operation": operation}}).json()
@@ -267,7 +268,7 @@ def test_mask_correction_is_versioned_bounded_and_model_independent(monkeypatch,
     monkeypatch.setenv("LUMEN_PHOTO_EDIT_MODELS", str(tmp_path / "missing-models"))
     owner, user = account()
     stranger, _ = account()
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     route = f"/api/photos/{source['id']}/variants"
     recipe = {"operation": "mask", "marks": [{"x": 50, "y": 50, "radius": 10, "visible": False}]}
     body = {"request_id": str(uuid4()), "recipe": recipe}

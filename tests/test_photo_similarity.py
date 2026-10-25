@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 from pathlib import Path
 from uuid import uuid4
 import struct
@@ -19,7 +20,7 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
     other, outsider = account()
-    workspace = str(user["workspace_id"])
+    workspace = private_owner(user)
     photos = [upload(client, workspace, f"frame-{n}.png", data=annotated_image(n)) for n in range(12)]
     source = photos[-1]
     route = "/api/photos/" + source["id"] + "/similar"
@@ -31,22 +32,22 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
         ).json()
         == []
     )
-    assert client.get("/api/photos/comparisons", params={"workspace": workspace}).json()["missing"] == 12
+    assert client.get("/api/photos/comparisons", params={}).json()["missing"] == 12
     body = {"request_id": str(uuid4())}
-    response = client.post("/api/photos/comparisons", params={"workspace": workspace}, json=body)
+    response = client.post("/api/photos/comparisons", params={}, json=body)
     assert response.status_code == 200, response.text
     tasks = response.json()
     assert len(tasks) == 10
     for task in tasks:
         execute(task["id"])
     # Lost-response replay must return the original batch, not prepare the remaining files.
-    replay = client.post("/api/photos/comparisons", params={"workspace": workspace}, json=body).json()
+    replay = client.post("/api/photos/comparisons", params={}, json=body).json()
     assert {t["id"] for t in replay} == {t["id"] for t in tasks}
     assert all(t["state"] == "completed" for t in replay), replay
-    assert client.get("/api/photos/comparisons", params={"workspace": workspace}).json()["missing"] == 2
+    assert client.get("/api/photos/comparisons", params={}).json()["missing"] == 2
     result = client.get(route).json()
     assert result["prepared"] and result["comparable"] and len(result["items"]) == 9, result
-    assert all(p["difference"] == 0 and "workspace_id" not in p for p in result["items"])
+    assert all(p["difference"] == 0 and "data_owner" not in p for p in result["items"])
     with connection() as db:
         db.execute("UPDATE files SET trashed=true WHERE id=%s", (result["items"][0]["id"],))
         db.execute("UPDATE files SET current=false WHERE id=%s", (result["items"][1]["id"],))
@@ -60,14 +61,14 @@ def test_local_comparison_preparation_is_bounded_idempotent_and_scoped(monkeypat
 def test_failed_preparation_does_not_starve_older_valid_photos(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    workspace = str(user["workspace_id"])
+    workspace = private_owner(user)
     valid = upload(client, workspace, "older-valid.png", data=annotated_image(20))
     for n in range(10):
         upload(client, workspace, f"broken-{n}.png", data=b"broken png")
 
     def prepare():
         response = client.post(
-            "/api/photos/comparisons", params={"workspace": workspace}, json={"request_id": str(uuid4())}
+            "/api/photos/comparisons", params={}, json={"request_id": str(uuid4())}
         )
         assert response.status_code == 200, response.text
         return response.json()
@@ -81,5 +82,5 @@ def test_failed_preparation_does_not_starve_older_valid_photos(monkeypatch, tmp_
     assert len(second) == 1 and second[0]["media_file"] == valid["id"]
     execute(second[0]["id"])
     assert prepare() == []
-    stats = client.get("/api/photos/comparisons", params={"workspace": workspace}).json()
+    stats = client.get("/api/photos/comparisons", params={}).json()
     assert stats == {"total": 11, "missing": 10, "attempted": 10}

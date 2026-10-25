@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 import hashlib
 import json
 from uuid import UUID, uuid4
@@ -26,7 +27,7 @@ def source(monkeypatch, tmp_path):
     (folder / "link.png").symlink_to(folder / "a.png")
     monkeypatch.setenv("LUMEN_SOURCE_ROOTS", json.dumps({"import-test": {"path": str(folder)}}))
     client, user = account()
-    configure(client, user["workspace_id"])
+    configure(client, private_owner(user))
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
     attached = client.post(
@@ -83,7 +84,7 @@ def test_import_large_original_uses_bounded_copy_and_previews(source):
 def test_preview_import_checksums_album_and_repeated_scan(source):
     client, user, folder, _ = source
     album = client.post(
-        "/api/photos/albums", params={"workspace": str(user["workspace_id"])}, json={"title": "Imported"}
+        "/api/photos/albums", params={}, json={"title": "Imported"}
     ).json()
     manifest = scan(source, album_id=album["id"])
     assert {r["state"]: r["count"] for r in manifest["summary"]} == {"pending": 3, "skipped": 2}
@@ -117,8 +118,8 @@ def test_preview_import_checksums_album_and_repeated_scan(source):
     with connection(user["id"]) as db:
         assert (
             db.execute(
-                "SELECT count(*) AS n FROM files WHERE workspace_id=%s AND purpose='user'",
-                (user["workspace_id"],),
+                "SELECT count(*) AS n FROM files WHERE data_owner=%s AND purpose='user'",
+                (private_owner(user),),
             ).fetchone()["n"]
             == 2
         )
@@ -127,7 +128,7 @@ def test_preview_import_checksums_album_and_repeated_scan(source):
 def test_scope_revocation_changed_input_and_traversal(source):
     client, user, folder, identity = source
     other, other_user = account()
-    configure(other, other_user["workspace_id"])
+    configure(other, private_owner(other_user))
     for path in ("../", "/etc", "link.png"):
         assert client.post(
             "/api/photos/imports",
@@ -204,7 +205,7 @@ def test_cancel_resume_keeps_completed_files(source, monkeypatch):
 def test_deleted_album_does_not_block_album_lifecycle(source):
     client, user, _, _ = source
     album = client.post(
-        "/api/photos/albums", params={"workspace": str(user["workspace_id"])}, json={"title": "Temporary"}
+        "/api/photos/albums", params={}, json={"title": "Temporary"}
     ).json()
     manifest = scan(source, album_id=album["id"])
     response = client.delete("/api/photos/albums/" + album["id"], params={"revision": album["revision"]})
@@ -223,7 +224,7 @@ def test_duplicate_rescan_at_quota_and_non_photo_bytes(source, monkeypatch):
     data = (folder / "a.png").read_bytes()
     existing = client.post(
         "/api/files",
-        data={"workspace": str(user["workspace_id"])},
+        data={},
         files={"file": ("opaque.bin", data, "application/octet-stream")},
     )
     existing.raise_for_status()
@@ -233,7 +234,7 @@ def test_duplicate_rescan_at_quota_and_non_photo_bytes(source, monkeypatch):
     assert a["state"] == "imported" and a["file_id"] != existing.json()["id"]
     with connection(user["id"]) as db:
         stored = db.execute(
-            "SELECT sum(size) AS n FROM files WHERE workspace_id=%s", (user["workspace_id"],)
+            "SELECT sum(size) AS n FROM files WHERE data_owner=%s", (private_owner(user),)
         ).fetchone()["n"]
     monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", str(stored))
     again = scan(source)
@@ -272,7 +273,7 @@ def test_cancel_during_preview_keeps_original_and_resume_repairs_preview(source,
 
 def test_library_change_blocks_import_and_outside_duplicates_are_not_reused(source):
     client, user, folder, _ = source
-    outside = client.post('/api/files', data={'workspace': str(user['workspace_id'])}, files={'file': ('Outside.png', image('red'), 'image/png')}).json()
+    outside = client.post('/api/files', data={}, files={'file': ('Outside.png', image('red'), 'image/png')}).json()
     manifest = scan(source)
     execute(start(client, manifest)['id'])
     imported = next(r for r in report(client, manifest)['items'] if r['path'] == 'a.png')
