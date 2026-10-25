@@ -5,7 +5,7 @@ import re
 import zipfile
 from xml.etree import ElementTree as ET
 
-EXTENSIONS = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm"}
+EXTENSIONS = {".docx", ".xlsx", ".pptx", ".docm", ".xlsm", ".pptm", ".odt", ".ods", ".odp"}
 
 
 def iter_text(stream, suffix):
@@ -36,14 +36,15 @@ def iter_text(stream, suffix):
                 stack = []
                 retained = 0
                 for event, element in ET.iterparse(XMLSource(source), events=("start", "end")):
-                    match = tag(element) == wanted
+                    match = tag(element) in ({wanted} if isinstance(wanted, str) else wanted)
                     if event == "start":
                         stack.append(element)
                         retained += match
                     else:
                         if match:
-                            yield element
                             retained -= 1
+                            if not retained:
+                                yield element
                         stack.pop()
                         if not retained:
                             element.clear()
@@ -68,7 +69,61 @@ def iter_text(stream, suffix):
         def rid(element):
             return element.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
 
-        if suffix in {".pptx", ".pptm"}:
+        if suffix in {".odt", ".odp"}:
+            for index, paragraph in enumerate(elements("content.xml", "p"), 1):
+                value = "".join(paragraph.itertext())
+                if value.strip():
+                    yield f"Paragraph {index}: {value}\n"
+        elif suffix == ".ods":
+            with archive.open("content.xml") as source:
+                sheet, row = "", 0
+                for event, element in ET.iterparse(XMLSource(source), events=("start", "end")):
+                    if event == "start" and tag(element) == "table":
+                        sheet = next(
+                            (v for k, v in element.attrib.items() if k.rsplit("}", 1)[-1] == "name"), ""
+                        )
+                        row = 0
+                    if event != "end" or tag(element) != "table-row":
+                        continue
+                    repeats = int(
+                        next(
+                            (
+                                v
+                                for k, v in element.attrib.items()
+                                if k.rsplit("}", 1)[-1] == "number-rows-repeated"
+                            ),
+                            "1",
+                        )
+                    )
+                    if not 1 <= repeats <= 1048576:
+                        raise ValueError("Invalid row repetition")
+                    column = 1
+                    for cell in element:
+                        if tag(cell) not in {"table-cell", "covered-table-cell"}:
+                            continue
+                        values = {k.rsplit("}", 1)[-1]: v for k, v in cell.attrib.items()}
+                        count = int(values.get("number-columns-repeated", "1"))
+                        if not 1 <= count <= 16384:
+                            raise ValueError("Invalid column repetition")
+                        value = " ".join("".join(p.itertext()) for p in cell if tag(p) == "p") or values.get(
+                            "value", values.get("date-value", "")
+                        )
+                        if formula := values.get("formula"):
+                            value += " [formula: " + formula + "]"
+                        if value:
+                            yield (
+                                f"{sheet}!R{row + 1}C{column}: {value}"
+                                + (
+                                    f" [repeated rows={repeats}, columns={count}]"
+                                    if repeats > 1 or count > 1
+                                    else ""
+                                )
+                                + "\n"
+                            )
+                        column += count
+                    row += repeats
+                    element.clear()
+        elif suffix in {".pptx", ".pptm"}:
             names = sorted(
                 (name for name in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)),
                 key=lambda name: int(re.search(r"(\d+)\.xml$", name)[1]),
@@ -107,20 +162,37 @@ def iter_text(stream, suffix):
                             raise ValueError("Invalid shared string index.")
                         value = strings[int(values[0])]
                     # Cached values only: formulas and workbook links are never evaluated.
-                    if not value:
-                        formulas = [node.text or "" for node in cell if tag(node) == "f"]
-                        if formulas:
-                            value = "[formula; no saved value] " + " ".join(formulas)
+                    formulas = [node.text or "" for node in cell if tag(node) == "f"]
+                    if formulas:
+                        value = (
+                            value + " [saved value; formula: " + " ".join(formulas) + "]"
+                            if value
+                            else "[formula; no saved value] " + " ".join(formulas)
+                        )
                     if value:
                         yield sheet.get("name", "") + "!" + cell.get("r", "?") + ": " + value + "\n"
         else:
-            for name in ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml"]:
+            for name in [
+                "word/document.xml",
+                "word/footnotes.xml",
+                "word/endnotes.xml",
+                *sorted(n for n in archive.namelist() if re.fullmatch(r"word/(?:header|footer)\d+\.xml", n)),
+            ]:
                 if name not in archive.namelist():
                     continue
-                for index, paragraph in enumerate(elements(name, "p"), 1):
-                    value = "".join(node.text or "" for node in paragraph.iter() if tag(node) == "t")
+                for index, paragraph in enumerate(elements(name, {"p", "tr"}), 1):
+                    row = tag(paragraph) == "tr"
+                    value = (
+                        "\t".join(
+                            " ".join(node.text or "" for node in cell.iter() if tag(node) == "t")
+                            for cell in paragraph
+                            if tag(cell) == "tc"
+                        )
+                        if row
+                        else "".join(node.text or "" for node in paragraph.iter() if tag(node) == "t")
+                    )
                     if value.strip():
-                        yield f"{name} · Paragraph {index}: {value}\n"
+                        yield f"{name} · {'Table row' if row else 'Paragraph'} {index}: {value}\n"
 
 
 def extract(stream, suffix, limit):

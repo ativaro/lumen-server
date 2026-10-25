@@ -37,9 +37,11 @@ def test_large_video_keeps_the_unsupported_type_explanation():
 def portions(stream, format, maximum=8):
     """Follow opaque cursors and guard both output size and forward progress."""
     offset = 0
+    resume = None
     values = []
     for _ in range(maximum):
-        result = resource_text.read_portion(stream, format, offset=offset)
+        result = resource_text.read_portion(stream, format, offset=offset, **({'resume':resume} if resume else {}))
+        resume = result.get('_resume')
         assert isinstance(result['text'], str)
         assert len(result['text']) <= 60000
         cursor = result['next_offset']

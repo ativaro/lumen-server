@@ -73,6 +73,8 @@ licenses or rights in your own document outputs.
 | psycopg-pool | 3.3.3 | LGPL-3.0-only |
 | pycparser | 3.0 | BSD-3-Clause |
 | pypdf | 6.19.0 | BSD-3-Clause |
+| pillow | 12.3.0 | MIT-CMU and bundled dependency notices |
+| pypdfium2 / PDFium | 5.14.0 | Apache-2.0 OR BSD-3-Clause and bundled dependency notices |
 | pyside6-essentials | 6.12.0 | LGPL-3.0-only (selected runtime) |
 | shiboken6 | 6.12.0 | LGPL-3.0-only |
 | pydantic | 2.13.5 | MIT |
