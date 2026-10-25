@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Actual desktop ticket/transport code against the server with disposable identities."""
 
 import hashlib
@@ -80,7 +81,6 @@ def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, 
 
         monkeypatch.setattr(local, "signature", refreshed_signature)
         monkeypatch.setattr(Path, "read_text", mountinfo)
-    workspace = str(user["workspace_id"])
     ticket = transfers.create(
         store,
         "drive-upload",
@@ -100,7 +100,7 @@ def test_ticket_upload_download_resume_and_cleanup(isolated_database, tmp_path, 
     assert row["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
     target = tmp_path / "downloads"
     target.mkdir()
-    address = f"lumen-drive://{workspace}/file/{row['family']}/{row['name']}"
+    address = f"lumen-drive:///file/{row['family']}/{row['name']}"
     download = transfers.create(
         store, "drive-download", [address], str(target), drive=dict(scope=sync.scope(config))
     )

@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from uuid import UUID, uuid4
 
 import pytest
@@ -17,10 +18,10 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     _, other = account()
     desktop, device = paired(owner, ["drive", "tasks"])
     denied, _ = paired(owner, ["artifacts", "tasks"])
-    workspace = user["workspace_id"]
+    workspace = DataOwner(user['id'])
 
     def create(name, who=user, **kwargs):
-        return immutable_file(uuid4(), who["workspace_id"], who, name, b"never disclose this body", **kwargs)
+        return immutable_file(uuid4(), DataOwner(who['id']), who, name, b"never disclose this body", **kwargs)
 
     visible = create("Rechnung 100%_Öl.txt")
     create("Rechnung 100abÖl.txt")
@@ -29,7 +30,7 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     trashed = create("Rechnung Papierkorb.txt")
     old = create("Rechnung alte Version.txt")
     folder = owner.post(
-        "/api/file-folders", params={"workspace": str(workspace)}, json={"name": "Archiv"}
+        "/api/file-folders", params={}, json={"name": "Archiv"}
     ).json()
     with connection() as db:
         db.execute("UPDATE files SET folder_id=%s WHERE id=%s", (folder["id"], visible["id"]))
@@ -47,14 +48,14 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     assert len(desktop.get("/bridge/drive/search", params={"query": "Rechnung"}).json()) == 2
     assert denied.get("/bridge/drive/search").status_code == 403
     # Legacy query parameters cannot select another account's Drive.
-    response = desktop.get("/bridge/drive/search", params={"workspace": str(other["workspace_id"]), "query": "100%_öl"})
-    assert response.status_code == 200 and response.json() == result
+    response = desktop.get("/bridge/drive/search", params={"workspace": str(other['id']), "query": "100%_öl"})
+    assert response.status_code == 410
     for params in ({"offset": -1}, {"offset": 5001}, {"query": "x" * 201}):
         assert desktop.get("/bridge/drive/search", params=params).status_code == 422
         with pytest.raises(ValidationError):
             tools.invoke(task, "lumen_drive_search", params, uuid4())
     with pytest.raises(ValidationError):
-        tools.invoke(task, "lumen_drive_search", {"workspace": str(other["workspace_id"])}, uuid4())
+        tools.invoke(task, "lumen_drive_search", {"workspace": str(other['id'])}, uuid4())
     # Paginate the same stable order through both public entry points.
     for i in range(51):
         create(f"Page {i:02d}.txt")
@@ -82,7 +83,7 @@ def test_drive_links_open_existing_reader_without_granting_access(monkeypatch, t
     owner, user = account()
     stranger, _ = account()
     _, device = paired(owner, ["drive", "tasks"])
-    pdf = immutable_file(uuid4(), user["workspace_id"], user, "Grize.pdf",
+    pdf = immutable_file(uuid4(), DataOwner(user['id']), user, "Grize.pdf",
                          b"%PDF-1.7\nSynthetic PDF fixture", mime="application/pdf")
     task = task_for(user)
     rows = tools.invoke(task, "lumen_drive_search", {"query": "Grize"}, uuid4())
@@ -117,7 +118,7 @@ def test_drive_links_available_through_native_engine_mcp(monkeypatch, tmp_path, 
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    file = immutable_file(uuid4(), user["workspace_id"], user, "Native link.pdf", b"%PDF-1.7", mime="application/pdf")
+    file = immutable_file(uuid4(), DataOwner(user['id']), user, "Native link.pdf", b"%PDF-1.7", mime="application/pdf")
     _, device = paired(client, ["tasks", "drive", "artifacts"])
     task = running(client, user)
     task["tool_device_id"] = device["id"]

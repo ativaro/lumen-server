@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
@@ -9,7 +10,6 @@ def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeyp
     other, _ = account()
     client, device = paired(owner, ["drive"])
     denied, _ = paired(owner, [])
-    workspace = str(u["workspace_id"])
     params = {}
     assert denied.get("/bridge/drive/inventory", params=params).status_code == 403
 
@@ -40,7 +40,6 @@ def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeyp
         return client.post(
             "/bridge/drive/upload",
             data=dict(
-                workspace=workspace,
                 request_id=key,
                 sha256=hashlib.sha256(data).hexdigest(),
                 folder=child["id"],
@@ -108,7 +107,7 @@ def test_drive_folders_inventory_replay_and_conflicts(isolated_database, monkeyp
     for n in range(3):
         response = client.post(
             "/bridge/drive/upload",
-            data=dict(workspace=workspace, request_id=str(uuid4()), sha256=hashlib.sha256(b"x").hexdigest()),
+            data=dict(request_id=str(uuid4()), sha256=hashlib.sha256(b"x").hexdigest()),
             files={"file": (f"{n}.txt", b"x")},
         )
         assert response.status_code == 200, response.text
@@ -131,19 +130,19 @@ def test_inventory_exceeds_legacy_limit_and_catches_concurrent_insert(isolated_d
 
     owner, user = account()
     client, _ = paired(owner, ["drive"])
-    workspace = user["workspace_id"]
+    workspace = DataOwner(user['id'])
     identifiers = [uuid4() for _ in range(1005)]
     with connection() as db:
         with db.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)",
+                "INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)",
                 [(i, i, workspace, user["id"], str(i) + ".txt", "0" * 64) for i in identifiers],
             )
     first = client.get("/bridge/drive/inventory", params={"limit": 500}).json()
     inserted = uuid4()
     with connection() as db:
         db.execute(
-            "INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,'during-snapshot.txt','text/plain',0,%s)",
+            "INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,'during-snapshot.txt','text/plain',0,%s)",
             (inserted, inserted, workspace, user["id"], "0" * 64),
         )
         event(db, workspace, "file.created", {"id": str(inserted), "family": str(inserted)})
@@ -173,7 +172,7 @@ def test_drive_default_pairing_upgrade_and_opt_out(isolated_database):
     device = owner.post("/api/devices", json={"name": "Default desktop"}).json()
     client = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     assert client.get("/bridge/drive/inventory").status_code == 200
-    assert client.get("/bridge/drive/inventory", params={"workspace": str(foreign["workspace_id"])}).status_code == 410
+    assert client.get("/bridge/drive/inventory", params={"workspace": str(foreign['id'])}).status_code == 410
     endpoint = "/api/devices/" + device["id"] + "/permissions"
     assert owner.put(endpoint, json={"capabilities": ["desktop"]}).status_code == 200
     assert client.get("/bridge/drive/inventory").status_code == 403

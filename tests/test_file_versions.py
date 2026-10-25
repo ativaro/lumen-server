@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from test_auth import account
 from server.files import storage
@@ -12,7 +13,7 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
     b, _ = account()
 
     def upload(content, replaces=None):
-        data = {"workspace": str(user["workspace_id"])}
+        data = {}
         if replaces:
             data["replaces"] = replaces
         return a.post("/api/files", data=data, files={"file": ("report.txt", content, "text/plain")})
@@ -60,10 +61,10 @@ def test_explicit_versions_preserve_bytes_and_reject_stale_replacements(isolated
         a.post(
             "/api/files/" + first["id"] + "/restore", params={"replaces": current["id"]}, json={}
         ).status_code
-        == 409
+        == 404
     )
     visible = a.get(
-        "/api/files", params={"workspace": str(user["workspace_id"]), "name": "report.txt"}
+        "/api/files", params={"name": "report.txt"}
     ).json()
     assert len(visible) == 1 and visible[0]["id"] == restored.json()["id"]
     monkeypatch.setenv("LUMEN_USER_QUOTA_BYTES", "1")
@@ -84,7 +85,7 @@ def test_full_disk_and_cancelled_upload_leave_previous_file_intact(isolated_data
     a, user = account()
     first = a.post(
         "/api/files",
-        data={"workspace": str(user["workspace_id"])},
+        data={},
         files={"file": ("saved.txt", b"keep", "text/plain")},
     ).json()
     with monkeypatch.context() as context:
@@ -95,14 +96,14 @@ def test_full_disk_and_cancelled_upload_leave_previous_file_intact(isolated_data
         context.setattr("server.files.os.fsync", full)
         failed = a.post(
             "/api/files",
-            data={"workspace": str(user["workspace_id"]), "replaces": first["id"]},
+            data={"replaces": first["id"]},
             files={"file": ("saved.txt", b"new", "text/plain")},
         )
         assert failed.status_code == 507
     incoming = UploadFile(filename="partial.txt", file=io.BytesIO())
     incoming.read = AsyncMock(side_effect=[b"partial", asyncio.CancelledError()])
     try:
-        asyncio.run(save(incoming, user["workspace_id"], None, user))
+        asyncio.run(save(incoming, DataOwner(user['id']), None, user))
     except asyncio.CancelledError:
         pass
     else:
