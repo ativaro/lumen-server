@@ -93,12 +93,12 @@ def test_cursor_pagination_does_not_skip_changed_entries(isolated_database):
         for index in range(102):
             identity = uuid4()
             db.execute(
-                "INSERT INTO documents(id,workspace_id,author_id,kind,title,body) VALUES(%s,%s,%s,'memory',%s,'synthetic')",
-                (identity, user["workspace_id"], user["id"], str(index)),
+                "INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'memory',%s,'synthetic')",
+                (identity, user["data_owner"], user["id"], str(index)),
             )
             event(
                 db,
-                user["workspace_id"],
+                user["data_owner"],
                 "document.changed",
                 dict(id=str(identity), kind="memory", revision=1),
             )
@@ -120,11 +120,11 @@ def test_categories_survive_replication_and_filter_before_pagination(isolated_da
             title=kind,body='Synthetic category example',metadata={'kind':kind,'correction':kind=='fact'}))
         assert response.status_code==200
     for category, expected in [('fact',[ids['fact']]),('solution',[ids['solution']]),('profile',[ids[k] for k in ('fact','preference','decision')]),('correction',[ids['fact']])]:
-        response=owner.get('/api/documents',params={'workspace':str(user['workspace_id']),'kind':'memory','memory_category':category})
+        response=owner.get('/api/documents',params={'kind':'memory','memory_category':category})
         assert response.status_code==200,response.text
         assert {r['id'] for r in response.json()}==set(expected)
     row=owner.get('/api/documents/'+ids['fact']).json()
     changed=owner.patch('/api/documents/'+row['id'],json=dict(revision=row['revision'],title=row['title'],body=row['body'],memory_kind='decision')).json()
     assert changed['memory_meta']['kind']=='decision'
     assert native.get('/bridge/memories/'+row['id']).json()['memory_meta']['kind']=='decision'
-    assert owner.get('/api/documents',params={'workspace':str(user['workspace_id']),'kind':'memory','memory_category':'invalid'}).status_code==422
+    assert owner.get('/api/documents',params={'kind':'memory','memory_category':'invalid'}).status_code==422

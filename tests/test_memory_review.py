@@ -107,7 +107,7 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     native, device = paired(owner, ["memory_sync"])
     config = dict(server="https://memory.example.test", device_id=device["id"], token=device["token"])
     monkeypatch.setattr(connector, "read_config", lambda: config)
-    def request(config, path, body=None):
+    def request(config, path, body=None, *, timeout=None):
         client = TestClient(app, headers={"Authorization": "Bearer " + config["token"]})
         try:
             response = client.get(path) if body is None else client.post(path, json=body)
@@ -138,7 +138,7 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     current = owner.get("/api/documents/" + entry["id"]).json()
     assert current["body"] == corrected["text"] and current["memory_meta"]["correction"]
     from server.assistant_tools import lumen_memory_read
-    task = dict(workspace_id=user["workspace_id"])
+    task = dict(data_owner=user["data_owner"])
     assert lumen_memory_read(task, user, None, current["id"])["body"] == corrected["text"]
     assert sync.synchronize(store)["conflicts"] == 0
     copied = memory.scan()["notes"][0]

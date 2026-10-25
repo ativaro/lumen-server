@@ -12,10 +12,13 @@ def test_worker_context_receipts_recheck_sources_and_followups(isolated_database
     monkeypatch.setattr(native_tools, 'enabled', lambda task: False)
     client, user = account()
     stranger, _ = account()
-    note = client.post('/api/documents', json=dict(workspace_id=str(user['workspace_id']),
+    note = client.post('/api/documents', json=dict(
         title='Alpine train',body='Take the blue alpine train.',ai_allowed=True)).json()
-    first = client.post('/api/tasks', json=dict(workspace_id=str(user['workspace_id']),
-        prompt='Alpine train',tools_enabled=False,idempotency_key=str(uuid4()))).json()
+    response = client.post('/api/tasks',json=dict(prompt='Alpine train',idempotency_key=str(uuid4())))
+    assert response.status_code==200,response.text
+    first=response.json()
+    with connection() as db:
+        db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s',(first['id'],))
     seen=[]
     def respond(task, context, check, progress):
         check();seen.append(context)
@@ -32,8 +35,10 @@ def test_worker_context_receipts_recheck_sources_and_followups(isolated_database
     with connection(user['id']) as db:
         refs=db.execute('SELECT context_sources FROM tasks WHERE id=%s',(first['id'],)).fetchone()['context_sources']
         assert refs==[dict(id=note['id'],revision=1)]
-    followup=client.post('/api/tasks',json=dict(workspace_id=str(user['workspace_id']),
-        parent_id=first['id'],prompt='Repeat that',tools_enabled=False,idempotency_key=str(uuid4()))).json()
+    followup=client.post('/api/tasks',json=dict(
+        parent_id=first['id'],prompt='Repeat that',idempotency_key=str(uuid4()))).json()
+    with connection() as db:
+        db.execute('UPDATE tasks SET tools_enabled=false WHERE id=%s',(followup['id'],))
     if mutation=='forget':
         client.delete('/api/documents/'+note['id'],params={'revision':1}).raise_for_status()
     else:
