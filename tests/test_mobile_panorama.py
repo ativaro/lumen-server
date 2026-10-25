@@ -3,8 +3,9 @@ from uuid import uuid4
 
 from server.app import app
 from server.mobile_app_routes import ROUTES
+from server.data_ownership import DataOwner
+from server.files import immutable_file
 from test_auth import account
-from test_drive_sharing import create
 from test_mobile_scopes import paired_mobile, mobile_storage
 
 
@@ -47,7 +48,7 @@ def test_mobile_sharing_requires_explicit_grant_owner_and_current_revision(monke
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user, mobile, identity = paired_mobile()
     _, recipient = account()
-    item = create(user)
+    item = immutable_file(uuid4(), DataOwner(user['id']), user, 'Shared.txt', b'Shared content', mime='text/plain')
     path = '/api/drive/shares/file/' + str(item['id'])
     body = dict(email=recipient['email'], revision=item['revision'])
     grants(owner, identity, ['drive'])
@@ -94,7 +95,7 @@ def test_mobile_reconnect_preserves_existing_device_and_cannot_expand_rights():
 def test_mobile_file_catalogues_respect_photos_grant(mobile_storage):
     from test_photos import upload
     owner, user, mobile, identity = paired_mobile()
-    photo = upload(owner, user['workspace_id'])
+    photo = upload(owner, DataOwner(user['id']))
     _, recipient = account()
     ordinary = owner.post('/api/files', files={'file': ('ordinary.txt', b'plain', 'text/plain')}).json()
     grants(owner, identity, ['drive', 'drive_sharing'])
