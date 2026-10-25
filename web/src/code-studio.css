@@ -11,3 +11,4 @@
 @media(min-width:761px){.cs-studio{grid-template-rows:minmax(0,1fr)}.cs-main{min-height:0;height:100%}.cs-sidebar{min-height:0}.cs-compose-wrap,.cs-chat-title{flex-shrink:0}}
 .cs-materials{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--muted);padding-bottom:8px;border-bottom:1px solid var(--line);margin-bottom:8px}.cs-material{display:inline-flex;gap:3px;align-items:center;max-width:100%;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:5px;padding:2px 5px;background:var(--surface)}.cs-studio .cs-material button{padding:1px;min-height:20px}.cs-studio .cs-materials .composer-tool{min-height:28px;padding:3px;background:transparent;border-color:transparent}
 .cs-studio .cs-compose-foot{display:flex;flex-wrap:nowrap}.cs-studio .cs-compose-foot select{width:auto;flex:0 1 auto}.cs-studio .cs-compose-foot button{width:auto;flex:none}
+.cs-studio textarea::placeholder{color:var(--muted);opacity:1}
