@@ -270,13 +270,35 @@ def wait_origin_lock(blocker, future):
     while time.monotonic() < until:
         with connection() as observer:
             wait = observer.execute('SELECT pid,wait_event_type,pg_blocking_pids(pid) AS blockers FROM pg_stat_activity WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid))', (blocker,)).fetchone()
-        if wait:
-            assert wait['wait_event_type'] == 'Lock'
+        if wait and wait['wait_event_type'] == 'Lock':
             return wait
         if future.done():
             break
         time.sleep(.01)
     raise AssertionError('No actual originating-authority PostgreSQL wait observed')
+
+
+def test_lock_observer_retries_incomplete_samples_without_accepting_them(monkeypatch):
+    from concurrent.futures import Future
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    partial = dict(pid=7, wait_event_type=None, blockers=[42])
+    complete = dict(pid=7, wait_event_type='Lock', blockers=[42])
+    rows = iter([partial, complete])
+    def execute(query, params):
+        assert params == (42,)
+        row = next(rows)
+        return SimpleNamespace(fetchone=lambda: row)
+    @contextmanager
+    def observer():
+        yield SimpleNamespace(execute=execute)
+    monkeypatch.setitem(globals(), 'connection', observer)
+    assert wait_origin_lock(42, Future()) == complete
+    rows = iter([partial])
+    finished = Future(); finished.set_result(None)
+    with pytest.raises(AssertionError, match='No actual originating-authority'):
+        wait_origin_lock(42, finished)
 
 
 def test_native_original_without_copied_kind_guards_with_code_and_tasks(native_run):
