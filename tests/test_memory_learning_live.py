@@ -32,7 +32,7 @@ def test_real_multilingual_learning_and_correction(live_engine, monkeypatch):  #
                           solutions=True, automatic=False, revision=0))
     assert response.status_code == 200
     def learn(message):
-        created = client.post('/api/tasks', json=dict(workspace_id=str(user['workspace_id']),
+        created = client.post('/api/tasks', json=dict(
                               prompt=message, idempotency_key=str(uuid4()))).json()
         # Only the preceding assistant acknowledgement is a fixture; extraction is actual inference.
         with connection() as db:
@@ -46,7 +46,7 @@ def test_real_multilingual_learning_and_correction(live_engine, monkeypatch):  #
         assert len(proposals) == 1 and proposals[0]['memory_meta']['evidence'] in message
         return proposals[0]
     first = learn('私は短い回答を好みます。')
-    assert not client.get('/api/documents', params=dict(workspace=str(user['workspace_id']),kind='memory')).json()
+    assert not client.get('/api/documents', params=dict(kind='memory')).json()
     saved = client.post('/api/proposals/'+first['id']+'/approve')
     assert saved.status_code == 200
     identity = saved.json()['id']
