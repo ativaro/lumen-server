@@ -67,6 +67,7 @@ def note_path(value):
 
 
 class NoteOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     collection: str | None = Field(default=None, max_length=512)
     ai_allowed: bool | None = None
     ai_override: bool | None = None

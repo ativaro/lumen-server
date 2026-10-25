@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from urllib.parse import quote
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from .auth import current_user, admin_user
 from .content import access, personal_owner
 from .db import connection
@@ -29,6 +29,7 @@ def options(user=Depends(admin_user)):
 
 
 class Source(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     root_key: str = Field(min_length=1, max_length=80)
 
 

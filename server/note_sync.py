@@ -3,7 +3,7 @@
 from uuid import UUID, uuid5
 import hashlib
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pathlib import PurePosixPath
 from .devices import device_user, require
 from .content import access, event, note_path, personal_owner, public_document
@@ -14,6 +14,7 @@ router = APIRouter(prefix="/bridge/notes")
 
 
 class Change(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=0)
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(max_length=200000)
@@ -163,7 +164,7 @@ async def upload_asset(
     checksum: str, request: Request, note: UUID | None = None, user=Depends(device_user)
 ):
     import re
-    from .files import immutable_file
+    from .files import immutable_file, public_file
     from starlette.concurrency import run_in_threadpool
 
     from .sync_migration import legacy_query_scope
@@ -183,7 +184,7 @@ async def upload_asset(
         existing = db.execute("SELECT id FROM files WHERE purpose='note_asset' AND data_owner=%s AND sha256=%s ORDER BY id LIMIT 1", (owner, checksum)).fetchone()
     # Reuse pre-migration assets by content, preserving their existing IDs.
     identity = existing["id"] if existing else uuid5(owner.user_id, "note-asset:" + str(owner) + ":" + checksum)
-    return await run_in_threadpool(
+    return public_file(await run_in_threadpool(
         immutable_file,
         identity,
         owner,
@@ -191,7 +192,7 @@ async def upload_asset(
         "Notizanhang-" + checksum,
         bytes(content),
         purpose="note_asset",
-    )
+    ))
 
 
 @router.get("/assets/{checksum}")

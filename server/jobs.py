@@ -77,7 +77,7 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "photo_background")}
+    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
 
 
 def check_private_sources(kind, data_owner, user_id):
@@ -250,7 +250,14 @@ def _request(body, user):
             or body.model not in {m["id"] for m in models(user=user)}
         ):
             raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
+    return body, request_fingerprint(body)
+
+
+def request_fingerprint(body, *, legacy_owner=None):
     request = body.model_dump(mode="json", exclude_none=True)
+    if legacy_owner is not None:
+        request.pop('data_owner')
+        request['workspace_id'] = str(legacy_owner)
     if not body.photo_background:
         request.pop("photo_background")  # Keep existing interactive idempotency receipts valid.
     if body.photo_recipe:
@@ -261,8 +268,7 @@ def _request(body, user):
         request.pop("service_ids")
     if not request["attachments"]:
         request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
-    request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-    return body, request_hash
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
 
 
 def _replay(db, body, user, request_hash):
@@ -272,6 +278,9 @@ def _replay(db, body, user, request_hash):
         "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
     ).fetchone()
     if replay:
+        if (replay["request_hash"] != request_hash and replay.get('legacy_receipt_owner') is not None
+                and replay['data_owner'] == body.data_owner):
+            request_hash = request_fingerprint(body, legacy_owner=replay['legacy_receipt_owner'])
         if replay["request_hash"] != request_hash:
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
         desktop_app_tasks.access(db, replay['id'], user)

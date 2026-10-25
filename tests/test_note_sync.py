@@ -95,6 +95,7 @@ def test_note_paths_and_immutable_assets_are_scoped(isolated_database, monkeypat
     path = "/bridge/notes/assets/" + checksum
     asset = native.post(path, content=raw)
     assert asset.status_code == 200, asset.text
+    assert not {'data_owner','owner_user_id','owner_project_id'} & asset.json().keys()
     assert native.post(path, content=raw).json()["id"] == asset.json()["id"]
     assert native.post(path, content=b"wrong").status_code == 409
     assert native.get(path).content == raw

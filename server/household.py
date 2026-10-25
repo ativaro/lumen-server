@@ -5,7 +5,7 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .auth import current_user
 from .content import access, event, personal_owner
 from .db import connection
@@ -21,6 +21,7 @@ def check_device(user):
 
 
 class Entry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: UUID
     kind: Literal["device", "contract", "event"] = "contract"
     title: str = Field(min_length=1, max_length=160)
