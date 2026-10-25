@@ -586,7 +586,7 @@ function App() {
     setBusy(false);
     setRoutineKind(undefined);
     setPlannedProjectTask(null);
-    setPage(next === "spaces" ? "projects" : next);
+    setPage(next);
     setJump(null);
     setSelected(null);
     setError("");
