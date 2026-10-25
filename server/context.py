@@ -241,7 +241,7 @@ def prepare(db, refs, *, destination=None):
         if monotonic() > deadline:
             raise HTTPException(504, 'Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.')
         value = ref.model_dump(mode="json")
-        content = read(db, value, destination=destination)
+        content = read(db, value, metadata_only=ref.mode == 'reference', destination=destination)
         if ref.mode == 'copy' and content.get('truncated'):
             raise HTTPException(422, 'Diese Quelle wird abschnittsweise gelesen. Bitte als Verweis hinzufügen, damit weitere Abschnitte erreichbar bleiben.')
         total += len(content["text"])
@@ -259,18 +259,25 @@ def validate(db, refs, *, destination=None):
             read(db, ref, metadata_only=True, destination=destination)
 
 
-def text(db, refs, *, destination=None):
+def text(db, refs, *, destination=None, tool_references=False):
     parts = []
     total = 0
     deadline = monotonic() + 14
     for ref in refs:
         if monotonic() > deadline:
             raise HTTPException(504, 'Das Lesen dieser Auswahl dauert zu lange. Bitte weniger Quellen auswählen.')
-        item = read(db, ref, destination=destination) if ref['mode'] == 'reference' else ref
+        deferred = tool_references and ref['mode'] == 'reference'
+        item = read(db, ref, metadata_only=deferred, destination=destination) if ref['mode'] == 'reference' else ref
         total += len(item['text'])
         if total > 60000:
             raise HTTPException(413, 'Die gewählten Inhalte überschreiten 60.000 Zeichen.')
         header = item['title']
+        if deferred:
+            parts.append(header + f"\nExplicit {ref['kind']} source, id {ref['id']}, revision {ref['revision']}. "
+                         "Content has not been read. Read it with the applicable source tool before answering; "
+                         "follow next_offset until null for complete coverage. Use lumen_project_source_read in a project, "
+                         "lumen_files_read for Drive files, or the matching Notes/conversation source tool.")
+            continue
         if evidence := item.get('evidence'):
             if evidence.get('previous_ai_analysis'):
                 header += f"\nEarlier AI analysis; task {evidence['task_id']}, conversation {evidence['conversation_id']}, roles user/assistant, revision {evidence['revision']}, SHA-256 {evidence['sha256']}"

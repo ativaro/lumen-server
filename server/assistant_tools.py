@@ -408,7 +408,8 @@ def lumen_files_read(task, user, call_id, id: UUID, offset: Annotated[int, Field
         return (
             dict(title=ref["title"], text=ref["text"][offset:offset+60000], **({'next_offset': offset+60000} if len(ref['text'])>offset+60000 else {}))
             if ref["mode"] == "copy"
-            else read(db, ref, destination=task["data_owner"], offset=offset, page=page)
+            else dict(open_url=f"/?app=reader&file={id}", download_url=f"/api/files/{id}/content",
+                      **read(db, ref, destination=task["data_owner"], offset=offset, page=page))
         )
 
 
