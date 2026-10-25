@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 import pytest
-from test_drive_binding_migration import setup, ok
+from test_drive_binding_migration import setup, ok, historical_stage
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def native(isolated_database, tmp_path, monkeypatch):
         path=str(path),
         identity=[st.st_dev, st.st_ino],
         folder=None,
-        workspace=str(user["workspace_id"]),
+        workspace=str(user["legacy_target"]),
         enabled=False,
         entries={
             file["family"]: dict(
@@ -163,7 +163,7 @@ def test_original_upload_resolution_and_cancel_after_commit(native, monkeypatch)
     request, staged = queued(sync, root, path, replacement=True)
     proposal = migration.preview(root["id"], name="Converted")
     item = proposal["plan"]["uploads"][0]
-    ok(client.post("/bridge/drive/uploads/" + request, json=item["body"]))
+    historical_stage(user, root["device"], request, item["body"])
     proposal = migration.preview(root["id"], name="Converted")
     assert not proposal["preview"]["ready"]
     migration.finish_uploads(root["id"], proposal)
@@ -315,7 +315,7 @@ def test_mixed_adopt_completed_new_file_journal_restart_and_local_edits(native, 
     sync.save(initial)
     request, staged = queued(sync, old, b_path)
     proposal = migration.preview(root["id"], name="B proposed")
-    session = ok(b.post("/bridge/drive/uploads/" + request, json=proposal["plan"]["uploads"][0]["body"]))
+    session = historical_stage(user, device, request, proposal["plan"]["uploads"][0]["body"])
     config["token"] = a_token
     monkeypatch.setattr(sync, "HOME", a_home)
     with pytest.raises(Exception) as blocked:
@@ -354,7 +354,8 @@ def test_mixed_adopt_completed_new_file_journal_restart_and_local_edits(native, 
     unchanged = next(r for r in before.values() if r["name"] == "original.txt")
     assert after[unchanged["id"]] == unchanged
     assert after[session["id"]]["folder_id"] == target
-    assert ok(b.post("/bridge/drive/uploads/" + request, json=original_body))["completed"]
+    assert b.post("/bridge/drive/uploads/" + request, json=original_body).status_code==410
+    assert ok(b.get('/bridge/drive/uploads/'+session['id']))['completed']
     sync.synchronize(root["id"])
     current = next(r for r in b.get("/bridge/drive/inventory").json()["items"] if r["name"] == "queued.txt")
     assert current["family"] == session["id"]
