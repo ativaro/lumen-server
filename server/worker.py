@@ -158,7 +158,8 @@ def execute(task_id, generation=1):
             source_task_ids.extend(str(row["id"]) for row in previous)
             from .context import text as attachment_text
 
-            attachments = attachment_text(db, task["attachments"], destination=task["data_owner"])
+            attachments = attachment_text(db, task["attachments"], destination=task["data_owner"],
+                                          tool_references=bool(native or project_scope))
             if project_scope:task['_project_chat_characters']=len(attachments)
         context = project_chat.instruction(task) if project_scope else ''
         delivered = []
