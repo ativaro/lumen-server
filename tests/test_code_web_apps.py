@@ -1,4 +1,6 @@
 from uuid import uuid4
+from datetime import datetime, timedelta, timezone
+from fastapi import HTTPException
 from server.db import connection
 from server import code_project_runs as runs, code_project_results as results
 from test_code_project_runs import case as _case, start, running
@@ -79,3 +81,57 @@ def test_private_publication_is_pinned_idempotent_and_versioned(case):
     prior = a.get('/api/code-library/'+app['id']+'/app-versions/1')
     assert prior.status_code == 200 and prior.json()['html'] == '<h1>Private fixture</h1>'
     assert a.get(base+'/published-app?entry_revision=1').json()['revision'] == 2
+
+
+def test_desktop_app_can_preview_publish_and_use_only_granted_lumen_actions(case, monkeypatch):
+    from test_code_project_readers import credential
+    a = case[0]
+    item, head, url = web_case(case)
+    limited, _, _ = credential(case, 'code', ['code', 'tasks', 'artifacts'])
+    assert limited.get(url).status_code == 200
+    body = dict(entry_revision=1, repo_revision=1, sha256=head['snapshot']['sha256'], app_revision=0)
+    response = limited.post('/api/code-library/'+item['id']+'/publish-app', json=body)
+    assert response.status_code == 200, response.text
+    app = response.json()
+    base = '/api/code-library/'+app['id']
+    assert limited.get('/api/code-library/'+item['id']+'/published-app?entry_revision=1').status_code == 200
+    assert limited.get(base+'/document?revision=1&channel='+uuid4().hex).status_code == 200
+    assert limited.get(base+'/document?revision=2').status_code == 409
+    example = dict(id=uuid4().hex, name='Visible result', expect='Private fixture', fields=[])
+    stored = limited.put(base+'/app-tests', json={'revision': 0, 'cases': [example]})
+    assert stored.status_code == 200, stored.text
+    assert limited.get(base+'/app-tests').json()['revision'] == 1
+    assert limited.put(base+'/app-tests', json={'revision': 0, 'cases': [example]}).status_code == 409
+    note = dict(app_revision=1, operation_id=str(uuid4()), title='Reviewed app result', body='Explicitly reviewed text')
+    assert limited.post(base+'/app-note', json=note).status_code == 403
+    full, _, _ = credential(case, 'code', ['code', 'tasks', 'artifacts', 'memory', 'notes', 'projects', 'notifications'])
+    assert full.post('/api/documents', json={'title': 'Wrong app scope'}).status_code == 403
+    source = a.post('/api/documents', json={'title': 'Selected app source', 'body': 'Own source text', 'ai_allowed': True}).json()
+    assert limited.post(base+'/app-source', json={'id': source['id'], 'kind': 'note', 'revision': source['revision']}).status_code == 403
+    copied = full.post(base+'/app-source', json={'id': source['id'], 'kind': 'note', 'revision': source['revision']})
+    assert copied.status_code == 200 and copied.json()['text'] == 'Own source text'
+    saved = full.post(base+'/app-note', json=note)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['ai_allowed'] is False
+    assert full.post(base+'/app-note', json=note).json()['id'] == saved.json()['id']
+    assert full.post(base+'/app-note', json={**note, 'body': 'Changed content'}).status_code == 409
+    assert full.post(base+'/app-note', json={**note, 'app_revision': 2}).status_code == 409
+    project = a.post('/api/project-collections', json={'id': str(uuid4()), 'title': 'Synthetic reminder target'}).json()
+    reminder = dict(app_revision=1, operation_id=str(uuid4()), project_id=project['id'],
+                    title='Review the app result', due=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
+    assert limited.post(base+'/app-reminder', json=reminder).status_code == 403
+    result = full.post(base+'/app-reminder', json=reminder)
+    assert result.status_code == 200, result.text
+    assert result.json()['reminder'] is not None
+    assert full.post(base+'/app-reminder', json=reminder).json()['id'] == result.json()['id']
+    assert full.post(base+'/app-reminder', json={**reminder, 'due': '2000-01-01T00:00:00Z'}).status_code == 422
+    from server import project_tasks
+    def fail_reminder(*args, **kwargs):
+        raise HTTPException(409, 'Synthetic reminder failure')
+    with connection() as db:
+        before = db.execute('SELECT count(*) n FROM project_items WHERE project_id=%s', (project['id'],)).fetchone()['n']
+    monkeypatch.setattr(project_tasks, 'set_reminder', fail_reminder)
+    failed = full.post(base+'/app-reminder', json={**reminder, 'operation_id': str(uuid4())})
+    assert failed.status_code == 409
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM project_items WHERE project_id=%s', (project['id'],)).fetchone()['n'] == before

@@ -458,28 +458,34 @@ def preview(identity: UUID, user=Depends(current_user)):
 
 
 @router.get('/{identity}/document', response_class=HTMLResponse)
-def app_html(identity: UUID, channel: str = '', draft: bool = False, user=Depends(current_user)):
+def app_html(identity: UUID, channel: str = '', draft: bool = False, revision: int | None = Query(None,ge=1), user=Depends(current_user)):
+    from .code_project_results import current_reader
     with connection(user['id']) as db:
+        current_reader(db,user)
         lock(db,user,'code')
         item = record(db, identity)
         source = item['definition'].get('html', '')
         if draft:
-            row=db.execute('SELECT value FROM code_app_drafts WHERE entry_id=%s',(identity,)).fetchone()
+            row=db.execute('SELECT value,revision FROM code_app_drafts WHERE entry_id=%s',(identity,)).fetchone()
             if not row:raise HTTPException(404,'Kein App-Entwurf vorhanden.')
             source=row['value']['html']
+        if revision is not None and revision != (row['revision'] if draft else item['revision']):
+            raise HTTPException(409,'Die gewählte App-Fassung wurde geändert. Bitte neu laden.')
         if item['archived'] or item['kind'] != 'app' or not source.strip():
             raise HTTPException(409, 'Diese App hat noch keinen verfügbaren Inhalt.')
         lock(db,user,'code')
-    if channel:
-        from .code_app_preview import document
-        try:html=document(source,channel)
-        except ValueError as error:raise HTTPException(422,str(error))
-    else:html=app_document(source)
-    return HTMLResponse(html, headers={
-        'Content-Security-Policy': APP_CSP + "; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
-        'X-Frame-Options': 'SAMEORIGIN',
-        'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()',
-    })
+        if channel:
+            from .code_app_preview import document
+            try:html=document(source,channel)
+            except ValueError as error:raise HTTPException(422,str(error))
+        else:html=app_document(source)
+        response=HTMLResponse(html, headers={
+            'Content-Security-Policy': APP_CSP + "; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
+            'X-Frame-Options': 'SAMEORIGIN',
+            'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()',
+        })
+        current_reader(db,user)
+        return response
 
 
 @router.get('/{identity}/versions')

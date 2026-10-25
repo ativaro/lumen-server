@@ -7,6 +7,7 @@ from psycopg import sql
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege, UndefinedFunction, UndefinedTable
 from .code_library import record
+from .db import connection
 from . import code_project_storage as snapshots
 
 
@@ -48,12 +49,16 @@ def initialize(db, identity, user, files, *, entry_revision):
                           (identity, user['id'], Jsonb(snapshot))).fetchone()
 
 
-def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key, files=None, mode='build', seed_run_id=None):
+def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key, files=None, mode='build', seed_run_id=None, attachments=None):
     from .jobs import TaskRequest, submit
+    from .context import ContextRef
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 20000
             or not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 80):
         raise HTTPException(422, 'Ungültiger Coding-Auftrag.')
     request_parts = [prompt, entry_revision, repo_revision]
+    refs = [ContextRef.model_validate(ref) for ref in (attachments or [])]
+    if refs:
+        request_parts.append({'attachments': [ref.model_dump(mode='json') for ref in refs]})
     if mode not in ('plan', 'build') or mode == 'plan' and files is not None:
         raise HTTPException(422, 'Planen erlaubt keine Dateiänderungen.')
     if mode != 'build':
@@ -61,7 +66,8 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     if seed_run_id is not None:
         if files is not None:
             raise HTTPException(422, 'Eine manuelle Prüffassung hat keinen Fortsetzungsauftrag.')
-    if files is not None:request_parts.append(hashlib.sha256(snapshots.encode(files)).hexdigest())
+    if files is not None:
+        request_parts.append(hashlib.sha256(snapshots.encode(files)).hexdigest())
     request_hash = hashlib.sha256(json.dumps(request_parts, separators=(',', ':')).encode()).hexdigest()
     from .code_project_results import current_reader
     current_reader(db, user, result=True)
@@ -112,7 +118,10 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     # The actual request was checked above. Only this captured actor crosses the
     # generic queue producer; the private origin is bound in the same transaction.
     delegated = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
-    task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
+    if refs and user.get('device_id'):
+        source_permissions(db, delegated, [ref.model_dump(mode='json') for ref in refs])
+    task = submit(TaskRequest(prompt=prompt, kind='assistant', attachments=refs,
+                              idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
     db.execute('UPDATE tasks SET tools_enabled=true WHERE id=%s', (task['id'],))
     def insert(manual=None):
         return db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot,manual_snapshot,mode,seed_run_id)
@@ -123,7 +132,8 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     elif files is None:
         run=insert()
     else:
-        with snapshots.store(db,identity,files) as manual:run=insert(manual)
+        with snapshots.store(db,identity,files) as manual:
+            run=insert(manual)
     try:
         db.execute('SELECT lumen_bind_code_project_origin(%s,%s,%s,%s)',
                    (run['id'], user.get('device_id'), revision, user.get('csrf')))
@@ -136,12 +146,32 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     return run
 
 
+def source_permissions(db, user, refs):
+    if not refs or not user.get('device_id'):
+        return
+    # Device metadata is registry-private; all source authority stays on the borrowed actor transaction.
+    with connection() as registry:
+        kind = registry.execute('SELECT kind FROM devices WHERE id=%s AND user_id=%s', (user['device_id'], user['id'])).fetchone()
+    if kind and kind['kind'] == 'mobile':
+        from .context import mobile_source_access
+        for ref in refs:
+            mobile_source_access(db, {**user, 'device_kind': 'mobile'}, ref)
+    else:
+        from .code_app_access import source_access
+        source_access(db, user, [], refs)
+
+
 def origin(db, identity):
     try:
         with db.transaction():
             for _ in range(32):
                 if not db.execute('SELECT lumen_lock_code_project_origin(%s) AS valid', (identity,)).fetchone()['valid']:
                     raise InsufficientPrivilege()
+                task = db.execute('SELECT t.* FROM tasks t JOIN code_project_runs r ON r.task_id=t.id WHERE r.id=%s', (identity,)).fetchone()
+                if task:
+                    from .context import validate
+                    source_permissions(db, {'id': task['actor_id'], 'device_id': task['tool_device_id']}, task['attachments'])
+                    validate(db, task['attachments'], destination=task['data_owner'])
                 run = db.execute('SELECT seed_run_id,entry_id,owner_id,manual_snapshot FROM code_project_runs WHERE id=%s', (identity,)).fetchone()
                 if not run or run['seed_run_id'] is None:
                     return

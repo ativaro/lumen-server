@@ -23,12 +23,19 @@ class AppSource(ContextRef):
 @router.post("/{identity}/app-source")
 def app_source(identity: UUID, body: AppSource, user=Depends(current_user)):
     from .code_block_runs import source
+    from .code_app_access import request
+    from .code_project_results import current_reader
+    from .code_project_runs import source_permissions
 
-    with connection(user["id"]) as db:
+    with connection(user["id"]) as db, request(db, user) as actor:
+        current_reader(db, user)
         app(db, identity)
-        value = source(db, body.model_dump(mode="json"), user)
+        source_permissions(db, actor, [body.model_dump(mode='json')])
+        value = source(db, body.model_dump(mode="json"), actor)
         if len(value["text"]) > 20000:
             raise HTTPException(413, "Für ein App-Eingabefeld höchstens 20.000 Zeichen verwenden.")
+        current_reader(db, user)
+        source_permissions(db, actor, [body.model_dump(mode='json')])
         return dict(title=value["title"], text=value["text"])
 
 
@@ -128,16 +135,20 @@ def version(identity: UUID, revision: int, user=Depends(current_user)):
 
 @router.get("/{identity}/app-tests")
 def tests(identity: UUID, user=Depends(current_user)):
+    from .code_project_results import current_reader
     with connection(user["id"]) as db:
+        current_reader(db, user)
         app(db, identity)
         row = db.execute(
             "SELECT * FROM code_app_assets WHERE entry_id=%s AND kind='tests' ORDER BY revision DESC LIMIT 1",
             (identity,),
         ).fetchone()
         try:
-            return (
+            value = (
                 dict(revision=row["revision"], cases=cases(read(row))) if row else dict(revision=0, cases=[])
             )
+            current_reader(db, user)
+            return value
         except ValueError:
             raise HTTPException(409, "Die gespeicherten Prüfbeispiele sind beschädigt.") from None
 
@@ -150,11 +161,14 @@ class Examples(BaseModel):
 
 @router.put("/{identity}/app-tests")
 def save_tests(identity: UUID, body: Examples, user=Depends(current_user)):
+    from .code_app_access import request
+    from .code_project_results import current_reader
     try:
         checked = cases(body.cases)
     except ValueError as error:
         raise HTTPException(422, str(error))
-    with connection(user["id"]) as db:
+    with connection(user["id"]) as db, request(db, user):
+        current_reader(db, user)
         item = app(db, identity, True)
         row = db.execute(
             "SELECT revision FROM code_app_assets WHERE entry_id=%s AND kind='tests' ORDER BY revision DESC LIMIT 1",
@@ -163,4 +177,5 @@ def save_tests(identity: UUID, body: Examples, user=Depends(current_user)):
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Prüfbeispiele inzwischen geändert. Bitte neu laden.")
         write(db, item, "tests", body.revision + 1, checked, user)
+        current_reader(db, user)
         return dict(revision=body.revision + 1, cases=checked)

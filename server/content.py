@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from typing import Annotated, Literal
 from pathlib import PurePosixPath
 from uuid import UUID, uuid4
@@ -248,14 +249,14 @@ def create_document(body: DocumentRequest, user=Depends(current_user)):
     return public_document(store_document(internal, user))
 
 
-def store_document(body: Document, user):
+def store_document(body: Document, user, *, transaction=None):
     if user.get('device_kind') == 'mobile':
         from .mobile_devices import area
         area(user, {'note':'notes', 'memory':'memory_sync', 'project':'projects'}[body.kind])
     access(user, body.data_owner, True)
     if body.kind == "memory" and len(body.body) > 16000:
         raise HTTPException(413, "Erinnerungen sind auf 16.000 Zeichen begrenzt.")
-    with connection(user["id"]) as db:
+    with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
         from .mobile_devices import lock as lock_mobile
         lock_mobile(db, user, {'note':'notes','memory':'memory_sync','project':'projects'}[body.kind])
         from .note_receipts import begin, finish

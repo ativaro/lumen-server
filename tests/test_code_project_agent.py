@@ -103,9 +103,8 @@ def test_revocation_and_regrant_between_model_and_tool_never_writes_a_candidate(
 
 
 def test_project_file_tools_are_not_exposed_to_an_ordinary_assistant(case):
-    with connection(case[1]['id']) as db:
-        storage = db.execute('SELECT id FROM workspaces WHERE owner_id=lumen_uid() AND private').fetchone()['id']
-    task = {'actor_id': case[1]['id'], 'workspace_id': storage}
+    from server.data_ownership import DataOwner
+    task = {'actor_id': case[1]['id'], 'data_owner': DataOwner(case[1]['id'])}
     names = {row['name'] for row in assistant_tools.catalogue(task)}
     assert 'lumen_code_file_read' not in names and 'lumen_code_file_write' not in names
 

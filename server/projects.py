@@ -197,35 +197,38 @@ def overview(project_id: UUID, user=Depends(current_user)):
 @router.post("/{project_id}/items")
 def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        from .mobile_devices import lock
-        lock(db,user,'projects')
-        collection(db, project_id, write=True)
-        items = locked_items(db, project_id)
-        root(db, project_id, items)
-        if body.id in items:
-            saved = items[body.id]
-            if all(saved[k] == v for k, v in body.model_dump().items()):
-                return visible_item(db, saved, user)
-            raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
-        if len(items) >= 1000:
-            raise HTTPException(409, "Dieses Projekt hat das Limit von 1000 Einträgen erreicht.")
-        parent = item_in(items, body.parent_id)
-        active(parent, items)
-        if parent["kind"] not in (("project",) if body.kind == "initiative" else ("project", "initiative") if body.kind == "manual" else ("initiative",)):
-            raise HTTPException(400, "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.")
-        row = db.execute(
-            """INSERT INTO project_items(id,project_id,parent_id,kind,title)
-            VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *""",
-            (body.id, project_id, body.parent_id, body.kind, body.title),
-        ).fetchone()
-        if not row:
-            raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
-        if body.kind != "initiative":
-            db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'project_task',%s)", (project_id, body.id))
-            db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s", (project_id,))
-        changed(db, project_id, {"id": str(body.id)})
-        return visible_item(db, row, user)
+        return insert_item(db, project_id, body, user)
 
+
+def insert_item(db, project_id, body, user):
+    from .mobile_devices import lock
+    lock(db,user,'projects')
+    collection(db, project_id, write=True)
+    items = locked_items(db, project_id)
+    root(db, project_id, items)
+    if body.id in items:
+        saved = items[body.id]
+        if all(saved[k] == v for k, v in body.model_dump().items()):
+            return visible_item(db, saved, user)
+        raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
+    if len(items) >= 1000:
+        raise HTTPException(409, "Dieses Projekt hat das Limit von 1000 Einträgen erreicht.")
+    parent = item_in(items, body.parent_id)
+    active(parent, items)
+    if parent["kind"] not in (("project",) if body.kind == "initiative" else ("project", "initiative") if body.kind == "manual" else ("initiative",)):
+        raise HTTPException(400, "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.")
+    row = db.execute(
+        """INSERT INTO project_items(id,project_id,parent_id,kind,title)
+        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *""",
+        (body.id, project_id, body.parent_id, body.kind, body.title),
+    ).fetchone()
+    if not row:
+        raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
+    if body.kind != "initiative":
+        db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'project_task',%s)", (project_id, body.id))
+        db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s", (project_id,))
+    changed(db, project_id, {"id": str(body.id)})
+    return visible_item(db, row, user)
 
 @router.put("/{project_id}/items/{identity}")
 def edit_item(project_id: UUID, identity: UUID, body: EditItem, user=Depends(current_user)):

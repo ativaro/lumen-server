@@ -63,7 +63,7 @@ export function AppEditor({entry,back,details,onDirty}:{entry:Entry;back:()=>voi
     </div>
     <div className="lc-app-canvas"><AppPreview controls={previewControls} source={html} narrow={narrow} reset={reset} loadUrl={async channel=>{const d=showDraft?await flush():null;return '/api'+base+'/document?channel='+channel+'&draft='+showDraft+'&revision='+(d?.revision||saved.revision);}}/></div>
     <div className="lc-app-preview-foot"><span>{showDraft?tr('Entwurf · Änderungen ausprobieren'):tr('Gespeicherte Fassung')+' · v'+saved.revision}</span><button className="text-button" onClick={()=>setReset(v=>v+1)}>{tr('Beispieleingaben zurücksetzen')}</button></div>
-    <AppData base={base} title={saved.title} controls={previewControls} html={html}/>
+    <AppData revision={saved.revision} base={base} title={saved.title} controls={previewControls} html={html}/>
     <AppChecks base={base} source={html} controls={previewControls} repair={request=>{setMode('edit');change({request});}}/>
     <p className="muted lc-app-input-note">{tr('Eingaben bleiben nur während dieser geöffneten App erhalten. Gespeichert wird der App-Code.')}</p>
    </section>

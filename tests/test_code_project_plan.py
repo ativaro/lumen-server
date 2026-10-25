@@ -43,6 +43,9 @@ def test_plan_cannot_be_upgraded_mutate_or_apply(case):
         'prompt': 'Read the project and plan the next change.', 'entry_revision': 1,
         'repo_revision': 1, 'mode': 'build', 'idempotency_key': key})
     assert upgrade.status_code == 409
+    assert a.post('/api/tasks/'+str(row['task_id'])+'/cancel').status_code == 200
+    listed = a.get('/api/code-library/'+item['id']+'/coding-runs?entry_revision=1')
+    assert listed.status_code == 200 and listed.json()['items'][0]['state'] == 'cancelled'
 
 
 def test_plan_worker_has_readonly_tools_and_no_candidate(case, workspace, monkeypatch):

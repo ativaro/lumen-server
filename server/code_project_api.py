@@ -16,6 +16,7 @@ from .code_project_storage import load
 from .db import connection
 from .devices import device_user
 from .project_collections import project
+from .context import ContextRef
 
 router = APIRouter(prefix='/api/code-library')
 bridge = APIRouter(prefix='/bridge/code-library')
@@ -223,6 +224,7 @@ class CodingStart(BaseModel):
     idempotency_key: str = Field(min_length=1, max_length=80)
     mode: Literal['plan', 'build'] = 'build'
     seed_run_id: Annotated[UUID, Field(strict=False)] | None = None
+    attachments: list[ContextRef] = Field(default_factory=list, max_length=20)
 
 
 def _start(identity, body, user, request):
@@ -247,7 +249,7 @@ def _runs(identity, revision, user, request):
         current_reader(db, user, result=True)
         check_reader(db, user)
         _entry(db, identity, revision, user)
-        rows = db.execute('SELECT * FROM code_project_runs WHERE entry_id=%s ORDER BY created DESC,id DESC LIMIT 20', (identity,)).fetchall()
+        rows = db.execute('SELECT r.*,t.state AS task_state FROM code_project_runs r JOIN tasks t ON t.id=r.task_id WHERE r.entry_id=%s ORDER BY r.created DESC,r.id DESC LIMIT 20', (identity,)).fetchall()
         items = []
         for row in rows:
             try:
@@ -257,7 +259,7 @@ def _runs(identity, revision, user, request):
                 if error.status_code == 403:
                     continue
                 raise
-            items.append(dict(run_id=str(row['id']), task_id=str(row['task_id']), state=row['state'],
+            items.append(dict(run_id=str(row['id']), task_id=str(row['task_id']), state=row['task_state'],
                 mode=row['mode'],
                 seed_run_id=str(row['seed_run_id']) if row['seed_run_id'] else None,
                 entry_revision=row['entry_revision'], repo_revision=row['repo_revision'],
@@ -298,5 +300,6 @@ def manual_draft(identity: UUID, body: ManualDraft, request: Request, user=Depen
     if request.query_params:raise HTTPException(422,'Unbekannte Prüffassung.')
     with connection(user['id']) as db, app_request(db,user):
         run=start(db,identity,user,**body.model_dump())
-        return JSONResponse(dict(run_id=str(run['id']),task_id=str(run['task_id']),state=run['state'],
+        return JSONResponse(dict(run_id=str(run['id']),task_id=str(run['task_id']),state=run['state'],mode=run['mode'],
+            seed_run_id=str(run['seed_run_id']) if run['seed_run_id'] else None,
             entry_revision=run['entry_revision'],repo_revision=run['repo_revision']),headers={'Cache-Control':'no-store'})

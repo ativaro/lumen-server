@@ -1,5 +1,5 @@
 """User to-dos reuse manual project items; Code remains the execution authority."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
@@ -61,8 +61,8 @@ class Start(BaseModel):
 
 
 @contextmanager
-def access(user,project_id,write=False):
-    with connection(user['id']) as db:
+def access(user,project_id,write=False,*,transaction=None):
+    with nullcontext(transaction) if transaction is not None else connection(user['id']) as db:
         lock(db,user,'projects')
         if user.get('desktop_app'):
             from .desktop_app_session import lock as app_lock
@@ -200,34 +200,37 @@ def archive(project_id:UUID,identity:UUID,body:projects.ArchiveItem,user=Depends
 
 @router.put('/{identity}/reminder')
 def remind(project_id:UUID,identity:UUID,body:Reminder,user=Depends(current_user)):
+    with access(user,project_id) as (db,project):
+        return set_reminder(db, project_id, identity, body, user, project)
+
+
+def set_reminder(db, project_id, identity, body, user, project):
     from .notifications import publish
     from .notification_delivery import settings,schedule
     from .content import personal_owner
-    with access(user,project_id) as (db,project):
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('project:'+str(project_id),))
-        row=item(db,project_id,identity,body.revision)
-        if row['done'] or row['archived'] or project['archived']:raise HTTPException(409,'Nur offene Aufgaben können erinnern.')
-        # Delivery settings precede notification locks everywhere, including cancellation.
-        prefs=settings(db,user)
-        old=db.execute('''SELECT r.*,n.state_revision FROM project_task_reminders r JOIN notifications n ON n.id=r.notification_id
-            WHERE r.item_id=%s AND r.user_id=%s FOR UPDATE OF r,n''',(identity,user['id'])).fetchone()
-        if body.reminder_revision!=(old['state_revision'] if old else 0):raise HTTPException(409,'Erinnerung inzwischen geändert. Bitte neu laden.')
-        if body.due is None:
-            if old:
-                db.execute('UPDATE notifications SET resolved=true,push_pending=false,updated=clock_timestamp() WHERE id=%s',(old['notification_id'],))
-                db.execute('DELETE FROM project_task_reminders WHERE item_id=%s AND user_id=%s',(identity,user['id']))
-        else:
-            reference={'kind':'project','id':str(project_id),'item_id':str(identity)}
-            notice=publish(db,user['id'],personal_owner(user),row['title'],project['title'],kind='reminder',
-                key='project-task:'+str(identity),origin=reference,visible_after=body.due,delivery=prefs)
-            db.execute('''UPDATE notifications SET visible_after=%s,resolved=false,archived=false,read=false,
-                snoozed_until=NULL,state_revision=state_revision+1,updated=clock_timestamp() WHERE id=%s''',(body.due,notice))
-            db.execute('''INSERT INTO project_task_reminders(item_id,project_id,user_id,due,phone,notification_id)
-                VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(item_id,user_id) DO UPDATE SET due=excluded.due,phone=excluded.phone,notification_id=excluded.notification_id''',
-                (identity,project_id,user['id'],body.due,body.phone,notice))
-            schedule(db,user['id'],notice,'reminder',body.due,prefs.model_copy(update={'modes':{**prefs.modes,'reminder':'immediate' if body.phone else 'inbox'}}))
-        return public(db,row,user)
-
+    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('project:'+str(project_id),))
+    row=item(db,project_id,identity,body.revision)
+    if row['done'] or row['archived'] or project['archived']:raise HTTPException(409,'Nur offene Aufgaben können erinnern.')
+    # Delivery settings precede notification locks everywhere, including cancellation.
+    prefs=settings(db,user)
+    old=db.execute('''SELECT r.*,n.state_revision FROM project_task_reminders r JOIN notifications n ON n.id=r.notification_id
+        WHERE r.item_id=%s AND r.user_id=%s FOR UPDATE OF r,n''',(identity,user['id'])).fetchone()
+    if body.reminder_revision!=(old['state_revision'] if old else 0):raise HTTPException(409,'Erinnerung inzwischen geändert. Bitte neu laden.')
+    if body.due is None:
+        if old:
+            db.execute('UPDATE notifications SET resolved=true,push_pending=false,updated=clock_timestamp() WHERE id=%s',(old['notification_id'],))
+            db.execute('DELETE FROM project_task_reminders WHERE item_id=%s AND user_id=%s',(identity,user['id']))
+    else:
+        reference={'kind':'project','id':str(project_id),'item_id':str(identity)}
+        notice=publish(db,user['id'],personal_owner(user),row['title'],project['title'],kind='reminder',
+            key='project-task:'+str(identity),origin=reference,visible_after=body.due,delivery=prefs)
+        db.execute('''UPDATE notifications SET visible_after=%s,resolved=false,archived=false,read=false,
+            snoozed_until=NULL,state_revision=state_revision+1,updated=clock_timestamp() WHERE id=%s''',(body.due,notice))
+        db.execute('''INSERT INTO project_task_reminders(item_id,project_id,user_id,due,phone,notification_id)
+            VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(item_id,user_id) DO UPDATE SET due=excluded.due,phone=excluded.phone,notification_id=excluded.notification_id''',
+            (identity,project_id,user['id'],body.due,body.phone,notice))
+        schedule(db,user['id'],notice,'reminder',body.due,prefs.model_copy(update={'modes':{**prefs.modes,'reminder':'immediate' if body.phone else 'inbox'}}))
+    return public(db,row,user)
 
 @router.post('/{identity}/action')
 def start(project_id:UUID,identity:UUID,body:Start,user=Depends(current_user)):
