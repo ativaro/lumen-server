@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from uuid import UUID, uuid4
 from fastapi import HTTPException
 from server import assistant_tools as tools
@@ -21,7 +22,7 @@ def grant(client, file, recipient, kind="file", role="reader"):
 
 
 def create(user, name="Shared.txt", purpose="user"):
-    return immutable_file(uuid4(), user["workspace_id"], user, name, b"Shared content", purpose=purpose, mime="text/plain")
+    return immutable_file(uuid4(), DataOwner(user['id']), user, name, b"Shared content", purpose=purpose, mime="text/plain")
 
 
 def test_single_file_share_is_scoped_read_only_and_revocable(monkeypatch, tmp_path, isolated_database):
@@ -29,7 +30,7 @@ def test_single_file_share_is_scoped_read_only_and_revocable(monkeypatch, tmp_pa
     owner, who = account(); reader, recipient = account(); stranger, other = account()
     file = create(who); private = create(who, "Private.txt"); internal = create(who, "Internal.txt", "context")
     with connection() as db:
-        db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,body) VALUES(%s,%s,%s,'note','Private note','Never shared')", (uuid4(),who["workspace_id"],who["id"]))
+        db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body) VALUES(%s,%s,%s,'note','Private note','Never shared')", (uuid4(),DataOwner(who['id']),who["id"]))
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (other["id"],))
     before = reader.get("/api/drive/inventory").json()
@@ -50,8 +51,8 @@ def test_single_file_share_is_scoped_read_only_and_revocable(monkeypatch, tmp_pa
     assert {p["id"] for p in reader.get(f"/api/files/{file['id']}/access").json()} == {str(who["id"]),str(recipient["id"])}
     with connection(recipient["id"]) as db:
         assert _consumer_file(db, file["id"], recipient)["id"] == file["id"]
-        assert not db.execute("SELECT 1 FROM documents WHERE workspace_id=%s", (who["workspace_id"],)).fetchone()
-        assert not db.execute("SELECT 1 FROM memberships WHERE workspace_id=%s", (who["workspace_id"],)).fetchone()
+        assert not db.execute("SELECT 1 FROM documents WHERE data_owner=%s", (DataOwner(who['id']),)).fetchone()
+        assert db.execute('SELECT lumen_data_role(%s) role',(DataOwner(who['id']),)).fetchone()['role'] is None
     assert owner.delete(endpoint("file", file["id"])+"/"+share["id"], params={"revision":1}).status_code == 200
     assert reader.get(f"/api/files/{file['id']}/content").status_code == 404
     assert reader.get("/api/drive/inventory").json()["items"] == []
@@ -141,7 +142,7 @@ def test_share_follows_versions_without_revealing_app_data(monkeypatch, tmp_path
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, who = account(); reader, recipient = account()
     first = create(who); share = grant(owner,first,recipient)
-    second = immutable_file(uuid4(),who["workspace_id"],who,"Next.txt",b"New content")
+    second = immutable_file(uuid4(),DataOwner(who['id']),who,"Next.txt",b"New content")
     with connection() as db:
         db.execute("UPDATE files SET current=false WHERE id=%s", (first["id"],))
         db.execute("UPDATE files SET family=%s,version=2,name='Shared.txt' WHERE id=%s", (first["family"],second["id"]))
@@ -165,14 +166,16 @@ def test_shared_files_feed_only_private_answers_and_recheck_device_rights(monkey
     assert "Shared content" in result["text"] and result["evidence"]["file_id"] == str(file["id"])
     assert len(tools.invoke(task,"lumen_files_versions",{"id":str(file["id"])},uuid4())) == 1
     # Sharing a result with a second person must not inherit the first person's grant.
-    with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')", (recipient["workspace_id"],other["id"]))
+    from test_account_sync import share as shared_project
+    shared=shared_project(recipient,other)
+    task['data_owner']=shared
     assert tools.invoke(task,"lumen_files_search",{},uuid4()) == []
     with pytest.raises(HTTPException) as denied:
         tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
     assert denied.value.status_code == 403
     with connection() as db:
-        db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (recipient["workspace_id"],other["id"]))
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,other['id']))
+        task['data_owner']=DataOwner(recipient['id'])
         db.execute("UPDATE devices SET capabilities=ARRAY['tasks','artifacts']::text[] WHERE id=%s", (UUID(device["id"]),))
     with pytest.raises(HTTPException) as denied:
         tools.invoke(task,"lumen_files_read",{"id":str(file["id"])},uuid4())
@@ -282,7 +285,7 @@ def test_revocation_stops_an_already_streaming_download(monkeypatch,tmp_path,iso
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,who=account();_,recipient=account()
     data=b'current grant '*30000
-    file=immutable_file(uuid4(),who['workspace_id'],who,'Large.txt',data,mime='text/plain')
+    file=immutable_file(uuid4(),DataOwner(who['id']),who,'Large.txt',data,mime='text/plain')
     share=grant(owner,file,recipient,role=role)
     source=io.BytesIO(data);monkeypatch.setattr(files,'open_content',lambda _:source)
     response=files._download(file['id'],False,recipient,None)
