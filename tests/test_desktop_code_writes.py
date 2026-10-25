@@ -32,8 +32,12 @@ def test_code_app_create_edit_archive_restore_share_normal_server_rows():
     foreign = other.post('/api/code-library', json=tool('Lumen fremd')).json()
     assert code.put('/api/code-library/' + foreign['id'], json={**tool(), 'revision': foreign['revision']}).status_code == 404
     assert code.post('/api/tasks', json={'prompt': 'No task grant', 'idempotency_key': str(uuid4())}).status_code == 403
-    assert code.post('/api/code-library/' + item['id'] + '/runs', json={}).status_code == 403
+    assert code.post('/api/code-library/' + item['id'] + '/runs', json={
+        'revision': item['revision'], 'idempotency_key': str(uuid4()),
+    }).status_code == 403
     assert code.post('/api/code-library/creation-plan', json={'goal': 'No implicit job', 'idempotency_key': str(uuid4())}).status_code == 403
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()
 
 
 def test_code_clock_and_capability_previews_work_without_task_creation():
