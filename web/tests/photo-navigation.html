@@ -7,7 +7,7 @@ import Photos from '../src/photos.tsx';
 import '../src/style.css';
 const h=React.createElement;
 let denied=false, total=180, requests=0, generation=0;
-const photo=i=>({id:String(i),name:`Navigation ${String(i).padStart(3,'0')}${generation?' updated':''}.png`,workspace_id:'test',favorite:false,revision:1+generation,folder_id:null,trashed:false,size:100,created:'2026-01-01',version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:null});
+const photo=i=>({id:String(i),name:`Navigation ${String(i).padStart(3,'0')}${generation?' updated':''}.png`,favorite:false,revision:1+generation,folder_id:null,trashed:false,size:100,created:'2026-01-01',version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:null});
 window.fetch=async(input,options={})=>{
  if(options.signal?.aborted) throw new DOMException('Aborted','AbortError');
  const url=new URL(input,location.origin), path=url.pathname;
