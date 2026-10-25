@@ -250,3 +250,25 @@ Die Weboberfläche verwendet React/TypeScript, die API FastAPI, die Datenhaltung
 - [Lumen-EULA](LICENSE) und [Hinweise zu Drittkomponenten](THIRD_PARTY_NOTICES.md)
 
 Zugangsdaten, persönliche Inhalte, `.env`, Container-Volumes und lokale Laufzeitdaten gehören nicht in dieses Repository.
+
+### Drive-Dokumentwerkzeuge
+
+Drive bietet Lumen-Einstiege für einzelne und mehrere Dokumente: besprechen,
+zusammenfassen, analysieren, erklären, übersetzen und beschreiben. Die Auswahl öffnet einen
+Gesprächsentwurf; Inhalte liest das Modell über die vorhandenen paginierten Werkzeuge.
+Originale bleiben über ihre Server-ID und aktuellen Rechte gebunden.
+
+Die Inhaltssuche bereitet Drive-Dateien schrittweise mit dem lokalen Leser vor; Photos
+behalten ihre eigene Verarbeitung. Unter „Inhaltssuche & Vorbereitung“ sind Fortschritt,
+Wiederholen und Abschalten erreichbar. Ableitungen liegen im PostgreSQL-Datenvolume,
+mit 2 MiB pro Datei und 128 MiB pro Nutzer als logischem JSON-Budget; PostgreSQL- und
+Suchindex-Overhead kommen hinzu. Ausschalten entfernt eigene Ableitungen, keine Originale.
+Nicht vorbereitete Quellen bleiben direkt über den Leser nutzbar.
+
+Office-Inhalte und OCR lassen sich abschnittsweise im Reader öffnen. Die PDF-Werkstatt
+schreibt aus expliziten Seitenrezepten eine neue persönliche Drive-PDF: zusammenfügen,
+auswählen, ordnen, drehen, lokale OCR und dauerhaft schwärzen. Schwärzungen bauen sämtliche
+Ausgabeseiten aus bereinigten Pixeln neu auf. Das separate, bereits für Compose eingerichtete
+`LUMEN_COMPOSE_SCRATCH`-Volume ist erforderlich; es gibt keinen Systemdisk-Fallback.
+Keine neuen Abhängigkeiten oder externen Konverter. Alte binäre DOC/XLS/PPT bleiben
+als nicht unterstützt ausgewiesen.

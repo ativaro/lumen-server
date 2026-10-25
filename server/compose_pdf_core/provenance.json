@@ -62,6 +62,12 @@
       "sha256": "fb904a15eb9f12b7f41e6e2756b714dea323e711af328da7092b471e50fd1d40",
       "destination": "server/compose_pdf_core/workflow.py",
       "transformation": "Retain inspect/write; relative package imports, preserve source error literals; omit native export/Job/CLI glue."
+    },
+    {
+      "source": "files/lumen_pdf_worker.py",
+      "sha256": "890888c0eb90ae12b27b35cf12ef6f1b93774858aa2ece19789e0f21eb4443c3",
+      "destination": "server/compose_pdf_core/export.py",
+      "transformation": "Reuse signature, raster_page, ocr_text and export only; relative core imports and the existing fixed isolated OCR exec helper. No native CLI or app code."
     }
   ],
   "protocol": {

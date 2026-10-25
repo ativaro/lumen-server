@@ -3,6 +3,23 @@
 import hashlib
 import shutil
 from time import monotonic
+from contextlib import contextmanager
+
+from fastapi import HTTPException
+
+
+@contextmanager
+def processing_slot():
+    """Share the two existing spool admissions across API and background workers."""
+    from .db import connection
+
+    with connection() as db:
+        if not any(
+            db.execute("SELECT pg_try_advisory_xact_lock(%s) AS ok", (key,)).fetchone()["ok"]
+            for key in (86249067, 86249068)
+        ):
+            raise HTTPException(503, "Die Dokumentverarbeitung ist beschäftigt. Bitte erneut versuchen.")
+        yield
 
 
 def verified_copy(source, output, row, directory, check=lambda: None):

@@ -112,6 +112,7 @@ if __name__ == "__main__":
                         "deu+eng",
                         "--psm",
                         "3",
+                        *(["tsv"] if len(sys.argv)>4 and sys.argv[4]=="tsv" else []),
                     ],
                     {"LANG": "C.UTF-8", "OMP_THREAD_LIMIT": "2"},
                 )

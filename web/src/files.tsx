@@ -1,7 +1,10 @@
+import { presentationLink } from "./app-routes";
+import { DriveCopy } from "./drive-copy";
+import { DriveReuse } from "./drive-reuse";
 import { uploadDrive } from "./drive-upload";
 import { AppIcon } from "./app-icon";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight, Copy } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
@@ -12,8 +15,12 @@ import { DriveFolders, type DriveFolder as FolderRow } from "./drive-folders";
 import { DriveShare, type ShareTarget } from "./drive-share";
 import "./files.css";
 
+const PDFWorkshop=lazy(()=>import("./pdf-workshop"));
+
 type FileRow = { can_write: boolean; shared_with_me?: boolean; id: string; family: string; name: string; mime: string; size: number; created: string; updated: string; version: number; revision: number; current: boolean; folder_id: string | null; trashed: boolean; favorite?: boolean };
 type Inventory = {items: FileRow[]; folders: FolderRow[]; next: string | null};
+type SearchHit = {id:string;matches:{snippet:string;open_url:string;location:Record<string,string|number>}[]};
+type Preparation = {enabled:boolean;states:{state:string;count:number;bytes:number}[];account_budget:number};
 type Activity = { kind: string; created: string };
 const imageFile = (f: FileRow) => /^image\/(png|jpeg|webp|gif)$/.test(f.mime);
 const photoFile = (f: FileRow) => !f.trashed && ["image/jpeg", "image/png"].includes(f.mime);
@@ -48,7 +55,7 @@ function FileMenu({ target, close, children }: { target: MenuTarget; close: () =
     return () => { observer.disconnect(); window.removeEventListener("resize", position); if (node.matches(":popover-open")) node.hidePopover(); };
   }, [target]);
   return <div ref={ref} popover="auto" className="lf-menu" role="menu" aria-label={tr("Dateiaktionen")}
-    onToggle={event => { if (event.newState === "closed") close(); }}
+    onToggle={event => { if (event.target === event.currentTarget && event.newState === "closed") close(); }}
     onClick={event => { if ((event.target as HTMLElement).closest('[role="menuitem"]')) { ref.current?.hidePopover(); close(); } }}
     onKeyDown={event => {
       if (event.key === "Tab") { ref.current?.hidePopover(); close(); return; }
@@ -66,7 +73,7 @@ function FileMenu({ target, close, children }: { target: MenuTarget; close: () =
 
 export function Files({ initialId, initialFolder, openReader, openPhotos, discuss }: {
   canCreate: boolean; action: (fn: () => Promise<unknown>) => Promise<void>; initialId?: string; initialFolder?: string;
-  openPhotos: (id: string) => void; openReader: (id: string) => void; discuss: (attachment: Attachment, prompt: string) => void;
+  openPhotos: (id: string) => void; openReader: (id: string) => void; discuss: (attachments: Attachment[], prompt: string) => void;
 }) {
   const [account, setAccount] = useState<Profile | null>(null);
   const [photoLibraries, setPhotoLibraries] = useState<PhotoLibrary[]>([]);
@@ -74,12 +81,20 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const [files, setFiles] = useState<FileRow[]>([]), [trash, setTrash] = useState<FileRow[]>([]);
   const [folders, setFolders] = useState<FolderRow[]>([]), [usage, setUsage] = useState({ used: 0, limit: 0, files: 0, application: 0 });
   const [selected, setSelected] = useState<FileRow | null>(null), [scope, setScope] = useState(initialFolder ?? "all");
+  const [hits,setHits]=useState<SearchHit[]|null>(null),[searching,setSearching]=useState(false),[searchMore,setSearchMore]=useState(false);
+  const [preparation,setPreparation]=useState<Preparation|null>(null),[preparationError,setPreparationError]=useState("");
   const [q, setQ] = useState(""), [filter, setFilter] = useState("all"), [view, setView] = useState("list"), [sort, setSort] = useState("updated");
   const [checked, setChecked] = useState<string[]>([]), [busy, setBusy] = useState(false), [loaded, setLoaded] = useState(false);
   const [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [tab, setTab] = useState("details"), [versions, setVersions] = useState<FileRow[]>([]), [events, setEvents] = useState<Activity[]>([]);
   const [text, setText] = useState(""), [detailsError, setDetailsError] = useState("");
   const [modal, setModal] = useState(""), [value, setValue] = useState("");
+  const initialSelection=useRef(false);
+  const toolOpener=useRef<HTMLElement|null>(null);
+  function restoreToolFocus(){requestAnimationFrame(()=>{const opener=toolOpener.current;if(opener?.isConnected)opener.focus();else document.querySelector<HTMLButtonElement>(".lf-title > button:last-child")?.focus();});}
+  const [copying,setCopying]=useState<FileRow[]|null>(null);
+  const [workshop,setWorkshop]=useState<FileRow[]|null>(null);
+  const [reuse,setReuse]=useState<FileRow|null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget|null>(null);
   const [parentChoice, setParentChoice] = useState("");
   const [menu, setMenu] = useState<MenuTarget | null>(null);
@@ -117,6 +132,17 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     return () => c.abort();
   }, [modal, selected?.id, currentFolder?.id, checked.join(",")]);
 
+  useEffect(()=>{
+    if(!loaded||initialSelection.current)return;
+    initialSelection.current=true;
+    const query=new URLSearchParams(location.search),request=query.get("workshop")??query.get("selection");
+    if(!request)return;
+    const ids=request.split(",");if(ids.length>20||ids.some(id=>!/^\w{8}(?:-\w{4}){3}-\w{12}$/.test(id)))return;
+    const chosen=ids.map(id=>files.find(f=>f.id===id));
+    if(chosen.some(f=>!f)){setError(tr("Mindestens eine ausgewählte Datei ist nicht mehr verfügbar."));return;}
+    setChecked(ids);
+    if(query.has("workshop"))setWorkshop(chosen as FileRow[]);
+  },[loaded,files]);
   function folderPath(folder: FolderRow): string {
     const parts = [folder.name]; let parent = folder.parent_id;
     for (let n = 0; parent && n < 32; n++) { const row = folders.find(f => f.id === parent); if (!row) break; parts.unshift(row.name); parent = row.parent_id; }
@@ -125,9 +151,22 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const sharedScope = scope === "shared" || currentFolder?.shared_with_me === true;
   const sharedFolders = new Set(folders.filter(f => f.shared_with_me && !f.trashed).map(f => f.id));
   const children = folders.filter(f => scope === "trash" ? f.trashed : !f.trashed && (currentFolder ? f.parent_id === currentFolder.id : scope === "shared" ? f.shared_with_me && (!f.parent_id || !sharedFolders.has(f.parent_id)) : !f.parent_id && !f.shared_with_me));
+  async function searchPage(offset=0,signal?:AbortSignal) {
+    const params=new URLSearchParams({query:q.trim(),offset:String(offset)});
+    if(currentFolder)params.set("folder",currentFolder.id);
+    const values=await api<SearchHit[]>("/drive/documents/search?"+params,undefined,undefined,signal);
+    if(!signal?.aborted){setHits(old=>offset?[...(old??[]),...values]:values);setSearchMore(values.length===50);}
+  }
+  useEffect(()=>{const c=new AbortController();setHits(null);setSearchMore(false);
+    if(!q.trim()||scope==="trash"||scope==="sources"){setSearching(false);return ()=>c.abort();}
+    setSearching(true);
+    const timer=setTimeout(()=>searchPage(0,c.signal).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setSearching(false);}),250);
+    return ()=>{clearTimeout(timer);c.abort();};
+  },[q,scope,files]);
+  async function preparationStatus(){setPreparationError("");try{setPreparation(await api<Preparation>("/drive/documents/status"));}catch(e){setPreparationError((e as Error).message);}}
   const rows = (scope === "trash" ? trash : files).filter(f =>
     !missingFolder && (scope !== "shared" || f.shared_with_me) && (scope !== "all" || !f.shared_with_me) && (!currentFolder || f.folder_id === currentFolder.id) && (scope !== "favorites" || f.favorite) &&
-    (!q || f.name.toLocaleLowerCase().includes(q.toLocaleLowerCase())) &&
+    (!q || (hits ? hits.some(h=>h.id===f.id) : f.name.toLocaleLowerCase().includes(q.toLocaleLowerCase()))) &&
     (filter !== "images" || imageFile(f)) && (filter !== "docs" || !imageFile(f))
   ).sort((a, b) => sort === "name" ? a.name.localeCompare(b.name) : sort === "size" ? b.size - a.size : b.updated.localeCompare(a.updated));
   const title = currentFolder?.name ?? tr(({ all: "Meine Dateien", shared: "Mit mir geteilt", recent: "Zuletzt geändert", favorites: "Favoriten", trash: "Papierkorb", sources: "Server-Verzeichnisse" } as Record<string, string>)[scope] || "Meine Dateien");
@@ -143,7 +182,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     const active = collected.filter(f => !f.trashed), deleted = collected.filter(f => f.trashed);
     dirs = dirs.map(f => ({...f, count: active.filter(row => row.folder_id === f.id).length}));
     const stored = await api<{used: number; limit: number; files: number; application: number}>("/files-storage" + root, undefined, undefined, signal);
-    const library = await api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal);
+    const library = !profile.user.capabilities || profile.user.capabilities.includes("photos") ? await api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal) : {libraries:[]};
     if (signal?.aborted) return;
     setPhotoLibraries(library.libraries); setAccount(profile);
     setFiles(active); setTrash(deleted); setFolders(dirs); setUsage(stored); setLoaded(true);
@@ -254,6 +293,13 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     if (kind === "share" && file) { setShareTarget({kind:"file",id:file.id,name:file.name}); return; }
     setError(""); setNotice(""); setValue(kind === "edit-folder" ? currentFolder?.name ?? "" : kind === "rename" ? file?.name ?? "" : kind === "move" ? file?.folder_id ?? "" : ""); setParentChoice(kind === "edit-folder" ? currentFolder?.parent_id ?? "" : currentFolder?.id ?? ""); setModal(kind);
   }
+  async function discussSelection(instruction:string){
+    const targets=files.filter(f=>checked.includes(f.id));
+    if(!targets.length||targets.length>20)throw Error(tr("Bitte 1 bis 20 Dateien auswählen."));
+    const refs:Attachment[]=targets.map(f=>({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}));
+    for(const ref of refs){const value=await sourceCapability(ref);if(!value.supported)throw Error(ref.title+": "+value.reason);}
+    discuss(refs,tr(instruction));
+  }
   const moving = modal === "move" || modal === "move-many";
   const moveFolders = destinations;
   const parentFolders = destinations.filter(f => f.id !== (modal === "edit-folder" ? currentFolder?.id : undefined));
@@ -263,10 +309,13 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     <div className="lf-menu-caption">{f.name}</div>
     {!f.trashed && <><button role="menuitem" onClick={() => photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id)}>{photoInLibrary(f) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(f) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>
       {photoInLibrary(f) && <button role="menuitem" onClick={() => openReader(f.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>}</>}
+    {!f.trashed && <button role="menuitem" disabled={busy||!account?.can_create} onClick={()=>{toolOpener.current=opener;setCopying([f]);}}><Copy size={17}/>{tr("Kopie in Drive erstellen")}</button>}
+    {!f.trashed&&(f.mime==="application/pdf"||/\.pdf$/i.test(f.name))&&<button role="menuitem" onClick={()=>{toolOpener.current=opener;setWorkshop([f]);}}><FileText size={17}/>{tr("PDF-Werkstatt")}</button>}
     <a role="menuitem" href={url(f)}><Download size={17}/>{tr("Herunterladen")}</a>
+    {!f.trashed && <button role="menuitem" onClick={()=>{toolOpener.current=opener;setReuse(f);}}><ExternalLink size={17}/>{tr("In Lumen verwenden …")}</button>}
     {!f.trashed && <details><summary><Sparkles size={17}/><span>{tr("Mit Lumen …")}<small>{tr(capabilityHint)}</small></span><ChevronRight size={15}/></summary>
       <div role="group" aria-label={tr("Mit Lumen …")}>{lumenFileActions.map(([label, instruction]) => <button key={label} role="menuitem" disabled={busy || currentCapability?.value?.supported !== true}
-        onClick={() => { if (currentCapability?.value?.supported === true) discuss({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}, tr(instruction)); }}>{tr(label)}</button>)}</div>
+        onClick={() => { if (currentCapability?.value?.supported === true) discuss([{id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}], tr(instruction)); }}>{tr(label)}</button>)}</div>
     </details>}
     <hr/>
     {!f.trashed && <>
@@ -297,7 +346,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   </>;
   const actionMenu = menu && menuFile && <FileMenu target={menu} close={() => setMenu(old => old === menu ? null : old)}>{fileActions(menuFile,menu.opener)}</FileMenu>;
   return <section className="lf-shell" aria-label="Lumen Drive">
-    <header className="lf-header"><div className="lf-brand"><AppIcon name="drive" size={32}/>LUMEN <small>DRIVE</small></div><label className="lf-search"><Search size={17}/><input aria-label={tr("Dateien durchsuchen")} placeholder={tr("Dateinamen suchen …")} value={q} onChange={e => setQ(e.target.value)}/></label><span className="lf-space"><span className="dot"/>{tr("Deine Dateien")}</span></header>
+    <header className="lf-header"><div className="lf-brand"><AppIcon name="drive" size={32}/>LUMEN <small>DRIVE</small></div><label className="lf-search"><Search size={17}/><input aria-label={tr("Dateien durchsuchen")} placeholder={tr("Name oder Inhalt suchen …")} value={q} onChange={e => setQ(e.target.value)}/></label><span className="lf-space"><span className="dot"/>{tr("Deine Dateien")}</span></header>
     <div className="lf-layout">
       <aside className="lf-nav"><button className="primary" disabled={busy || !writable || scope === "sources" || scope === "trash"} onClick={() => picker.current?.click()}><Upload size={17}/>{tr("Hochladen")}</button><input ref={picker} type="file" hidden disabled={busy || !writable} onChange={e => { const file = e.target.files?.[0]; e.target.value = ""; if (file) void run(() => receive(file)); }}/>
         <nav aria-label={tr("Dateibereiche")}>{[["all", "Meine Dateien", Folder], ["recent", "Zuletzt geändert", Clock], ["favorites", "Favoriten", Star], ["shared", "Mit mir geteilt", Share2], ["trash", "Papierkorb", Trash2], ["sources", "Server-Verzeichnisse", Server]].map(([id, name, Icon]) => { const I = Icon as typeof Folder; return <button key={id as string} className={scope === id ? "active" : ""} onClick={() => changeScope(id as string)}><I size={17}/>{tr(name as string)}{id === "trash" && <small>{trash.length}</small>}</button>; })}</nav>
@@ -314,17 +363,29 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
         {scope === "sources" ? <Sources onActive={sourceSelection}/> : <>
           {pending && <div className="lf-conflict" role="region" aria-label={tr("Dateikonflikt")}><strong>{pending.file.name}</strong><p>{tr("Diese Datei existiert bereits. Als neue Version speichern? Die bisherige Fassung bleibt erhalten.")}</p><button className="primary" disabled={busy} onClick={() => run(() => upload(pending.file, pending.previous.id))}>{tr("Neue Version speichern")}</button><button disabled={busy} onClick={() => setPending(null)}>{tr("Abbrechen")}</button></div>}
           {(scope === "all" || scope === "shared" || currentFolder || scope === "trash") && <div className="lf-folders">{children.map(f => <button disabled={busy || (f.trashed && !f.can_write)} key={f.id} onClick={() => f.trashed ? run(async () => { await api("/file-folders/"+f.id,{name:f.name,parent_id:f.parent_id,revision:f.revision,trashed:false},"PATCH"); await load(); }) : changeScope(f.id)}><Folder size={27}/><strong>{f.name}</strong><small>{f.trashed ? tr("Wiederherstellen") : f.count + " " + tr("Dateien")}</small></button>)}{writable && scope !== "trash" && <button className="lf-newfolder" disabled={busy} onClick={() => show("folder")}><FolderPlus size={27}/><strong>{tr("Neuer Ordner")}</strong><small>{tr("Dateien übersichtlich ablegen")}</small></button>}</div>}
+          <details className="lf-search-settings" onToggle={e=>{if(e.currentTarget.open)void preparationStatus();}}><summary>{tr("Inhaltssuche & Vorbereitung")}</summary>
+            <p>{tr("Lumen bereitet unterstützte Dokumente lokal vor. Noch offene Dateien sind nicht vollständig durchsuchbar.")}</p>
+            {preparationError&&<p role="alert">{preparationError}</p>}
+            {preparation&&<><label><input type="checkbox" checked={preparation.enabled} disabled={busy} onChange={e=>{const enabled=e.target.checked;void run(async()=>{await api("/drive/documents/settings",{enabled},"PUT");await preparationStatus();setHits(null);});}}/>{tr("Inhalte automatisch für Suche vorbereiten")}</label>
+              <p>{preparation.states.map(v=>`${tr(({complete:"Bereit",partial:"Teilweise vorbereitet",queued:"Ausstehend",failed:"Fehlgeschlagen",budget:"Speicherbudget erreicht",unsupported:"Format nicht unterstützt"} as Record<string,string>)[v.state]??v.state)}: ${v.count}`).join(" · ")}</p>
+              <p>{tr("Ableitungen")}: {bytes(preparation.states.reduce((n,v)=>n+v.bytes,0))} · {tr("Budget je Nutzer")}: {bytes(preparation.account_budget)}. {tr("Datenbankindizes benötigen zusätzlichen Speicher. Originale bleiben unverändert.")}</p>
+              <button disabled={busy} onClick={()=>void run(async()=>{await api("/drive/documents/retry",{});await preparationStatus();})}>{tr("Fehlgeschlagene Vorbereitung erneut versuchen")}</button></>}
+          </details>
+          {searching&&<p role="status">{tr("Inhalte werden durchsucht …")}</p>}
           <div className="lf-sectiontitle"><h2>{tr("Dateien & Dokumente")}</h2><small>{rows.length} {tr("Elemente")}</small></div>
           <div className="lf-toolbar">{[["all", "Alle"], ["docs", "Dokumente"], ["images", "Bilder"]].map(([id, name]) => <button key={id} className={filter === id ? "active" : ""} onClick={() => setFilter(id)}>{tr(name)}</button>)}<button disabled={busy || !rows.length} onClick={() => setChecked(rows.map(f => f.id))}>{tr("Alle auswählen")}</button><select aria-label={tr("Dateien sortieren")} value={sort} onChange={e => setSort(e.target.value)}><option value="updated">{tr("Zuletzt geändert")}</option><option value="name">{tr("Name")}</option><option value="size">{tr("Größe")}</option></select><button aria-label={tr("Listenansicht")} aria-pressed={view === "list"} onClick={() => setView("list")}><List size={17}/></button><button aria-label={tr("Kachelansicht")} aria-pressed={view === "grid"} onClick={() => setView("grid")}><LayoutGrid size={17}/></button></div>
-          {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button><button disabled={!checkedWritable || busy || scope === "trash"} onClick={() => show("move-many")}><Folder size={14}/> {tr("Verschieben")}</button><button disabled={busy} onClick={() => setChecked([])}>{tr("Aufheben")}</button></div>}
+          {checked.length > 0 && <div className="lf-selection"><span>{checked.length} {tr("ausgewählt")}</span><button disabled={!checkedWritable || busy} onClick={() => run(batchTrash)}>{scope === "trash" ? <RotateCcw size={14}/> : <Trash2 size={14}/>} {tr(scope === "trash" ? "Wiederherstellen" : "In Papierkorb")}</button><button disabled={!checkedWritable || busy || scope === "trash"} onClick={() => show("move-many")}><Folder size={14}/> {tr("Verschieben")}</button>{scope!=="trash"&&<><button disabled={busy||!files.filter(f=>checked.includes(f.id)).every(f=>f.mime==="application/pdf"||/\.pdf$/i.test(f.name))} onClick={e=>{toolOpener.current=e.currentTarget;setWorkshop(files.filter(f=>checked.includes(f.id)));}}><FileText size={14}/>{tr("PDF-Werkstatt")}</button><button disabled={busy||!account?.can_create} onClick={e=>{toolOpener.current=e.currentTarget;setCopying(files.filter(f=>checked.includes(f.id)));}}><Copy size={14}/>{tr("Kopieren")}</button><details><summary>{tr("Mit Lumen …")}</summary>{lumenFileActions.map(([label,instruction])=><button key={label} disabled={busy||checked.length>20} onClick={()=>void run(()=>discussSelection(instruction))}>{tr(label)}</button>)}</details></>}
+            <button disabled={busy} onClick={() => setChecked([])}>{tr("Aufheben")}</button></div>}
           {view === "list" && <div className="lf-tablehead"><span/><span>{tr("Name")}</span><span>{tr("Geändert")}</span><span>{tr("Größe")}</span><span/></div>}
           <div className={view === "grid" ? "lf-files lf-grid" : "lf-files"}>{rows.map(f => <div key={f.id} className={selected?.id === f.id ? "lf-row selected" : "lf-row"}
             onContextMenu={e => { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!,e.clientX,e.clientY); }}
             onKeyDown={e => { if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) { e.preventDefault(); openMenu(f,e.currentTarget.querySelector<HTMLButtonElement>(".lf-filebutton")!); } }}>
             <input type="checkbox" aria-label={f.name + " " + tr("auswählen")} checked={checked.includes(f.id)} onChange={e => setChecked(ids => e.target.checked ? [...ids, f.id] : ids.filter(id => id !== f.id))}/>
-            <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small></span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
+            <button className="lf-filebutton" onClick={e => compactInspector ? properties(f,e.currentTarget) : setSelected(f)} onDoubleClick={() => { if (!f.trashed) photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id); }} aria-pressed={selected?.id === f.id}><span className="lf-fileicon">{imageFile(f) ? <Image size={21}/> : <FileText size={21}/>}</span><span><strong>{f.name}</strong><small>{folders.find(d => d.id === f.folder_id)?.name ?? tr("Ohne Ordner")} · {tr("Version")} {f.version}</small>{hits?.find(h=>h.id===f.id)?.matches.slice(0,1).map((m,i)=><small className="lf-match" key={i}>{m.snippet}</small>)}</span></button><span className="lf-date">{date(f.updated)}</span><span className="lf-size">{bytes(f.size)}</span>
             <button className="lf-more" aria-label={tr("Aktionen für") + " " + f.name} aria-haspopup="menu" aria-expanded={menu?.id === f.id} disabled={busy} onClick={e => openMenu(f,e.currentTarget)}><MoreHorizontal size={19}/></button>
+            {hits?.find(h=>h.id===f.id)?.matches.slice(0,1).map((m,i)=><a className="lf-hit-link" key={i} href={presentationLink(m.open_url)}>{tr("Fundstelle öffnen")}{m.location.page?" · "+tr("Seite")+" "+m.location.page:m.location.sheet?" · "+tr("Blatt")+" "+m.location.sheet:""}</a>)}
           </div>)}</div>
+          {searchMore&&<button disabled={searching} onClick={()=>void run(()=>searchPage(hits?.length??0))}>{tr("Weitere Suchtreffer")}</button>}
           {!loaded ? <p role="status">{tr("Dateien werden geladen …")}</p> : !rows.length && !(scope === "shared" && children.length) && <div className="lf-empty"><Folder size={38}/><h3>{tr(q || filter !== "all" ? "Keine passenden Dateien" : scope === "trash" ? "Der Papierkorb ist leer" : scope === "shared" ? "Noch keine Freigaben." : "Platz für deine Dateien")}</h3><p>{tr(scope === "shared" ? "Mit dir geteilte Dateien und Ordner erscheinen hier." : "Dateien hochladen oder hier ablegen.")}</p>{!files.length && scope === "all" && <p>{tr("Gedächtnis und Anhänge bleiben in ihren Apps. Auftragsergebnisse erscheinen hier, sobald du sie in Drive speicherst.")}</p>}</div>}
         </>}
       </div>
@@ -332,6 +393,9 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       <dialog ref={inspectorDialog} className="lf-dialog lf-details-dialog" aria-label={tr("Eigenschaften")} onClose={() => { setInspectorOpen(false); inspectorOpener.current?.focus({preventScroll:true}); }}>{compactInspector && <div className="lf-inspector">{inspectorContent}</div>}{compactInspector && inspectorOpen && actionMenu}</dialog>
     </div>
     {!(compactInspector && inspectorOpen) && actionMenu}
+    {copying&&<DriveCopy files={copying} close={()=>{setCopying(null);restoreToolFocus();}} copied={async(id)=>{setChecked(ids=>ids.filter(v=>v!==id));await load();}}/>}
+    {workshop&&<Suspense fallback={<p role="status">{tr("PDF-Werkstatt wird geladen …")}</p>}><PDFWorkshop files={files.filter(f=>f.mime==="application/pdf"||/\.pdf$/i.test(f.name))} initial={workshop} close={()=>{setWorkshop(null);restoreToolFocus();}} saved={()=>load()}/></Suspense>}
+    {reuse&&<DriveReuse areas={account?.user.capabilities} file={reuse} close={()=>{setReuse(null);restoreToolFocus();}}/>}
     {shareTarget && <DriveShare key={shareTarget.kind+shareTarget.id} target={shareTarget} close={()=>setShareTarget(null)}/>}
     <dialog ref={dialog} className="lf-dialog" onClose={() => setModal("")} onCancel={e => { if (busy) e.preventDefault(); }} aria-label={tr(modal === "edit-folder" ? "Ordner bearbeiten" : modal === "folder" ? "Neuer Ordner" : modal === "move-many" ? "Dateien verschieben" : modal === "move" ? "Datei verschieben" : "Datei umbenennen")}>
       <form onSubmit={e => { e.preventDefault(); void run(async () => { if (modal === "folder") { if (!writable) throw new Error(tr("Dieser Speicherort ist nicht beschreibbar.")); const f = await api<FolderRow>("/file-folders", { name: value, parent_id: parentChoice || null }); await load(); setScope(f.id); } else if (modal === "edit-folder" && currentFolder) { await api("/file-folders/"+currentFolder.id,{name:value,parent_id:parentChoice || null,revision:currentFolder.revision},"PATCH"); await load(); } else if (modal === "move-many") { await batchMove(); } else if (selected) { await edit(selected, modal === "move" ? { folder_id: value || null } : { name: value }); await load(); } setModal(""); }); }}>

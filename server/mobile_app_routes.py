@@ -26,7 +26,7 @@ permit('notes', 'POST', '/api/notes/{identity}/restore')
 permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
        '/api/memory/review', '/api/memory/learning-status')
 permit('memory_sync', 'POST', '/api/memory/permissions')
-permit('drive', 'GET', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
+permit('drive', 'GET', '/api/drive/documents/status', '/api/drive/documents/search', '/api/drive/documents/{identity}/content', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
        '/api/drive/shares/{kind}/{identity}', '/api/drive/uploads/{key}')
 permit('drive', 'POST', '/api/file-folders',
        '/api/drive/uploads/{request_id}', '/api/drive/uploads/{key}/finish',
@@ -109,3 +109,10 @@ def areas(method, path):
     return ROUTES.get((method, path))
 
 permit('code', 'GET', '/api/code-library/{identity}/versions', '/api/code-library/{identity}/versions/{version}')
+
+permit('drive', 'PUT', '/api/drive/documents/settings')
+permit('drive', 'POST', '/api/drive/documents/retry')
+
+permit('drive', 'POST', '/api/files/{identity}/copy')
+
+permit('drive', 'POST', '/api/drive/documents/export')

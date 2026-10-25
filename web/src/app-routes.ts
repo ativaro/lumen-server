@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "calendar", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system"]);
-export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string } | null };
+export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -43,12 +43,14 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const requested = app === "notes" ? "note" : app === "note" && query.get("memory") === "1" ? "memory" : app;
   const page = query.has("device") ? "devices" : pages.has(requested) ? requested : "missing";
   const id = query.get("file");
+  const position: {page?:number;offset?:number}={};
+  for(const key of ["page","offset"] as const){const value=query.get(key);if(page==="reader"&&value&&/^\d+$/.test(value)&&Number.isSafeInteger(Number(value)))position[key]=Math.max(key==="page"?1:0,Math.min(key==="page"?2000:100000000,Number(value)));}
   const folder = page === "files" ? query.get("folder") : null;
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" ? query.get("project") : null;
-  return { page, jump: folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file" } : null };}
+  return { page, jump: folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean) {
@@ -64,7 +66,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current === serialized) return;
     const url = new URL(location.href);
     url.searchParams.set("app", route.page);
-    url.searchParams.delete("workspace");
+    for(const key of ["page","offset"] as const){url.searchParams.delete(key);if(route.page==="reader"&&route.jump?.[key]!==undefined)url.searchParams.set(key,String(route.jump[key]));}
     url.searchParams.delete("file");
     url.searchParams.delete("folder");
     if (route.page === "files" && route.jump?.kind === "folder") url.searchParams.set("folder",route.jump.id);
@@ -88,7 +90,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current) history.pushState(state, "", url);
     else history.replaceState(state, "", url);
     previous.current = serialized;
-  }, [route.page, route.jump?.id, route.jump?.kind, enabled]);
+  }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.page,route.jump?.offset, enabled]);
   useEffect(() => {
     if (!enabled) return;
     const pop = (event: PopStateEvent) => {
@@ -112,4 +114,11 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
 // Presentation changes no account or device authorization.
 export function isMobilePresentation(url = new URL(location.href)) {
   return url.searchParams.get("presentation") === "mobile";
+}
+
+// Keep the native host's presentation boundary on authenticated in-app links.
+export function presentationLink(path:string){
+  const url=new URL(path,location.origin);
+  if(url.origin===location.origin&&url.pathname==="/"&&isMobilePresentation())url.searchParams.set("presentation","mobile");
+  return url.origin===location.origin?url.pathname+url.search+url.hash:path;
 }

@@ -127,6 +127,19 @@ def ensure_file_audience(db, row, destination):
     ensure_audience(db, [row["data_owner"]], destination)
 
 
+def file_portion(row, format, offset=0, *, page=None, resume=None):
+    """Pure pinned extraction; callers retain live source and publication authority."""
+    from .resource_text import read_portion, failure
+    from .source_stream import verified_copy,processing_slot
+    if row['size']>512*1024**2:raise failure('resource_limit')
+    directory = Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'document-jobs'
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    with processing_slot(),tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
+        verified_copy(source, pinned, row, directory)
+        options = dict(page=page) if page is not None else dict(resume=resume) if resume else {}
+        return read_portion(pinned, format, offset, **options)
+
+
 def read(db, ref, *, metadata_only=False, destination=None, offset=0, page=None):
     if type(offset) is not int or offset < 0:
         raise HTTPException(422, 'Ungültiger Leseabschnitt.')
@@ -163,22 +176,18 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0, page=None)
     ensure_file_audience(db, row, destination)
     if row["version"] != ref["revision"]:
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
-    from .resource_text import capability, read_portion, cached
+    from .resource_text import capability, cached
     supported=capability(row)
     if not supported['supported']:
         raise HTTPException(400,supported['reason'])
     if metadata_only:
         return dict(title=row["name"], text="")
     try:
-        from .source_stream import verified_copy
-        directory = Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'document-jobs'
-        directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-        def parse(resume):
-            with tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
-                verified_copy(source, pinned, row, directory)
-                options = dict(page=page) if page is not None else dict(resume=resume) if resume else {}
-                return read_portion(pinned,supported['format'],offset,**options)
-        value=cached((str(row['data_owner']),str(row['id']),row['version'],row['sha256'],supported['format']),offset,page,parse)
+        from .document_index import portion
+        value = portion(db, row, offset) if page is None else None
+        if value is None:
+            value=cached((str(row['data_owner']),str(row['id']),row['version'],row['sha256'],supported['format']),offset,page,
+                         lambda resume: file_portion(row, supported['format'], offset, page=page, resume=resume))
         current=db.execute('SELECT version,sha256,size,data_owner,purpose FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
         if not current or any(current[key]!=row[key] for key in ('version','sha256','size','data_owner')):
             raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
