@@ -15,8 +15,8 @@ def file_project(isolated_database, monkeypatch, tmp_path):
     return owner, user, create(owner)
 
 
-def upload(owner, user, content, replaces=None, *, name='Source.txt', folder=None, workspace=None):
-    data = {'workspace': str(workspace or user['workspace_id'])}
+def upload(owner, user, content, replaces=None, *, name='Source.txt', folder=None):
+    data = {}
     if replaces:
         data['replaces'] = replaces
     if folder:
@@ -97,16 +97,16 @@ def test_new_version_may_use_another_storage_target(file_project, monkeypatch, t
     assert owner.get('/api/files/' + second['id'] + '/content').content == b'New destination'
 
 
-def test_family_match_does_not_cross_workspace_even_when_both_are_readable(file_project):
-    from test_project_collections import legacy_storage
+def test_family_match_does_not_cross_owners_even_when_both_are_readable(file_project):
+    from test_project_collections import shared_project
     owner, user, project = file_project
     first = upload(owner, user, b'Original scope')
     change_link(owner, project, first['id'])
     second = upload(owner, user, b'Another scope', first['id'])
     _, person = account()
-    other_scope = legacy_storage(user, person)
+    other_scope = shared_project(user, person)
     with connection() as db:
-        db.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (other_scope['id'], second['id']))
+        db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (other_scope['data_owner'], second['id']))
     assert owner.get('/api/files/' + second['id'] + '/content').content == b'Another scope'
     link = detail(owner, project)['links'][0]
     assert not link['available'] and link['resource'] is None
@@ -134,14 +134,14 @@ def test_legacy_duplicate_anchors_remain_individually_removable(file_project):
 
 def test_source_paging_deduplicates_resolved_versions_and_folder_before_limit(file_project):
     owner, user, project = file_project
-    response = owner.post('/api/file-folders', params={'workspace': str(user['workspace_id'])}, json={'name': 'Sources'})
+    response = owner.post('/api/file-folders', json={'name': 'Sources'})
     assert response.status_code == 200, response.text
     folder = response.json()
     first = upload(owner, user, b'v1', folder=folder['id'])
     change_link(owner, project, first['id'])
     second = upload(owner, user, b'v2', first['id'], folder=folder['id'])
     change_link(owner, project, folder['id'], kind='folder')
-    others = [immutable_file(uuid4(), user['workspace_id'], user, f'Item-{index:02}.txt', b'x', 'text/plain')
+    others = [immutable_file(uuid4(), user['data_owner'], user, f'Item-{index:02}.txt', b'x', 'text/plain')
               for index in range(50)]
     with connection() as db:
         for identity in [second['id'], *(row['id'] for row in others)]:

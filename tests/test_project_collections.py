@@ -6,13 +6,10 @@ from server.db import connection
 from server.files import immutable_file
 
 
-def legacy_storage(owner, reader):
-    identity = uuid4()
-    with connection() as db:
-        db.execute("INSERT INTO workspaces(id,owner_id,title,private) VALUES(%s,%s,'Legacy source',false)", (identity, owner["id"]))
-        for person, role in ((owner, "manager"), (reader, "reader")):
-            db.execute("INSERT INTO memberships VALUES(%s,%s,%s)", (identity, person["id"], role))
-    return {"id": str(identity)}
+def shared_project(owner, reader, role='reader'):
+    from test_account_sync import share
+    destination = share(owner,reader,role)
+    return dict(id=str(destination.project_id),data_owner=destination)
 
 
 def create(client, title="Reference project"):
@@ -27,12 +24,13 @@ def test_collections_reference_originals_and_recheck_permissions(monkeypatch, tm
     reader, person = account()
     outsider, _ = account()
     with connection() as db:
-        spaces_before = db.execute("SELECT count(*) AS n FROM workspaces").fetchone()["n"]
+        projects_before = db.execute("SELECT count(*) AS n FROM project_collections").fetchone()["n"]
     first, second = create(owner), create(owner, "Second project")
     with connection() as db:
-        assert db.execute("SELECT count(*) AS n FROM workspaces").fetchone()["n"] == spaces_before
+        assert db.execute("SELECT count(*) AS n FROM project_collections").fetchone()["n"] == projects_before+2
+        assert db.execute("SELECT to_regclass('workspaces') AS name").fetchone()["name"] is None
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (first["id"], person["id"]))
-    file = immutable_file(uuid4(), user["workspace_id"], user, "Original.txt", b"Private file body")
+    file = immutable_file(uuid4(), user["data_owner"], user, "Original.txt", b"Private file body")
     link = dict(kind="file", resource_id=str(file["id"]), revision=1)
     for project in (first, second):
         assert owner.post(f"/api/project-collections/{project['id']}/links", json=link).status_code == 200
@@ -52,12 +50,12 @@ def test_collections_reference_originals_and_recheck_permissions(monkeypatch, tm
     with connection(user["id"]) as db:
         assert db.execute("SELECT id FROM files WHERE id=%s AND current AND NOT trashed", (file["id"],)).fetchone()
     # Revoked source permission invalidates a previously available reference.
-    shared = legacy_storage(user, person)
-    shared_file = immutable_file(uuid4(), shared["id"], user, "Shared.txt", b"shared body")
+    shared = shared_project(user, person)
+    shared_file = immutable_file(uuid4(), shared["data_owner"], user, "Shared.txt", b"shared body")
     assert owner.post(f"/api/project-collections/{first['id']}/links", json=dict(kind="file", resource_id=str(shared_file["id"]), revision=3)).status_code == 200
     assert reader.get(f"/api/project-collections/{first['id']}").json()["links"][0]["available"]
     with connection() as db:
-        db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (shared["id"], person["id"]))
+        db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (shared["id"], person["id"]))
     assert not reader.get(f"/api/project-collections/{first['id']}").json()["links"][0]["available"]
 
 
@@ -67,7 +65,7 @@ def test_collection_device_grants_and_input_bounds(monkeypatch, tmp_path):
     device, _ = paired(owner, ["projects"])
     denied, _ = paired(owner, ["drive"])
     item = create(owner)
-    file = immutable_file(uuid4(), user["workspace_id"], user, "File.txt", b"content")
+    file = immutable_file(uuid4(), user["data_owner"], user, "File.txt", b"content")
     body = dict(kind="file", resource_id=str(file["id"]), revision=1)
     assert device.get("/bridge/project-collections").status_code == 200
     assert denied.get("/bridge/project-collections").status_code == 403
@@ -84,7 +82,7 @@ def test_project_tools_have_explicit_project_ids_and_safe_links(monkeypatch, tmp
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     _, user = account()
     task = task_for(user)
-    file = immutable_file(uuid4(), user["workspace_id"], user, "Tool file.txt", b"never read")
+    file = immutable_file(uuid4(), user["data_owner"], user, "Tool file.txt", b"never read")
     created = tools.invoke(task, "lumen_project_create", {"title": "Tool project"}, uuid4())
     found = tools.invoke(task, "lumen_projects_list", {"query": "Tool project"}, uuid4())
     assert found["items"][0]["id"] == created["id"]
@@ -99,18 +97,17 @@ def test_project_tools_have_explicit_project_ids_and_safe_links(monkeypatch, tmp
     assert "workspace" not in tools.TOOLS["lumen_project_link"]["model"].model_fields
 
 
-def test_legacy_audit_scope_does_not_control_collection_permissions(monkeypatch, tmp_path):
+def test_distinct_project_roles_do_not_control_other_projects(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, person = account()
-    legacy = legacy_storage(user, person)
+    legacy = shared_project(user, person)
     project = create(owner)
-    with connection() as db:
-        db.execute("UPDATE project_collections SET legacy_scope=%s WHERE id=%s", (legacy["id"], project["id"]))
+    assert reader.get(f"/api/project-collections/{legacy['id']}").status_code == 200
     assert reader.get(f"/api/project-collections/{project['id']}").status_code == 404
     with connection() as db:
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project["id"], person["id"]))
-        db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (legacy["id"], person["id"]))
+        db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (legacy["id"], person["id"]))
     assert reader.get(f"/api/project-collections/{project['id']}").status_code == 200
 
 
@@ -123,7 +120,7 @@ def test_collection_archive_preserves_sources_and_retry_identity(monkeypatch, tm
     assert first.status_code == 200
     assert owner.post("/api/project-collections", json=body).json() == first.json()
     assert owner.post("/api/project-collections", json={**body, "title": "Collision"}).status_code == 409
-    file = immutable_file(uuid4(), user["workspace_id"], user, "Kept.txt", b"original")
+    file = immutable_file(uuid4(), user["data_owner"], user, "Kept.txt", b"original")
     link = dict(kind="file", resource_id=str(file["id"]), revision=1)
     assert owner.post(f"/api/project-collections/{identity}/links", json=link).status_code == 200
     archived = owner.put(f"/api/project-collections/{identity}", json=dict(revision=2, title=body["title"], notes=body["notes"], archived=True))
@@ -178,7 +175,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
     owner, user = account()
     _, device = paired(owner, ["projects", "drive"])
     marker = mcp.caller.set(token_user(device["token"]))
-    original = immutable_file(uuid4(), user["workspace_id"], user, "MCP source.txt", b"not read")
+    original = immutable_file(uuid4(), user["data_owner"], user, "MCP source.txt", b"not read")
     try:
         project = mcp.lumen_server_project_create("MCP collection", str(uuid4()), "Saved notes")
         assert mcp.lumen_server_projects("MCP collection")["items"][0]["id"] == project["id"]
@@ -201,6 +198,7 @@ def test_paired_mcp_uses_same_collections_and_source_grants(monkeypatch, tmp_pat
 
 
 def test_long_project_notes_keep_structured_tool_results(monkeypatch, tmp_path):
+    monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
     from server import assistant_tools as tools, worker
     from server.db import connection
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
@@ -247,7 +245,7 @@ def test_resource_search_results_filter_type_before_pagination():
     with connection() as db:
         for kind in ("research", "summary", "photo_analyze", "assistant", "manual"):
             identity = uuid4()
-            db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,%s,'Fixture',%s,'completed',%s,'fixture',%s)", (identity, user['workspace_id'], user['id'], 'Typed '+kind, kind, str(identity), identity))
+            db.execute("INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,conversation_id) VALUES(%s,%s,%s,%s,'Fixture',%s,'completed',%s,'fixture',%s)", (identity, user['data_owner'], user['id'], 'Typed '+kind, kind, str(identity), identity))
     runs = owner.get("/api/project-collections/resources/search?kind=task&category=results&query=Typed").json()
     assert {r['task_kind'] for r in runs['items']} == {'research', 'summary', 'photo_analyze'}
     assert outsider.get("/api/project-collections/resources/search?kind=task&category=results&query=Typed").json()['items'] == []
