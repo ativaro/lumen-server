@@ -207,7 +207,10 @@ def test_final_schema_has_38_concrete_owners_and_no_old_entity(isolated_database
             attrs=db.execute("SELECT attname,attgenerated FROM pg_attribute WHERE attrelid=%s::regclass AND attname IN ('owner_user_id','owner_project_id')",(table,)).fetchall()
             assert set(attrs)=={('owner_user_id','s'),('owner_project_id','s')}
         assert db.execute("SELECT count(*) FROM pg_policies WHERE schemaname='public'").fetchone()[0]==136
-        assert db.execute("SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND pg_get_functiondef(oid) ~ '\\m(workspace_id|workspaces|memberships|lumen_role)\\M'").fetchone()[0]==0
+        assert db.execute("""SELECT count(*) FROM pg_proc WHERE pronamespace='public'::regnamespace AND
+            (CASE WHEN proname='lumen_receipt_file'
+             THEN replace(pg_get_functiondef(oid),quote_literal('workspace_id'),'')
+             ELSE pg_get_functiondef(oid) END) ~ '\\m(workspace_id|workspaces|memberships|lumen_role)\\M'""").fetchone()[0]==0
 
 
 @pytest.mark.parametrize('corruption',['private_member','duplicate_private','shared_role','unmapped_shared'])
@@ -284,7 +287,7 @@ def test_data_owner_lock_holds_actual_member_until_effect_finishes(legacy_databa
             app.execute('SELECT lumen_lock_data_owner(%s,false)',(owner,))
 
 
-def test_contract_hash_changes_without_reauthorizing_retained_proof(legacy_database):
+def test_contract_hash_is_preserved_without_reauthorizing_retained_proof(legacy_database):
     db=legacy_database
     c=seed_legacy(db)
     task,device=uuid4(),uuid4()
@@ -300,6 +303,6 @@ def test_contract_hash_changes_without_reauthorizing_retained_proof(legacy_datab
     with db.transaction():
         cutover(db)
     after=db.execute('SELECT lumen_desktop_text_contract(t) FROM tasks t WHERE id=%s',(task,)).fetchone()[0]
-    assert after is not None and after!=before
+    assert after is not None and after==before
     assert db.execute('SELECT contract_hash FROM desktop_app_tasks WHERE task_id=%s',(task,)).fetchone()[0]==before
     assert db.execute('SELECT id,title,prompt FROM tasks WHERE id=%s',(task,)).fetchone()==(task,'Kept task','Keep prompt')

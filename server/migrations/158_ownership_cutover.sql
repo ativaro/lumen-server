@@ -26,6 +26,65 @@ CREATE TEMP TABLE lumen_owner_cut_map ON COMMIT DROP AS
  FROM workspaces w LEFT JOIN project_collections p ON p.legacy_scope=w.id;
 ALTER TABLE pg_temp.lumen_owner_cut_map ADD PRIMARY KEY(id);
 CREATE TEMP TABLE lumen_owner_cut_counts(table_name text PRIMARY KEY,row_count bigint NOT NULL) ON COMMIT DROP;
+-- Verify old preimages before adding columns to the all-column PDF snapshots.
+-- Expired producer sessions are irrelevant here; runtime still checks today's reader.
+CREATE TEMP TABLE lumen_legacy_receipt_tasks ON COMMIT DROP AS
+ SELECT t.id,t.workspace_id FROM tasks t WHERE
+ EXISTS(SELECT 1 FROM desktop_app_tasks p WHERE p.task_id=t.id AND p.user_id=t.actor_id
+  AND p.device_id=t.tool_device_id AND p.contract_hash=lumen_desktop_text_contract(t))
+ OR EXISTS(SELECT 1 FROM code_plan_tasks p WHERE p.task_id=t.id AND p.user_id=t.actor_id
+  AND p.device_id=t.tool_device_id AND p.contract_hash=lumen_desktop_text_contract(t))
+ OR EXISTS(SELECT 1 FROM code_tool_tasks p WHERE p.task_id=t.id AND p.user_id=t.actor_id
+  AND p.device_id=t.tool_device_id AND p.contract_hash=lumen_code_tool_contract(t))
+ OR EXISTS(SELECT 1 FROM code_project_origins p JOIN code_project_runs r ON r.id=p.run_id
+  JOIN code_library e ON e.id=r.entry_id WHERE p.task_id=t.id AND r.task_id=t.id
+  AND p.owner_id=t.actor_id AND p.device_id IS NOT DISTINCT FROM t.tool_device_id
+  AND p.contract_hash=lumen_code_project_contract(r,t,e))
+ OR EXISTS(SELECT 1 FROM project_app_tasks p WHERE p.task_id=t.id AND p.user_id=t.actor_id
+  AND p.device_id=t.tool_device_id AND p.contract_hash=lumen_project_chat_contract(t))
+ OR EXISTS(SELECT 1 FROM audio_desktop_tasks p LEFT JOIN files f ON f.id=t.media_file
+  WHERE p.task_id=t.id AND p.user_id=t.actor_id AND p.device_id=t.tool_device_id
+  AND p.contract_hash=lumen_audio_contract(t)
+  AND p.recording IS NOT DISTINCT FROM CASE WHEN t.media_file IS NOT NULL THEN lumen_audio_recording(f) END)
+ OR EXISTS(SELECT 1 FROM compose_pdf_jobs p JOIN files f ON f.id=p.input_id
+  WHERE p.task_id=t.id AND p.user_id=t.actor_id AND p.device_id IS NOT DISTINCT FROM t.tool_device_id
+  AND p.source=to_jsonb(f) AND p.contract_hash=lumen_compose_pdf_contract(t,f,p.options))
+ OR (NOT EXISTS(SELECT 1 FROM desktop_app_tasks p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM code_plan_tasks p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM code_tool_tasks p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM code_project_origins p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM project_app_tasks p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM audio_desktop_tasks p WHERE p.task_id=t.id)
+  AND NOT EXISTS(SELECT 1 FROM compose_pdf_jobs p WHERE p.task_id=t.id));
+-- Keep the old note-create preimage and its direct owner; never rewrite a fingerprint.
+ALTER TABLE note_receipts ADD COLUMN legacy_create_owner uuid,
+ ADD COLUMN legacy_create_data_owner lumen_data_owner;
+UPDATE note_receipts r SET legacy_create_owner=d.workspace_id,legacy_create_data_owner=m.data_owner
+ FROM documents d JOIN pg_temp.lumen_owner_cut_map m ON m.id=d.workspace_id
+ WHERE d.id=r.document_id;
+CREATE FUNCTION public.lumen_keep_note_receipt_owner() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  IF NEW.legacy_create_owner IS NOT NULL
+   OR NEW.legacy_create_data_owner IS DISTINCT FROM NULL::public.lumen_data_owner THEN
+   RAISE EXCEPTION 'legacy note receipt provenance cannot be inserted' USING ERRCODE='42501';
+  END IF;
+ ELSIF ROW(NEW.legacy_create_owner,NEW.legacy_create_data_owner)
+  IS DISTINCT FROM ROW(OLD.legacy_create_owner,OLD.legacy_create_data_owner) THEN
+  RAISE EXCEPTION 'legacy note receipt provenance is immutable' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.lumen_keep_note_receipt_owner() FROM PUBLIC;
+CREATE TRIGGER keep_note_receipt_owner BEFORE INSERT OR UPDATE ON note_receipts
+ FOR EACH ROW EXECUTE FUNCTION public.lumen_keep_note_receipt_owner();
+-- Audio may reference a recording outside the task's personal destination.
+ALTER TABLE audio_desktop_tasks ADD COLUMN legacy_recording_data_owner lumen_data_owner;
+UPDATE audio_desktop_tasks p SET legacy_recording_data_owner=m.data_owner
+ FROM tasks t JOIN pg_temp.lumen_legacy_receipt_tasks kept ON kept.id=t.id
+ JOIN files f ON f.id=t.media_file JOIN pg_temp.lumen_owner_cut_map m ON m.id=f.workspace_id
+ WHERE p.task_id=t.id AND p.recording=lumen_audio_recording(f);
 INSERT INTO pg_temp.lumen_owner_cut_counts SELECT 'assistant_tool_calls',count(*) FROM assistant_tool_calls;
 ALTER TABLE assistant_tool_calls ADD COLUMN data_owner lumen_data_owner;
 UPDATE assistant_tool_calls target SET data_owner=source.data_owner FROM pg_temp.lumen_owner_cut_map source
@@ -409,6 +468,26 @@ ALTER TABLE tasks
  ADD CONSTRAINT tasks_owner_user FOREIGN KEY(owner_user_id) REFERENCES users(id),
  ADD CONSTRAINT tasks_owner_project FOREIGN KEY(owner_user_id,owner_project_id) REFERENCES project_collections(owner_id,id);
 ALTER TABLE tasks ALTER COLUMN data_owner SET NOT NULL, ALTER COLUMN owner_user_id SET NOT NULL;
+-- This UUID is immutable receipt provenance, never a destination or an ACL.
+ALTER TABLE tasks ADD COLUMN legacy_receipt_owner uuid;
+UPDATE tasks t SET legacy_receipt_owner=kept.workspace_id
+ FROM pg_temp.lumen_legacy_receipt_tasks kept WHERE kept.id=t.id;
+CREATE FUNCTION public.lumen_keep_receipt_owner() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  IF NEW.legacy_receipt_owner IS NOT NULL THEN
+   RAISE EXCEPTION 'legacy receipt provenance cannot be inserted' USING ERRCODE='42501';
+  END IF;
+ ELSIF NEW.legacy_receipt_owner IS DISTINCT FROM OLD.legacy_receipt_owner
+ OR (OLD.legacy_receipt_owner IS NOT NULL AND NEW.data_owner IS DISTINCT FROM OLD.data_owner) THEN
+  RAISE EXCEPTION 'legacy receipt provenance and owner are immutable' USING ERRCODE='42501';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.lumen_keep_receipt_owner() FROM PUBLIC;
+CREATE TRIGGER keep_receipt_owner BEFORE INSERT OR UPDATE ON tasks
+ FOR EACH ROW EXECUTE FUNCTION public.lumen_keep_receipt_owner();
 ALTER TABLE file_folders ADD CONSTRAINT folder_owner_identity UNIQUE (id, data_owner);
 ALTER TABLE photo_albums ADD CONSTRAINT photo_albums_id_owner_id_key UNIQUE (id, data_owner);
 ALTER TABLE photo_imports ADD CONSTRAINT photo_imports_id_owner_id_key UNIQUE (id, data_owner);
@@ -640,7 +719,7 @@ AS $function$
  AND ((job).model IS NULL OR (job).kind IN ('meeting_summary','radio_script'))
  AND (job).persona_choice='' AND (job).request_hash ~ '^[a-f0-9]{64}$'
  AND ((job).kind='transcription')=((job).media_file IS NOT NULL)
- THEN sha256(convert_to((jsonb_build_array((job).actor_id,lumen_data_key((job).data_owner),(job).tool_device_id,
+ THEN sha256(convert_to((jsonb_build_array((job).actor_id,COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),(job).tool_device_id,
   (job).kind,(job).prompt,(job).request_hash,(job).idempotency_key,(job).media_file,
   (job).speech_language,(job).context_ids,(job).attachments)
   -- Keep existing default-model task proofs valid; bind every explicit model to its task.
@@ -679,7 +758,10 @@ BEGIN
  IF job.media_file IS NOT NULL THEN
   SELECT * INTO source FROM files WHERE id=job.media_file AND NOT trashed FOR SHARE;
   IF NOT FOUND OR lumen_data_role(source.data_owner) IS NULL
-  OR lumen_audio_recording(source) IS DISTINCT FROM proof.recording THEN
+  OR (job.legacy_receipt_owner IS NOT NULL AND source.data_owner IS DISTINCT FROM proof.legacy_recording_data_owner)
+  OR (CASE WHEN job.legacy_receipt_owner IS NULL THEN lumen_audio_recording(source)
+   ELSE jsonb_set(lumen_audio_recording(source),'{1}',proof.recording->1) END)
+   IS DISTINCT FROM proof.recording THEN
    RAISE EXCEPTION 'audio recording changed' USING ERRCODE='42501';
   END IF;
  END IF;
@@ -739,7 +821,7 @@ AS $function$
  THEN sha256(convert_to(jsonb_build_array((run).id,(run).entry_id,(run).owner_id,
   (run).task_id,(run).generation,(run).entry_revision,(run).repo_revision,
   (run).idempotency_key,(run).request_hash,(run).base_snapshot,(entry).project_id,
-  lumen_data_key((job).data_owner),(job).prompt,(job).request_hash,(job).tool_device_id,(job).tools_enabled)::text || CASE WHEN (run).manual_snapshot IS NULL THEN '' ELSE (run).manual_snapshot::text END,'UTF8')) END
+  COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),(job).prompt,(job).request_hash,(job).tool_device_id,(job).tools_enabled)::text || CASE WHEN (run).manual_snapshot IS NULL THEN '' ELSE (run).manual_snapshot::text END,'UTF8')) END
 $function$;
 
 CREATE OR REPLACE FUNCTION public.lumen_code_tool_contract(job tasks)
@@ -756,10 +838,21 @@ AS $function$
  AND (job).photo_import_id IS NULL AND (job).photo_recipe IS NULL
  AND (job).model IS NULL AND (job).persona_choice=''
  AND (job).request_hash ~ '^[a-f0-9]{64}$'
- THEN sha256(convert_to(jsonb_build_array((job).actor_id,lumen_data_key((job).data_owner),
+ THEN sha256(convert_to(jsonb_build_array((job).actor_id,COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),
   (job).tool_device_id,(job).prompt,(job).request_hash,(job).idempotency_key,
   (job).context_ids,(job).attachments,(job).speech_language)::text,'UTF8')) END
 $function$;
+
+-- Recover the exact old file JSON without rewriting its signed snapshot.
+CREATE FUNCTION public.lumen_receipt_file(job tasks, input files) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog,pg_temp AS $$
+ SELECT CASE WHEN (job).legacy_receipt_owner IS NULL THEN to_jsonb(input)
+ WHEN (input).data_owner=(job).data_owner
+  AND ((job).data_owner).user_id=(job).actor_id AND ((job).data_owner).project_id IS NULL
+ THEN (to_jsonb(input)-ARRAY['data_owner','owner_user_id','owner_project_id'])
+  ||jsonb_build_object('workspace_id',(job).legacy_receipt_owner) END
+$$;
+REVOKE ALL ON FUNCTION public.lumen_receipt_file(tasks,files) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.lumen_compose_pdf_contract(job tasks, input_file files, options_value jsonb)
  RETURNS bytea
@@ -784,8 +877,8 @@ AS $function$
  AND jsonb_typeof(options_value->'language')='string' AND length(options_value->>'language')<=100
  AND jsonb_typeof(options_value->'style')='string' AND length(options_value->>'style')<=100
  AND (options_value->>'mode'<>'translate' OR length(trim(options_value->>'language'))>0)
- THEN sha256(convert_to(jsonb_build_array((job).actor_id,lumen_data_key((job).data_owner),(job).tool_device_id,
- (job).prompt,(job).request_hash,(job).idempotency_key,to_jsonb(input_file),options_value)::text,'UTF8')) END
+ THEN sha256(convert_to(jsonb_build_array((job).actor_id,COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),(job).tool_device_id,
+ (job).prompt,(job).request_hash,(job).idempotency_key,lumen_receipt_file(job,input_file),options_value)::text,'UTF8')) END
 $function$;
 
 CREATE OR REPLACE FUNCTION public.lumen_context_revision()
@@ -817,7 +910,7 @@ AS $function$
  AND (job).photo_import_id IS NULL AND (job).photo_recipe IS NULL
  AND (job).model IS NULL AND (job).persona_choice=''
  AND (job).request_hash ~ '^[a-f0-9]{64}$'
- THEN sha256(convert_to(jsonb_build_array((job).actor_id,lumen_data_key((job).data_owner),
+ THEN sha256(convert_to(jsonb_build_array((job).actor_id,COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),
   (job).tool_device_id,(job).prompt,(job).request_hash,(job).idempotency_key,(job).speech_language)::text,'UTF8')) END
 $function$;
 
@@ -920,7 +1013,7 @@ BEGIN
  OR jsonb_typeof(report_value)<>'object' OR octet_length(report_value::text)>1048576 THEN
   RAISE EXCEPTION 'PDF result not current' USING ERRCODE='42501';
  END IF;
- UPDATE compose_pdf_jobs SET output_id=output_value,output=to_jsonb(result_file),report=report_value
+ UPDATE compose_pdf_jobs SET output_id=output_value,output=lumen_receipt_file(job,result_file),report=report_value
  WHERE task_id=identity AND output_id IS NULL;
  IF NOT FOUND THEN RAISE EXCEPTION 'PDF result already published' USING ERRCODE='42501'; END IF;
  UPDATE tasks SET state='completed',result='PDF fertig.',revision=revision+1,updated=now(),lease_until=NULL
@@ -1060,7 +1153,7 @@ BEGIN
  SELECT * INTO job FROM tasks WHERE id=identity AND actor_id=lumen_uid() FOR SHARE;
  SELECT * INTO input_file FROM files WHERE id=proof.input_id FOR SHARE;
  IF job.id IS NULL OR input_file.id IS NULL OR job.tool_device_id IS DISTINCT FROM proof.device_id
- OR to_jsonb(input_file) IS DISTINCT FROM proof.source
+ OR lumen_receipt_file(job,input_file) IS DISTINCT FROM proof.source
  OR lumen_compose_pdf_contract(job,input_file,proof.options) IS DISTINCT FROM proof.contract_hash THEN
   RAISE EXCEPTION 'PDF source or contract changed' USING ERRCODE='42501';
  END IF;
@@ -1371,7 +1464,7 @@ AS $function$
  AND (job).photo_import_id IS NULL AND (job).photo_recipe IS NULL
  AND (job).model IS NULL AND (job).persona_choice=''
  AND (job).request_hash ~ '^[a-f0-9]{64}$'
- THEN sha256(convert_to(jsonb_build_array((job).actor_id,lumen_data_key((job).data_owner),(job).tool_device_id,
+ THEN sha256(convert_to(jsonb_build_array((job).actor_id,COALESCE((job).legacy_receipt_owner::text,lumen_data_key((job).data_owner)),(job).tool_device_id,
   (job).prompt,(job).request_hash,(job).idempotency_key,(job).parent_id,(job).conversation_id,
   (job).attachments,(job).speech_language,p.project_id,p.project_revision,p.metadata,p.sources,p.selected)::text,'UTF8')) END
  FROM project_chat_contexts p WHERE p.task_id=(job).id
@@ -1400,7 +1493,7 @@ BEGIN
  SELECT * INTO job FROM tasks WHERE id=identity AND actor_id=lumen_uid() FOR SHARE;
  SELECT * INTO source_file FROM files WHERE id=proof.input_id FOR SHARE;
  IF job.id IS NULL OR source_file.id IS NULL OR job.tool_device_id IS DISTINCT FROM proof.device_id
- OR to_jsonb(source_file) IS DISTINCT FROM proof.source
+ OR lumen_receipt_file(job,source_file) IS DISTINCT FROM proof.source
  OR lumen_compose_pdf_contract(job,source_file,proof.options) IS DISTINCT FROM proof.contract_hash THEN
   RAISE EXCEPTION 'PDF source or contract changed' USING ERRCODE='42501';
  END IF;
@@ -1411,7 +1504,7 @@ BEGIN
  IF NOT FOUND THEN RAISE EXCEPTION 'PDF binding changed' USING ERRCODE='42501'; END IF;
  IF proof.output_id IS NOT NULL THEN
   SELECT * INTO output_file FROM files WHERE id=proof.output_id FOR SHARE;
-  IF output_file.id IS NULL OR to_jsonb(output_file) IS DISTINCT FROM proof.output OR job.state<>'completed' THEN
+  IF output_file.id IS NULL OR lumen_receipt_file(job,output_file) IS DISTINCT FROM proof.output OR job.state<>'completed' THEN
    RAISE EXCEPTION 'PDF output changed' USING ERRCODE='42501';
   END IF;
  END IF;
