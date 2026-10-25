@@ -15,7 +15,7 @@
   X-Frame-Options DENY
   Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
  }
- @code_stream path /api/code-library/*/runtime/file /bridge/code-library/*/runtime/file /bridge/code-library/*/runtime/import
+ @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
  handle @code_stream {
   reverse_proxy lumen-proxy-api:8000
  }

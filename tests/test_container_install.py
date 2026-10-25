@@ -22,6 +22,9 @@ def test_prepare_preserves_keys_and_existing_data_on_repeated_start(tmp_path):
     secret = (state / ".env").read_bytes()
     assert (state / ".env").stat().st_mode & 0o777 == 0o600
     assert first["origin"] == options["origin"]
+    for name in ('code-projects','code-runtime'):
+        assert (state/'app'/name).is_dir()
+        assert (state/'app'/name).stat().st_mode&0o777==0o700
     (state / "app/retained").write_text("keep")
     assert prepare(state, **options) == first
     assert (state / ".env").read_bytes() == secret and (state / "app/retained").read_text() == "keep"
@@ -116,6 +119,8 @@ def test_child_symlink_is_never_followed_on_restart(tmp_path):
         origin="https://localhost:18449", bind="127.0.0.1", name="lumen", uid=os.getuid(), gid=os.getgid()
     )
     prepare(tmp_path, **options)
+    (tmp_path / 'app/code-projects').rmdir()
+    (tmp_path / 'app/code-runtime').rmdir()
     (tmp_path / "app").rmdir()
     outside = tmp_path / "outside"
     outside.mkdir()

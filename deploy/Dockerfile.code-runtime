@@ -1,5 +1,5 @@
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS node
-FROM git.example.com/lumen/server-api@sha256:3f87a27c2c4593695a67dafc223f4c2d31a5dcaaa66329fbb234b1aeb901e68e
+FROM git.example.com/lumen/server-api@sha256:5df0af1430e4dcca6a266971e3ef841200e32531936e3308c0ade7a27cf0a6f5
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git bubblewrap build-essential curl && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

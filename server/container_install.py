@@ -11,7 +11,8 @@ import secrets
 import stat
 from urllib.parse import urlsplit
 
-FOLDERS = {"app": 10001, "keys": 10001, "db": 999, "backups": 0, "caddy-data": 0, "caddy-config": 0}
+FOLDERS = {"app": 10001, "app/code-projects": 10001, "app/code-runtime": 10001,
+           "keys": 10001, "db": 999, "backups": 0, "caddy-data": 0, "caddy-config": 0}
 
 
 def own(path, uid, gid):
