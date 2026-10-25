@@ -23,6 +23,7 @@ def created():
 
 
 def test_code_details_show_real_tool_and_source_receipts(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from server.worker import execute
     owner, user, device, native, code, actor, item, task = created()
     source = note(owner)

@@ -53,8 +53,8 @@ def old_proposal(writer, task, *, applied=False):
     before = dict(title=note['title'], body=note['body'], kind='note', revision=note['revision'], source_task=None)
     identity = uuid4()
     with connection() as db:
-        db.execute("INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,state) VALUES(%s,%s,%s,%s,%s,%s,'Changed note','Must not replace',%s,%s)",
-                   (identity, task['id'], task['workspace_id'], user['id'], note['id'], note['revision'],
+        db.execute("INSERT INTO proposals(id,task_id,data_owner,author_id,document_id,document_revision,title,body,before,state) VALUES(%s,%s,%s,%s,%s,%s,'Changed note','Must not replace',%s,%s)",
+                   (identity, task['id'], task['data_owner'], user['id'], note['id'], note['revision'],
                     Jsonb(before), 'applied' if applied else 'pending'))
         if applied:
             db.execute("UPDATE documents SET title='Previously applied',body='Previously applied body',revision=revision+1 WHERE id=%s", (note['id'],))

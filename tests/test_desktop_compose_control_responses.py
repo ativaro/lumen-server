@@ -54,7 +54,7 @@ def test_authorized_commit_response_survives_waiting_revoker(environment, operat
     before = snapshot()
     with ThreadPoolExecutor(max_workers=2) as pool:
         with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(value['workspace_id']),))
+            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(value['data_owner']),))
             attempt = pool.submit(control, value, operation, actor)
             wait_blocked(blocker.info.backend_pid, attempt)
             with connection() as db:

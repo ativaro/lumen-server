@@ -13,11 +13,12 @@ from starlette.requests import Request
 from server import files, file_ranges
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.devices import token_user
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_app_scopes import app_client
-from test_desktop_compose_pause import principal, wait_blocked
+from test_desktop_compose_pause import principal, wait_blocked, expose_corrupt_bound_row
 
 
 @pytest.fixture
@@ -131,11 +132,15 @@ def test_current_reader_loss_denies_before_headers_or_range_size(published, chan
 
 
 def test_foreign_editor_never_inherits_private_result_read_rights(published):
-    _, task, identity, _ = published
+    env, task, identity, _ = published
     stranger, person = account()
+    assert env[0].get('/api/files/' + str(identity) + '/content').status_code == 200
     assert stranger.get('/api/files/' + str(identity)).status_code == 404
+    scope = expose_corrupt_bound_row(task, env[1], person)
     with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (task['workspace_id'], person['id']))
+        db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (scope, identity))
+    with connection(person['id']) as db:
+        assert db.execute('SELECT id FROM files WHERE id=%s', (identity,)).fetchone()
     before = snapshot()
     response = stranger.get('/api/files/' + str(identity) + '/content')
     assert response.status_code == 403 and snapshot() == before
@@ -160,7 +165,7 @@ def test_bound_result_file_contract_is_checked_before_metadata(published, field,
 def test_task_provenance_and_exact_artifact_pointer_never_fall_back(published, change):
     env, task, identity, _ = published
     if change == 'replacement':
-        replacement=files.immutable_file(uuid4(),task['workspace_id'],principal(env[0]),'Lumen other file',b'Other file','text/markdown')
+        replacement=files.immutable_file(uuid4(),task['data_owner'],principal(env[0]),'Lumen other file',b'Other file','text/markdown')
     with connection() as db:
         if change == 'generation': db.execute('UPDATE tasks SET generation=2 WHERE id=%s', (task['id'],))
         elif change == 'mapping': db.execute('UPDATE tasks SET artifact_id=NULL WHERE id=%s', (task['id'],))
@@ -176,7 +181,7 @@ def test_task_provenance_and_exact_artifact_pointer_never_fall_back(published, c
 
 def test_bound_versions_do_not_expand_into_an_unrelated_family_sibling(published):
     env, task, identity, _ = published
-    other=files.immutable_file(uuid4(),task['workspace_id'],principal(env[0]),'Lumen unrelated file',b'Other version')
+    other=files.immutable_file(uuid4(),task['data_owner'],principal(env[0]),'Lumen unrelated file',b'Other version')
     with connection() as db:
         db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s',(identity,other['id']))
     assert [row['id'] for row in files.versions(identity,principal(env[0]))]==[identity]
@@ -213,7 +218,7 @@ def test_real_file_row_wait_rechecks_before_payload(published, change):
             else:
                 # Native reader authority locks may already be held; change the actual file ACL via its row.
                 _, person = account()
-                blocker.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (person['workspace_id'], identity))
+                blocker.execute('UPDATE files SET data_owner=%s WHERE id=%s', (DataOwner(person['id']), identity))
         with pytest.raises(HTTPException) as error: attempt.result(timeout=5)
     assert error.value.status_code in (403,404,409)
 
@@ -322,8 +327,8 @@ def test_existing_legacy_and_previous_handoff_result_files_keep_exact_downloads(
     task=submit(TaskRequest(prompt='Legacy assistant', idempotency_key=str(uuid4())), actor)
     with connection(env[1]['id']) as db:
         first=files.result_artifact(db,task,'Legacy generation one')
-        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
-                   (uuid4(),task['id'],task['workspace_id'],first,str(uuid4()),'a'*64))
+        db.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),task['id'],task['data_owner'],first,str(uuid4()),'a'*64))
         task={**task,'generation':2}
         second=files.result_artifact(db,task,'Legacy generation two')
         db.execute("UPDATE tasks SET artifact_id=%s,generation=2,state='completed',result='Legacy generation two' WHERE id=%s", (second,task['id']))
@@ -334,7 +339,7 @@ def test_existing_legacy_and_previous_handoff_result_files_keep_exact_downloads(
 def test_hidden_foreign_bound_pointer_does_not_reclassify_visible_ordinary_file(published):
     env, task, _, _ = published
     actor=principal(env[0])
-    visible=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen visible ordinary file',b'Already visible own bytes')
+    visible=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen visible ordinary file',b'Already visible own bytes')
     assert files.metadata(visible['id'],actor)['purpose']=='user'
     from test_desktop_app_session import paired
     owner, person, device, native=paired()
@@ -362,15 +367,15 @@ def test_legacy_pointer_is_rechecked_after_actual_task_row_wait(published,retain
     with connection(actor['id']) as db:
         old=files.result_artifact(db,legacy,'Old legacy result')
         db.execute("UPDATE tasks SET state='completed',result='Old legacy result',artifact_id=%s WHERE id=%s",(old,legacy['id']))
-    other=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen replacement pointer',b'Replacement')
+    other=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen replacement pointer',b'Replacement')
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE',(legacy['id'],))
             attempt=pool.submit(files.metadata,old,actor)
             wait_blocked(blocker.info.backend_pid,attempt)
             if retained_handoff:
-                blocker.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
-                                (uuid4(),legacy['id'],legacy['workspace_id'],old,str(uuid4()),'b'*64))
+                blocker.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                                (uuid4(),legacy['id'],legacy['data_owner'],old,str(uuid4()),'b'*64))
             blocker.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s',(other['id'],legacy['id']))
         if retained_handoff:
             assert attempt.result(timeout=5)['id']==old
@@ -386,7 +391,7 @@ def classification_query(query):
 def test_id_only_classification_uses_protected_role_and_restores_actual_actor(published,monkeypatch):
     env, task, _, _ = published
     actor=dict(principal(env[0]),role='not_a_database_role',database_role='also_not_a_role',actor_id=uuid4())
-    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen classification scope',b'Visible')
+    ordinary=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen classification scope',b'Visible')
     with connection(actor['id']) as db:
         execute=db.execute; captured=[]
         before=execute("SELECT current_role role,session_user login,current_setting('lumen.user_id',true) actor").fetchone()
@@ -406,7 +411,7 @@ def test_id_only_classification_uses_protected_role_and_restores_actual_actor(pu
 def test_failed_classification_restores_role_guc_and_outer_transaction(published,monkeypatch):
     env, task, _, _ = published
     actor=principal(env[0])
-    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen classification failure',b'Visible')
+    ordinary=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen classification failure',b'Visible')
     from psycopg.errors import DivisionByZero
     with connection(actor['id']) as db:
         execute=db.execute; fail=True
@@ -426,16 +431,16 @@ def test_failed_classification_restores_role_guc_and_outer_transaction(published
 def test_actual_classification_nonmatches_use_indexes_without_forcing_planner(published,monkeypatch,tmp_path):
     env, task, _, _ = published
     actor=principal(env[0])
-    ordinary=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen index nonmatch',b'Visible')
+    ordinary=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen index nonmatch',b'Visible')
     history=[(uuid4(),uuid4()) for _ in range(1024)]
     with connection() as db:
         cursor=db.cursor()
-        cursor.executemany("INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,purpose) VALUES(%s,%s,%s,%s,'text/markdown',0,%s,%s,'task_result')",
-                           [(file,task['workspace_id'],actor['id'],'Lumen synthetic history '+str(file),hashlib.sha256(b'').hexdigest(),file) for _,file in history])
-        cursor.executemany("INSERT INTO tasks(id,conversation_id,workspace_id,actor_id,title,prompt,kind,state,idempotency_key,request_hash,artifact_id) VALUES(%s,%s,%s,%s,'Lumen synthetic history','Synthetic artifact index history','summary','completed',%s,%s,%s)",
-                           [(job,job,task['workspace_id'],actor['id'],str(job),'c'*64,file) for job,file in history])
-        cursor.executemany("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
-                           [(uuid4(),job,task['workspace_id'],file,str(job),'d'*64) for job,file in history])
+        cursor.executemany("INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,purpose) VALUES(%s,%s,%s,%s,'text/markdown',0,%s,%s,'task_result')",
+                           [(file,task['data_owner'],actor['id'],'Lumen synthetic history '+str(file),hashlib.sha256(b'').hexdigest(),file) for _,file in history])
+        cursor.executemany("INSERT INTO tasks(id,conversation_id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,artifact_id) VALUES(%s,%s,%s,%s,'Lumen synthetic history','Synthetic artifact index history','summary','completed',%s,%s,%s)",
+                           [(job,job,task['data_owner'],actor['id'],str(job),'c'*64,file) for job,file in history])
+        cursor.executemany("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                           [(uuid4(),job,task['data_owner'],file,str(job),'d'*64) for job,file in history])
         db.execute('ANALYZE tasks'); db.execute('ANALYZE handoffs')
     queries=[]
     with connection(actor['id']) as db:
@@ -471,7 +476,7 @@ def test_hidden_bound_handoff_is_not_masked_by_visible_legacy_direct_reference(p
     env, task, _, _ = published
     actor=principal(env[0])
     from server.jobs import submit,TaskRequest
-    visible=files.immutable_file(uuid4(),task['workspace_id'],actor,'Lumen mixed reference file',b'Already visible own bytes')
+    visible=files.immutable_file(uuid4(),task['data_owner'],actor,'Lumen mixed reference file',b'Already visible own bytes')
     legacy=submit(TaskRequest(prompt='Visible legacy direct reference',idempotency_key=str(uuid4())),actor)
     from test_desktop_app_session import paired
     owner,person,device,native=paired()
@@ -482,8 +487,8 @@ def test_hidden_bound_handoff_is_not_masked_by_visible_legacy_direct_reference(p
     with connection() as db:
         db.execute('UPDATE tasks SET artifact_id=%s WHERE id=%s',(visible['id'],legacy['id']))
         # Deliberately inconsistent stored relation, not a claim about a public writer.
-        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
-                   (uuid4(),hidden['id'],hidden['workspace_id'],visible['id'],str(uuid4()),'e'*64))
+        db.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),hidden['id'],hidden['data_owner'],visible['id'],str(uuid4()),'e'*64))
     with connection(actor['id']) as db:
         assert db.execute('SELECT id FROM tasks WHERE id=%s',(hidden['id'],)).fetchone() is None
         assert db.execute('SELECT task_id FROM handoffs WHERE task_id=%s',(hidden['id'],)).fetchone() is None
@@ -497,8 +502,8 @@ def test_same_task_in_direct_and_handoff_reference_is_deduplicated(published):
     env,task,identity,data=published
     actor=principal(env[0])
     with connection() as db:
-        db.execute("INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
-                   (uuid4(),task['id'],task['workspace_id'],identity,str(uuid4()),'f'*64))
+        db.execute("INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)",
+                   (uuid4(),task['id'],task['data_owner'],identity,str(uuid4()),'f'*64))
     before=snapshot()
     assert files.metadata(identity,actor)['id']==identity
     assert consume(files.download(identity,user=actor,request=request()))==data
