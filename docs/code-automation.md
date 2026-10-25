@@ -36,7 +36,11 @@ while the collection window remains open.
 
 Processes run ordinary builds, package installations, tests and development
 servers. Use $PORT for the main app and named project ports such as $API_PORT
-for additional services. The private preview supports complete HTML/JS/CSS,
+for additional services. Additional outbound TCP ports, such as an external database
+port, can be enabled under Processes or with lumen_code_ports(connect=[5432]).
+Internal Lumen ports and ports leased to private projects cannot be granted.
+New project processes receive the grant immediately; an already running OpenCode
+engine receives it on its next turn. The private preview supports complete HTML/JS/CSS,
 assets, HTTP and WebSocket; it opens in an isolated Desktop browser profile.
 The app's network requests and local storage work normally. Lumen cookies,
 general account APIs, model keys and the editing host channel are absent.

@@ -12,7 +12,7 @@ if __name__ == '__main__':
         restrict(root, '/usr/local/bin/opencode', int(port), read_only=('/runner',),
                  tool_port=int(broker_port) if broker_port else None,
                  remote_ports=[int(value) for value in model_ports if value],
-                 project_ports=tuple(json.loads(os.environ.get('LUMEN_CODE_PORTS', '{}')).values()) or (int(os.environ['PORT']),), project_metadata=True)
+                 project_ports=tuple(json.loads(os.environ.get('LUMEN_CODE_PORTS', '{}')).values()) or (int(os.environ['PORT']),), project_connect_ports=json.loads(os.environ.get('LUMEN_CODE_CONNECT_PORTS','[]')), project_metadata=True)
         os.execve('/usr/local/bin/opencode', ['opencode', 'serve', '--hostname', '127.0.0.1',
                                            '--port', port], os.environ)
     except Exception:

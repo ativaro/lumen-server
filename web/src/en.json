@@ -4665,5 +4665,8 @@
   "Öffne eine Datei zum Bearbeiten. OpenCode sieht dieselbe private Projektkopie.": "Open a file to edit. OpenCode uses the same private project copy.",
   "Öffne unter Dateien eine Textdatei und speichere deine Änderungen, um ihren Inhalt hier zu prüfen.": "Open a text file under Files and save your changes to review its content here.",
   "Überlegungen": "Reasoning",
-  "Überspringen": "Skip"
+  "Überspringen": "Skip",
+  "Weitere TCP-Verbindungen": "Additional TCP connections",
+  "Verbindungsport": "Connection port",
+  "TCP-Verbindung ermöglichen": "Allow TCP connection"
 }

@@ -34,6 +34,8 @@ async page => {
  await page.goto(origin+'/?app=code&presentation=desktop&entry='+id);
  await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
  await page.getByLabel('Eigene Antwort').fill('Eine sortierbare Tabelle');
+ await page.getByRole('radio',{name:/Liste/}).check();assert(await page.getByLabel('Eigene Antwort').inputValue()==='','Custom answer still overrides selected option');
+ await page.getByLabel('Eigene Antwort').fill('Eine sortierbare Tabelle');assert(!await page.getByRole('radio',{name:/Liste/}).isChecked(),'Radio answer still selected');
  await page.getByRole('button',{name:'Antwort senden',exact:true}).click();
  await page.getByLabel('Eigene Antwort').waitFor({state:'hidden'});
  const prompt=page.getByLabel('Auftrag für OpenCode');await prompt.fill('Meine nächste Idee bleibt beim Projektwechsel erhalten.');

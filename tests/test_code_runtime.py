@@ -150,6 +150,44 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
         outputs = [part['state'].get('output', '') for part in result['parts'] if part['type'] == 'tool']
         self.assertIn('native-shell-isolated', '\n'.join(outputs))
 
+    def test_explicit_outbound_tcp_port_works_without_opening_other_projects(self):
+        from http.server import BaseHTTPRequestHandler
+        from code_runner import Projects
+        class External(BaseHTTPRequestHandler):
+            def log_message(self,*_):pass
+            def do_GET(self):
+                self.send_response(200);self.end_headers();self.wfile.write(b'external-service')
+        server=ThreadingHTTPServer(('127.0.0.1',0),External)
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        self.projects.scope(self.repo)
+        try:
+            port=server.server_port
+            command='curl --silent --fail --max-time 3 http://127.0.0.1:'+str(port)
+            self.assertNotEqual(self.shell(command).returncode,0)
+            self.projects.ports(self.repo,[],[port])
+            self.assertEqual(self.shell(command).stdout,'external-service')
+            foreign=self.projects.project(str(uuid4()),str(uuid4()));foreign.create()
+            self.assertNotIn(self.projects.scope(foreign)['preview_port'],self.projects.connect_ports)
+            with self.assertRaises(Exception):self.projects.ports(self.repo,[],[self.projects.scope(foreign)['preview_port']])
+            for protected in (8000,8033):
+                with self.assertRaises(Exception):self.projects.ports(self.repo,[],[protected])
+            restored=Projects(self.temporary.name)
+            try:
+                self.assertIn(port,restored.scope(restored.project(self.repo.root.parent.name,self.repo.root.name))['connect_ports'])
+                self.assertIn(port,restored.connect_ports)
+            finally:restored.spawner.shutdown()
+        finally:
+            server.shutdown();server.server_close();thread.join()
+
+    def test_proc_magic_links_cannot_mutate_other_project_metadata(self):
+        other=self.projects.project(str(uuid4()),str(uuid4()));other.create()
+        private=other.working/'private.txt';private.write_text('other project data');private.chmod(0o600)
+        identity=self.projects.run(other,'sleep 60')
+        process=self.projects.jobs[str(other.root)][identity]['process']
+        result=self.shell('chmod 777 /proc/'+str(process.pid)+'/root'+str(private))
+        self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(private.stat().st_mode&0o777,0o600)
+
     def test_streamed_http_files_keep_binary_data_and_authentication(self):
         from code_runner import Handler
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

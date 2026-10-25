@@ -16,6 +16,7 @@ def main():
         raise RuntimeError('The command must run inside this project')
     home, temporary = working.parent / 'shell-home', working.parent / 'shell-tmp'
     mode = os.environ['LUMEN_CODE_MODE']
+    connect_ports=json.loads(os.environ.get('LUMEN_CODE_CONNECT_PORTS','[]'))
     port = int(os.environ['PORT'])
     ports = json.loads(os.environ.get('LUMEN_CODE_PORTS', '{}')) or {'PORT': port}
     if not isinstance(ports, dict) or any(not re.fullmatch(r'PORT|[A-Z][A-Z0-9_]*_PORT', key) or type(value) is not int for key,value in ports.items()):
@@ -29,7 +30,7 @@ def main():
     environment['LUMEN_CODE_PORTS'] = json.dumps(ports)
     restrict(home, '/bin/bash', port, read_only=(working,) if mode == 'plan' else (),
              project_paths=(temporary,) + ((working,) if mode == 'build' else ()),
-             project_ports=tuple(ports.values()), project_metadata=True)
+             project_ports=tuple(ports.values()), project_connect_ports=connect_ports, project_metadata=True)
     os.execve('/bin/bash', ['/bin/bash', '--noprofile', '--norc', *sys.argv[1:]], environment)
 
 

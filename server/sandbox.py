@@ -44,9 +44,9 @@ def checked_remote_ports(values, *, native):
 
 
 def restrict(root, binary, port, read_only=(), network=True, tool_port=None, remote_ports=(),
-             *, project_paths=(), project_ports=(), project_metadata=False):
+             *, project_paths=(), project_ports=(), project_connect_ports=(), project_metadata=False):
     remote_ports = checked_remote_ports(remote_ports, native=network and tool_port is not None)
-    if any(type(p) is not int or not 1 <= p <= 65535 for p in project_ports):
+    if any(type(p) is not int or not 1 <= p <= 65535 for p in (*project_ports,*project_connect_ports)):
         raise ValueError("Invalid project ports")
     if platform.machine() not in ("x86_64", "aarch64"):
         raise RuntimeError("Unsupported sandbox architecture")
@@ -105,11 +105,13 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
             allow(path, fs & ~((1 << 6) | (1 << 11) | (1 << 15)))
         # HTTPS providers + DNS only. Other Engine/API/DB TCP ports are unreachable.
         ports = ([(1, port), (2, 443), (2, 53)] + ([(4, 0), (8, 53)] if abi >= 10 else [])) if network else []
+        if network and project_metadata:ports.append((2,80))
         if network and tool_port is not None:
             ports.append((2, tool_port))
             ports.extend((2, value) for value in remote_ports)
         if network:
             ports.extend((3, value) for value in project_ports)
+            ports.extend((2, value) for value in project_connect_ports)
         for rights, value in ports:
             attr = PortRule(rights, value)
             call(445, fd, 2, C.byref(attr), 0)

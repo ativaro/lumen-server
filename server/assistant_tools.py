@@ -1266,10 +1266,10 @@ def lumen_code_material_read(task, user, call_id, id: UUID, kind: Literal['note'
 
 
 @tool('code', private=True, writes=True)
-def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]]):
-    """Allocate named ports for this project's additional services, e.g. API_PORT or DATABASE_PORT. Allocate before starting servers. New project processes receive all ports as environment variables. In the preview use /_lumen/services/API_PORT/ for this service; never hardcode server-local port numbers into browser JavaScript."""
+def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]]=(), connect: list[Annotated[int,Field(ge=1,le=65535)]]=()):
+    """Allocate named ports for this project's additional services, e.g. API_PORT or DATABASE_PORT. Allocate before starting servers. New project processes receive all ports as environment variables. In the preview use /_lumen/services/API_PORT/ for this service; never hardcode server-local port numbers into browser JavaScript. The optional connect list opens outbound TCP ports for external databases, SSH or other services; internal Lumen and other private-project ports cannot be granted. New processes receive the change immediately: use lumen_code_process_start during the current turn; native shell tools receive it next turn."""
     from .code_native_tools import runtime
-    return runtime(task, 'POST', 'ports', dict(names=names))
+    return runtime(task, 'POST', 'ports', dict(names=list(names),connect=list(connect)))
 
 
 @tool('code', private=True, writes=True)

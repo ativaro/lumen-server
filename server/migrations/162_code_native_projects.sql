@@ -22,6 +22,7 @@ CREATE TABLE code_native_apps (
  sha256 text NOT NULL CHECK(sha256 ~ '^[a-f0-9]{64}$'),
  command text NOT NULL,
  ports jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(ports)='array'),
+ connect_ports jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(connect_ports)='array'),
  FOREIGN KEY(entry_id,owner_id) REFERENCES code_library(id,owner_id),
  FOREIGN KEY(source_entry_id,owner_id) REFERENCES code_library(id,owner_id)
 );

@@ -337,7 +337,9 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
 
 @router.get('/{identity}/template')
 def template(identity: UUID, user=Depends(current_user)):
-    with connection(user['id']) as db: return export_template(record(db, identity))
+    with connection(user['id']) as db:
+        try:return export_template(record(db,identity))
+        except ValueError as error:raise HTTPException(422,str(error)) from None
 
 
 class Run(BaseModel):

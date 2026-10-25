@@ -25,6 +25,7 @@ class Publish(Snapshot):
     title: str = Field(min_length=1, max_length=160)
     command: str = Field(default=STATIC_SERVER, min_length=1)
     ports: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]] = Field(default_factory=list)
+    connect_ports:list[Annotated[int,Field(ge=1,le=65535)]]=Field(default_factory=list)
 
 
 @router.post('/{identity}/runtime/app-snapshot')
@@ -40,7 +41,7 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
         previous = db.execute('SELECT * FROM code_native_apps WHERE entry_id=%s', (app_id,)).fetchone()
         if previous:
             item = record(db, app_id)
-            if (previous['sha256'], previous['source_path'], previous['command'], previous['ports'], item['title']) != (body.sha256, body.path, body.command, body.ports, body.title):
+            if (previous['sha256'], previous['source_path'], previous['command'], previous['ports'],previous['connect_ports'], item['title']) != (body.sha256, body.path, body.command, body.ports,body.connect_ports, body.title):
                 raise HTTPException(409, 'Dieser App-Speichervorgang wurde bereits anders verwendet.')
             return public(item)
         result = runtime(user['id'], identity, 'POST', 'publish',
@@ -50,8 +51,8 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
                         'code_sha256': body.sha256}), user, app_id, allow_app=True)
         db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
                    (app_id, user['id'], result['head']))
-        db.execute('''INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports)
-            VALUES(%s,%s,%s,%s,%s,%s,%s)''', (app_id, user['id'], identity, body.path, body.sha256, body.command, Jsonb(body.ports)))
+        db.execute('''INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports,connect_ports)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s)''', (app_id, user['id'], identity, body.path, body.sha256, body.command, Jsonb(body.ports),Jsonb(body.connect_ports)))
         return public(item)
 
 
@@ -59,7 +60,7 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
 @bridge.post('/{identity}/runtime/launch')
 def launch(identity: UUID, user=Depends(principal)):
     with authorized(identity, user, kinds=('code','app')) as (db, item):
-        app = db.execute('SELECT command,ports FROM code_native_apps WHERE entry_id=%s', (identity,)).fetchone()
+        app = db.execute('SELECT command,ports,connect_ports FROM code_native_apps WHERE entry_id=%s', (identity,)).fetchone()
         if app:
-            runtime(user['id'], identity, 'POST', 'ports', {'names': app['ports']})
+            runtime(user['id'], identity, 'POST', 'ports', {'names': app['ports'],'connect':app['connect_ports']})
         return runtime(user['id'], identity, 'POST', 'launch', {'command': app['command'] if app else None})

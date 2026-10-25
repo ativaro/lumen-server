@@ -44,6 +44,9 @@ class Projects:
         self.jobs = {}
         self.scopes = {}
         self.allocated_ports = set()
+        self.connect_ports=set()
+        for saved in self.root.glob('*/*/.connect-ports.json'):
+            self.connect_ports.update(json.loads(saved.read_text()))
         self.publications = {}
         self.lock = threading.RLock()
         # Linux parent-death signals follow the spawning thread, not just its process.
@@ -57,7 +60,7 @@ class Projects:
         with self.lock:
             if str(repo.root) not in self.scopes:
                 port = self.allocate_port()
-                self.scopes[str(repo.root)] = dict(preview_port=port, mode='build', ports={'PORT': port})
+                self.scopes[str(repo.root)] = dict(preview_port=port, mode='build', ports={'PORT': port},connect_ports=json.loads((repo.root/'.connect-ports.json').read_text()) if (repo.root/'.connect-ports.json').exists() else [])
                 saved = repo.root / '.ports.json'
                 if saved.exists():
                     self.ports(repo, json.loads(saved.read_text()))
@@ -65,16 +68,27 @@ class Projects:
 
     def allocate_port(self):
         with self.lock:
-            while (port := free_port()) in self.allocated_ports:
+            while (port := free_port()) in self.allocated_ports|self.connect_ports:
                 pass
             self.allocated_ports.add(port)
             return port
 
-    def ports(self, repo, names):
+    def ports(self, repo, names, connect=None):
         if not isinstance(names, list) or any(not isinstance(name, str) or not re.fullmatch(r'PORT|[A-Z][A-Z0-9_]*_PORT', name) for name in names):
             raise HTTPException(422, 'Portnamen wie API_PORT oder DATABASE_PORT verwenden.')
         with self.lock:
-            ports = self.scope(repo)['ports']
+            scope=self.scope(repo)
+            if connect is not None:
+                if not isinstance(connect,list) or any(type(port) is not int or not 1<=port<=65535 for port in connect):
+                    raise HTTPException(422,'Ungültige Verbindungsports.')
+                if any(port in {8000,8033}|self.allocated_ports for port in connect):
+                    raise HTTPException(409,'Dieser Port ist für eine interne Lumen-Verbindung oder ein privates Projekt reserviert.')
+                selected=sorted(set(scope['connect_ports'])|set(connect))
+                temporary=repo.root/('.connect-'+secrets.token_hex(16))
+                temporary.write_text(json.dumps(selected));temporary.replace(repo.root/'.connect-ports.json')
+                scope['connect_ports']=selected
+                self.connect_ports.update(selected)
+            ports = scope['ports']
             changed = False
             for name in names:
                 if name not in ports:
@@ -175,6 +189,7 @@ class Projects:
                        'HOME': str(root / 'home'), 'TMPDIR': str(root / 'tmp'),
                        'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
                        'GIT_TERMINAL_PROMPT': '0', **(env or {})}
+        environment['LUMEN_CODE_CONNECT_PORTS']=json.dumps(self.scopes.get(str(root),{}).get('connect_ports',[]))
         for name in ('home', 'tmp', 'shell-home', 'shell-tmp'):
             (root / name).mkdir(mode=0o700, exist_ok=True)
         command = [binary, '--unshare-all', '--share-net', '--die-with-parent', '--new-session',
@@ -209,7 +224,7 @@ class Projects:
         with self.lock:
             previous = self.engines.get(str(repo.root))
             scope = self.scope(repo)
-            fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports']], sort_keys=True).encode()).hexdigest()
+            fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports'],scope['connect_ports']], sort_keys=True).encode()).hexdigest()
             if previous and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
                 return previous
             if previous and previous['process'].poll() is None:
@@ -397,8 +412,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'0\r\n\r\n')
             return
         if action == 'ports' and self.command in ('GET', 'POST'):
-            names = json.loads(b''.join(self.chunks())).get('names', []) if self.command == 'POST' else []
-            return self.json(200, dict(ports=self.server.projects.ports(repo, names)))
+            payload = json.loads(b''.join(self.chunks())) if self.command=='POST' else {}
+            names=payload.get('names',[])
+            return self.json(200, dict(ports=self.server.projects.ports(repo,names,payload.get('connect')),connect_ports=self.server.projects.scope(repo)['connect_ports']))
         if action == 'launch' and self.command == 'POST':
             payload = json.loads(b''.join(self.chunks()))
             if payload.get('command'):
@@ -417,7 +433,7 @@ class Handler(BaseHTTPRequestHandler):
                 digest.update(chunk)
                 size += len(chunk)
             return self.json(200, dict(sha256=digest.hexdigest(), size=size,
-                                      ports=list(self.server.projects.scope(repo)['ports'])))
+                                      ports=list(self.server.projects.scope(repo)['ports']),connect_ports=self.server.projects.scope(repo)['connect_ports']))
         if action == 'publish' and self.command == 'POST':
             payload = json.loads(b''.join(self.chunks()))
             target = self.server.projects.project(parts[1], payload['app_id'])
@@ -466,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
             engine = self.server.projects.engines.get(str(repo.root))
             scope = self.server.projects.scope(repo)
             return self.json(200, dict(head=repo.head(), changes=repo.changes(),
-                                      mode=scope['mode'], ports=scope['ports'], preview_port=scope['preview_port']))
+                                      mode=scope['mode'], ports=scope['ports'],connect_ports=scope['connect_ports'], preview_port=scope['preview_port']))
         if action == 'diff' and self.command == 'GET':
             tree = repo.tree()
             return self.json(200, dict(output=repo.diff(tree), tree=tree, head=repo.head()))
