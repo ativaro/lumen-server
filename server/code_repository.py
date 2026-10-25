@@ -2,11 +2,13 @@
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
 import shutil
+import tarfile
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -48,7 +50,7 @@ class Repository:
                              '--git-dir=' + str(self.saved), '--work-tree=' + str(self.working),
                              *args], folder, adopt=True, **({'env': {'GIT_INDEX_FILE': str(index)}} if index else {}))
 
-    def create(self, remote=None):
+    def create(self, remote=None, *, archive=None):
         if remote:
             from urllib.parse import urlsplit
             url = urlsplit(remote)
@@ -57,14 +59,15 @@ class Repository:
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         with self.locked(initializing=True):
             intent = self.root / '.create.json'
-            if intent.exists() and json.loads(intent.read_text()) != dict(remote=remote):
+            description = dict(imported=True) if archive is not None else dict(remote=remote)
+            if intent.exists() and json.loads(intent.read_text()) != description:
                 raise HTTPException(409, 'Dieser Import wurde bereits anders begonnen.')
             ready = self.root / '.ready'
             if ready.is_file():
                 return ready.read_text().strip()
             if not intent.exists() and any(p.name != '.lock' for p in self.root.iterdir()):
                 raise HTTPException(409, 'Vorhandene Projektdateien ohne Importbeleg werden nicht ersetzt.')
-            intent.write_text(json.dumps(dict(remote=remote)))
+            intent.write_text(json.dumps(description))
             # Only an unfinished, identical import can reach this reset; file writes require .ready.
             for folder in (self.saved, self.working):
                 if folder.exists():
@@ -73,6 +76,8 @@ class Repository:
             if remote:
                 self.execute(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--', remote, str(self.working)],
                              self.root, adopt=True)
+            if archive is not None:
+                self.unpack(archive)
             self.execute(['git', 'init', '--bare', '--initial-branch=lumen', str(self.saved)], self.root, adopt=True)
             self.git(self.working, 'read-tree', '--empty')
             self.git(self.working, 'add', '--all')
@@ -81,6 +86,59 @@ class Repository:
             self.git(self.saved, 'update-ref', 'refs/heads/lumen', commit)
             ready.write_text(commit)
             return commit
+
+    def unpack(self, chunks):
+        class Input(io.RawIOBase):
+            def __init__(self):
+                self.chunks, self.pending = iter(chunks), b''
+
+            def readable(self):
+                return True
+
+            def readinto(self, target):
+                while not self.pending:
+                    self.pending = next(self.chunks, b'')
+                    if not self.pending:
+                        return 0
+                size = min(len(target), len(self.pending))
+                target[:size], self.pending = self.pending[:size], self.pending[size:]
+                return size
+
+        stream = Input()
+        # The import has no engine yet. Every parent is still opened without following links.
+        with tarfile.open(fileobj=stream, mode='r|') as archive:
+            directories = []
+            for member in archive:
+                name = member.name.rstrip('/')
+                if not name:
+                    continue
+                with self.parent(name, create=True) as (parent, leaf):
+                    if member.isdir():
+                        try:
+                            os.mkdir(leaf, 0o700, dir_fd=parent)
+                        except FileExistsError:
+                            descriptor = os.open(leaf, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                            os.close(descriptor)
+                        directories.append((name, member.mode & 0o777))
+                    elif member.isreg():
+                        descriptor = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+                        with os.fdopen(descriptor, 'wb') as output, archive.extractfile(member) as source:
+                            shutil.copyfileobj(source, output, 65536)
+                            os.fchmod(output.fileno(), member.mode & 0o777)
+                    elif member.issym():
+                        os.symlink(member.linkname, leaf, dir_fd=parent)
+                    else:
+                        raise HTTPException(422, 'Der Ordner enthält einen nicht unterstützten Dateityp.')
+            for name, mode in reversed(directories):
+                with self.parent(name) as (parent, leaf):
+                    descriptor = os.open(leaf, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                    try:
+                        os.fchmod(descriptor, mode)
+                    finally:
+                        os.close(descriptor)
+        # Consume the HTTP terminator before publishing the imported tree.
+        while stream.readinto(bytearray(65536)):
+            pass
 
     @contextmanager
     def parent(self, value, *, create=False):

@@ -2,16 +2,23 @@
 from typing import Literal
 from uuid import UUID
 from contextlib import ExitStack
+import time
 import os
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from .auth import current_user
-from .code_project_access import authorized, current_reader
+from .devices import device_user
+from .code_project_access import authorized, current_reader, materials
 from .code_runtime_client import endpoint, request as runtime
+from .code_native_turns import Turn
 
 router = APIRouter(prefix='/api/code-library')
+
+
+def principal(request: Request):
+    return device_user(request) if request.url.path.startswith('/bridge/') else current_user(request)
 
 
 class Create(BaseModel):
@@ -25,24 +32,86 @@ class Open(BaseModel):
     mode: Literal['plan', 'build'] = 'build'
 
 
+@router.get('/{identity}/runtime/info')
+def info(identity: UUID, user=Depends(principal)):
+    with authorized(identity, user) as (_, entry):
+        return {key: entry[key] for key in ('id', 'revision', 'title')}
+
+
 @router.post('/{identity}/runtime/create')
-def create(identity: UUID, body: Create, user=Depends(current_user)):
-    with authorized(identity, user, revision=body.entry_revision):
-        return runtime(user['id'], identity, 'POST', 'create', {'remote': body.remote})
+def create(identity: UUID, body: Create, user=Depends(principal)):
+    with authorized(identity, user, revision=body.entry_revision) as (db, _):
+        existing = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
+        if existing:
+            return existing
+        result = runtime(user['id'], identity, 'POST', 'create', {'remote': body.remote})
+        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
+                   (identity, user['id'], result['head']))
+        return result
 
 
 @router.post('/{identity}/runtime/open')
-def open_project(identity: UUID, body: Open, user=Depends(current_user)):
+def open_project(identity: UUID, body: Open, user=Depends(principal)):
     with authorized(identity, user):
         return runtime(user['id'], identity, 'POST', 'open', {'configuration': {
             'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}},
             'mode': body.mode, 'passive': True})
 
 
+@router.post('/{identity}/runtime/mode')
+def mode(identity: UUID, body: Open, user=Depends(principal)):
+    with authorized(identity, user) as (db, _):
+        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s
+            AND t.state IN ('queued','running','waiting_approval')''', (identity,)).fetchone():
+            raise HTTPException(409, 'Bitte den laufenden Code-Auftrag zuerst beenden.')
+        return runtime(user['id'], identity, 'POST', 'open', {'configuration': {
+            'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}}, 'mode': body.mode})
+
+
+@router.post('/{identity}/runtime/turns')
+def start_turn(identity: UUID, body: Turn, user=Depends(principal)):
+    from .code_native_turns import start
+    return start(identity, body, user)
+
+
+@router.get('/{identity}/runtime/turns')
+def turns(identity: UUID, offset: int = 0, user=Depends(principal)):
+    if offset < 0:
+        raise HTTPException(422, 'Ungültige Verlaufsposition.')
+    with authorized(identity, user) as (db, _):
+        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created FROM code_native_turns n
+            JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s ORDER BY n.created DESC LIMIT 51 OFFSET %s''',
+            (identity, offset)).fetchall()
+        return dict(items=rows[:50], next=offset+50 if len(rows)>50 else None)
+
+
+class Apply(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    head: str
+    tree: str
+
+
+@router.post('/{identity}/runtime/apply')
+def apply(identity: UUID, body: Apply, user=Depends(principal)):
+    with authorized(identity, user) as (db, _):
+        project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
+        if not project or project['head'] != body.head:
+            raise HTTPException(409, 'Die gespeicherte Fassung wurde inzwischen geändert. Bitte neu laden.')
+        active = db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
+            WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval') LIMIT 1''', (identity,)).fetchone()
+        if active:
+            raise HTTPException(409, 'Bitte den laufenden Code-Auftrag zuerst beenden.')
+        result = runtime(user['id'], identity, 'POST', 'apply', body.model_dump())
+        db.execute('''UPDATE code_native_projects SET head=%s,applied_through=(SELECT max(created)
+            FROM code_native_turns WHERE entry_id=%s) WHERE entry_id=%s''', (result['head'], identity, identity))
+        return result
+
+
 @router.api_route('/{identity}/runtime/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
-async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(current_user)):
+async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(principal)):
     root = path.split('/')[0]
-    if root not in ('tree', 'file', 'status', 'diff', 'apply', 'engine', 'jobs'):
+    preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
+    if root not in ('tree', 'file', 'status', 'diff', 'engine', 'jobs') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
     # A model turn always comes from the durable producer and worker, never this proxy.
     if root == 'engine' and request.method != 'GET':
@@ -59,27 +128,112 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
     for key in ('content-type', 'content-length', 'if-match', 'x-executable'):
         if key in request.headers:
             headers[key] = request.headers[key]
+    if preview:
+        for key in ('accept', 'range', 'cookie', 'origin', 'x-lumen-preview-host', 'x-lumen-app-authorization'):
+            if key in request.headers:
+                headers[key] = request.headers[key]
+        if request.headers.get('x-lumen-app-cookie'):
+            headers['Cookie'] = request.headers['x-lumen-app-cookie']
     http = httpx.AsyncClient(base_url='http://127.0.0.1:8033', timeout=None)
     authority = ExitStack()
+    lineage = None
+
+    def check():
+        with authorized(identity, user) as (db, _):
+            if lineage is not None:
+                materials(db, identity, user, lineage=lineage)
+
+    async def incoming():
+        checked = time.monotonic()
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            if time.monotonic() - checked >= 1:
+                check()
+                checked = time.monotonic()
+            yield chunk
+        # Retain authority only across the atomic replacement, not the whole transfer.
+        if request.method != 'GET':
+            authority.enter_context(authorized(identity, user))
+
     try:
-        db, _ = authority.enter_context(authorized(identity, user))
+        with authorized(identity, user) as (db, _):
+            pieces = path.split('/')
+            if len(pieces) >= 4 and pieces[:2] == ['engine','session'] and pieces[3] == 'message':
+                lineage = materials(db, identity, user, session=pieces[2])
+            project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
+            if not project:
+                raise HTTPException(409, 'Bitte zuerst einen Projektordner anlegen oder importieren.')
+            headers['X-Lumen-Code-Head'] = project['head']
         upstream = await http.send(http.build_request(request.method,
             endpoint(user['id'], identity, path) + ('?' + request.url.query if request.url.query else ''),
-            headers=headers, content=request.stream()), stream=True)
-        response_headers = {key: upstream.headers[key] for key in ('content-type', 'content-length', 'etag', 'link') if key in upstream.headers}
+            headers=headers, content=incoming() if request.method not in ('GET', 'HEAD') else None), stream=True)
+        authority.close()
+        check()
+        allowed = ('content-type', 'content-length', 'etag', 'link')
+        if preview:
+            allowed += ('location', 'set-cookie', 'content-security-policy', 'content-range', 'accept-ranges')
+        response_headers = {key: upstream.headers[key] for key in allowed if key in upstream.headers}
         response_headers['Cache-Control'] = 'no-store'
+        response_headers['X-Content-Type-Options'] = 'nosniff'
+        if root == 'file' and request.method == 'GET':
+            response_headers['Content-Disposition'] = 'attachment'
     except BaseException:
         authority.close()
         await http.aclose()
         raise
 
     async def output():
+        checked = time.monotonic()
         try:
             async for chunk in upstream.aiter_raw():
+                if time.monotonic() - checked >= 1:
+                    check()
+                    checked = time.monotonic()
                 yield chunk
-            current_reader(db, user, result=True)
         finally:
             await upstream.aclose()
             await http.aclose()
             authority.close()
     return StreamingResponse(output(), status_code=upstream.status_code, headers=response_headers)
+
+
+bridge = APIRouter()
+
+
+@bridge.post('/bridge/code-library/{identity}/runtime/import')
+async def import_folder(identity: UUID, revision: int, request: Request, user=Depends(device_user)):
+    with authorized(identity, user, revision=revision) as (db, _):
+        if db.execute('SELECT 1 FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone():
+            raise HTTPException(409, 'Dieser Projektordner wurde bereits angelegt. Vorhandene Dateien werden nicht ersetzt.')
+    authority = ExitStack()
+    final = []
+    async def incoming():
+        checked = time.monotonic()
+        async for chunk in request.stream():
+            if time.monotonic() - checked >= 1:
+                with authorized(identity, user, revision=revision):
+                    pass
+                checked = time.monotonic()
+            yield chunk
+        final.append(authority.enter_context(authorized(identity, user, revision=revision)))
+    token = os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')
+    if len(token) < 32:
+        raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.')
+    try:
+        async with httpx.AsyncClient(base_url='http://127.0.0.1:8033', timeout=None) as http:
+            response = await http.post(endpoint(user['id'], identity, 'import'), content=incoming(),
+                                       headers={'Authorization': 'Bearer ' + token})
+            value = response.json()
+            if not response.is_success:
+                raise HTTPException(response.status_code, value.get('detail', 'Ordnerimport fehlgeschlagen.'))
+            db, _ = final[0]
+            db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
+                       (identity, user['id'], value['head']))
+            return value
+    finally:
+        authority.close()
+
+
+for route in router.routes:
+    bridge.add_api_route(route.path.replace('/api/', '/bridge/', 1), route.endpoint, methods=list(route.methods))

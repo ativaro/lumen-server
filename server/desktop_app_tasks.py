@@ -20,7 +20,7 @@ def _proof(user):
 def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
     from .desktop_app_session import origin
     try:
-        from .code_project_runs import task_origin
+        from .code_project_access import task_origin
         if task_origin(db, identity):
             if request_access:
                 check_reader(db, user)
@@ -156,11 +156,11 @@ def read_result(db, identity, user, *, area='tasks'):
     from .audio_app_access import read_task as audio_read, task_guard as audio_guard
     if user.get('desktop_app') == 'audio':
         return audio_read(db, identity, user, area=area)
-    from .code_project_runs import task_origin
-    if task_origin(db, identity):
+    from .code_project_access import task_origin
+    if task_origin(db, identity, executing=False):
         if user.get('desktop_app') not in (None,'code'):raise Denied()
         check_reader(db, user, area=area)
-        # Coding artifacts use verified JSON transport, not the pure-text contract.
+        # Project files use the separately authorized binary transport.
         return area != 'artifacts'
     if user.get('desktop_app')=='code':
         if db.execute("SELECT 1 FROM tasks WHERE id=%s AND kind='compose_pdf'", (identity,)).fetchone():

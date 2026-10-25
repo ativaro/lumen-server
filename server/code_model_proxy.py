@@ -43,6 +43,16 @@ async def forward(request, provider, check):
     except httpx.HTTPError:
         await client.aclose()
         return Response('Der Modellanbieter ist nicht erreichbar.', status_code=502)
+    if not upstream.is_success:
+        try:
+            content = await upstream.aread()
+            check()
+            return Response(content.replace(key.encode(), b'[redacted]') if key else content,
+                            status_code=upstream.status_code,
+                            media_type=upstream.headers.get('content-type', 'application/json'))
+        finally:
+            await upstream.aclose()
+            await client.aclose()
 
     async def content():
         checked = time.monotonic()

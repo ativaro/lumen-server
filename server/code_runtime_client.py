@@ -22,7 +22,15 @@ def client():
 def request(owner, identity, method, path, value=None):
     try:
         with client() as http:
-            response = http.request(method, endpoint(owner, identity, path), json=value)
+            headers = {}
+            if path != 'create':
+                from .db import connection
+                with connection(owner) as db:
+                    project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
+                if not project:
+                    raise HTTPException(409, 'Bitte zuerst einen Projektordner anlegen oder importieren.')
+                headers['X-Lumen-Code-Head'] = project['head']
+            response = http.request(method, endpoint(owner, identity, path), json=value, headers=headers)
             if not response.is_success:
                 detail = response.json().get('detail', 'Der Projektvorgang wurde nicht abgeschlossen.')
                 raise HTTPException(response.status_code, detail)

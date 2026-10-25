@@ -200,7 +200,7 @@ def create_item(project_id: UUID, body: CreateItem, user=Depends(current_user)):
         return insert_item(db, project_id, body, user)
 
 
-def insert_item(db, project_id, body, user):
+def insert_item(db, project_id, body, user, *, notes=None):
     from .mobile_devices import lock
     lock(db,user,'projects')
     collection(db, project_id, write=True)
@@ -208,7 +208,7 @@ def insert_item(db, project_id, body, user):
     root(db, project_id, items)
     if body.id in items:
         saved = items[body.id]
-        if all(saved[k] == v for k, v in body.model_dump().items()):
+        if all(saved[k] == v for k, v in body.model_dump().items()) and (notes is None or saved['notes'] == notes):
             return visible_item(db, saved, user)
         raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
     if len(items) >= 1000:
@@ -218,9 +218,9 @@ def insert_item(db, project_id, body, user):
     if parent["kind"] not in (("project",) if body.kind == "initiative" else ("project", "initiative") if body.kind == "manual" else ("initiative",)):
         raise HTTPException(400, "Aufgaben gehören in ein Vorhaben; Vorhaben gehören in ein Projekt.")
     row = db.execute(
-        """INSERT INTO project_items(id,project_id,parent_id,kind,title)
-        VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *""",
-        (body.id, project_id, body.parent_id, body.kind, body.title),
+        """INSERT INTO project_items(id,project_id,parent_id,kind,title,notes)
+        VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *""",
+        (body.id, project_id, body.parent_id, body.kind, body.title, notes or ''),
     ).fetchone()
     if not row:
         raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")

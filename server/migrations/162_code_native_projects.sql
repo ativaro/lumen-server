@@ -15,7 +15,7 @@ GRANT SELECT,INSERT ON code_native_projects TO lumen_app;
 GRANT UPDATE(head,applied_through) ON code_native_projects TO lumen_app;
 
 CREATE TABLE code_native_turns (
- task_id uuid PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ task_id uuid PRIMARY KEY REFERENCES tasks(id),
  entry_id uuid NOT NULL,
  owner_id uuid NOT NULL REFERENCES users(id),
  entry_revision integer NOT NULL CHECK(entry_revision>0),
@@ -32,6 +32,22 @@ CREATE POLICY code_native_read ON code_native_turns FOR SELECT
  USING(owner_id=lumen_uid() AND lumen_code_account_active());
 REVOKE ALL ON code_native_turns FROM PUBLIC,lumen_app;
 GRANT SELECT ON code_native_turns TO lumen_app;
+
+CREATE TABLE code_native_task_inserts (
+ task_id uuid PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ created_xact xid8 NOT NULL
+);
+REVOKE ALL ON code_native_task_inserts FROM PUBLIC,lumen_app;
+CREATE FUNCTION lumen_record_code_native_insert() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
+BEGIN
+ INSERT INTO code_native_task_inserts VALUES(NEW.id,pg_current_xact_id());
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION lumen_record_code_native_insert() FROM PUBLIC;
+CREATE TRIGGER code_native_insert AFTER INSERT ON tasks
+FOR EACH ROW WHEN(NEW.kind='assistant' AND NEW.idempotency_key LIKE 'code-native:%')
+EXECUTE FUNCTION lumen_record_code_native_insert();
 
 CREATE FUNCTION lumen_code_native_contract(job tasks, entry code_library, mode_value text, session_value text)
 RETURNS bytea LANGUAGE sql STABLE SET search_path=public,pg_temp AS $$
@@ -52,7 +68,7 @@ RETURNS bytea LANGUAGE sql STABLE SET search_path=public,pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION lumen_code_native_contract(tasks,code_library,text,text) FROM PUBLIC;
 
-CREATE FUNCTION lumen_lock_code_native_turn(identity uuid) RETURNS boolean
+CREATE FUNCTION lumen_lock_code_native_turn(identity uuid, executing boolean DEFAULT true) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $$
 DECLARE proof code_native_turns; job tasks; item code_library;
 BEGIN
@@ -68,15 +84,17 @@ BEGIN
  END IF;
  SELECT * INTO item FROM code_library WHERE id=proof.entry_id FOR SHARE;
  SELECT * INTO job FROM tasks WHERE id=identity FOR SHARE;
- IF item.id IS NULL OR job.id IS NULL OR item.revision<>proof.entry_revision
- OR job.tool_device_id IS DISTINCT FROM proof.device_id
+ IF item.id IS NULL OR job.id IS NULL OR executing AND item.revision<>proof.entry_revision THEN
+  RAISE EXCEPTION 'code entry changed' USING ERRCODE='42501'; END IF;
+ item.revision:=proof.entry_revision;
+ IF job.tool_device_id IS DISTINCT FROM proof.device_id
  OR lumen_code_native_contract(job,item,proof.mode,proof.session_id) IS DISTINCT FROM proof.contract_hash THEN
   RAISE EXCEPTION 'code turn contract changed' USING ERRCODE='42501'; END IF;
  PERFORM lumen_lock_data_owner(job.data_owner,true);
  RETURN true;
 END $$;
-REVOKE ALL ON FUNCTION lumen_lock_code_native_turn(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION lumen_lock_code_native_turn(uuid) TO lumen_app;
+REVOKE ALL ON FUNCTION lumen_lock_code_native_turn(uuid,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION lumen_lock_code_native_turn(uuid,boolean) TO lumen_app;
 
 CREATE FUNCTION lumen_bind_code_native_turn(identity uuid, entry_value uuid, mode_value text,
  session_value text, device_value uuid, revision_value integer, csrf_value text) RETURNS boolean
@@ -91,6 +109,8 @@ BEGIN
    AND device_id IS NULL AND expires>clock_timestamp() FOR SHARE) THEN
    RAISE EXCEPTION 'current browser authority required' USING ERRCODE='42501'; END IF;
  ELSE
+  IF revision_value IS NULL OR revision_value<1 THEN
+   RAISE EXCEPTION 'original device revision required' USING ERRCODE='42501'; END IF;
   PERFORM lumen_lock_code_workflow_device(device_value,revision_value);
   PERFORM lumen_lock_code_area(device_value,'artifacts');
  END IF;
@@ -99,7 +119,7 @@ BEGIN
  proof:=lumen_code_native_contract(job,item,mode_value,session_value);
  IF proof IS NULL OR job.tool_device_id IS DISTINCT FROM device_value
  OR job.state<>'queued' OR job.generation<>1 OR NOT EXISTS(
-  SELECT 1 FROM desktop_app_task_inserts WHERE task_id=identity AND created_xact=pg_current_xact_id()) THEN
+  SELECT 1 FROM code_native_task_inserts WHERE task_id=identity AND created_xact=pg_current_xact_id()) THEN
   RAISE EXCEPTION 'code turn must be created atomically' USING ERRCODE='42501'; END IF;
  INSERT INTO code_native_turns(task_id,entry_id,owner_id,entry_revision,mode,session_id,
   device_id,permissions_revision,contract_hash)

@@ -13,9 +13,13 @@ type Source = Attachment & {supported: boolean; reason: string};
 export function ContextPicker({
   value,
   change,
+  maxItems = 20,
+  completeCopies = false,
 }: {
   value: Attachment[];
   change: (value: Attachment[]) => void;
+  maxItems?: number | null;
+  completeCopies?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -155,18 +159,18 @@ export function ContextPicker({
                   type="radio"
                   name="context-mode"
                   checked={mode === "copy"}
-                  disabled={selected.truncated}
+                  disabled={selected.truncated && !completeCopies}
                   onChange={() => setMode("copy")}
                 />
                 {tr(
-                  "Kopie: diese Fassung im Auftrag speichern; Änderungen oder Löschen der Quelle entfernen die Kopie nicht",
+                  "Textkopie: den gelesenen Inhalt im Auftrag speichern; Änderungen oder Löschen der Quelle entfernen die Textkopie nicht",
                 )}
               </label>
             </fieldset>
             <button
               type="button"
               className="primary"
-              disabled={value.length >= 20 || (mode === "copy" && selected.truncated)}
+              disabled={(maxItems !== null && value.length >= maxItems) || (mode === "copy" && selected.truncated && !completeCopies)}
               onClick={() => {
                 change([
                   ...value.filter((v) => v.id !== selected.id || v.kind !== selected.kind),

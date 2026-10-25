@@ -1,6 +1,7 @@
 """Project runtime service. No database, account configuration or service keys are mounted."""
 import base64
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -37,6 +38,12 @@ class Projects:
         self.engines = {}
         self.jobs = {}
         self.lock = threading.RLock()
+        # Linux parent-death signals follow the spawning thread, not just its process.
+        self.spawner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='project-parent')
+
+    def spawn(self, command, log):
+        return self.spawner.submit(subprocess.Popen, command, stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=log).result()
 
     def project(self, actor, identity, *, saved_head=None):
         actor, identity = str(UUID(actor)), str(UUID(identity))
@@ -121,7 +128,7 @@ class Projects:
                 ['/usr/local/bin/python', '/runner/code_engine.py', str(repo.root), str(port),
                  str(broker_port) if broker_port else '', str(model_port) if model_port else ''], env=environment, mode=mode)
             with (repo.root / 'engine.log').open('ab', buffering=0) as log:
-                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                process = self.spawn(command, log)
             value = dict(process=process, port=port, preview_port=preview_port, password=password,
                          fingerprint=fingerprint, mode=mode)
             self.engines[str(repo.root)] = value
@@ -163,11 +170,10 @@ class Projects:
         logs.mkdir(mode=0o700, exist_ok=True)
         path = logs / (identity + '.log')
         with path.open('wb', buffering=0) as log:
-            process = subprocess.Popen(self.command(repo.root, repo.working,
+            process = self.spawn(self.command(repo.root, repo.working,
                 ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command],
                 env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'build',
-                     'PORT': str(engine['preview_port'])}),
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+                     'PORT': str(engine['preview_port'])}), log)
         value = dict(id=identity, command=command, process=process, path=path)
         self.jobs.setdefault(str(repo.root), {})[identity] = value
         return identity
@@ -189,6 +195,7 @@ class Projects:
 
 
 class Handler(BaseHTTPRequestHandler):
+    rbufsize = 0
     protocol_version = 'HTTP/1.1'
 
     def log_message(self, *_):
@@ -216,7 +223,7 @@ class Handler(BaseHTTPRequestHandler):
                         raise HTTPException(400, 'Die Dateiübertragung wurde unterbrochen.')
                     size -= len(chunk)
                     yield chunk
-                if self.rfile.read(2) != b'\r\n':
+                if self.rfile.readline(3) != b'\r\n':
                     raise HTTPException(400, 'Ungültige Dateiübertragung.')
         else:
             size = int(self.headers.get('Content-Length', '0'))
@@ -242,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(chunk)
 
     def route(self):
+        self.close_connection = True
         if not secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + self.server.token):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
@@ -253,6 +261,14 @@ class Handler(BaseHTTPRequestHandler):
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
         query = urllib.parse.parse_qs(url.query)
+        if action == 'preview':
+            try:
+                from .code_preview_runtime import serve
+            except ImportError:
+                from code_preview_runtime import serve
+            return serve(self, repo, url)
+        if action == 'import' and self.command == 'POST':
+            return self.json(200, dict(head=repo.create(archive=self.chunks())))
         if action == 'file':
             path = query.get('path', [''])[0]
             if self.command == 'PUT':
@@ -288,6 +304,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == 'status' and self.command == 'GET':
             engine = self.server.projects.engines.get(str(repo.root))
             return self.json(200, dict(head=repo.head(), changes=repo.changes(),
+                                      mode=engine['mode'] if engine else None,
                                       preview_port=engine['preview_port'] if engine else None))
         if action == 'diff' and self.command == 'GET':
             tree = repo.tree()
@@ -352,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self.json(500, dict(detail='Der Projektvorgang wurde nicht abgeschlossen.'))
 
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_route
+    do_GET = do_HEAD = do_OPTIONS = do_POST = do_PUT = do_PATCH = do_DELETE = handle_route
 
 
 def main():

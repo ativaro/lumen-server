@@ -8,6 +8,37 @@ from fastapi import HTTPException
 from server.code_repository import Repository
 
 
+def test_folder_import_keeps_empty_folders_modes_and_links(repository):
+    import io, tarfile
+    content = io.BytesIO()
+    with tarfile.open(fileobj=content, mode='w') as archive:
+        folder = tarfile.TarInfo('empty'); folder.type = tarfile.DIRTYPE; folder.mode = 0o755
+        archive.addfile(folder)
+        script = tarfile.TarInfo('start.sh'); script.size = 10; script.mode = 0o755
+        archive.addfile(script, io.BytesIO(b'#!/bin/sh\n'))
+        link = tarfile.TarInfo('start'); link.type = tarfile.SYMTYPE; link.linkname = 'start.sh'
+        archive.addfile(link)
+    data = content.getvalue()
+    repository.create(archive=(data[n:n+333] for n in range(0, len(data), 333)))
+    assert (repository.working / 'empty').is_dir()
+    assert (repository.working / 'start.sh').stat().st_mode & 0o111
+    assert (repository.working / 'start').readlink().as_posix() == 'start.sh'
+
+
+def test_folder_import_cannot_extract_through_a_link(repository, tmp_path):
+    import io, tarfile
+    content = io.BytesIO()
+    with tarfile.open(fileobj=content, mode='w') as archive:
+        link = tarfile.TarInfo('outside'); link.type = tarfile.SYMTYPE; link.linkname = str(tmp_path)
+        archive.addfile(link)
+        file = tarfile.TarInfo('outside/escape'); file.size = 1
+        archive.addfile(file, io.BytesIO(b'x'))
+    with pytest.raises(HTTPException):
+        repository.create(archive=[content.getvalue()])
+    assert not (tmp_path / 'escape').exists()
+    assert not (repository.root / '.ready').exists()
+
+
 @pytest.fixture
 def repository(tmp_path):
     # Only synthetic Git trees run locally; production must provide the isolated runner.

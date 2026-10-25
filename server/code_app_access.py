@@ -174,13 +174,16 @@ def cancel_block_child(db,run,identity,user):
 def reader(db, user, *, area='tasks'):
     if area not in ('tasks','artifacts'):
         raise HTTPException(403, 'Dieser Code-Ergebnisbereich ist nicht freigegeben.')
-    from .code_project_results import current_reader
+    from .code_project_access import current_reader
     current_reader(db,user,result=area=='artifacts')
     device(db,user)
 
 
 def read_task(db, identity, user, *, area='tasks'):
     reader(db,user,area=area)
+    from .code_project_access import task_origin
+    if task_origin(db, identity, executing=False):
+        return True
     tool_bound=tool_guard(db,identity)
     from .code_library import task_entries
     task=db.execute('SELECT actor_id FROM tasks WHERE id=%s', (identity,)).fetchone()

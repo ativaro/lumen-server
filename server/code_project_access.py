@@ -118,17 +118,17 @@ def authorized(identity, user, *, revision=None):
         current_reader(db, user, result=True)
 
 
-def task_origin(db, identity):
+def task_origin(db, identity, *, executing=True):
     from psycopg.errors import InsufficientPrivilege
     role = db.execute('SELECT current_role AS role').fetchone()['role']
     if role != 'lumen_app':
         with db.transaction():
             db.execute('SET LOCAL ROLE lumen_app')
-            valid = task_origin(db, identity)
+            valid = task_origin(db, identity, executing=executing)
             db.execute(sql.SQL('SET LOCAL ROLE {}').format(sql.Identifier(role)))
             return valid
     try:
-        value = db.execute('SELECT lumen_lock_code_native_turn(%s) AS valid', (identity,)).fetchone()['valid']
+        value = db.execute('SELECT lumen_lock_code_native_turn(%s,%s) AS valid', (identity, executing)).fetchone()['valid']
     except InsufficientPrivilege:
         raise HTTPException(403, 'Die Code-Auftragsfreigabe wurde geändert oder entzogen.') from None
     if value:
@@ -137,3 +137,30 @@ def task_origin(db, identity):
         if item['project_id']:
             project_access(db, item['project_id'])
     return value
+
+
+def materials(db, identity, user=None, *, session=None, lineage=None):
+    """A replay rechecks the sources in its native session and parent sessions."""
+    from .context import validate
+    from .code_app_access import source_access, device
+    from .code_runtime_client import request
+    if lineage is None:
+        owner = user['id'] if user else db.execute('SELECT lumen_uid() AS id').fetchone()['id']
+        lineage = []
+        while session:
+            if session in lineage:
+                raise HTTPException(409, 'Die Gesprächszuordnung ist widersprüchlich.')
+            lineage.append(session)
+            session = request(owner, identity, 'GET', 'engine/session/' + session).get('parentID')
+    for session in lineage:
+        rows = db.execute('''SELECT n.task_id,t.attachments,t.data_owner FROM code_native_turns n
+            JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND n.session_id=%s''',
+            (identity, session)).fetchall()
+        for row in rows:
+            if not db.execute('SELECT lumen_lock_code_native_turn(%s,false) AS valid', (row['task_id'],)).fetchone()['valid']:
+                raise HTTPException(403, 'Die ursprüngliche Code-Materialfreigabe ist nicht mehr gültig.')
+            validate(db, row['attachments'], destination=row['data_owner'])
+            if user and user.get('device_id'):
+                references = [ref for ref in row['attachments'] if ref['mode'] == 'reference']
+                source_access(db, device(db, user), [], references)
+    return lineage

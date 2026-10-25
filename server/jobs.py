@@ -287,7 +287,7 @@ def _replay(db, body, user, request_hash):
     return replay
 
 
-def submit(body, user, *, transaction=None, snapshots=None):
+def submit(body, user, *, transaction=None, snapshots=None, native_code=False):
     if user.get('desktop_app')=='projects':
         from .project_app_access import followup
         with nullcontext(transaction) if transaction is not None else connection(user['id']) as db:
@@ -317,7 +317,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 (body.photo_import_id,),
             ).fetchone():
                 raise HTTPException(409, "Dieser Import läuft bereits.")
-        if not body.photo_background:
+        if not body.photo_background and not native_code:
             check_limits(db, user["id"], body.data_owner)
         if body.kind in ("radio_script", "meeting_summary"):
             from .routines import validate_sources

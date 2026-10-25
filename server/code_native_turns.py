@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .context import ContextRef
 from .db import connection
-from .code_project_access import authorized, task_origin
+from .code_project_access import authorized, task_origin, materials as session_materials
 from .code_runtime_client import request as runtime
 from .jobs import NewTask, submit, public_task
 
@@ -33,6 +33,7 @@ def start(identity, body, user):
     from .content import personal_owner
     with authorized(identity, user, revision=body.entry_revision) as (db, _), request(db, user) as principal:
         runtime(user['id'], identity, 'GET', 'engine/session/' + body.session_id)
+        session_materials(db, identity, user, session=body.session_id)
         if user.get('device_id'):
             source_access(db, principal, [], [ref.model_dump(mode='json') for ref in body.attachments])
         key = 'code-native:' + str(identity) + ':' + str(body.idempotency_key)
@@ -48,7 +49,7 @@ def start(identity, body, user):
         destination = personal_owner(user)
         snapshots = prepare(db, body.attachments, destination=destination) if not existing else None
         job = submit(CodeTask(prompt=body.prompt, attachments=body.attachments, idempotency_key=key,
-                              data_owner=destination), delegated, transaction=db, snapshots=snapshots)
+                              data_owner=destination), delegated, transaction=db, snapshots=snapshots, native_code=True)
         if not existing:
             db.execute('SELECT lumen_bind_code_native_turn(%s,%s,%s,%s,%s,%s,%s)',
                 (job['id'], identity, body.mode, body.session_id, user.get('device_id'),
@@ -64,6 +65,7 @@ def process(task, check, progress):
     with connection(task['actor_id']) as db:
         task_origin(db, task['id'])
         turn = db.execute('SELECT * FROM code_native_turns WHERE task_id=%s', (task['id'],)).fetchone()
+        lineage = session_materials(db, turn['entry_id'], session=turn['session_id'])
         materials = [{'id': row['id'], 'kind': row['kind'], 'revision': row['revision'],
                       'title': row['title']} for row in task['attachments']]
     caller_check = check
@@ -73,6 +75,7 @@ def process(task, check, progress):
         caller_check()
         with connection(task['actor_id']) as db:
             task_origin(db, task['id'])
+            session_materials(db, turn['entry_id'], lineage=lineage)
         if engine.load_config(task['actor_id']) != configuration:
             raise RuntimeError('Die Modellanbindung wurde geändert. Bitte erneut senden.')
         if configuration.get('base_url') and not engine.provider_origin_allowed(configuration['base_url']):

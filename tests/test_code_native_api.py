@@ -1,0 +1,198 @@
+"""Actual PostgreSQL contracts and isolated OpenCode, without a model-provider key."""
+import hashlib
+import os
+from uuid import uuid4
+import pytest
+from server.db import connection
+from test_auth import account
+from fastapi.testclient import TestClient
+from server.app import app
+
+pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reason='requires private test runtime')
+
+
+def test_complete_project_edit_session_and_explicit_apply(isolated_database):
+    client, user = account()
+    foreign, _ = account()
+    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic native app'}).json()
+    base = '/api/code-library/' + entry['id'] + '/runtime'
+    response = client.post(base + '/create', json={'entry_revision': entry['revision']})
+    assert response.status_code == 200, response.text
+    original = response.json()['head']
+    assert foreign.get(base + '/status').status_code in (403, 404)
+    data = bytes(range(256)) * 40000
+    response = client.put(base + '/file?path=assets/full.bin', content=data,
+                          headers={'Content-Type': 'application/octet-stream'})
+    assert response.status_code == 200, response.text
+    assert response.json()['sha256'] == hashlib.sha256(data).hexdigest()
+    assert client.get(base + '/file?path=assets/full.bin').content == data
+    assert client.put(base + '/file?path=.env.example', content=b'EXAMPLE=1').status_code == 200
+    assert client.put(base + '/file?path=.env.example', content=b'conflict').status_code == 409
+    assert client.get(base + '/status').json()['head'] == original
+    diff = client.get(base + '/diff').json()
+    assert diff['head'] == original and '.env.example' in diff['output']
+    applied = client.post(base + '/apply', json={'head': original, 'tree': diff['tree']})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()['head'] != original
+    assert client.post(base + '/apply', json={'head': original, 'tree': diff['tree']}).status_code == 409
+    source = client.get(base + '/file?path=.env.example')
+    note = {'operation_id': str(uuid4()), 'kind': 'note', 'path': '.env.example',
+            'sha256': source.headers['etag'], 'title': 'Reviewed real project result', 'body': source.text}
+    response = client.post(base + '/result', json=note)
+    assert response.status_code == 200, response.text
+    saved = response.json()['item']
+    assert saved['body'] == 'EXAMPLE=1' and saved['ai_allowed'] is False
+    assert client.post(base + '/result', json=note).json()['item']['id'] == saved['id']
+    project = client.post('/api/project-collections', json={'id': str(uuid4()), 'title': 'Code result project'}).json()
+    assert project['id'] in [item['id'] for item in client.get(base + '/targets').json()['items']]
+    response = client.post(base + '/result', json={**note, 'operation_id': str(uuid4()), 'kind': 'task', 'project_id': project['id']})
+    assert response.status_code == 200, response.text
+    assert response.json()['item']['notes'] == 'EXAMPLE=1'
+    assert client.post(base + '/result', json={**note, 'sha256': '0'*64}).status_code == 409
+    response = client.post(base + '/open', json={'mode': 'build'})
+    assert response.status_code == 200, response.text
+    session = client.post(base + '/engine/session', json={'title': 'Native persistent conversation'})
+    assert session.status_code == 200, session.text
+    identity = session.json()['id']
+    response = client.post(base + '/turns', json={'entry_revision': entry['revision'], 'prompt': 'Explain this project.',
+        'session_id': identity, 'idempotency_key': str(uuid4()), 'mode': 'plan'})
+    assert response.status_code == 200, response.text
+    task = response.json()
+    assert task['state'] == 'queued'
+    assert client.get('/api/tasks/' + task['id']).status_code == 200
+    with connection(user['id']) as db:
+        assert db.execute('SELECT lumen_lock_code_native_turn(%s) valid', (task['id'],)).fetchone()['valid']
+        assert db.execute('SELECT session_id FROM code_native_turns WHERE task_id=%s', (task['id'],)).fetchone()['session_id'] == identity
+    assert client.post(base + '/engine/session/' + identity + '/message', json={'parts': []}).status_code == 403
+    assert client.get(base + '/engine/config').status_code == 404
+
+
+def device(client):
+    response = client.post('/api/devices', json={'name': 'Synthetic native Code', 'capabilities': ['tasks', 'artifacts']})
+    assert response.status_code == 200, response.text
+    value = response.json()
+    path = '/api/devices/' + value['id'] + '/data-access'
+    response = client.put(path, json={'areas': ['code', 'tasks', 'artifacts'], 'revision': client.get(path).json()['revision']})
+    assert response.status_code == 200, response.text
+    return value, TestClient(app, headers={'Authorization': 'Bearer ' + value['token']})
+
+
+def test_native_complete_folder_preview_assets_and_revocation(isolated_database):
+    import io, tarfile, time
+    client, _ = account()
+    paired, native = device(client)
+    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic complete folder'}).json()
+    base = '/bridge/code-library/' + entry['id']
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode='w') as archive:
+        for name, data in [('index.html', b'<script type="module" src="/src/main.js"></script>'),
+                           ('src/main.js', b'document.body.textContent="Whole app"'), ('.git/config', b'[core]\nrepositoryformatversion = 0\n')]:
+            item = tarfile.TarInfo(name); item.size = len(data); item.mode = 0o755
+            archive.addfile(item, io.BytesIO(data))
+        item = tarfile.TarInfo('empty'); item.type = tarfile.DIRTYPE
+        archive.addfile(item)
+    response = native.post(base + '/runtime/import?revision=1', content=stream.getvalue(), headers={'Content-Type': 'application/x-tar'})
+    assert response.status_code == 200, response.text
+    assert native.post(base + '/runtime/open', json={'mode': 'build'}).status_code == 200
+    response = native.post(base + '/runtime/jobs', json={'command': 'python -m http.server "$PORT" --bind 127.0.0.1'})
+    assert response.status_code == 200, response.text
+    response_job_id = response.json()['id']
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            response = native.get(base + '/preview/')
+            if response.status_code == 200 or time.monotonic() > deadline: break
+            time.sleep(.1)
+        assert response.status_code == 200, response.text
+        assert b'/src/main.js' in response.content
+        assert native.get(base + '/preview/src/main.js').content == b'document.body.textContent="Whole app"'
+        assert client.get(base + '/preview/').status_code == 401
+        assert native.delete(base + '/runtime/jobs/' + response_job_id).status_code == 200
+        websocket = b'''import asyncio,os
+from websockets.asyncio.server import serve
+async def echo(socket):
+    await socket.send("ready")
+    async for message in socket:
+        await socket.send(message)
+async def main():
+    async with serve(echo,"127.0.0.1",int(os.environ["PORT"]),compression=None):
+        await asyncio.Future()
+asyncio.run(main())
+'''
+        assert native.put(base + '/runtime/file?path=ws.py', content=websocket).status_code == 200
+        response = native.post(base + '/runtime/jobs', json={'command': 'python ws.py'})
+        assert response.status_code == 200, response.text
+        deadline = time.monotonic() + 10
+        while native.get(base + '/preview/').status_code != 426 and time.monotonic() < deadline:
+            time.sleep(.1)
+        with native.websocket_connect(base + '/preview/') as socket:
+            assert socket.receive_text() == 'ready'
+            socket.send_text('Live application connection')
+            assert socket.receive_text() == 'Live application connection'
+        path = '/api/devices/' + paired['id'] + '/data-access'
+        assert client.put(path, json={'areas': ['tasks', 'artifacts'], 'revision': client.get(path).json()['revision']}).status_code == 200
+        assert native.get(base + '/preview/').status_code == 403
+    finally:
+        # The disposable runtime container owns all fixture processes and is removed after this suite.
+        pass
+
+
+def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
+    import json, ssl, subprocess, threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from server import engine
+    from server.code_native_turns import process
+    client, user = account()
+    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic model project'}).json()
+    base = '/api/code-library/' + entry['id'] + '/runtime'
+    assert client.post(base + '/create', json={'entry_revision': 1}).status_code == 200
+    assert client.post(base + '/open', json={'mode': 'build'}).status_code == 200
+    session = client.post(base + '/engine/session', json={'title': 'Real native tool loop'}).json()['id']
+    requests = []
+    class Provider(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append((self.headers.get('Authorization'), body))
+            tool_result = any(message['role'] == 'tool' for message in body['messages'])
+            delta = {'content': 'The full app file has been written.'} if tool_result else {'tool_calls': [{
+                'index': 0, 'id': 'call_native_write', 'type': 'function', 'function': {'name': 'write',
+                'arguments': json.dumps({'filePath': '/code-projects/' + str(user['id']) + '/' + entry['id'] + '/working/index.html',
+                                         'content': '<h1>Actual native tool output</h1>'})}}]}
+            data = {'id': 'chatcmpl-native', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'test',
+                    'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]}
+            finish = {**data, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop' if tool_result else 'tool_calls'}],
+                      'usage': {'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20}}
+            raw = ('data: ' + json.dumps(data) + '\n\ndata: ' + json.dumps(finish) + '\n\ndata: [DONE]\n\n').encode()
+            self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    cert, key = tmp_path / 'cert.pem', tmp_path / 'key.pem'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=localhost',
+                    '-addext', 'subjectAltName=IP:127.0.0.1', '-days', '1', '-keyout', str(key), '-out', str(cert)],
+                   check=True, capture_output=True)
+    provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert, key)
+    provider.socket = tls.wrap_socket(provider.socket, server_side=True)
+    thread = threading.Thread(target=provider.serve_forever, daemon=True); thread.start()
+    monkeypatch.setenv('SSL_CERT_FILE', str(cert))
+    monkeypatch.setattr(engine, 'provider_origin_allowed', lambda url: url == 'https://127.0.0.1:' + str(provider.server_port) + '/v1')
+    configuration = {'model': 'fixture/test', 'api_key': 'synthetic-provider-key-stays-in-api',
+                     'base_url': 'https://127.0.0.1:' + str(provider.server_port) + '/v1'}
+    with connection() as db:
+        db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)',
+                   (user['id'], engine.cipher().encrypt(json.dumps(configuration).encode()).decode()))
+    task = client.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Write the application file.',
+        'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'build'}).json()
+    try:
+        with connection() as db:
+            task = db.execute("UPDATE tasks SET state='running',lease_until=clock_timestamp()+interval '5 minutes' WHERE id=%s RETURNING *", (task['id'],)).fetchone()
+        process(task, lambda: None, lambda message: None)
+        assert client.get(base + '/file?path=index.html').content == b'<h1>Actual native tool output</h1>'
+        assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'completed'
+        history = client.get(base + '/engine/session/' + session + '/message').json()
+        assert any(part['type'] == 'tool' and part['tool'] == 'write' for message in history for part in message['parts'])
+        assert len(requests) >= 2
+        assert all(header == 'Bearer synthetic-provider-key-stays-in-api' for header, _ in requests)
+        assert client.get(base + '/status').json()['head'] == client.get(base + '/diff').json()['head']
+    finally:
+        provider.shutdown(); provider.server_close(); thread.join(timeout=5)

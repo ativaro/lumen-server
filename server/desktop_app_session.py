@@ -218,6 +218,18 @@ def authorize(request, user):
         ('GET', '/api/translate/pdf/{identity}/{part}'), ('POST', '/api/translate/pdf/{identity}/cancel'),
     }:
         return  # The producer and result reader retain their actor transaction.
+    if app == 'code' and path in {
+        '/api/code-library/{identity}/runtime/create',
+        '/api/code-library/{identity}/runtime/open',
+        '/api/code-library/{identity}/runtime/info',
+        '/api/code-library/{identity}/runtime/mode',
+        '/api/code-library/{identity}/runtime/targets',
+        '/api/code-library/{identity}/runtime/result',
+        '/api/code-library/{identity}/runtime/turns',
+        '/api/code-library/{identity}/runtime/apply',
+        '/api/code-library/{identity}/runtime/{path:path}',
+    }:
+        return  # The canonical project handlers recheck the actual actor and device.
     if app == 'code' and (request.method, path) in {
         ('POST', '/api/code-library'), ('POST', '/api/code-library/import'), ('PUT', '/api/code-library/{identity}'),
         ('POST', '/api/code-library/clock-preview'),
