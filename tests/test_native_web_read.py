@@ -7,6 +7,7 @@ import pytest
 
 from server import assistant_tools, native_tools, web_reader
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 from test_native_tools import rpc, running
 
@@ -30,7 +31,7 @@ def test_native_public_read_is_listed_and_keeps_bound_identity_and_offset(isolat
         item = next(row for row in listing if row["name"] == "lumen_web_read")
         assert set(item["inputSchema"]["properties"]) == {"url", "offset"}
         assert item["inputSchema"]["additionalProperties"] is False
-        task.update(id=uuid4(), actor_id=uuid4(), workspace_id=uuid4())
+        task.update(id=uuid4(), actor_id=uuid4(), data_owner=DataOwner(uuid4()))
         result = rpc(native, "tools/call", dict(name="lumen_web_read", arguments=dict(url=URL, offset=12000)), 2).json()["result"]
         assert not result.get("isError")
         assert json.loads(result["content"][0]["text"]) == expected

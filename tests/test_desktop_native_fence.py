@@ -7,6 +7,7 @@ from psycopg.errors import LockNotAvailable
 from server.assistant_tools import principal
 from server.content import Document, store_document
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.mobile_devices import lock
 from test_auth import account
 from test_desktop_app_session import paired
@@ -25,7 +26,7 @@ def native_actor():
 
 def test_native_tool_principal_can_use_existing_note_writer_without_web_login():
     owner, user, device, actor = native_actor()
-    note = store_document(Document(workspace_id=user['workspace_id'], title='Native tool note'), actor)
+    note = store_document(Document(data_owner=DataOwner(user['id']), title='Native tool note'), actor)
     assert owner.get('/api/documents/' + str(note['id'])).json()['title'] == 'Native tool note'
     with connection() as db:
         assert not db.execute('SELECT 1 FROM desktop_app_logins WHERE device_id=%s', (device['id'],)).fetchone()

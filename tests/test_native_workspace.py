@@ -3,7 +3,7 @@
 from uuid import uuid4
 from test_auth import account
 from test_project_sync import paired
-from test_projects import create, save
+from test_projects import collection, create, save
 from server.db import connection
 
 
@@ -12,14 +12,17 @@ def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
     reader, person = account()
     client, device = paired(owner, ["projects", "tasks"])
     denied, _ = paired(owner, ["projects"])
-    space = owner.post("/api/workspaces", json={"title": "Connected room"}).json()["id"]
+    space = collection(owner, "Connected project")['id']
     parent = create(owner, space, space, "Work")
     item = create(owner, space, parent["id"], "Review", "automation")
     item = save(owner, space, item, goal="Summarize the project", interval_minutes=60).json()
     path = f"/bridge/projects/{space}"
     assert denied.get(path + "/activity").status_code == 403
-    state = client.get(path + "/activity").json()
+    activity = client.get(path + "/activity")
+    assert activity.status_code == 200, activity.text
+    state = activity.json()
     assert state["members"][0]["role"] == "manager"
+    assert state['members'] == owner.get('/api/project-collections/' + space + '/members').json()['items']
     assert state["notes"] == [] and state["files"] == []
     run = path + f"/items/{item['id']}/runs"
     payload = {"revision": item["revision"], "request_id": str(uuid4())}
@@ -28,7 +31,8 @@ def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
     task = first.json()
     assert client.post(run, json=payload).json()["id"] == task["id"]
     assert len(client.get(run).json()) == 1
-    wrong = f"/bridge/projects/{user['workspace_id']}/tasks/{task['id']}/cancel"
+    wrong_project = collection(owner, "Other project")['id']
+    wrong = f"/bridge/projects/{wrong_project}/tasks/{task['id']}/cancel"
     assert client.post(wrong, json={}).status_code == 404
     cancelled = client.post(path + f"/tasks/{task['id']}/cancel", json={}).json()
     assert cancelled["state"] == "cancelled"
@@ -49,22 +53,35 @@ def test_native_projects_reuse_runs_schedules_and_scopes(isolated_database):
     next_run = client.post(rerun, json=replay)
     assert next_run.status_code == 200, next_run.text
     assert client.post(rerun, json=replay).json()["id"] == next_run.json()["id"]
-    owner.post(
+    note = owner.post(
         "/api/documents",
-        json={"workspace_id": space, "title": "Shared material", "body": "Private full note"},
-    )
+        json={"title": "Shared material", "body": "Private full note"},
+    ).json()
+    project = owner.get('/api/project-collections/' + space).json()['project']
+    linked = owner.post('/api/project-collections/' + space + '/links', json={
+        'revision': project['revision'], 'kind': 'note', 'resource_id': note['id']})
+    assert linked.status_code == 200, linked.text
     assert client.get(path + "/activity").json()["notes"] == []
     with_notes, _ = paired(owner, ["projects", "tasks", "notes"])
     material = with_notes.get(path + "/activity").json()["notes"][0]
     assert material["title"] == "Shared material" and "body" not in material
-    owner.post(f"/api/workspaces/{space}/members", json={"email": person["email"], "role": "reader"})
+    project = owner.get('/api/project-collections/' + space).json()['project']
+    member = owner.put('/api/project-collections/' + space + '/members', json={
+        'revision': project['revision'], 'email': person['email'], 'role': 'reader'})
+    assert member.status_code == 200, member.text
     r, _ = paired(reader, ["projects", "tasks"])
-    assert r.get(path + "/activity").status_code == 200
-    assert r.post(run, json=payload).status_code == 403
-    assert r.post(schedule, json=body).status_code == 403
-    assert r.post(path + f"/tasks/{task['id']}/cancel", json={}).status_code == 403
+    activity = r.get(path + "/activity")
+    assert activity.status_code == 200, activity.text
+    assert activity.json()['members'] == reader.get('/api/project-collections/' + space + '/members').json()['items']
+    assert {row['id'] for row in activity.json()['members']} == {str(user['id']),str(person['id'])}
+    assert r.post(run, json=payload).status_code == 404
+    assert r.post(schedule, json=body).status_code == 404
+    assert r.post(path + f"/tasks/{task['id']}/cancel", json={}).status_code == 404
+    outsider, _ = account(); outside, _ = paired(outsider, ['projects', 'tasks'])
+    assert outside.get(path + '/activity').status_code == 404
+    assert outsider.get('/api/project-collections/' + space + '/members').status_code == 404
     with connection() as db:
-        db.execute("UPDATE devices SET capabilities='{}' WHERE id=%s", (device["id"],))
+        db.execute("UPDATE devices SET capabilities=ARRAY['tasks'] WHERE id=%s", (device["id"],))
     assert client.get(path + "/activity").status_code == 403
 
 
