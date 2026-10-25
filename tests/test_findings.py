@@ -9,13 +9,13 @@ from server.findings import parse, record
 
 def test_semantic_findings_survive_rephrasing_clock_and_missing_sources(isolated_database):
     client, user = account()
-    workspace = str(user["workspace_id"])
+    owner = user["data_owner"]
     note = client.post(
         "/api/documents", json=dict(title="期限", body="日本語", ai_allowed=True)
     ).json()
     body = dict(name="Review", kind="assistant", source_ids=[note["id"]])
     routine = client.post("/api/routines", json=body).json()
-    task = dict(routine_id=routine["id"], workspace_id=workspace)
+    task = dict(routine_id=routine["id"], data_owner=owner)
     now = datetime(2026, 10, 6, 12, tzinfo=timezone.utc)
 
     def result(title="期限", detail="明日", due=now + timedelta(days=1)):
@@ -66,12 +66,12 @@ def test_quiet_notifications_do_not_skip_cursor(isolated_database):
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
     with connection() as db:
         later = db.execute(
-            "INSERT INTO notifications(user_id,workspace_id,title,visible_after) VALUES(%s,%s,'Quiet',now()+interval '1 hour') RETURNING id",
-            (user["id"], user["workspace_id"]),
+            "INSERT INTO notifications(user_id,data_owner,title,visible_after) VALUES(%s,%s,'Quiet',now()+interval '1 hour') RETURNING id",
+            (user["id"], user["data_owner"]),
         ).fetchone()["id"]
         db.execute(
-            "INSERT INTO notifications(user_id,workspace_id,title) VALUES(%s,%s,'Following')",
-            (user["id"], user["workspace_id"]),
+            "INSERT INTO notifications(user_id,data_owner,title) VALUES(%s,%s,'Following')",
+            (user["id"], user["data_owner"]),
         )
     assert native.get("/bridge/sync").json()["notifications"] == []
     with connection() as db:
@@ -79,7 +79,7 @@ def test_quiet_notifications_do_not_skip_cursor(isolated_database):
     assert [n["title"] for n in native.get("/bridge/sync").json()["notifications"]] == ["Quiet", "Following"]
 
 
-def test_proactive_worker_emits_once_and_invalid_model_output_emits_nothing(
+def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
     isolated_database, monkeypatch, tmp_path
 ):
     from server.worker import execute
@@ -114,12 +114,11 @@ def test_proactive_worker_emits_once_and_invalid_model_output_emits_nothing(
         monkeypatch.setattr("server.worker.respond", lambda *args: output)
         execute(task["id"])
     with connection() as db:
-        assert (
-            db.execute("SELECT count(*) AS n FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()[
-                "n"
-            ]
-            == 1
-        )
+        notices = db.execute("SELECT kind,task_id FROM notifications WHERE user_id=%s ORDER BY kind", (user['id'],)).fetchall()
+        assert [row['kind'] for row in notices] == ['problem','suggestion']
+        assert str(notices[0]['task_id']) == task['id']
+        failed = db.execute('SELECT state,result FROM tasks WHERE id=%s',(task['id'],)).fetchone()
+        assert failed['state']=='failed' and not failed['result']
         assert (
             db.execute(
                 "SELECT count(*) AS n FROM tasks WHERE routine_id=%s AND dismissed", (routine["id"],)

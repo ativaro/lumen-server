@@ -41,14 +41,14 @@ def test_inbox_two_devices_web_revision_privacy_and_quiet_delivery():
     clients = [TestClient(app, headers={"Authorization": "Bearer " + d["token"]}) for d in devices]
     with connection() as db:
         future = db.execute(
-            """INSERT INTO notifications(user_id,workspace_id,title,visible_after)
+            """INSERT INTO notifications(user_id,data_owner,title,visible_after)
             VALUES (%s,%s,'Future',now()+interval '1 hour') RETURNING id""",
-            (user["id"], user["workspace_id"]),
+            (user["id"], user["data_owner"]),
         ).fetchone()["id"]
         nid = db.execute(
-            """INSERT INTO notifications(user_id,workspace_id,title)
+            """INSERT INTO notifications(user_id,data_owner,title)
             VALUES (%s,%s,'Ready') RETURNING id""",
-            (user["id"], user["workspace_id"]),
+            (user["id"], user["data_owner"]),
         ).fetchone()["id"]
     assert [row["id"] for row in clients[0].get("/bridge/notifications").json()["items"]] == [nid]
     assert other.get("/api/notifications").json()["items"] == []

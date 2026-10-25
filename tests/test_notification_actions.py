@@ -53,7 +53,7 @@ def decision(monkeypatch):
     }).json()
     assert call['state'] == 'pending'
     with connection(user['id']) as db:
-        identity = notifications.publish(db,user['id'],user['workspace_id'],'Dienstaktion prüfen',
+        identity = notifications.publish(db,user['id'],user['data_owner'],'Dienstaktion prüfen',
                                          kind='decision',key='call:'+call['id'],origin={'kind':'service_call','id':call['id']})
     return owner,user,config,call,'/api/notifications/'+str(identity)
 
