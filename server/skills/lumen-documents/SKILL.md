@@ -16,7 +16,11 @@ Use the user's language. A filename or inventory is not document content.
    Word tables, Excel cells/formulas, PowerPoint and OpenDocument use the same
    read tools. Macro code, external document links and formulas are not executed.
    `supported` means a reader exists, not that this particular file was read.
-3. Each result includes `text`, location `blocks`, `coverage` and `next_offset`.
+3. Start with the text/OCR reader **without `page`**, also for PNG/JPEG/scans.
+   This runs local OCR and does not require a vision model. If a visual call is
+   rejected by a text-only provider, retry without `page` before claiming no OCR
+   is available. A vision error is not evidence that text extraction failed.
+   Each result includes `text`, location `blocks`, `coverage` and `next_offset`.
    Continue with `offset=next_offset` and the same returned revision until null.
    Some OCR portions end early to keep the call responsive. Combine evidence
    from all portions; do not call a partial result a complete summary.
