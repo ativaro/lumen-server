@@ -146,10 +146,10 @@ def test_existing_file_encryption_is_verified_before_replacing(monkeypatch, tmp_
     with connection() as db:
         db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
         db.execute(
-            "INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,version) VALUES(%s,%s,%s,'legacy.txt','text/plain',%s,%s,%s,1)",
+            "INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,version) VALUES(%s,%s,%s,'legacy.txt','text/plain',%s,%s,%s,1)",
             (
                 identity,
-                user["workspace_id"],
+                user["data_owner"],
                 user["id"],
                 len(plain),
                 hashlib.sha256(plain).hexdigest(),
