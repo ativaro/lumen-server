@@ -39,6 +39,69 @@ def test_password_and_invalid_documents_have_distinct_diagnostics():
         assert 'not-in-logs' not in str(error.value.detail)
 
 
+@pytest.mark.parametrize('format', ['PNG', 'JPEG', 'PDF'])
+def test_scanned_invoice_and_image_are_read_with_local_ocr(format):
+    from PIL import Image, ImageDraw, ImageFont
+    image=Image.new('RGB',(1600,700),'white')
+    draw=ImageDraw.Draw(image)
+    font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',48)
+    draw.text((80,100),'Invoice 2026-001',fill='black',font=font)
+    draw.text((80,220),'Total CHF 123.45',fill='black',font=font)
+    buffer=BytesIO()
+    image.save(buffer,format=format)
+    result=resource_text.read_portion(BytesIO(buffer.getvalue()),'pdf' if format=='PDF' else 'image')
+    assert '123.45' in result['text']
+    assert result['blocks'][0]['method']=='ocr'
+    assert result['blocks'][0]['location']==({'page':1} if format=='PDF' else {'image':1})
+
+
+def test_word_table_rows_headers_and_excel_formula_provenance():
+    data=archive({'word/document.xml':'<document><p><t>Invoice</t></p><tbl><tr><tc><p><t>Amount</t></p></tc><tc><p><t>123.45</t></p></tc></tr></tbl></document>',
+                  'word/header1.xml':'<header><p><t>Company header</t></p></header>'})
+    text=resource_text.extract(data,'docx')
+    assert 'Amount\t123.45' in text and 'Table row' in text
+    assert text.count('123.45')==1 and 'Company header' in text
+
+
+def test_opendocument_sheet_keeps_names_cells_and_formula_without_execution():
+    xml='<document xmlns:t="urn:table"><t:table t:name="Budget"><t:table-row><t:table-cell><p>CHF</p></t:table-cell><t:table-cell t:formula="of:=1+1"><p>2</p></t:table-cell></t:table-row></t:table></document>'
+    value=resource_text.extract(archive({'content.xml':xml}),'ods')
+    assert 'Budget!R1C1: CHF' in value and 'Budget!R1C2: 2 [formula: of:=1+1]' in value
+
+
+def test_cache_hit_is_detached_bounded_and_passes_pdf_resume_only_to_matching_version(monkeypatch):
+    monkeypatch.setattr(resource_text,'_cache',resource_text.OrderedDict())
+    monkeypatch.setattr(resource_text,'_cache_bytes',0)
+    identity=('owner','file',1,'hash','pdf')
+    calls=[]
+    def first(resume):
+        calls.append(resume)
+        return dict(text='A'*60000,next_offset=60000,_resume=dict(page=19,base=59000))
+    result=resource_text.cached(identity,0,None,first)
+    result['text']='changed'
+    assert resource_text.cached(identity,0,None,first)['text']=='A'*60000
+    assert calls==[None]
+    def second(resume):
+        calls.append(resume)
+        return dict(text='last',next_offset=None)
+    resource_text.cached(identity,60000,None,second)
+    assert calls[-1]==dict(page=19,base=59000)
+    resource_text.cached(('owner','file',2,'new-hash','pdf'),60000,None,second)
+    assert calls[-1] is None
+    monkeypatch.setattr(resource_text,'MAX_CACHE_BYTES',100)
+    resource_text.cached(('other',),0,None,lambda r:dict(text='X'*200))
+    assert resource_text._cache_bytes<=100
+
+
+def test_ocr_launcher_failure_is_not_interpreted_as_document_text(tmp_path):
+    import os
+    import sys
+    from pathlib import Path
+    worker=Path(resource_text.__file__).with_name('resource_portion_worker.py')
+    result=subprocess.run([sys.executable,'-I',str(worker),'ocr',str(tmp_path),str(os.getpid())],capture_output=True)
+    assert result.returncode != 0 and result.stdout == b''
+
+
 def archive(parts):
     stream=BytesIO()
     with zipfile.ZipFile(stream,'w',compression=zipfile.ZIP_DEFLATED) as z:
@@ -78,15 +141,15 @@ def test_many_zip_entries_empty_and_corrupt_documents_are_rejected():
 
 
 def test_parser_child_has_no_provider_environment_and_timeout_is_visible(monkeypatch):
-    original=subprocess.run
+    original=subprocess.Popen
     def inspect(*args,**kwargs):
         assert kwargs['env']=={'LANG':'C.UTF-8'}
-        assert '-I' in args[0] and kwargs['timeout']==8
+        assert '-I' in args[0] and kwargs['start_new_session']
         return original(*args,**kwargs)
-    monkeypatch.setattr(subprocess,'run',inspect)
+    monkeypatch.setattr(subprocess,'Popen',inspect)
     assert 'safe' in resource_text.extract(archive({'word/document.xml':'<document><p><t>safe</t></p></document>'}),'docx')
     def timeout(*args,**kwargs):raise subprocess.TimeoutExpired(args[0],8)
-    monkeypatch.setattr(subprocess,'run',timeout)
+    monkeypatch.setattr(subprocess,'Popen',timeout)
     with pytest.raises(HTTPException) as error:resource_text.extract(b'zip','docx')
     assert error.value.status_code==422
 

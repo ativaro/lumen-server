@@ -20,6 +20,8 @@ roots = [
     "pyotp",
     "icalendar",
     "defusedxml",
+    "pillow",
+    "pypdfium2",
 ]
 seen = {}
 todo = [Requirement(r) for r in roots]

@@ -63,3 +63,5 @@ websockets==17.2
 pypdf==6.19.0
 pyside6-essentials==6.12.0
 shiboken6==6.12.0
+pillow==12.3.0
+pypdfium2==5.14.0
