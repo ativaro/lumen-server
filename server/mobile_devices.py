@@ -25,11 +25,13 @@ TOOL_AREAS = {
     'lumen_vault_request_status': ('vault_sync',), 'lumen_vault_status': ('vault_sync',),
     'lumen_vault_mcp_propose': ('services', 'vault_sync'),
     'lumen_vault_mcp_status': ('services', 'vault_sync'),
-    'lumen_drive_search': ('drive','photos'),
-    'lumen_files_search': ('drive','photos','artifacts'),
+    'lumen_drive_pdf_export': ('drive',),
+    'lumen_drive_info': ('drive',), 'lumen_drive_edit': ('drive',), 'lumen_drive_copy': ('drive',),
+    'lumen_drive_search': ('drive',),
+    'lumen_files_search': ('drive',),
     'lumen_files_read': ('drive','photos','artifacts'),
     'lumen_files_versions': ('drive','photos','artifacts'),
-    'lumen_drive_folders': ('drive','photos'), 'lumen_drive_create_folder': ('drive','photos'),
+    'lumen_drive_folders': ('drive',), 'lumen_drive_create_folder': ('drive','photos'),
 }
 
 

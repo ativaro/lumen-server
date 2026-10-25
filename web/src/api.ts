@@ -42,6 +42,7 @@ export type Profile = {
     name: string;
     email: string;
     admin: boolean;
+    capabilities?: string[];
     csrf: string;
   };
   can_create: boolean;

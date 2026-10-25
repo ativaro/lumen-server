@@ -25,23 +25,34 @@ def _limit(kind, maximum):
     resource.setrlimit(kind, (value, value))
 
 
-def _single_process():
-    """Reuse the coding boundary's fixed-process seccomp policy for PDF parsing."""
+def _single_process(*, ocr=False):
+    """Qt threads inherit the installed boundary; only the OCR profile can spawn children."""
+    from .sandbox import ArgComparison
     seccomp = ctypes.CDLL('libseccomp.so.2')
     seccomp.seccomp_init.argtypes = [ctypes.c_uint32]
     seccomp.seccomp_init.restype = ctypes.c_void_p
     seccomp.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
     seccomp.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    seccomp.seccomp_rule_add_array.argtypes = [ctypes.c_void_p,ctypes.c_uint32,ctypes.c_int,ctypes.c_uint,ctypes.POINTER(ArgComparison)]
     seccomp.seccomp_load.argtypes = [ctypes.c_void_p]
     seccomp.seccomp_release.argtypes = [ctypes.c_void_p]
     policy = seccomp.seccomp_init(0x7FFF0000)
     if not policy:
         raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
     try:
-        for name in ('clone', 'clone3', 'fork', 'vfork', 'setsid', 'setpgid', 'unshare', 'setns', 'mount', 'umount2'):
+        for name in (() if ocr else ('fork','vfork')) + ('setsid','setpgid','unshare','setns','mount','umount2'):
             number = seccomp.seccomp_syscall_resolve_name(name.encode())
             if number >= 0 and seccomp.seccomp_rule_add(policy, 0x50001, number, 0) != 0:
                 raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
+        if not ocr:
+            # ENOSYS makes pthread fall back to clone, whose CLONE_THREAD flag is inspectable.
+            number=seccomp.seccomp_syscall_resolve_name(b'clone3')
+            if number>=0 and seccomp.seccomp_rule_add(policy,0x50026,number,0)!=0:
+                raise RuntimeError('PDF-Threadgrenze nicht verfügbar.')
+            compare=ArgComparison(0,7,0x10000,0)
+            number=seccomp.seccomp_syscall_resolve_name(b'clone')
+            if number>=0 and seccomp.seccomp_rule_add_array(policy,0x50001,number,1,ctypes.byref(compare))!=0:
+                raise RuntimeError('PDF-Threadgrenze nicht verfügbar.')
         if seccomp.seccomp_load(policy) != 0:
             raise RuntimeError('PDF-Prozesserzeugung kann nicht gesperrt werden.')
     finally:
@@ -57,18 +68,25 @@ def child():
         if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             raise RuntimeError('PDF-Elternprozess nicht mehr vorhanden.')
         source, work = root / 'source.pdf', root / 'work'
+        sources=sorted(root.glob('source*.pdf'))
         package = Path(__file__).with_name('compose_pdf_core')
         # Import trusted Python/Qt libraries before restricting directory discovery,
         # then require one thread so no pre-existing thread escapes Landlock.
         for module in package.glob('*.py'):
             importlib.import_module('server.compose_pdf_core.' + module.stem)
         from .compose_pdf_core.workflow import inspect, write
+        from .compose_pdf_core.lumen_pdf_page import gui
+        from PySide6.QtGui import QFontDatabase
+        from PySide6.QtCore import QThreadPool
+        # Initialize only trusted Qt/font discovery before metadata syscalls are denied.
+        gui()
+        QFontDatabase.families()
+        QThreadPool.globalInstance().setMaxThreadCount(1)
         if len(list(Path('/proc/self/task').iterdir())) != 1:
             raise RuntimeError('PDF-Isolation benötigt einen einzelnen Startthread.')
         restrict(str(work), sys.executable, 0, network=False,
-                 read_only=[str(source), str(Path(__file__).with_name('__init__.py')),
+                 read_only=[*map(str,sources),str(Path(__file__).with_name('resource_portion_worker.py')), str(Path(__file__).with_name('__init__.py')),
                             *map(str, package.glob('*.py'))])
-        _single_process()
         _limit(resource.RLIMIT_AS, 1536 * 1024**2)
         _limit(resource.RLIMIT_CPU, 90)
         _limit(resource.RLIMIT_FSIZE, MAX_OUTPUT)
@@ -78,7 +96,14 @@ def child():
         if len(request) > MAX_JSON:
             raise ValueError('PDF-Auftrag zu groß.')
         request = json.loads(request)
-        if request == {'action': 'inspect'}:
+        _single_process(ocr=isinstance(request,dict) and request.get('action')=='export' and request.get('ocr') is True)
+        if isinstance(request,dict) and set(request)=={'action','pages','ocr','dpi'} and request['action']=='export':
+            from .compose_pdf_core.export import export,signature
+            pages=[dict(path=str(sources[item['source']]),stamp=signature(sources[item['source']]),page=item['page']-1,
+                        rotation=item['rotation'],boxes=item['boxes']) for item in request['pages']]
+            export(pages,work/'result.pdf',request['dpi'],request['ocr'])
+            result=dict(pages=len(pages),ocr=request['ocr'],redacted=any(p['boxes'] for p in pages),originals_unchanged=True)
+        elif request == {'action': 'inspect'}:
             result = inspect(source)
         elif isinstance(request, dict) and set(request) == {'action', 'manifest', 'translations'} and request['action'] == 'write':
             manifest = {**request['manifest'], 'path': str(source)}
@@ -95,15 +120,17 @@ def child():
         sys.exit(1)
 
 
-def run(action, source, scratch, check, *, manifest=None, translations=None, timeout=180):
+def run(action, source, scratch, check, *, manifest=None, translations=None, pages=None, ocr=False, dpi=200, timeout=180):
     """Return a manifest or new PDF bytes; source and external files remain untouched."""
-    if action not in ('inspect', 'write') or not 0 < timeout <= 180:
+    if action not in ('inspect', 'write', 'export') or not 0 < timeout <= 180:
         raise ValueError('Ungültiger PDF-Auftrag.')
     scratch = Path(scratch)
     info = scratch.lstat()
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
         raise ValueError('PDF-Verarbeitung benötigt ein privates temporäres Speicherverzeichnis.')
     request = {'action': action}
+    if action == 'export':
+        request.update(pages=pages,ocr=ocr,dpi=dpi)
     if action == 'write':
         if not isinstance(manifest, dict) or 'path' in manifest:
             raise ValueError('Ungültiges PDF-Manifest.')
@@ -116,24 +143,23 @@ def run(action, source, scratch, check, *, manifest=None, translations=None, tim
         root = Path(name)
         work = root / 'work'
         work.mkdir(mode=0o700)
-        copied = root / 'source.pdf'
-        digest = hashlib.sha256()
-        with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as original, copied.open('xb') as output:
-            before = os.fstat(original.fileno())
-            if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_FILE:
-                raise ValueError('PDF benötigt eine reguläre Datei mit höchstens 50 MiB.')
-            total = 0
-            while chunk := original.read(1024**2):
-                check()
-                total += len(chunk)
-                if total > MAX_FILE:
-                    raise ValueError('PDF ist größer als 50 MiB.')
-                output.write(chunk)
-                digest.update(chunk)
-            after = os.fstat(original.fileno())
-            if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                raise ValueError('PDF-Quelle wurde während des Lesens verändert.')
-        copied.chmod(0o400)
+        copies=[]
+        originals=source if action=='export' else [source]
+        if not isinstance(originals,list) or not 1<=len(originals)<=20:raise ValueError('Bitte 1 bis 20 PDF-Quellen auswählen.')
+        for index,original_path in enumerate(originals):
+            copied=root/('source.pdf' if action!='export' else f'source{index:02d}.pdf')
+            digest=hashlib.sha256()
+            with os.fdopen(os.open(original_path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as original,copied.open('xb') as output:
+                before=os.fstat(original.fileno())
+                if not stat.S_ISREG(before.st_mode) or not 0<before.st_size<=MAX_FILE:raise ValueError('PDF benötigt eine reguläre Datei mit höchstens 50 MiB.')
+                total=0
+                while chunk:=original.read(1024**2):
+                    check();total+=len(chunk)
+                    if total>MAX_FILE:raise ValueError('PDF ist größer als 50 MiB.')
+                    output.write(chunk);digest.update(chunk)
+                after=os.fstat(original.fileno())
+                if (before.st_size,before.st_mtime_ns,before.st_ctime_ns)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns):raise ValueError('PDF-Quelle wurde während des Lesens verändert.')
+            copied.chmod(0o400);copies.append((copied,digest.hexdigest()))
         (work / 'fonts.conf').write_text('<fontconfig><dir>/usr/share/fonts</dir><cachedir>' + str(work / 'font-cache') + '</cachedir></fontconfig>')
         environment = dict(PATH='/usr/bin:/bin', LANG='C.UTF-8', HOME=str(work), TMPDIR=str(work),
                            XDG_CACHE_HOME=str(work), QT_QPA_PLATFORM='offscreen',
@@ -169,10 +195,10 @@ def run(action, source, scratch, check, *, manifest=None, translations=None, tim
                 result = json.loads(encoded)
                 if not isinstance(result, dict) or 'path' in result:
                     raise ValueError('Ungültiges PDF-Ergebnis.')
-                with copied.open('rb') as unchanged:
-                    if hashlib.file_digest(unchanged, 'sha256').hexdigest() != digest.hexdigest():
-                        raise ValueError('Die isolierte PDF-Quelle wurde verändert.')
-                if action == 'write':
+                for copied,digest in copies:
+                    with copied.open('rb') as unchanged:
+                        if hashlib.file_digest(unchanged, 'sha256').hexdigest()!=digest:raise ValueError('Die isolierte PDF-Quelle wurde verändert.')
+                if action in ('write','export'):
                     with os.fdopen(os.open(work / 'result.pdf', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as pdf:
                         before = os.fstat(pdf.fileno())
                         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_OUTPUT:

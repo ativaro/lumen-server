@@ -1014,10 +1014,10 @@ function App() {
               initialId={jump?.kind === "file" ? jump.id : undefined}
               initialFolder={jump?.kind === "folder" ? jump.id : undefined}
               openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
-              discuss={(attachment, instruction) => {
+              discuss={(sourceAttachments, instruction) => {
                 if (!go("conversations")) return;
                 setSelected(null);
-                setAttachments([attachment]);
+                setAttachments(sourceAttachments);
                 setPrompt(instruction);
               }}
               openReader={(id) => {

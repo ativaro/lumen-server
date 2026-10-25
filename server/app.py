@@ -30,6 +30,8 @@ from .photo_ocr import router as photo_ocr_router
 from .photo_edits import router as photo_edits_router
 from .photo_discover import router as photo_discover_router
 from .photo_locked import router as photo_locked_router
+from .document_export import router as document_export_router
+from .document_index import router as document_index_router
 from .files import router as files_router
 from .drive_folders import router as drive_folders_router
 from .drive_sharing import router as drive_sharing_router
@@ -191,6 +193,8 @@ app.include_router(mobile_push_router)
 app.include_router(content_router)
 
 app.include_router(files_router)
+app.include_router(document_index_router)
+app.include_router(document_export_router)
 app.include_router(jobs_router)
 app.include_router(task_control_router)
 

@@ -34,6 +34,13 @@ def mobile_folder_access(db, user, owner, folder):
     lock(db, user, 'photos' if photo else 'drive')
 
 
+def mobile_list_access(db,user):
+    if user.get('device_kind')=='mobile':
+        from .mobile_devices import lock
+        lock(db,user,'drive')
+        if 'photos' in user.get('capabilities',[]):lock(db,user,'photos')
+
+
 def storage():
     root = Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve() / "files"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -65,24 +72,26 @@ def files(
     return [public_file(row) for row in rows]
 
 
-def search(user, query="", offset=0, *, destination=None):
-    """Search current user-file names without reading objects or exposing app data."""
+def search(user, query="", offset=0, *, destination=None, folder=None):
+    """Search names and prepared text under current file and conversation permissions."""
     pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     from .context import file_audience_storages
     with connection(user["id"]) as db:
+        mobile_list_access(db,user)
         allowed = file_audience_storages(db, destination)
         rows = db.execute(
-            """SELECT id,name,mime,size,version,folder_id,updated FROM files
+            """SELECT id,name,mime,size,version,revision,folder_id,updated FROM files
             WHERE current AND NOT trashed AND purpose='user' AND (%s::lumen_data_owner[] IS NULL OR data_owner=ANY(%s::lumen_data_owner[]))
-            AND name ILIKE %s AND (NOT %s OR NOT lumen_photo_contains(data_owner,folder_id)) ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
-            (allowed, allowed, pattern, hide_photos(user), offset),
+            AND (name ILIKE %s OR id IN(SELECT s.file_id FROM document_sections s
+                 WHERE s.search @@ websearch_to_tsquery('simple',%s)))
+            AND (%s::uuid IS NULL OR folder_id=%s)
+            AND (NOT %s OR NOT lumen_photo_contains(data_owner,folder_id)) ORDER BY updated DESC,id LIMIT 50 OFFSET %s""",
+            (allowed, allowed, pattern, query, folder, folder, hide_photos(user), offset),
         ).fetchall()
-
-    return [
-        dict(row, open_url=f"/?app=reader&file={row['id']}",
-             download_url=f"/api/files/{row['id']}/content")
-        for row in rows
-    ]
+        from .document_index import matches
+        passages=matches(db,[row["id"] for row in rows],query) if query and rows else {}
+        return [dict(row, open_url=f"/?app=reader&file={row['id']}",
+            download_url=f"/api/files/{row['id']}/content", matches=passages.get(row['id'],[])) for row in rows]
 
 
 class FolderName(BaseModel):
@@ -251,6 +260,7 @@ def folders(user=Depends(current_user)):
 def list_folders(user, *, destination=None):
     from .context import file_audience_storages
     with connection(user["id"]) as db:
+        mobile_list_access(db,user)
         allowed = file_audience_storages(db, destination)
         rows = db.execute("""SELECT d.*,(coalesce(lumen_data_role(d.data_owner) IN ('manager','editor'),false) OR d.id IN(SELECT id FROM lumen_drive_shared_folders(true))) AS can_write,
             (SELECT count(*) FROM files f WHERE f.folder_id=d.id AND f.purpose='user' AND f.current AND NOT f.trashed) AS count
@@ -260,7 +270,7 @@ def list_folders(user, *, destination=None):
 
 
 @router.get("/file-destinations")
-def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: UUID | None = None, library: UUID | None = None, user=Depends(current_user)):
+def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: UUID | None = None, library: UUID | None = None, personal: bool = False, user=Depends(current_user)):
     with connection(user["id"]) as db:
         scopes = set()
         if library:
@@ -280,7 +290,7 @@ def destinations(file: list[UUID] = Query(default=[], max_length=1000), folder: 
             scopes.add(row["data_owner"])
         if len(scopes) > 1:
             return []
-        scope = next(iter(scopes), None)
+        scope = personal_owner(user) if personal else next(iter(scopes), None)
         rows = db.execute("""SELECT *,true AS can_write FROM file_folders WHERE NOT trashed
             AND lumen_drive_folder_write(data_owner,id) AND (%s::lumen_data_owner IS NULL OR data_owner=%s)
             AND (NOT %s OR NOT lumen_photo_contains(data_owner,id)) ORDER BY name,id""", (scope, scope,hide_photos(user))).fetchall()
@@ -1222,3 +1232,59 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
             return public_file({**immutable_file(
                 copy_id, destination, user, name, source, row["mime"], saved_from=identity
             ), "can_write": True})
+
+
+class FileCopy(FolderName):
+    model_config = ConfigDict(extra='forbid')
+    operation_id: UUID
+    revision: int = Field(ge=1)
+    folder_id: UUID | None = None
+
+
+def locked_user_file(db, identity, user, revision):
+    """Keep current source rights and metadata fixed through a derived-file publication."""
+    row, _ = _read_file(db, identity, user)
+    user_file(row)
+    db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(row['data_owner']),))
+    if db.execute('SELECT lumen_data_role(%s) AS role',(row['data_owner'],)).fetchone()['role']:
+        db.execute('SELECT lumen_lock_data_owner(%s)',(row['data_owner'],))
+    row, _ = _read_file(db, identity, user)
+    mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
+    if not row['current'] or row['trashed'] or row['revision'] != revision:
+        raise HTTPException(409,'Die Dateiauswahl wurde geändert. Bitte erneut auswählen.')
+    return row
+
+
+@router.post('/files/{identity}/copy')
+def copy_file(identity: UUID, body: FileCopy, user=Depends(current_user)):
+    from .compose_pdf_jobs import scratch
+    from .source_stream import verified_copy,processing_slot
+    owner=personal_owner(user)
+    try:
+        with connection(user['id']) as db:
+            source,_=_read_file(db,identity,user)
+            for scope in sorted({str(source['data_owner']),str(owner)}):
+                db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(scope,))
+            row=locked_user_file(db,identity,user,body.revision)
+            check_folder(db,owner,body.folder_id)
+            mobile_folder_access(db,user,owner,body.folder_id)
+            if row['size']>512*1024**2:
+                raise HTTPException(413,'Bitte Dateien bis 512 MiB kopieren.')
+            previous=db.execute('SELECT folder_id FROM files WHERE id=%s',(body.operation_id,)).fetchone()
+            if previous and previous['folder_id']!=body.folder_id:
+                raise HTTPException(409,'Diese Kopierkennung wurde mit einem anderen Ziel verwendet.')
+            try:directory=scratch()
+            except RuntimeError:raise HTTPException(503,"Für Dokumentwerkzeuge fehlt ein separater Verarbeitungsbereich.") from None
+            with processing_slot(),tempfile.TemporaryFile(dir=directory) as pinned, open_content(identity) as original:
+                verified_copy(original,pinned,row,directory)
+                saved=immutable_file(body.operation_id,owner,user,body.name,pinned,row['mime'],
+                                     saved_from=identity,transaction=db,require_dedicated=True)
+            db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(body.folder_id,saved['id']))
+            mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
+            return public_file({**saved,'folder_id':body.folder_id,'can_write':True})
+    except UniqueViolation:
+        raise HTTPException(409,'Im Zielordner existiert bereits eine Datei mit diesem Namen.') from None
+    except ValueError:
+        raise HTTPException(409,'Die Quelldatei stimmt nicht mit dieser Fassung überein.') from None
+    except OSError:
+        raise HTTPException(503,'Der Verarbeitungsbereich ist nicht erreichbar oder hat zu wenig freien Speicher.') from None

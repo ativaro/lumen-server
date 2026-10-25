@@ -28,7 +28,7 @@ receives a fixed environment without service credentials. Limits: 50 MiB input,
 64 MiB output, 4 MiB JSON, 90 CPU seconds, 1.5 GiB address space or any lower
 inherited limit, 180 seconds wall time. Cancellation kills/reaps the process
 group and removes owned temporary files. Kernel sandbox failure is an error.
-The PDF child also denies process creation and process-group/namespace changes.
+The PDF child denies new processes and process-group/namespace changes. Qt drawing threads created after enforcement inherit the same Landlock/seccomp boundary. The explicit OCR export profile additionally permits the fixed local Tesseract child; group/namespace escape stays denied.
 Its owned process group is stopped even when the leader has already exited,
 before output is read. The parent opens output without following symlinks or
 blocking on FIFOs, checks the regular-file size and reads/verifies one bound FD.
@@ -138,3 +138,7 @@ Use `/usr/bin/python3 -I -B` and explicitly add only this source checkout to
 output check additionally uses existing `/usr/bin/pdftotext` as a test oracle,
 not as a shipped runtime dependency. The suite does not require PostgreSQL,
 configured model providers, user files or network services.
+
+Drive PDF recipes in `export.py` reuse the Files export algorithms. Their bounded parent is `document_export.py`; it verifies source permissions/revisions again at atomic publication and stores a receipt for idempotent retries. The original files are never overwritten. Any redaction rasterizes every output page into fresh objects. OCR observes only sanitized pixels. The service shares the existing PDF processing admission slot and separate processing volume.
+
+Containment references: [Landlock inheritance](https://docs.kernel.org/userspace-api/landlock.html) and [clone thread semantics](https://man7.org/linux/man-pages/man2/clone.2.html). New threads start only after enforcement; pre-existing extra threads are rejected.

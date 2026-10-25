@@ -1,3 +1,4 @@
+import { DocumentContent } from "./document-content";
 import { SaveToFiles } from "./save-to-files";
 import { ContextTranslation } from "./context-translation";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -18,6 +19,7 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
   const [files, setFiles] = useState<ViewFile[]>([]), [selected, setSelected] = useState(initialId ?? "");
   const [chosen, setChosen] = useState<ViewFile | null>(null), [content, setContent] = useState("");
   const [error, setError] = useState(""), [loading, setLoading] = useState(false), [zoom, setZoom] = useState(1);
+  const [extracted,setExtracted]=useState(false);
   const kind = chosen ? viewKind(chosen) : null;
   const contentUrl = chosen ? "/api/files/" + chosen.id + "/content" : "";
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
@@ -28,7 +30,7 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
     return () => c.abort();
   }, []);
   useEffect(() => {
-    const c = new AbortController(); setChosen(null); setContent(""); setError(""); setZoom(1);
+    const c = new AbortController(); setChosen(null); setContent(""); setError(""); setZoom(1); setExtracted(false);
     if (!selected) { setLoading(false); return; }
     setLoading(true);
     (async () => {
@@ -36,7 +38,7 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
         const file = await api<ViewFile>("/files/" + selected, undefined, undefined, c.signal);
         if (c.signal.aborted) return;
         setChosen(file);
-        if (["text", "markdown"].includes(viewKind(file))) {
+        if (viewKind(file) === "markdown") {
           if (file.size > TEXT_LIMIT) throw Error(tr("Die Textvorschau ist auf 2 MB begrenzt. Du kannst die Datei herunterladen."));
           const response = await fetch("/api/files/" + selected + "/content", { signal: c.signal });
           if (!response.ok) throw Error(tr("Datei konnte nicht geladen werden."));
@@ -52,6 +54,9 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
     })();
     return () => c.abort();
   }, [selected]);
+  const position=new URLSearchParams(location.search);
+  const sourceOffset=position.get("file")===chosen?.id ? Math.max(0,Number(position.get("offset"))||0):0;
+  const sourcePage=position.get("file")===chosen?.id ? Math.max(1,Number(position.get("page"))||1):1;
   const options = chosen && !files.some(f => f.id === chosen.id) ? [chosen, ...files] : files;
   return <section className="lr-shell" aria-label="Lumen Reader">
     <header className="lr-header"><button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{backLabel || tr("Zurück zum Gespräch")}</button><div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
@@ -60,13 +65,14 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}
     {!selected && <Empty icon={BookOpen} title={tr("Deine Dateien in Ruhe ansehen")} text={tr("PDF, Bilder, Text, Markdown, Audio und Video direkt aus Lumen Drive öffnen.")}/>}
     {chosen && !loading && !error && <ContextTranslation key={chosen.id} canCreate={canCreate} source={chosen.name}>
-      {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} initialId={chosen.id} embedded/></Suspense>}
+      {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} initialId={chosen.id} initialPage={sourcePage} embedded/></Suspense>}
       {kind === "markdown" && <article className="lr-paper"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({alt}) => <span className="lr-image-note">[{tr("Bild")}: {alt}]</span>, a: ({href, children}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>{content || tr("Diese Datei ist leer.")}</ReactMarkdown></article>}
-      {kind === "text" && <pre className="lr-text">{content || tr("Diese Datei ist leer.")}</pre>}
+      {kind === "text" && <DocumentContent key={chosen.id} id={chosen.id} revision={chosen.version} initialOffset={sourceOffset}/>}
       {kind === "image" && <div className="lr-image"><img src={contentUrl + "?preview=true"} alt={chosen.name} style={{width:zoom > 1 ? `${zoom * 100}%` : undefined,maxWidth:zoom > 1 ? "none" : `${zoom * 100}%`}} onError={() => setError(tr("Dieses Bild konnte nicht dargestellt werden."))}/></div>}
       {kind === "audio" && <div className="lr-media"><FileText size={42}/><h2>{chosen.name}</h2><audio controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
       {kind === "video" && <div className="lr-media"><video controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
-      {kind === "download" && <Empty icon={FileText} title={tr("Für dieses Format gibt es noch keine Vorschau")} text={tr("Du kannst die Datei herunterladen und in einer passenden Anwendung öffnen. Office-Dateien werden hier noch nicht gerendert.")}/>}
+      {kind === "download" && <DocumentContent key={chosen.id} id={chosen.id} revision={chosen.version} initialOffset={sourceOffset}/>}
+      {["pdf","image"].includes(kind!) && <details className="lr-extracted" onToggle={e=>setExtracted(e.currentTarget.open)}><summary>{tr("Text & OCR ansehen")}</summary>{extracted&&<DocumentContent key={chosen.id} id={chosen.id} revision={chosen.version} initialOffset={sourceOffset}/>}</details>}
     </ContextTranslation>}
   </section>;
 }

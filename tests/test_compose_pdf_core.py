@@ -172,6 +172,13 @@ def audited_inspect(source):
     if value==0: os._exit(200)
     os.waitpid(value,0)
    raise AssertionError('Boundary allowed process creation or group changes')
+ import threading
+ blocked=[]
+ def inherited():
+  try:open({str(canary)!r},'rb')
+  except OSError:blocked.append(True)
+ thread=threading.Thread(target=inherited);thread.start();thread.join(2)
+ assert blocked==[True] and not thread.is_alive()
  return original_inspect(source)
 workflow.inspect=audited_inspect
 '''

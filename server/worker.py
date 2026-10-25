@@ -19,6 +19,12 @@ queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.e
 _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
 
+@queue.task(name="lumen.document.prepare")
+def prepare_document(file_id, offset=0):
+    from .document_index import prepare
+    prepare(file_id, offset)
+
+
 def _app_denied(db, task_id, generation):
     row = db.execute(
         "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING data_owner",
@@ -558,6 +564,9 @@ async def dispatch():
             from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
 
             cleanup_vault_unlocks(db)
+            if os.getenv('LUMEN_DOCUMENT_PREPARATION', 'true') == 'true':
+                from .document_index import enqueue
+                enqueue(db, _dispatch_queue)
         try:
             from .routines import tick
 
@@ -594,6 +603,8 @@ async def main():
                 concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))))),
             asyncio.create_task(queue.run_worker_async(queues=["photo-previews"], concurrency=1,
                 install_signal_handlers=False)),
+            asyncio.create_task(queue.run_worker_async(queues=["document-previews"], concurrency=1,
+                install_signal_handlers=False,delete_jobs="always")),
         ]
         try:
             # One signal owner; cancelling the sibling worker waits for its graceful stop.

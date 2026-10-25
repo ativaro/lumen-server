@@ -7,15 +7,12 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  getDocument,
-  GlobalWorkerOptions,
   type PDFDocumentProxy,
 } from "pdfjs-dist";
-import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import {getDocument} from "./pdf-runtime";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
-GlobalWorkerOptions.workerSrc = worker;
 type FileRow = {
   id: string;
   name: string;
@@ -27,17 +24,19 @@ type FileRow = {
 type Mark = { id: string; page: number; quote: string; note: string };
 export default function Reader({
   initialId,
+  initialPage = 1,
   embedded = false,
   source,
 }: {
   initialId?: string;
+  initialPage?: number;
   embedded?: boolean;
   source?: { id: string; title: string; url: string };
 }) {
   const [files, setFiles] = useState<FileRow[]>([]),
     [selected, setSelected] = useState(initialId ?? ""),
     [doc, setDoc] = useState<PDFDocumentProxy | null>(null),
-    [page, setPage] = useState(1),
+    [page, setPage] = useState(initialPage),
     [zoom, setZoom] = useState(1),
     [text, setText] = useState(""),
     [quote, setQuote] = useState(""),
@@ -47,6 +46,7 @@ export default function Reader({
     [busy, setBusy] = useState(false),
     [loading, setLoading] = useState(false);
   const [chosen, setChosen] = useState<FileRow | null>(null);
+  useEffect(()=>{if(doc)setPage(Math.min(doc.numPages,initialPage));},[initialPage,doc]);
   const canvas = useRef<HTMLCanvasElement>(null),
     transcript = useRef<HTMLParagraphElement>(null);
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
@@ -68,7 +68,7 @@ export default function Reader({
     setDoc(null);
     setChosen(null);
     setMarks([]);
-    setPage(1);
+    setPage(initialPage);
     setQuote("");
     setNote("");
     setText("");
@@ -118,7 +118,7 @@ export default function Reader({
         const pdf = await loadingTask.promise;
         if (pdf.numPages > 2000)
           throw Error(tr("Maximal 2.000 Seiten pro PDF."));
-        if (alive) setDoc(pdf);
+        if (alive) { setDoc(pdf); setPage(Math.min(pdf.numPages, initialPage)); }
         if (!source) {
           const saved = await api<Mark[]>("/files/" + selected + "/marks");
           if (alive) setMarks(saved);

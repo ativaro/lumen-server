@@ -76,7 +76,7 @@ def capability(row):
     reason = "" if format else "Dieser Dateityp ist nicht als Textquelle unterstützt."
     if not format and suffix in {".doc", ".xls", ".ppt"}:
         reason = "Für dieses ältere binäre Officeformat fehlt auf dem Server ein isolierter Konverter. Moderne Office- und OpenDocument-Dateien werden direkt gelesen."
-    limits = dict(characters=MAX_TEXT, seconds=150, memory_bytes=1536 * 1024**2, paginated=True)
+    limits = dict(characters=MAX_TEXT, source_bytes=512*1024**2, seconds=150, memory_bytes=1536 * 1024**2, paginated=True)
     return dict(
         supported=bool(format) and not reason, readable=None, format=format, limits=limits, reason=reason
     )
