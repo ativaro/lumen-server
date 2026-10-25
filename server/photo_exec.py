@@ -29,7 +29,11 @@ if __name__ == "__main__":
         else:
             from .sandbox import restrict
             restrict(root, binary, 0, network=False)
-        resource.setrlimit(resource.RLIMIT_AS, (2 * 1024**3, 2 * 1024**3))
+        memory = 2 * 1024**3
+        current = resource.getrlimit(resource.RLIMIT_AS)[1]
+        if current != resource.RLIM_INFINITY:
+            memory = min(memory, current)
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
         limit = 64 if mode in ('edit','ocr') else 8
         if mode == 'codec':
             limit = 512 if binary in ('/usr/bin/convert','/usr/bin/djxl') else 128
