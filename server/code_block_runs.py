@@ -52,26 +52,27 @@ def check_sources(db,plan,user,destination=None):
 
 
 def source(db,ref,user,destination=None,metadata_only=False):
-    from .context import read,ensure_audience
-    from .files import file_record,open_content
+    from .context import read
+    from .files import file_record
     ref=source_ref(ref)
+    pdf=False
     if ref['kind']=='file':
         row=file_record(UUID(ref['id']),user)
-        if row['mime']=='application/pdf':
-            if row['trashed'] or row['version']!=ref['revision']:raise HTTPException(409,'Die Dateiversion stimmt nicht überein.')
-            ensure_audience(db,[row['data_owner']],destination)
-            if row['size']>10*1024*1024:raise HTTPException(413,'PDF: höchstens 10 MB und 100 Seiten.')
-            text=''
-            if not metadata_only:
-                with open_content(row['id']) as stream:data=stream.read(10*1024*1024+1)
-                if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['sha256']:raise HTTPException(409,'Die Dateiversion stimmt nicht überein.')
-                from .code_pdf import extract
-                text=extract(data)
-                if '\0' in text:raise HTTPException(422,'Die Datei enthält nicht unterstützte Steuerzeichen.')
-            return dict(title=row['name'],text=text,pdf=True)
+        pdf=row['mime']=='application/pdf'
     result=read(db,ref,metadata_only=metadata_only,destination=destination)
+    if result.get('next_offset') is not None:
+        raise HTTPException(413,'Dieser Textbaustein kann die Quelle nicht vollständig übernehmen. Für vollständiges Lesen die paginierten Lumen-Dateiwerkzeuge verwenden.')
+    if pdf and not metadata_only:
+        # Existing text actions consume plain content; the shared reader keeps page evidence separately.
+        parts=[]
+        for block in result.get('blocks',[]):
+            if page:=block['location'].get('page'):
+                parts.append(result['text'][block['start']:block['end']].removeprefix(f'Page {page}\n'))
+        if parts:
+            result={**result,'text':''.join(parts)}
+            result.pop('blocks',None)
     if '\0' in result['text']:raise HTTPException(422,'Die Datei enthält nicht unterstützte Steuerzeichen.')
-    return {**result,'pdf':False}
+    return {**result,'pdf':pdf}
 
 
 class Start(BaseModel):
