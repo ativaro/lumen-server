@@ -299,3 +299,30 @@ def test_different_code_projects_dispatch_in_parallel_with_normal_chat(isolated_
         assert {str(row['task_id']) for row in db.execute(statement).fetchall()} == set(tasks)
         db.execute('UPDATE outbox SET queued=true WHERE task_id=%s',(tasks[0],))
         assert {str(row['task_id']) for row in db.execute(statement).fetchall()} == set(tasks[1:])
+
+
+def test_file_capability_and_server_side_plan_fence_without_token_environment(isolated_database,monkeypatch,tmp_path):
+    import io,tarfile
+    token=os.environ['LUMEN_CODE_RUNTIME_TOKEN']
+    capability=tmp_path/'capability';capability.write_text(token)
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN_FILE',str(capability))
+    monkeypatch.delenv('LUMEN_CODE_RUNTIME_TOKEN')
+    client,_=account();_,native=device(client)
+    entry=client.post('/api/code-library',json={'kind':'code','title':'File capability and Plan'}).json()
+    base='/api/code-library/'+entry['id']+'/runtime'
+    stream=io.BytesIO()
+    with tarfile.open(fileobj=stream,mode='w') as archive:
+        item=tarfile.TarInfo('index.html');data=b'<h1>Retained</h1>';item.size=len(data);archive.addfile(item,io.BytesIO(data))
+    response=native.post('/bridge/code-library/'+entry['id']+'/runtime/import?revision=1',content=stream.getvalue(),headers={'Content-Type':'application/x-tar'})
+    assert response.status_code==200,response.text
+    assert client.post(base+'/open',json={}).status_code==200
+    source=client.get(base+'/file?path=index.html');assert source.content==data
+    assert client.post(base+'/mode',json={'mode':'plan'}).status_code==200
+    assert client.get(base+'/status').json()['mode']=='plan'
+    assert client.put(base+'/file?path=index.html',content=b'forbidden',headers={'If-Match':source.headers['etag']}).status_code==403
+    assert client.post(base+'/ports',json={'connect':[5432]}).status_code==403
+    diff=client.get(base+'/diff').json()
+    assert client.post(base+'/apply',json={'head':diff['head'],'tree':diff['tree']}).status_code==403
+    assert client.get(base+'/file?path=index.html').content==data
+    assert client.post(base+'/mode',json={'mode':'build'}).status_code==200
+    assert client.put(base+'/file?path=index.html',content=b'<h1>Explicit build</h1>',headers={'If-Match':source.headers['etag']}).status_code==200

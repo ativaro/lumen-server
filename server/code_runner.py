@@ -60,7 +60,7 @@ class Projects:
         with self.lock:
             if str(repo.root) not in self.scopes:
                 port = self.allocate_port()
-                self.scopes[str(repo.root)] = dict(preview_port=port, mode='build', ports={'PORT': port},connect_ports=json.loads((repo.root/'.connect-ports.json').read_text()) if (repo.root/'.connect-ports.json').exists() else [])
+                self.scopes[str(repo.root)] = dict(preview_port=port, mode=(repo.root/'.mode').read_text() if (repo.root/'.mode').exists() else 'build', ports={'PORT': port},connect_ports=json.loads((repo.root/'.connect-ports.json').read_text()) if (repo.root/'.connect-ports.json').exists() else [])
                 saved = repo.root / '.ports.json'
                 if saved.exists():
                     self.ports(repo, json.loads(saved.read_text()))
@@ -219,11 +219,11 @@ class Projects:
         return process.stdout
 
     def start(self, repo, configuration, *, mode='build', broker_port=0, model_port=0, passive=False):
-        if mode not in ('plan', 'build'):
-            raise HTTPException(422, 'Unbekannter Projektmodus.')
         with self.lock:
             previous = self.engines.get(str(repo.root))
             scope = self.scope(repo)
+            if mode is None:mode=scope['mode']
+            if mode not in ('plan','build'):raise HTTPException(422,'Unbekannter Projektmodus.')
             fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports'],scope['connect_ports']], sort_keys=True).encode()).hexdigest()
             if previous and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
                 return previous
@@ -238,6 +238,7 @@ class Projects:
                 self.allocated_ports.discard(previous['port'])
             port = self.allocate_port()
             scope['mode'] = mode
+            temporary=repo.root/('.mode-'+secrets.token_hex(16));temporary.write_text(mode);temporary.replace(repo.root/'.mode')
             preview_port = scope['preview_port']
             password = secrets.token_urlsafe(32)
             configuration = {**configuration, 'permission': {**configuration.get('permission', {}),
@@ -386,8 +387,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
-        if parts == ['health'] and self.command == 'GET':
-            return self.json(200, dict(ready=True))
         if parts == ['reconcile'] and self.command == 'POST':
             self.server.projects.reconcile(json.loads(b''.join(self.chunks()))['stop'])
             return self.json(200, dict(ready=True))
@@ -398,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
         query = urllib.parse.parse_qs(url.query)
+        if (action=='file' and self.command=='PUT' or action in ('ports','apply') and self.command=='POST') and self.server.projects.scope(repo)['mode']=='plan':
+            raise HTTPException(403,'Zum Ändern von Projektdateien oder Verbindungen bitte Bauen wählen.')
         if action == 'export' and self.command == 'GET':
             self.streaming = True
             self.send_response(200)

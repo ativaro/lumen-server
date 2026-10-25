@@ -56,7 +56,7 @@ def open_project(identity: UUID, body: Open, user=Depends(principal)):
     with authorized(identity, user):
         return runtime(user['id'], identity, 'POST', 'open', {'configuration': {
             'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}},
-            'mode': body.mode, 'passive': True})
+            'mode': body.mode if 'mode' in body.model_fields_set else None, 'passive': True})
 
 
 @router.post('/{identity}/runtime/mode')
@@ -122,7 +122,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
         permitted |= len(pieces) == 4 and pieces[1] == 'session' and pieces[-1] == 'abort'
         if not permitted:
             raise HTTPException(403, 'Diese Änderung gehört zum bestätigten Code-Auftrag.')
-    token = os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')
+    token = runtime_token()
     if len(token) < 32:
         raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.')
     headers = {'Authorization': 'Bearer ' + token}
@@ -222,7 +222,7 @@ async def import_folder(identity: UUID, revision: int, request: Request, user=De
                 checked = time.monotonic()
             yield chunk
         final.append(authority.enter_context(authorized(identity, user, revision=revision)))
-    token = os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')
+    token = runtime_token()
     if len(token) < 32:
         raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.')
     try:
