@@ -1,5 +1,25 @@
 # Lumen Halo branding
 
+## Tastenleiste und Symbole (25.10.2026, Quellstand)
+
+Die Server-Kopfzeile verwendet die freigegebene Tastenleiste: leicht erhöhte
+Tasten, eingedrückte aktive Zustände und einen per Tastatur bedienbaren
+App-Überlauf bei Platzmangel. Alle neun Haupt-Apps bleiben erreichbar.
+Code-Studio und native Navigation erhalten ihre vorhandenen Inhaltsaktionen.
+
+In-App-Symbole bestehen aus Halo und Glyph, ohne Launcher-Kachel. Die Masken
+unter `web/public/app-icons/ui/` enthalten die ursprünglichen Glyphen aus
+`app-icons/web/`; `halo.svg` ist der gemeinsame Ring. `AppIcon` färbt beide
+über semantische Tokens aus `appearance.css`: dunkles Grün in Atelier,
+helles Mint in Graphit/Glas und Hellblau in Mitternacht. Dort stehen auch die
+Tokens für Tastenfläche, Einlass, Lichtkante und Schatten. Themes wechseln
+Symbol und Fläche gemeinsam, ohne zwischenzeitlich unlesbare Symbole.
+Der App-Katalog verwendet ausdrücklich `variant="app"` und behält die
+Launcher-Bilder. Das Homescreen-/Installationssymbol bleibt unverändert.
+
+Dies beschreibt die Implementierung; den tatsächlich installierten Stand
+belegen die jeweiligen Rollout-Receipts, nicht die historischen Angaben unten.
+
 ## Halo fein für die Weboberfläche (12.10.2026)
 
 Historischer Gestaltungs-/Releasebeleg vom 12.10.2026: gewählt war Variante B
