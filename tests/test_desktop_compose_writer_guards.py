@@ -193,11 +193,20 @@ def test_expiry_after_control_wait_rolls_back_every_task_mutation(writer, operat
     assert error.value.status_code == 403 and snapshot() == before
 
 
-def test_revocation_before_entry_guard_prevents_mutation(writer):
+def test_revocation_before_entry_guard_prevents_mutation(writer, monkeypatch):
     task = seeded(writer)
+    original = jobs.get_task
+    gate = 'test-before-compose-entry:' + str(task['id'])
+
+    def before_entry(identity, user, *, transaction):
+        # Delay before reader authority is held; the real reader fence prevents later revocation.
+        transaction.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (gate,))
+        return original(identity, user, transaction=transaction)
+
+    monkeypatch.setattr(jobs, 'get_task', before_entry)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('desktop-task:' + str(task['id']),))
+            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (gate,))
             action = pool.submit(control, task, 'cancel', writer[-1])
             wait_blocked(blocker.info.backend_pid, action)
             owner, user, device, *_ = writer
