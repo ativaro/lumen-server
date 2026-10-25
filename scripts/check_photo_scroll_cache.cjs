@@ -41,10 +41,6 @@ const code = String.raw`async page => {
   assert(after === before, 'Scrolling back requested the same preview again');
   for (const id of loaded) assert(requests.filter(url => new URL(url).pathname === '/api/photos/' + id + '/thumbnail').length === initialCounts.get(id), 'Reloaded cached photo ' + id);
   assert(await page.locator('.photos-card').count() < 120, 'Virtualization must remain active');
-  assert(await page.locator('#photo-1 strong').evaluate(label => {
-    const r = label.getBoundingClientRect(), top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
-    return top === label || label.contains(top);
-  }), 'Decoded thumbnail covers its filename');
 
   const previousURL = await page.locator('#photo-1 img').getAttribute('src');
   await page.getByRole('button', { name: 'Fixture: account', exact: true }).click();

@@ -8,7 +8,7 @@
 .photos-grid { min-width: 0; }
 .photos-grid .photos-card { width: 100%; height: 100%; padding: 0; position: relative; }
 .photos-grid .photos-tile { height: 100%; aspect-ratio: auto; }
-.photos-grid .photos-card > strong, .photos-grid .photos-card > small { position: absolute; z-index: 1; inset: auto 0 0; padding: 8px; background: #081f27db; color: #edf6f8; font-size: 12px; }
+.photos-grid .photos-card > strong, .photos-grid .photos-card > small { position: absolute; inset: auto 0 0; padding: 8px; background: #081f27db; color: #edf6f8; font-size: 12px; }
 .photos-grid .photos-card > small { display: none; }
 .photos-card { padding: 0 0 12px; border: 1px solid var(--line); border-radius: 14px; flex-direction: column; align-items: stretch; gap: 7px; overflow: hidden; text-align: left; background: var(--surface); min-width: 0; }
 .photos-card[aria-pressed=true] { border-color: var(--accent); }
