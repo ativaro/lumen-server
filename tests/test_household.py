@@ -5,6 +5,8 @@ import pytest
 from fastapi import HTTPException
 from test_auth import account
 from server.db import connection
+from server.data_ownership import DataOwner
+from test_account_sync import share
 from server.devices import token_user
 from server.mcp import caller, lumen_household_entries, lumen_household_save, lumen_server_submit
 
@@ -13,7 +15,6 @@ def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, stranger = account()
-    workspace = str(user["workspace_id"])
     row = dict(
         id=str(uuid4()), title="合同 · Contract", reference="C-42", due="2026-12-31"
     )
@@ -27,7 +28,6 @@ def test_household_scope_revision_dates_files_and_mcp(tmp_path, monkeypatch):
     assert other.put(url, json={**row, "revision": saved["revision"]}).status_code == 404
     foreign_file = other.post(
         "/api/files",
-        data={"workspace": str(stranger["workspace_id"])},
         files={"file": ("private.txt", b"Private")},
     ).json()
     assert owner.put(url, json={**saved, "file_ids": [foreign_file["id"]]}).status_code == 403
@@ -67,13 +67,13 @@ def test_household_reader_and_stable_deadline_notifications(tmp_path, monkeypatc
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, person = account()
-    space = str(user["workspace_id"])
-    # Historical sharing survives removal of the product workspace management API.
-    with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (space, person['id']))
+    space = user["data_owner"]
+    shared = share(user, person)
     due = (datetime.now(timezone.utc) + timedelta(days=5)).date().isoformat()
     body = dict(id=str(uuid4()), title="Internet contract", due=due, remind_days=30)
     saved = owner.put("/api/household/" + body["id"], json=body).json()
+    with connection() as db:
+        db.execute("UPDATE household SET data_owner=%s WHERE id=%s", (shared,body["id"]))
     assert reader.get("/api/household").json()[0]["id"] == body["id"]
     assert reader.put("/api/household/" + body["id"], json={**saved, "archived": True}).status_code == 403
     routine = owner.post(
@@ -107,7 +107,7 @@ def test_household_reader_and_stable_deadline_notifications(tmp_path, monkeypatc
         execute(str(task["id"]), task["generation"])
     with connection() as db:
         assert (
-            db.execute("SELECT count(*) n FROM notifications WHERE workspace_id=%s", (space,)).fetchone()["n"]
+            db.execute("SELECT count(*) n FROM notifications WHERE data_owner=%s", (space,)).fetchone()["n"]
             == 1
         )
         assert (
@@ -146,15 +146,14 @@ def test_shared_task_filters_household_and_linked_files_before_paging():
     from server.household import list_entries, deadlines
     owner, user = account()
     _, reader = account()
-    shared, shared_file, private_file = uuid4(), uuid4(), uuid4()
+    shared = share(user, reader)
+    shared_file, private_file = uuid4(), uuid4()
     first, second, private_entry = uuid4(), uuid4(), uuid4()
     with connection() as db:
-        db.execute("INSERT INTO workspaces(id,title,owner_id) VALUES(%s,'Legacy shared',%s)", (shared,user['id']))
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'manager'),(%s,%s,'reader')", (shared,user['id'],shared,reader['id']))
-        for identity, storage, title in [(shared_file,shared,'Visible.txt'),(private_file,user['workspace_id'],'Hidden.txt')]:
-            db.execute("INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)", (identity,identity,storage,user['id'],title,'0'*64))
-        for identity, storage, title in [(private_entry,user['workspace_id'],'A private'),(first,shared,'B shared'),(second,shared,'C shared')]:
-            db.execute("INSERT INTO household(id,workspace_id,kind,title,due,file_ids) VALUES(%s,%s,'contract',%s,'2026-10-13',%s)", (identity,storage,title,[shared_file,private_file]))
+        for identity, storage, title in [(shared_file,shared,'Visible.txt'),(private_file,user['data_owner'],'Hidden.txt')]:
+            db.execute("INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256) VALUES(%s,%s,%s,%s,%s,'text/plain',0,%s)", (identity,identity,storage,user['id'],title,'0'*64))
+        for identity, storage, title in [(private_entry,user['data_owner'],'A private'),(first,shared,'B shared'),(second,shared,'C shared')]:
+            db.execute("INSERT INTO household(id,data_owner,kind,title,due,file_ids) VALUES(%s,%s,'contract',%s,'2026-10-13',%s)", (identity,storage,title,[shared_file,private_file]))
     account_rows = owner.get('/api/household').json()
     assert len(account_rows) == 3
     visible = list_entries(user, destination=shared)
@@ -162,5 +161,5 @@ def test_shared_task_filters_household_and_linked_files_before_paging():
     assert [item['name'] for item in visible[0]['linked_files']] == ['Visible.txt']
     assert visible[0]['file_ids'] == [str(shared_file)]
     assert list_entries(user, offset=1, destination=shared)[0]['id'] == second
-    evaluation = deadlines({'actor_id':user['id'],'workspace_id':shared}, now=datetime(2026,10,13,tzinfo=timezone.utc))
+    evaluation = deadlines({'actor_id':user['id'],'data_owner':shared}, now=datetime(2026,10,13,tzinfo=timezone.utc))
     assert {finding.title for finding in evaluation.findings} == {'B shared','C shared'}
