@@ -224,7 +224,7 @@ def working(task_id, generation, user_id):
                     sides.append(child)
                     with Files(child, check) as handle:
                         handle._seed(snapshots.load(run['manual_snapshot']) if side=='after' and run.get('manual_snapshot') else files)
-                with Files(sides[0], check, readonly=True) as before, Files(sides[1], check) as after:
+                with Files(sides[0], check, readonly=True) as before, Files(sides[1], check, readonly=run['mode']=='plan') as after:
                     yield before, after, run
             finally:
                 for child in sides: os.close(child)

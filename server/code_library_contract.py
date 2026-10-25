@@ -1,10 +1,13 @@
 """Portable definitions for the native and server Code & Automation collection."""
 from html import escape
 import json
+import re
+from uuid import UUID
 
 KINDS = ('app', 'tool', 'automation', 'code')
 LIMITS = {'prompt': 20000, 'html': 262144, 'directory': 4096, 'workflow_id': 80,
-          'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000, 'tool_spec':20000, 'editor':20, 'verification':12}
+          'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000, 'tool_spec':20000, 'editor':20, 'verification':12,
+          'code_entry':36, 'code_revision':10, 'code_sha256':64}
 TEMPLATE_FORMAT = 'lumen-tool/1'
 APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
@@ -24,6 +27,13 @@ def definition(kind, title, description='', value=None):
             raise ValueError('Ungültiges Definitionsfeld: ' + key)
     if 'verification' in value and (kind != 'code' or value['verification'] not in ('text', 'python')):
         raise ValueError('Diese Code-Prüfung ist nicht verfügbar.')
+    origin = {'code_entry', 'code_revision', 'code_sha256'} & value.keys()
+    if origin:
+        if kind != 'app' or origin != {'code_entry', 'code_revision', 'code_sha256'}:
+            raise ValueError('Eine App-Quellenangabe muss vollständig sein.')
+        UUID(value['code_entry'])
+        if not re.fullmatch('[1-9][0-9]{0,9}', value['code_revision']) or not re.fullmatch('[a-f0-9]{64}', value['code_sha256']):
+            raise ValueError('Ungültige App-Quellenfassung.')
     if value.get('tool_spec'):
         if kind!='tool':raise ValueError('Werkzeugregeln gehören zu einem Werkzeug.')
         from .code_tool import spec,instructions

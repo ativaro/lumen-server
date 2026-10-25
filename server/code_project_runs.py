@@ -48,12 +48,19 @@ def initialize(db, identity, user, files, *, entry_revision):
                           (identity, user['id'], Jsonb(snapshot))).fetchone()
 
 
-def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key, files=None):
+def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempotency_key, files=None, mode='build', seed_run_id=None):
     from .jobs import TaskRequest, submit
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 20000
             or not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 80):
         raise HTTPException(422, 'Ungültiger Coding-Auftrag.')
     request_parts = [prompt, entry_revision, repo_revision]
+    if mode not in ('plan', 'build') or mode == 'plan' and files is not None:
+        raise HTTPException(422, 'Planen erlaubt keine Dateiänderungen.')
+    if mode != 'build':
+        request_parts.append(mode)
+    if seed_run_id is not None:
+        if files is not None:
+            raise HTTPException(422, 'Eine manuelle Prüffassung hat keinen Fortsetzungsauftrag.')
     if files is not None:request_parts.append(hashlib.sha256(snapshots.encode(files)).hexdigest())
     request_hash = hashlib.sha256(json.dumps(request_parts, separators=(',', ':')).encode()).hexdigest()
     from .code_project_results import current_reader
@@ -68,6 +75,13 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
     if not repo:
         raise HTTPException(409, 'Bitte zuerst Code-Projektdateien bereitstellen.')
+    if seed_run_id is not None:
+        seed_ref = db.execute('SELECT result_snapshot FROM code_project_runs WHERE id=%s AND entry_id=%s AND owner_id=%s',
+                              (seed_run_id, identity, user['id'])).fetchone()
+        if not seed_ref or not seed_ref['result_snapshot']:
+            raise HTTPException(404, 'Die Ausgangs-Prüffassung ist nicht verfügbar.')
+        request_parts.append({'seed_run_id': str(seed_run_id), 'sha256': seed_ref['result_snapshot']['sha256']})
+        request_hash = hashlib.sha256(json.dumps(request_parts, separators=(',', ':')).encode()).hexdigest()
     previous = db.execute('SELECT * FROM code_project_runs WHERE entry_id=%s AND idempotency_key=%s', (identity, idempotency_key)).fetchone()
     if previous:
         if previous['request_hash'] != request_hash:
@@ -77,6 +91,16 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
         return previous
     if item['revision'] != entry_revision or repo['revision'] != repo_revision:
         raise HTTPException(409, 'Code-Projekt oder Dateien inzwischen geändert.')
+    seed = None
+    if seed_run_id is not None:
+        from .code_project_results import candidate
+        value = candidate(db, identity, seed_run_id, entry_revision, user)
+        seed = db.execute('SELECT * FROM code_project_runs WHERE id=%s AND entry_id=%s AND owner_id=%s',
+                          (seed_run_id, identity, user['id'])).fetchone()
+        if (not seed or value['manifest']['state'] != 'completed' or seed['mode'] != 'build'
+                or seed['applied_revision'] is not None or seed['base_snapshot'] != repo['snapshot']
+                or seed['repo_revision'] != repo_revision):
+            raise HTTPException(409, 'Diese Prüffassung kann nicht auf dem aktuellen Dateistand fortgesetzt werden.')
     # An interrupted/cancelled task cannot retain the project's active-run slot.
     db.execute("""UPDATE code_project_runs r SET state=CASE WHEN r.generation<>t.generation THEN 'interrupted' WHEN t.state IN ('completed','cancelled','failed','interrupted') THEN t.state ELSE 'interrupted' END,updated=now() FROM tasks t
         WHERE r.entry_id=%s AND r.task_id=t.id AND r.state IN ('queued','running')
@@ -91,10 +115,13 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
     task = submit(TaskRequest(prompt=prompt, kind='assistant', idempotency_key='coding:'+str(run_id)), delegated, transaction=db)
     db.execute('UPDATE tasks SET tools_enabled=true WHERE id=%s', (task['id'],))
     def insert(manual=None):
-        return db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot,manual_snapshot)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-            (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']), Jsonb(manual) if manual is not None else None)).fetchone()
-    if files is None:run=insert()
+        return db.execute('''INSERT INTO code_project_runs(id,entry_id,owner_id,task_id,generation,entry_revision,repo_revision,idempotency_key,request_hash,base_snapshot,manual_snapshot,mode,seed_run_id)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+            (run_id, identity, user['id'], task['id'], task['generation'], entry_revision, repo_revision, idempotency_key, request_hash, Jsonb(repo['snapshot']), Jsonb(manual) if manual is not None else None, mode, seed_run_id)).fetchone()
+    if seed is not None:
+        run=insert(seed['result_snapshot'])
+    elif files is None:
+        run=insert()
     else:
         with snapshots.store(db,identity,files) as manual:run=insert(manual)
     try:
@@ -112,8 +139,18 @@ def start(db, identity, user, *, prompt, entry_revision, repo_revision, idempote
 def origin(db, identity):
     try:
         with db.transaction():
-            if not db.execute('SELECT lumen_lock_code_project_origin(%s) AS valid', (identity,)).fetchone()['valid']:
-                raise InsufficientPrivilege()
+            for _ in range(32):
+                if not db.execute('SELECT lumen_lock_code_project_origin(%s) AS valid', (identity,)).fetchone()['valid']:
+                    raise InsufficientPrivilege()
+                run = db.execute('SELECT seed_run_id,entry_id,owner_id,manual_snapshot FROM code_project_runs WHERE id=%s', (identity,)).fetchone()
+                if not run or run['seed_run_id'] is None:
+                    return
+                seed = db.execute('SELECT entry_id,owner_id,result_snapshot FROM code_project_runs WHERE id=%s', (run['seed_run_id'],)).fetchone()
+                if (not seed or (seed['entry_id'], seed['owner_id'], seed['result_snapshot']) !=
+                        (run['entry_id'], run['owner_id'], run['manual_snapshot'])):
+                    raise InsufficientPrivilege()
+                identity = run['seed_run_id']
+            raise HTTPException(409, 'Bitte diese Prüffassung übernehmen, bevor du weitere Änderungen darauf aufbaust.')
     except InsufficientPrivilege:
         raise HTTPException(403, 'Die ursprüngliche Coding-Freigabe ist nicht mehr gültig.') from None
     except (UndefinedFunction, UndefinedTable):
@@ -137,10 +174,11 @@ def task_origin(db, identity):
     except (UndefinedFunction, UndefinedTable):
         raise HTTPException(503, 'Die Coding-Freigabeverwaltung ist noch nicht verfügbar.') from None
     task = db.execute('SELECT * FROM tasks WHERE id=%s', (identity,)).fetchone()
-    ref = db.execute('SELECT entry_id FROM code_project_runs WHERE task_id=%s', (identity,)).fetchone()
+    ref = db.execute('SELECT id,entry_id FROM code_project_runs WHERE task_id=%s', (identity,)).fetchone()
     if not ref:
         raise HTTPException(403, 'Die ursprüngliche Code-Zuordnung fehlt.')
     entry(db, ref['entry_id'])
+    origin(db, ref['id'])
     from .assistant_tools import validate_reads
     validate_reads(db, {**task, '_coding_scope': True}, [str(identity)])
     return True
@@ -190,6 +228,8 @@ def prepare(db, task_id, generation, files, *, state='completed'):
     if state not in ('completed', 'failed'):
         raise HTTPException(422, 'Ungültiger Coding-Prüfstatus.')
     run = guard(db, task_id, generation)
+    if run['mode'] == 'plan':
+        raise HTTPException(403, 'Ein Plan-Lauf darf keine Prüffassung speichern.')
     with snapshots.store(db, run['entry_id'], files) as snapshot:
         guard(db, task_id, generation)
         db.execute('UPDATE code_project_runs SET state=%s,result_snapshot=%s,updated=now() WHERE id=%s',

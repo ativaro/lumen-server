@@ -1,6 +1,8 @@
 """Private source heads and explicit candidate publication; execution remains gated."""
 import json
+from contextlib import contextmanager
 from uuid import UUID
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -94,22 +96,27 @@ def _head(db, identity, revision, user, *, expected=None):
         return repo['snapshot'], proof
 
 
-def _sources(identity, revision, user, request):
-    if set(request.query_params) - {'entry_revision'}:
-        raise HTTPException(422, 'Unbekannte Quellenauswahl.')
+@contextmanager
+def source_files(identity, revision, user):
+    """Keep source authority pinned through serialization, including preview rendering."""
     try:
         with connection(user['id']) as db:
             snapshot, proof = _head(db, identity, revision, user)
         files = load(snapshot)
         with connection(user['id']) as db:
             _head(db, identity, revision, user, expected=proof)
-            dto = Sources(entry_id=identity, entry_revision=revision, repo_revision=proof[5],
+            yield Sources(entry_id=identity, entry_revision=revision, repo_revision=proof[5],
                           sha256=snapshot['sha256'], files=files)
-            response = JSONResponse(dto.model_dump(mode='json'), headers={'Cache-Control': 'no-store'})
             _head(db, identity, revision, user, expected=proof)
-            return response
     except (UndefinedFunction, UndefinedTable):
         raise HTTPException(503, 'Die Coding-Quellenvoraussetzung ist nicht verfügbar.') from None
+
+
+def _sources(identity, revision, user, request):
+    if set(request.query_params) - {'entry_revision'}:
+        raise HTTPException(422, 'Unbekannte Quellenauswahl.')
+    with source_files(identity, revision, user) as value:
+        return JSONResponse(value.model_dump(mode='json'), headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/{identity}/sources')
@@ -214,6 +221,8 @@ class CodingStart(BaseModel):
     repo_revision: int = Field(ge=1)
     prompt: str = Field(min_length=1, max_length=20000)
     idempotency_key: str = Field(min_length=1, max_length=80)
+    mode: Literal['plan', 'build'] = 'build'
+    seed_run_id: Annotated[UUID, Field(strict=False)] | None = None
 
 
 def _start(identity, body, user, request):
@@ -225,6 +234,7 @@ def _start(identity, body, user, request):
         with app_request(db, user):
             run = start(db, identity, user, **body.model_dump())
             return JSONResponse(dict(run_id=str(run['id']), task_id=str(run['task_id']), state=run['state'],
+                mode=run['mode'], seed_run_id=str(run['seed_run_id']) if run['seed_run_id'] else None,
                 entry_revision=run['entry_revision'], repo_revision=run['repo_revision']), headers={'Cache-Control': 'no-store'})
 
 
@@ -248,6 +258,8 @@ def _runs(identity, revision, user, request):
                     continue
                 raise
             items.append(dict(run_id=str(row['id']), task_id=str(row['task_id']), state=row['state'],
+                mode=row['mode'],
+                seed_run_id=str(row['seed_run_id']) if row['seed_run_id'] else None,
                 entry_revision=row['entry_revision'], repo_revision=row['repo_revision'],
                 has_result=row['result_snapshot'] is not None, applied_revision=row['applied_revision'], created=row['created']))
         current_reader(db, user, result=True)

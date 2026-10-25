@@ -328,6 +328,8 @@ def apply(db, identity, run_id, user, *, entry_revision, repo_revision, sha256, 
     """Apply exactly the reviewed candidate, never an automatic worker publication."""
     from .content import event
     run, task = selected(db, identity, run_id, entry_revision, user)
+    if run['mode'] == 'plan':
+        raise HTTPException(403, 'Ein Plan-Lauf kann keine Dateiänderungen übernehmen.')
     repo = db.execute('SELECT * FROM code_project_repos WHERE entry_id=%s FOR UPDATE', (identity,)).fetchone()
     value = read(db, run, task)
     unverified = value['manifest']['test']['operation'] == 'not_run'
