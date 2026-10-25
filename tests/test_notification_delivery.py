@@ -20,14 +20,14 @@ def test_delivery_requires_explicit_choice_and_stale_changes_do_not_overwrite():
     value=owner.get('/api/notifications/delivery').json()
     assert value['revision']==0 and value['modes']=={}
     with connection(user['id']) as db:
-        first=notifications.publish(db,user['id'],user['workspace_id'],'Ohne Push',kind='question')
+        first=notifications.publish(db,user['id'],user['data_owner'],'Ohne Push',kind='question')
         assert not db.execute('SELECT push_pending FROM notifications WHERE id=%s',(first,)).fetchone()['push_pending']
     value.update(modes={'question':'immediate','result':'digest'},quiet_from=0,quiet_until=0)
     saved=owner.put('/api/notifications/delivery',json=value)
     assert saved.status_code==200,saved.text
     assert owner.put('/api/notifications/delivery',json=value).status_code==409
     with connection(user['id']) as db:
-        first=notifications.publish(db,user['id'],user['workspace_id'],'Mit Push',kind='question')
+        first=notifications.publish(db,user['id'],user['data_owner'],'Mit Push',kind='question')
         assert db.execute('SELECT push_pending FROM notifications WHERE id=%s',(first,)).fetchone()['push_pending']
     current=saved.json();current['modes']['question']='inbox'
     owner.put('/api/notifications/delivery',json=current).raise_for_status()
@@ -43,8 +43,8 @@ def test_existing_pending_hints_follow_new_quiet_rules_without_resending_history
     config.update(modes={'result':'immediate'},quiet_from=0,quiet_until=0)
     config=owner.put('/api/notifications/delivery',json=config).json()
     with connection(user['id']) as db:
-        pending=notifications.publish(db,user['id'],user['workspace_id'],'Wartet noch',kind='result')
-        delivered=notifications.publish(db,user['id'],user['workspace_id'],'Schon zugestellt',kind='result')
+        pending=notifications.publish(db,user['id'],user['data_owner'],'Wartet noch',kind='result')
+        delivered=notifications.publish(db,user['id'],user['data_owner'],'Schon zugestellt',kind='result')
         db.execute('UPDATE notifications SET push_pending=false WHERE id=%s',(delivered,))
     config['modes']['result']='digest'
     config=owner.put('/api/notifications/delivery',json=config).json()

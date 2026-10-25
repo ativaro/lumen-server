@@ -17,7 +17,7 @@ PREFERENCES = '/api/notifications/preferences'
 
 def notice(user, after=None):
     with connection(user['id']) as db:
-        return proactive(db, {'id': None, 'actor_id': user['id'], 'workspace_id': user['workspace_id'], 'title': 'Check'},
+        return proactive(db, {'id': None, 'actor_id': user['id'], 'data_owner': user['data_owner'], 'title': 'Check'},
                          parse('{"summary":"Report","findings":[{"key":"deadline","title":"Private title","detail":"Private detail"}]}'),
                          after or datetime.now(timezone.utc))
 
@@ -168,14 +168,14 @@ def test_digest_batches_once_and_does_not_acknowledge_newer_content(isolated_dat
     value.update(modes={'result':'digest'},quiet_from=0,quiet_until=0)
     owner.put('/api/notifications/delivery',json=value).raise_for_status()
     with connection(user['id']) as db:
-        ids=[notifications.publish(db,user['id'],user['workspace_id'],'Ergebnis '+str(i),kind='result',key='result:'+str(i)) for i in range(3)]
+        ids=[notifications.publish(db,user['id'],user['data_owner'],'Ergebnis '+str(i),kind='result',key='result:'+str(i)) for i in range(3)]
         db.execute("UPDATE notifications SET push_after=date_trunc('hour',now()) WHERE user_id=%s",(user['id'],))
     records=mock_delivery(monkeypatch)
     original=mobile_push.httpx.AsyncClient
     class ChangedDuringSend(original):
         async def post(self,url,**options):
             with connection(user['id']) as db:
-                notifications.publish(db,user['id'],user['workspace_id'],'Aktualisiertes Ergebnis',kind='result',key='result:0')
+                notifications.publish(db,user['id'],user['data_owner'],'Aktualisiertes Ergebnis',kind='result',key='result:0')
             return await super().post(url,**options)
     monkeypatch.setattr(mobile_push.httpx,'AsyncClient',ChangedDuringSend)
     asyncio.run(mobile_push.notify_notification(user['id'],ids[0]))

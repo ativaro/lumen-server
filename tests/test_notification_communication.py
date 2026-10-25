@@ -9,7 +9,7 @@ from test_auth import account
 
 def publish(user, **fields):
     with connection(user['id']) as db:
-        return notifications.publish(db, user['id'], user['workspace_id'], 'Recherche fertig',
+        return notifications.publish(db, user['id'], user['data_owner'], 'Recherche fertig',
                                      'Drei wichtige Ergebnisse.', key='research:one', **fields)
 
 
@@ -89,15 +89,15 @@ def test_feed_searches_older_owned_messages_and_pages_updated_incidents():
     owner,user=account()
     other,_=account()
     with connection(user['id']) as db:
-        old=notifications.publish(db,user['id'],user['workspace_id'],'Ältester Fund','gesuchtes Unikat',key='old')
-        for i in range(103):notifications.publish(db,user['id'],user['workspace_id'],f'Neu {i}',key='new:'+str(i))
+        old=notifications.publish(db,user['id'],user['data_owner'],'Ältester Fund','gesuchtes Unikat',key='old')
+        for i in range(103):notifications.publish(db,user['id'],user['data_owner'],f'Neu {i}',key='new:'+str(i))
     page=owner.get('/api/notifications/feed').json()
     assert len(page['items'])==100 and page['next']
     tail=owner.get('/api/notifications/feed',params={'cursor':page['next']}).json()
     assert len(tail['items'])==4 and tail['next'] is None
     assert owner.get('/api/notifications/feed',params={'q':'Unikat'}).json()['items'][0]['id']==old
     with connection(user['id']) as db:
-        notifications.publish(db,user['id'],user['workspace_id'],'Aktualisierter Fund','noch relevant',key='old',kind='problem')
+        notifications.publish(db,user['id'],user['data_owner'],'Aktualisierter Fund','noch relevant',key='old',kind='problem')
     assert owner.get('/api/notifications/feed?view=attention').json()['items'][0]['id']==old
     assert other.get('/api/notifications/'+str(old)).status_code==404
     assert not other.get('/api/notifications/feed').json()['items']
