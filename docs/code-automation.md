@@ -30,6 +30,11 @@ for read-only files or Build for edits and commands. The file editor shares the
 same private files. Save local editor changes before a model turn. Review the
 actual diff and explicitly Apply that exact tree; a changed tree requires a new
 review. A snapshot does not change the user's own Git branch or index.
+Each main conversation has its own OS-isolated OpenCode profile. Native subagents
+share only that conversation and inherit its selected materials; they cannot receive
+separate human turns or new material grants. History, continuation and questions
+recheck all prior material references and current device rights. Global SDK events
+are not exposed; questions and replies require the selected conversation.
 Conversations and messages are paged without discarding older history. Unsent
 text, source selections, question answers and editor changes stay per project
 while the collection window remains open.

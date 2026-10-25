@@ -326,3 +326,79 @@ def test_file_capability_and_server_side_plan_fence_without_token_environment(is
     assert client.get(base+'/file?path=index.html').content==data
     assert client.post(base+'/mode',json={'mode':'build'}).status_code==200
     assert client.put(base+'/file?path=index.html',content=b'<h1>Explicit build</h1>',headers={'If-Match':source.headers['etag']}).status_code==200
+
+
+def test_native_history_questions_and_continuation_keep_material_authority(isolated_database,monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    client,_=account()
+    entry=client.post('/api/code-library',json={'kind':'code','title':'Separate native conversations'}).json()
+    base='/api/code-library/'+entry['id']+'/runtime'
+    assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
+    first=client.post(base+'/engine/session',json={'title':'Referenced source'}).json()['id']
+    assert client.post(base+'/engine/session',json={'parentID':first}).status_code==422
+    note=client.post('/api/documents',json={'title':'Selected reference','body':'Private source','ai_allowed':True}).json()
+    request={'entry_revision':1,'prompt':'Read selected source','session_id':first,'idempotency_key':str(uuid4()),
+             'attachments':[{'kind':'note','id':note['id'],'revision':1,'mode':'reference'}]}
+    response=client.post(base+'/turns',json=request)
+    assert response.status_code==200,response.text
+    assert client.post(base+'/engine/session',json={}).status_code==409
+    assert client.post('/api/tasks/'+response.json()['id']+'/cancel',json={}).status_code==200
+    second=client.post(base+'/engine/session',json={'title':'No reference'}).json()['id']
+    for kind in ('question','permission'):
+        assert client.get(base+'/engine/'+kind).status_code==422
+        assert client.get(base+'/engine/'+kind+'?session='+first).json()==[]
+        assert client.post(base+'/engine/'+kind+'/unknown/reply?session='+first,json={}).status_code==404
+    assert client.get(base+'/engine/event').status_code==404
+    changed=client.patch('/api/documents/'+note['id'],json={'revision':1,'title':note['title'],'body':note['body'],'ai_allowed':False})
+    assert changed.status_code==200,changed.text
+    for path in ('session/'+first,'session/'+first+'/message','question?session='+first,'permission?session='+first):
+        assert client.get(base+'/engine/'+path).status_code==403,path
+    assert client.post(base+'/engine/question/unknown/reply?session='+first,json={}).status_code==403
+    assert client.post(base+'/turns',json={**request,'idempotency_key':str(uuid4())}).status_code==403
+    assert [v['id'] for v in client.get(base+'/engine/session?limit=50').json()]==[second]
+    assert client.get(base+'/engine/session/'+second+'/message').status_code==200
+
+
+@pytest.mark.skipif(not os.getenv('LUMEN_CODE_TEST_CONTAINER'),reason='requires own disposable runtime container')
+def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database):
+    import json,subprocess
+    from test_task_context import task_publication_snapshot
+    client,user=account();paired,native=device(client)
+    grant='/api/devices/'+paired['id']+'/data-access'
+    assert client.put(grant,json={'areas':['code','tasks','artifacts','notes'],'revision':client.get(grant).json()['revision']}).status_code==200
+    entry=client.post('/api/code-library',json={'kind':'code','title':'Actual native child boundary'}).json()
+    base='/bridge/code-library/'+entry['id']+'/runtime'
+    assert native.post(base+'/create',json={'entry_revision':1}).status_code==200
+    root=native.post(base+'/engine/session',json={'title':'Registered root'}).json()['id']
+    # Test-only administration of our disposable engine, without printing its credentials.
+    script='''import base64,hashlib,json,sys,urllib.request
+from pathlib import Path
+working='/code-projects/'+sys.argv[1]+'/'+sys.argv[2]+'/working'
+index=Path(working).parent/'.sessions.json'
+if len(sys.argv)==3:
+ print(hashlib.sha256(index.read_bytes()).hexdigest());sys.exit()
+for path in Path('/proc').glob('[0-9]*/environ'):
+ try:
+  env=dict(v.split(b'=',1) for v in path.read_bytes().split(b'\\0') if b'=' in v)
+  if env.get(b'LUMEN_CODE_DIRECTORY')!=working.encode() or b'OPENCODE_SERVER_PASSWORD' not in env:continue
+  command=(path.parent/'cmdline').read_bytes().split(b'\\0')
+  port=int(command[command.index(b'--port')+1])
+  auth=base64.b64encode(b'opencode:'+env[b'OPENCODE_SERVER_PASSWORD']).decode()
+  request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
+  with urllib.request.urlopen(request) as response:child=json.load(response)
+  print(json.dumps({'id':child['id'],'parentID':child['parentID'],'index':hashlib.sha256(index.read_bytes()).hexdigest()}));break
+ except (FileNotFoundError,PermissionError,ProcessLookupError):continue
+else:raise RuntimeError('Own synthetic engine not found')
+'''
+    command=['docker','exec',os.environ['LUMEN_CODE_TEST_CONTAINER'],'python','-c',script,str(user['id']),entry['id']]
+    child=json.loads(subprocess.check_output([*command,root],text=True,timeout=20))
+    assert child['parentID']==root
+    note=client.post('/api/documents',json={'title':'Independent source','body':'Not inherited','ai_allowed':True}).json()
+    before=task_publication_snapshot(user);access=client.get(grant).json()
+    assert native.get(base+'/engine/session/'+child['id']+'/message').status_code==404
+    response=native.post(base+'/turns',json={'entry_revision':1,'session_id':child['id'],'prompt':'Read an additional source',
+        'idempotency_key':str(uuid4()),'attachments':[{'id':note['id'],'kind':'note','revision':1,'mode':'reference'}]})
+    assert response.status_code in (404,422),response.text
+    assert task_publication_snapshot(user)==before and client.get(grant).json()==access
+    assert subprocess.check_output(command,text=True,timeout=20).strip()==child['index']
+    assert [v['id'] for v in native.get(base+'/engine/session').json()]==[root]

@@ -1,8 +1,7 @@
-from .code_runtime_auth import token as runtime_token
 """Durable Lumen jobs drive unmodified, persistent OpenCode sessions."""
+from .code_runtime_auth import token as runtime_token
 import asyncio
 import json
-import os
 from typing import Literal
 from uuid import UUID, uuid4
 from fastapi import HTTPException
@@ -35,7 +34,9 @@ def start(identity, body, user):
     with authorized(identity, user, revision=body.entry_revision) as (db, _), request(db, user) as principal:
         if principal.get('device_id') and REVISION not in principal:
             principal = device(db, principal)
-        runtime(user['id'], identity, 'GET', 'engine/session/' + body.session_id)
+        info = runtime(user['id'], identity, 'GET', 'engine/session/' + body.session_id)
+        if info.get('parentID'):
+            raise HTTPException(422,'Bitte das Hauptgespräch fortsetzen.')
         session_materials(db, identity, user, session=body.session_id)
         if user.get('device_id'):
             source_access(db, principal, [], [ref.model_dump(mode='json') for ref in body.attachments])
@@ -122,7 +123,7 @@ def process(task, check, progress):
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',
-                dict(configuration=options, mode=turn['mode'], broker_port=native['port']))
+                dict(configuration=options, mode=turn['mode'], broker_port=native['port'], session_id=turn['session_id']))
         session = 'engine/session/' + turn['session_id']
         prompt = task['prompt']
         if materials:

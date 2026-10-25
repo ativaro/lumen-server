@@ -1,7 +1,6 @@
-from .code_runtime_auth import token as runtime_token
 """Whole applications are served exclusively to the separately authenticated native preview."""
+from .code_runtime_auth import token as runtime_token
 import asyncio
-import os
 from urllib.parse import quote
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect

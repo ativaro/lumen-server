@@ -1,19 +1,20 @@
-from .code_runtime_auth import token as runtime_token
 """Authenticated project operations; the runtime never receives a user session."""
 from typing import Literal
 from uuid import UUID
 from contextlib import ExitStack
 import time
-import os
+import json
+import re
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from .auth import current_user
 from .devices import device_user
-from .code_project_access import authorized, current_reader, materials
+from .code_project_access import authorized, materials
 from .code_runtime_client import endpoint, request as runtime
 from .code_native_turns import Turn
+from .code_runtime_auth import token as runtime_token
 
 router = APIRouter(prefix='/api/code-library')
 
@@ -114,6 +115,15 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
     preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
     if root not in ('tree', 'file', 'status', 'diff', 'engine', 'jobs', 'ports', 'export') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
+    session = None
+    if root == 'engine':
+        pieces = path.split('/')
+        if pieces[1:] != ['session']:
+            if len(pieces)<2 or pieces[1] not in ('session','question','permission'):
+                raise HTTPException(404,'Diese OpenCode-Funktion gehört nicht zum Gespräch.')
+            session = pieces[2] if pieces[1]=='session' and len(pieces)>2 else request.query_params.get('session','')
+            if not re.fullmatch(r'ses_[a-zA-Z0-9]+',session):
+                raise HTTPException(422,'Bitte ein konkretes OpenCode-Gespräch auswählen.')
     # A model turn always comes from the durable producer and worker, never this proxy.
     if root == 'engine' and request.method != 'GET':
         pieces = path.split('/')
@@ -159,9 +169,25 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
 
     try:
         with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
-            pieces = path.split('/')
-            if len(pieces) >= 4 and pieces[:2] == ['engine','session'] and pieces[3] == 'message':
-                lineage = materials(db, identity, user, session=pieces[2])
+            if path=='engine/session' and request.method=='POST' and db.execute('''SELECT 1 FROM code_native_turns n
+                JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
+                raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
+            if path=='engine/session' and request.method=='GET':
+                sessions = runtime(user['id'],identity,'GET','engine/session')
+                visible=[]
+                for info in sessions:
+                    try:
+                        materials(db,identity,user,session=info['id'])
+                    except HTTPException as error:
+                        if error.status_code not in (403,404,409):raise
+                    else:visible.append(info)
+                try:limit=int(request.query_params.get('limit',str(len(visible))))
+                except ValueError:raise HTTPException(422,'Ungültige Verlaufsposition.') from None
+                if limit<0:raise HTTPException(422,'Ungültige Verlaufsposition.')
+                await http.aclose()
+                return Response(json.dumps(visible[:limit]),media_type='application/json',headers={'Cache-Control':'no-store'})
+            if session:
+                lineage = materials(db, identity, user, session=session)
             project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()
             if not project:
                 raise HTTPException(409, 'Bitte zuerst einen Projektordner anlegen oder importieren.')

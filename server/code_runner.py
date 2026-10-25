@@ -178,7 +178,7 @@ class Projects:
             raise HTTPException(422, 'Ungültige gespeicherte Fassung.')
         return Repository(folder, execute=self.execute, saved_head=saved_head)
 
-    def command(self, root, cwd, args, *, adopt=False, env=None, mode='build'):
+    def command(self, root, cwd, args, *, adopt=False, env=None, mode='build', profile=None):
         root, cwd = Path(root), Path(cwd)
         if not cwd.is_relative_to(root) or not root.resolve().is_relative_to(self.root.resolve()):
             raise HTTPException(403, 'Das Kommando gehört nicht zu diesem Projekt.')
@@ -197,10 +197,15 @@ class Projects:
                    '--ro-bind-try', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
                    '--ro-bind', '/etc/ssl', '/etc/ssl', '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf',
                    '--ro-bind', '/etc/hosts', '/etc/hosts', '--ro-bind', '/proc', '/proc', '--dev', '/dev',
-                   '--ro-bind', str(Path(__file__).parent), '/runner',
-                   '--bind' if adopt else '--ro-bind', str(root), str(root)]
+                   '--ro-bind', str(Path(__file__).parent), '/runner']
+        if profile is None:
+            command += ['--bind' if adopt else '--ro-bind', str(root), str(root)]
+        else:
+            # Native file tools must never see other conversations or the saved Git store.
+            command += ['--dir', str(root), '--ro-bind', str(root/'working'), str(root/'working'),
+                        '--bind', str(profile), str(profile)]
         if not adopt:
-            writable = ['home', 'tmp', 'shell-home', 'shell-tmp'] + (['working'] if mode == 'build' else [])
+            writable = (['shell-home', 'shell-tmp'] if profile else ['home', 'tmp', 'shell-home', 'shell-tmp']) + (['working'] if mode == 'build' else [])
             for path in (root / name for name in writable):
                 command += ['--bind', str(path), str(path)]
         command += ['--chdir', str(cwd), '--clearenv']
@@ -218,16 +223,45 @@ class Projects:
             raise HTTPException(409, 'Der Git-Vorgang wurde nicht abgeschlossen.')
         return process.stdout
 
-    def start(self, repo, configuration, *, mode='build', broker_port=0, model_port=0, passive=False):
+    def sessions(self, repo):
+        path = repo.root / '.sessions.json'
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def remember(self, repo, engine, *, created=None):
+        with self.lock:
+            if created is not None:
+                engine['session_id'] = created['id']
+            identity = engine.get('session_id')
+            if identity is None:
+                return
+            with self.engine_request(engine, 'GET', '/session/'+identity) as response:
+                session = json.load(response)
+            index = self.sessions(repo)
+            index[identity] = dict(info=session, profile=engine['profile'].name)
+            temporary = repo.root / ('.sessions-' + secrets.token_hex(16))
+            temporary.write_text(json.dumps(index)); temporary.replace(repo.root/'.sessions.json')
+
+    def session(self, repo, identity):
+        value = self.sessions(repo).get(identity)
+        if value is None:
+            raise HTTPException(404, 'OpenCode-Gespräch nicht gefunden.')
+        return value
+
+    def start(self, repo, configuration, *, mode='build', broker_port=0, model_port=0, passive=False,
+              session_id=None, new_profile=False):
         with self.lock:
             previous = self.engines.get(str(repo.root))
             scope = self.scope(repo)
             if mode is None:mode=scope['mode']
             if mode not in ('plan','build'):raise HTTPException(422,'Unbekannter Projektmodus.')
+            name = self.session(repo, session_id)['profile'] if session_id else uuid4().hex if new_profile else 'metadata'
+            profile = repo.root / 'profiles' / name
+            profile.mkdir(mode=0o700, parents=True, exist_ok=True)
             fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports'],scope['connect_ports']], sort_keys=True).encode()).hexdigest()
-            if previous and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
+            if previous and previous['profile'] == profile and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
                 return previous
             if previous and previous['process'].poll() is None:
+                self.remember(repo, previous)
                 previous['process'].terminate()
                 try:
                     previous['process'].wait(timeout=5)
@@ -251,17 +285,20 @@ class Projects:
                 'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': mode,
                 'LUMEN_CODE_PORTS': json.dumps(scope['ports']),
                 'SHELL': '/runner/code_shell.py',
-                'XDG_CONFIG_HOME': str(repo.root / 'home/config'),
-                'XDG_DATA_HOME': str(repo.root / 'home/data'),
-                'XDG_STATE_HOME': str(repo.root / 'home/state'),
-                'XDG_CACHE_HOME': str(repo.root / 'home/cache')}
+                'HOME': str(profile), 'TMPDIR': str(profile/'tmp'),
+                'LUMEN_CODE_PROFILE': str(profile),
+                'XDG_CONFIG_HOME': str(profile / 'config'),
+                'XDG_DATA_HOME': str(profile / 'data'),
+                'XDG_STATE_HOME': str(profile / 'state'),
+                'XDG_CACHE_HOME': str(profile / 'cache')}
+            (profile/'tmp').mkdir(mode=0o700, exist_ok=True)
             command = self.command(repo.root, repo.working,
                 ['/usr/local/bin/python', '/runner/code_engine.py', str(repo.root), str(port),
-                 str(broker_port) if broker_port else '', str(model_port) if model_port else ''], env=environment, mode=mode)
+                 str(broker_port) if broker_port else '', str(model_port) if model_port else ''], env=environment, mode=mode, profile=profile)
             with (repo.root / 'engine.log').open('ab', buffering=0) as log:
                 process = self.spawn(command, log)
             value = dict(process=process, port=port, preview_port=preview_port, password=password,
-                         fingerprint=fingerprint, mode=mode)
+                         fingerprint=fingerprint, mode=mode, profile=profile, session_id=session_id)
             self.engines[str(repo.root)] = value
         deadline = time.monotonic() + 60
         while process.poll() is None and time.monotonic() < deadline:
@@ -463,7 +500,8 @@ class Handler(BaseHTTPRequestHandler):
             head = repo.create(json.loads(body or b'{}').get('remote'))
             return self.json(200, dict(head=head))
         if action == 'open' and self.command == 'POST':
-            value = self.server.projects.start(repo, **json.loads(body))
+            payload = json.loads(body)
+            value = self.server.projects.scope(repo) if payload.get('passive') else self.server.projects.start(repo, **payload)
             return self.json(200, dict(head=repo.head(), preview_port=value['preview_port']))
         if action == 'model-info' and self.command == 'POST':
             payload = json.loads(body)
@@ -511,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
             path = '/' + '/'.join(parts[4:]) + ('?' + url.query if url.query else '')
             if any(k in query for k in ('directory', 'workspace', 'workspaceID')) or not parts[4:]:
                 raise HTTPException(422, 'OpenCode verwendet nur dieses Projektverzeichnis.')
-            if parts[4] not in ('session', 'permission', 'question', 'event'):
+            if parts[4] not in ('session', 'permission', 'question'):
                 raise HTTPException(404, 'Diese OpenCode-Funktion gehört nicht zum Projekt.')
             if self.command != 'GET':
                 value = json.loads(body or b'{}')
@@ -519,7 +557,43 @@ class Handler(BaseHTTPRequestHandler):
                     raise HTTPException(422, 'Diese Projekteinstellung wird von Lumen verwaltet.')
                 if parts[-1] in ('share', 'init'):
                     raise HTTPException(403, 'Dieses Projekt bleibt privat.')
-            value = self.server.projects.engine(repo)
+            projects = self.server.projects
+            if parts[4:] == ['session']:
+                if self.command == 'GET':
+                    active = projects.engines.get(str(repo.root))
+                    if active and active['process'].poll() is None:
+                        projects.remember(repo, active)
+                    sessions = [v['info'] for v in projects.sessions(repo).values()]
+                    sessions.sort(key=lambda v:v['time']['updated'], reverse=True)
+                    limit = int(query.get('limit', [str(len(sessions))])[0])
+                    if limit < 0:raise HTTPException(422,'Ungültige Verlaufsposition.')
+                    return self.json(200, sessions[:limit])
+                if self.command == 'POST':
+                    if set(json.loads(body or b'{}')) - {'title'}:
+                        raise HTTPException(422,'Ein neues Gespräch beginnt in einem eigenen privaten Profil.')
+                    value = projects.start(repo, {}, mode=None, new_profile=True)
+                    with projects.engine_request(value,'POST','/session',body or b'{}') as response:
+                        session = json.load(response)
+                    projects.remember(repo, value, created=session)
+                    return self.json(200,session)
+            session = parts[5] if parts[4] == 'session' and len(parts)>5 else query.get('session', [''])[0]
+            info = projects.session(repo,session)
+            active = projects.engines.get(str(repo.root))
+            if parts[4] == 'session' and len(parts)==6 and self.command == 'GET':
+                if active and active['profile'].name == info['profile'] and active['process'].poll() is None:
+                    projects.remember(repo, active)
+                return self.json(200,projects.session(repo,session)['info'])
+            if active and active['profile'].name != info['profile'] and active.get('busy'):
+                raise HTTPException(409,'OpenCode arbeitet noch in einem anderen Gespräch.')
+            value = projects.start(repo, {}, mode=None, passive=True, session_id=session)
+            if parts[4] in ('permission','question'):
+                with projects.engine_request(value,'GET','/'+parts[4]) as response:
+                    pending = json.load(response)
+                if self.command == 'GET':return self.json(200,pending)
+                if len(parts)!=7 or parts[5] not in {v['id'] for v in pending}:
+                    raise HTTPException(404,'Diese Rückfrage gehört nicht zu diesem Gespräch.')
+            if parts[4] == 'session' and parts[-1] in ('message','prompt_async') and self.command == 'POST':
+                value['busy'] = True
             upstream = self.server.projects.engine_request(value, self.command, path, body or None)
             self.send_response(upstream.status)
             self.send_header('Content-Type', upstream.headers.get('Content-Type', 'application/json'))
@@ -530,6 +604,9 @@ class Handler(BaseHTTPRequestHandler):
                 while chunk := upstream.read1(65536):
                     self.wfile.write(chunk)
                     self.wfile.flush()
+            if parts[4] == 'session' and parts[-1] in ('message','abort') and self.command == 'POST':
+                value['busy'] = False
+                projects.remember(repo,value)
             return
         self.json(404, dict(detail='Projektfunktion nicht gefunden.'))
 

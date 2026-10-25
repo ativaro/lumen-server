@@ -188,6 +188,52 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
         self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(private.stat().st_mode&0o777,0o600)
 
+    def test_native_read_cannot_follow_a_working_link_into_engine_private_files(self):
+        from http.server import BaseHTTPRequestHandler
+        earlier=self.projects.start(self.repo,{},new_profile=True)
+        private=earlier['profile']/'canary.txt';private.write_text('synthetic-engine-private-canary')
+        (self.repo.working/'link').symlink_to(earlier['profile'],target_is_directory=True)
+        requests=[]
+        class Provider(BaseHTTPRequestHandler):
+            def log_message(self,*_):pass
+            def do_POST(handler):
+                value=json.loads(handler.rfile.read(int(handler.headers['Content-Length'])));requests.append(value)
+                done=any(m['role']=='tool' for m in value['messages'])
+                delta={'content':'Done'} if done else {'tool_calls':[{'index':0,'id':'call_read','type':'function','function':{'name':'read','arguments':json.dumps({'filePath':str(self.repo.working/'link/canary.txt')})}}]}
+                chunk={'id':'fixture','object':'chat.completion.chunk','created':1,'model':'fixture','choices':[{'index':0,'delta':delta,'finish_reason':None}]}
+                finish={**chunk,'choices':[{'index':0,'delta':{},'finish_reason':'stop' if done else 'tool_calls'}]}
+                raw=('data: '+json.dumps(chunk)+'\n\ndata: '+json.dumps(finish)+'\n\ndata: [DONE]\n\n').encode()
+                handler.send_response(200);handler.send_header('Content-Type','text/event-stream');handler.send_header('Content-Length',str(len(raw)));handler.end_headers();handler.wfile.write(raw)
+        provider=ThreadingHTTPServer(('127.0.0.1',0),Provider)
+        thread=threading.Thread(target=provider.serve_forever,daemon=True);thread.start()
+        try:
+            self.projects.ports(self.repo,[],[provider.server_port])
+            engine=self.projects.start(self.repo,{'permission':{'*':'allow'},'provider':{'fixture':{'npm':'@ai-sdk/openai-compatible','options':{'baseURL':'http://127.0.0.1:'+str(provider.server_port)+'/v1','apiKey':'synthetic'},'models':{'read':{'name':'read'}}}}},new_profile=True)
+            with self.projects.engine_request(engine,'POST','/session',b'{}',timeout=20) as response:session=json.load(response)
+            body=json.dumps({'agent':'build','model':{'providerID':'fixture','modelID':'read'},'parts':[{'type':'text','text':'Read the requested file.'}]}).encode()
+            with self.projects.engine_request(engine,'POST','/session/'+session['id']+'/message',body,timeout=30) as response:json.load(response)
+            tool_results=[m for value in requests for m in value['messages'] if m['role']=='tool']
+            self.assertTrue(tool_results,'No native read was attempted')
+            self.assertNotIn('synthetic-engine-private-canary',json.dumps(tool_results))
+        finally:
+            provider.shutdown();provider.server_close();thread.join()
+
+    def test_root_conversations_keep_native_history_in_separate_profiles(self):
+        from fastapi import HTTPException
+        first=self.projects.start(self.repo,{},new_profile=True)
+        with self.projects.engine_request(first,'POST','/session',b'{"title":"First private conversation"}') as response:root=json.load(response)
+        with self.projects.engine_request(first,'POST','/session',json.dumps({'parentID':root['id'],'title':'Native child'}).encode()) as response:child=json.load(response)
+        with self.projects.engine_request(first,'POST','/session',b'{"title":"Unregistered native root"}') as response:unregistered=json.load(response)
+        self.projects.remember(self.repo,first,created=root)
+        with self.assertRaises(HTTPException):self.projects.session(self.repo,child['id'])
+        with self.assertRaises(HTTPException):self.projects.session(self.repo,unregistered['id'])
+        second=self.projects.start(self.repo,{},new_profile=True)
+        self.assertNotEqual(first['profile'],second['profile'])
+        with self.assertRaises(urllib.error.HTTPError):self.projects.engine_request(second,'GET','/session/'+root['id'])
+        restored=self.projects.start(self.repo,{},session_id=root['id'])
+        with self.projects.engine_request(restored,'GET','/session/'+root['id']) as response:self.assertEqual(json.load(response)['title'],'First private conversation')
+        with self.projects.engine_request(restored,'GET','/session/'+child['id']) as response:self.assertEqual(json.load(response)['parentID'],root['id'])
+
     def test_streamed_http_files_keep_binary_data_and_authentication(self):
         from code_runner import Handler
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
