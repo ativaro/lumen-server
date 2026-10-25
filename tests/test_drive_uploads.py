@@ -11,14 +11,14 @@ def test_resumable_large_encrypted_upload_and_ranges(isolated_database, tmp_path
     client, _ = paired(owner, ["drive"])
     stranger, _ = paired(account()[0], ["drive"])
     with connection() as db:
-        db.execute("UPDATE storage_targets SET encryption_enabled=true WHERE id='local'")
+        db.execute("UPDATE storage_targets SET encryption_enabled=true WHERE id='local-data'")
     chunk = b"large-drive-file" * (1024 * 256)
     count = 82  # >256 MiB, including the deployed /tmp budget.
     digest = hashlib.sha256()
     for _ in range(count):
         digest.update(chunk)
     size = len(chunk) * count
-    body = dict(workspace=str(user["workspace_id"]), name="large.bin", size=size, sha256=digest.hexdigest())
+    body = dict(name="large.bin", size=size, sha256=digest.hexdigest())
     path = "/bridge/drive/uploads/" + str(uuid4())
     begun = client.post(path, json=body)
     assert begun.status_code == 200, begun.text
@@ -61,7 +61,6 @@ def test_upload_cancel_quota_checksum_and_empty(isolated_database, tmp_path, mon
     owner, user = account()
     client, _ = paired(owner, ["drive"])
     base = dict(
-        workspace=str(user["workspace_id"]),
         name="file.bin",
         size=4,
         sha256=hashlib.sha256(b"good").hexdigest(),
@@ -94,7 +93,7 @@ def test_busy_session_web_csrf_and_crash_cleanup(isolated_database, tmp_path, mo
     owner, user = account()
     client, _ = paired(owner, ["drive"])
     body = dict(
-        workspace=str(user["workspace_id"]), name="web.bin", size=0, sha256=hashlib.sha256(b"").hexdigest()
+        name="web.bin", size=0, sha256=hashlib.sha256(b"").hexdigest()
     )
     first = owner.post("/api/drive/uploads/" + str(uuid4()), json=body)
     assert first.status_code == 200, first.text

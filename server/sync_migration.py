@@ -1,25 +1,17 @@
-"""Compatibility for persisted pre-account sync targets; never a new UI choice."""
+"""Reject retired routing fields; pending data uses explicit resource migration."""
 
-from uuid import UUID
 from fastapi import HTTPException
-from .content import access
 
 
 def checked_legacy(value, user, write=False):
-    if value is None:
-        return None
-    try:
-        identity = UUID(str(value))
-    except (TypeError, ValueError):
-        raise HTTPException(422, 'Ungültige alte Abgleichbindung.') from None
-    access(user, identity, write)
-    return identity
+    if value is not None:
+        raise HTTPException(410, 'Die alte Zielauswahl wird nicht mehr unterstützt. Bitte die vorhandene Übertragung ausdrücklich migrieren.')
+    return None
 
 
 def legacy_query_scope(request, user, write=False):
-    if 'workspace_id' in request.query_params:
-        raise HTTPException(410, 'Bereichsauswahl wird nicht mehr unterstützt.')
-    return checked_legacy(request.query_params.get('workspace'), user, write)
+    reject_scope(request)
+    return None
 
 
 def reject_scope(request):
@@ -28,26 +20,27 @@ def reject_scope(request):
 
 
 async def legacy_form_scope(request, user):
-    return checked_legacy((await request.form()).get('workspace'), user, True)
+    values = await request.form()
+    if {'workspace', 'workspace_id'} & set(values):
+        raise HTTPException(410, 'Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren und die Übertragung prüfen.')
+    return None
 
 
 def legacy_model_scope(body, user):
     extra = body.model_extra or {}
-    if set(extra) - {'workspace'}:
+    if {'workspace', 'workspace_id'} & set(extra):
+        raise HTTPException(410, 'Die alte Zielauswahl wird nicht mehr unterstützt. Bitte die Übertragung prüfen.')
+    if extra:
         raise HTTPException(422, 'Unbekannte Übertragungsfelder.')
-    return checked_legacy(extra.get('workspace'), user, True)
+    return None
 
 
 def legacy_task(body, user):
-    from .jobs import NewTask, TaskRequest
-    from .content import personal_storage
+    from .jobs import TaskRequest
     extra = body.model_extra or {}
-    if set(extra) - {'workspace_id'}:
+    if {'workspace', 'workspace_id'} & set(extra):
+        raise HTTPException(410, 'Die alte Zielauswahl wird nicht mehr unterstützt. Bitte Lumen aktualisieren.')
+    if extra:
         raise HTTPException(422, 'Unbekannte Auftragsfelder.')
     fields = body.model_dump(exclude=set(extra))
-    target = checked_legacy(extra.get('workspace_id'), user, True)
-    if target is None:
-        return TaskRequest(**fields)
-    if target != personal_storage(user):
-        raise HTTPException(403, 'Die alte Auftragsbindung gehört nicht zu diesem Konto.')
-    return NewTask(**fields, workspace_id=target)
+    return TaskRequest(**fields)

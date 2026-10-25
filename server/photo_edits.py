@@ -45,7 +45,7 @@ def create(identity: UUID, body: Edit, user=Depends(current_user)):
         photo = original(identity, user)
         task = submit(
             NewTask(
-                workspace_id=photo["workspace_id"],
+                data_owner=photo["data_owner"],
                 kind="photo_edit",
                 media_file=identity,
                 photo_recipe=body.recipe,
@@ -67,14 +67,14 @@ def listing(identity: UUID, user=Depends(current_user)):
             """WITH RECURSIVE descendants(id,depth) AS (
             SELECT %s::uuid,0 UNION ALL
             SELECT v.file_id,d.depth+1 FROM photo_variants v JOIN descendants d ON v.source_id=d.id
-            WHERE v.workspace_id=%s AND d.depth<16)
+            WHERE v.data_owner=%s AND d.depth<16)
             SELECT v.file_id,v.source_id,v.task_id,v.recipe,v.created,f.name,f.current,f.trashed FROM photo_variants v
             JOIN descendants d ON d.id=v.file_id
-            JOIN files f ON f.id=v.file_id WHERE v.workspace_id=%s
+            JOIN files f ON f.id=v.file_id WHERE v.data_owner=%s
             AND """
             + ELIGIBLE
             + " ORDER BY v.created DESC LIMIT 100",
-            (identity, photo["workspace_id"], photo["workspace_id"]),
+            (identity, photo["data_owner"], photo["data_owner"]),
         ).fetchall()
 
 
@@ -86,14 +86,14 @@ def publish(db, task, processed):
     from .photo_jobs import publish as publish_preview
 
     content = processed["variant"]
-    check_quota(db, task["workspace_id"], len(content))
+    check_quota(db, task["data_owner"], len(content))
     source = db.execute(
-        "SELECT * FROM files f WHERE f.id=%s AND f.workspace_id=%s AND " + ELIGIBLE + " FOR UPDATE",
-        (task["media_file"], task["workspace_id"]),
+        "SELECT * FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE + " FOR UPDATE",
+        (task["media_file"], task["data_owner"]),
     ).fetchone()
     if not source:
         raise RuntimeError("Das Ausgangsfoto wurde inzwischen entfernt oder ersetzt.")
-    check_folder(db, task["workspace_id"], source["folder_id"])
+    check_folder(db, task["data_owner"], source["folder_id"])
     identity = output_id(task)
     destination = target(category="photos")
     Objects(destination).put(str(identity), io.BytesIO(content))
@@ -101,19 +101,19 @@ def publish(db, task, processed):
     name = stem + ".png"
     for number in range(2, 1002):
         if not db.execute(
-            "SELECT 1 FROM files WHERE workspace_id=%s AND folder_id IS NOT DISTINCT FROM %s AND name=%s AND current AND NOT trashed",
-            (task["workspace_id"], source["folder_id"], name),
+            "SELECT 1 FROM files WHERE data_owner=%s AND folder_id IS NOT DISTINCT FROM %s AND name=%s AND current AND NOT trashed",
+            (task["data_owner"], source["folder_id"], name),
         ).fetchone():
             break
         name = f"{stem} {number}.png"
     else:
         raise RuntimeError("Zu viele gleichnamige Varianten. Bitte vorhandene Varianten umbenennen.")
     db.execute(
-        """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,
+        """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,
         storage_target,purpose,saved_from,folder_id) VALUES(%s,%s,%s,%s,'image/png',%s,%s,%s,%s,'user',%s,%s)""",
         (
             identity,
-            task["workspace_id"],
+            task["data_owner"],
             task["actor_id"],
             name,
             len(content),
@@ -125,10 +125,10 @@ def publish(db, task, processed):
         ),
     )
     db.execute(
-        "INSERT INTO photo_variants(file_id,workspace_id,source_id,task_id,recipe) VALUES(%s,%s,%s,%s,%s)",
+        "INSERT INTO photo_variants(file_id,data_owner,source_id,task_id,recipe) VALUES(%s,%s,%s,%s,%s)",
         (
             identity,
-            task["workspace_id"],
+            task["data_owner"],
             source["id"],
             task["id"],
             Jsonb(
@@ -140,7 +140,7 @@ def publish(db, task, processed):
         ),
     )
     publish_preview(db, {**task, "media_file": identity}, processed)
-    event(db, task["workspace_id"], "file.created", {"id": str(identity)})
+    event(db, task["data_owner"], "file.created", {"id": str(identity)})
 
 
 def cleanup(identity):

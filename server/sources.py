@@ -10,9 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 from urllib.parse import quote
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from .auth import current_user, admin_user
-from .content import access, personal_storage
+from .content import access, personal_owner
 from .db import connection
 
 router = APIRouter(prefix="/api")
@@ -29,21 +29,22 @@ def options(user=Depends(admin_user)):
 
 
 class Source(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     root_key: str = Field(min_length=1, max_length=80)
 
 
 @router.post("/sources")
 def attach(body: Source, user=Depends(admin_user)):
-    workspace = personal_storage(user)
-    if access(user, workspace) != "manager":
+    owner = personal_owner(user)
+    if access(user, owner) != "manager":
         raise HTTPException(403, "Nur für die Kontoverwaltung.")
     configured = roots().get(body.root_key)
     if not configured:
         raise HTTPException(400, "Diese Quelle ist nicht vom Server freigegeben.")
     with connection(user["id"]) as db:
         return db.execute(
-            "INSERT INTO sources(id,workspace_id,root_key,title) VALUES(%s,%s,%s,%s) ON CONFLICT(workspace_id,root_key) DO UPDATE SET title=excluded.title RETURNING id,title",
-            (uuid4(), workspace, body.root_key, configured.get("title", body.root_key)),
+            "INSERT INTO sources(id,data_owner,root_key,title) VALUES(%s,%s,%s,%s) ON CONFLICT(data_owner,root_key) DO UPDATE SET title=excluded.title RETURNING id,title",
+            (uuid4(), owner, body.root_key, configured.get("title", body.root_key)),
         ).fetchone()
 
 

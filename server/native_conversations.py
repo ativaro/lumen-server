@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .devices import device_user, require
 from .db import connection
-from .files import immutable_file
+from .files import immutable_file, public_file
 from .context import ContextRef, source_metadata
 
 router = APIRouter(prefix="/bridge")
@@ -39,16 +39,16 @@ def context_file(identity: UUID, body: TextFile, user=Depends(device_user)):
     content = body.text.encode("utf-8")
     if len(content) > 60000:
         raise HTTPException(413, "Kontextdateien dürfen höchstens 60 KB groß sein.")
-    identity = uuid5(user["workspace_id"], str(identity))
-    return immutable_file(
+    identity = uuid5(user["id"], "context-file:" + str(identity))
+    return public_file(immutable_file(
         identity,
-        user["workspace_id"],
+        user["data_owner"],
         user,
         body.name[:140] + " · " + str(identity) + ".txt",
         content,
         "text/plain",
         purpose="context",
-    )
+    ))
 
 
 @router.get("/models")

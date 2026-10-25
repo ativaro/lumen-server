@@ -55,7 +55,7 @@ def source_access(db, user, identities, refs, media_file=None):
     from .code_app_access import source_access as sources
     sources(db, user, identities, refs)
     if media_file:
-        row = db.execute("SELECT *,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s AND NOT trashed",
+        row = db.execute("SELECT *,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=%s AND NOT trashed",
                          (media_file,)).fetchone()
         if not row:
             raise HTTPException(404, 'Die Aufnahme ist nicht mehr verfügbar.')
@@ -98,7 +98,7 @@ def submit(body, user):
 def _sources(db, task, *, user=None):
     if user:
         source_access(db, user, task['context_ids'], task['attachments'], task['media_file'])
-    # Retain the exact live references and their memberships through publication.
+    # Retain the exact live references and their account/project permissions through publication.
     references = [ref for ref in task['attachments'] if ref['mode'] == 'reference']
     stores = set()
     for table, identities in (
@@ -107,21 +107,16 @@ def _sources(db, task, *, user=None):
         ('tasks', [ref['id'] for ref in references if ref['kind'] == 'conversation']),
     ):
         if identities:
-            rows = db.execute('SELECT workspace_id FROM ' + table + ' WHERE id=ANY(%s::uuid[]) FOR SHARE', (identities,)).fetchall()
-            stores.update(row['workspace_id'] for row in rows)
-    if stores:
-        # Like the shared file consumer: only this concrete actor's membership
-        # rows need the service role for row-lock permission; restore RLS first.
-        actor = db.execute('SELECT lumen_uid() AS id').fetchone()['id']
-        with db.transaction():
-            db.execute('RESET ROLE')
-            found = db.execute('SELECT workspace_id FROM memberships WHERE workspace_id=ANY(%s::uuid[]) AND user_id=%s FOR SHARE', (list(stores), actor)).fetchall()
-            db.execute('SET LOCAL ROLE lumen_app')
-            if {row['workspace_id'] for row in found} != stores:
-                raise HTTPException(403, 'Eine Audio-Quellfreigabe wurde entzogen.')
+            rows = db.execute('SELECT data_owner FROM ' + table + ' WHERE id=ANY(%s::uuid[]) FOR SHARE', (identities,)).fetchall()
+            stores.update(row['data_owner'] for row in rows)
+    for owner in sorted(stores, key=str):
+        try:
+            db.execute('SELECT lumen_lock_data_owner(%s)', (owner,))
+        except InsufficientPrivilege:
+            raise HTTPException(403, 'Eine Audio-Quellfreigabe wurde entzogen.') from None
     from .context import sources, validate
-    sources(db, task['context_ids'], destination=task['workspace_id'])
-    validate(db, task['attachments'], destination=task['workspace_id'])
+    sources(db, task['context_ids'], destination=task['data_owner'])
+    validate(db, task['attachments'], destination=task['data_owner'])
 
 
 def task_guard(db, identity, *, original_authority=True):

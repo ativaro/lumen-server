@@ -21,7 +21,7 @@ def visible(db, identity):
 @router.get("/trash")
 def trash(offset: int = Query(0, ge=0, le=5000), user=Depends(current_user)):
     with connection(user['id']) as db:
-        rows = db.execute("""SELECT d.*,lumen_role(d.workspace_id) IN ('manager','editor') AS can_write,
+        rows = db.execute("""SELECT d.*,lumen_data_role(d.data_owner) IN ('manager','editor') AS can_write,
           COALESCE(NULLIF(d.title,''),v.title,'Gelöschte Notiz') AS title,
           COALESCE(NULLIF(d.body,''),v.body,'') AS body, (v.title IS NOT NULL) AS restorable
           FROM documents d LEFT JOIN LATERAL(SELECT title,body FROM note_versions
@@ -56,11 +56,11 @@ class Restore(BaseModel):
 def restore(identity: UUID, body: Restore, user=Depends(current_user)):
     with connection(user['id']) as db:
         old = visible(db, identity)
-        access(user, old['workspace_id'], True)
+        access(user, old['data_owner'], True)
         from .mobile_devices import lock as lock_mobile
         lock_mobile(db, user, 'notes')
         from .memory_lifecycle import lock
-        lock(db, old['workspace_id'])
+        lock(db, old['data_owner'])
         current = db.execute("SELECT * FROM documents WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if current['revision'] != body.revision:
             raise HTTPException(409, "Die Notiz wurde inzwischen geändert. Bitte neu laden.")
@@ -71,10 +71,10 @@ def restore(identity: UUID, body: Restore, user=Depends(current_user)):
             (identity, body.version) if body.version is not None else (identity,)).fetchone()
         if not selected:
             raise HTTPException(404, "Für diese Notiz ist keine wiederherstellbare Version vorhanden.")
-        if current['note_path'] and db.execute("SELECT 1 FROM documents WHERE id!=%s AND workspace_id=%s AND note_path=%s AND kind='note' AND NOT deleted", (identity,current['workspace_id'],current['note_path'])).fetchone():
+        if current['note_path'] and db.execute("SELECT 1 FROM documents WHERE id!=%s AND data_owner=%s AND note_path=%s AND kind='note' AND NOT deleted", (identity,current['data_owner'],current['note_path'])).fetchone():
             raise HTTPException(409, "In der bisherigen Sammlung liegt bereits eine andere Notiz an dieser Stelle. Bitte diese zuerst verschieben.")
         row = db.execute("""UPDATE documents SET title=%s,body=%s,note_assets=%s,deleted=false,
           revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
           (selected['title'],selected['body'],Jsonb(selected['note_assets']),identity)).fetchone()
-        event(db, row['workspace_id'], 'document.changed', {'id':str(identity),'kind':'note','revision':row['revision']})
+        event(db, row['data_owner'], 'document.changed', {'id':str(identity),'kind':'note','revision':row['revision']})
         return public_document(document_view(row, user))

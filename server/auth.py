@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from psycopg.errors import UniqueViolation
 from .db import connection
 from .identity import create_user, digest, new_session, passwords, verify
+from .data_ownership import DataOwner
 
 router = APIRouter(prefix="/api")
 DUMMY = passwords.hash("a non-user password for timing protection")
@@ -145,12 +146,9 @@ def logout(request: Request, response: Response, user=Depends(current_user)):
 @router.get("/me")
 def me(user=Depends(current_user)):
     with connection(user["id"]) as db:
-        rows = db.execute(
-            "SELECT lumen_role(id) AS role FROM workspaces WHERE owner_id=%s AND private",
-            (user["id"],),
-        ).fetchall()
+        role = db.execute("SELECT lumen_data_role(%s) AS role", (DataOwner(UUID(str(user['id']))),)).fetchone()['role']
         pending = db.execute("SELECT 1 FROM installation_setup WHERE user_id=%s AND NOT completed", (user["id"],)).fetchone() if user.get("admin", False) else None
-    return {"user": user, "can_create": len(rows) == 1 and rows[0]["role"] in ("manager", "editor"), "installation_pending": bool(pending)}
+    return {"user": {k:v for k,v in user.items() if k != 'data_owner'}, "can_create": role in ("manager", "editor"), "installation_pending": bool(pending)}
 
 
 @router.get("/people")

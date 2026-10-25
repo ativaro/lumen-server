@@ -23,7 +23,7 @@ server = MCPServer(
 @server.tool()
 def lumen_server_status() -> dict:
     """Show the paired device and its current capabilities."""
-    return jsonable_encoder({key: value for key, value in caller.get().items() if key != "workspace_id"})
+    return jsonable_encoder({key: value for key, value in caller.get().items() if key != "data_owner"})
 
 
 @server.tool()
@@ -828,13 +828,13 @@ def lumen_desktop_request_status(request_id: str) -> dict:
 def lumen_server_tools() -> list:
     """Discover server-native tools allowed for this device. Read-only tools can be called with lumen_server_read; changes belong in a durable server task."""
     from .assistant_tools import catalogue
-    from .content import personal_storage
+    from .content import personal_owner
     from .devices import require
 
     user = caller.get()
     require(user, "tasks")
     return catalogue(
-        dict(actor_id=user["id"], workspace_id=personal_storage(user), tool_device_id=user["device_id"])
+        dict(actor_id=user["id"], data_owner=personal_owner(user), tool_device_id=user["device_id"])
     )
 
 
@@ -842,7 +842,7 @@ def lumen_server_tools() -> list:
 def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
     """Call a read-only tool discovered via lumen_server_tools with the paired account. Never accepts a filesystem path, identity override or write action. Reading file content requires an explicit attachment through a task."""
     from .assistant_tools import TOOLS, invoke
-    from .content import personal_storage
+    from .content import personal_owner
     from .devices import require
     from uuid import uuid4
 
@@ -852,7 +852,7 @@ def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
     if not spec or spec["writes"]:
         raise HTTPException(403, "Änderungen benötigen einen Serverauftrag.")
     task = dict(
-        workspace_id=personal_storage(user),
+        data_owner=personal_owner(user),
         actor_id=user["id"],
         tool_device_id=user["device_id"],
         attachments=[],

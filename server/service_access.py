@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
-from .content import access, personal_storage
+from .content import access, personal_owner
 from .db import connection
 from .identity import verify
 
@@ -184,7 +184,7 @@ def config(row):
             "Dienstschlüssel fehlt oder wurde ersetzt. Bitte die vollständige Serversicherung wiederherstellen.",
         )
     if any(
-        str(value[key]) != str(row[key]) for key in ("id", "user_id", "workspace_id", "revision", "origin")
+        str(value[key]) != str(row[key]) for key in ("id", "user_id", "data_owner", "revision", "origin")
     ):
         raise HTTPException(409, "Die Zuordnung dieses Dienstzugangs ist ungültig.")
     return value
@@ -219,7 +219,7 @@ def owned(db, identity, user):
 
         task = guard(db, user["task_id"], user, user["generation"], ("running", "waiting_approval"))
         from .context import ensure_audience
-        ensure_audience(db, [row["workspace_id"]], task["workspace_id"])
+        ensure_audience(db, [row["data_owner"]], task["data_owner"])
         if (
             {"id": str(row["id"]), "revision": row["revision"]} not in task["service_refs"]
             or not config(row)["always_on"]
@@ -255,14 +255,14 @@ def save(body: Service, user=Depends(current_user)):
         old = db.execute("SELECT * FROM service_access WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
         if old and config(old).get("kind") == "remote_mcp":
             raise HTTPException(409, "Dieser Dienstzugang hat einen anderen Verbindungstyp.")
-        storage = old["workspace_id"] if old else personal_storage(user)
+        storage = old["data_owner"] if old else personal_owner(user)
         access(user, storage, True)
         if (old and old["revision"] != body.revision) or (not old and body.revision):
             raise HTTPException(409, "Dienstzugang inzwischen geändert.")
         value = body.model_dump(mode="json", exclude={"token_id", "token_secret"})
         value.update(
             user_id=str(user["id"]),
-            workspace_id=str(storage),
+            data_owner=str(storage),
             revision=body.revision + 1,
             token_id=body.token_id.get_secret_value(),
             token_secret=body.token_secret.get_secret_value(),
@@ -291,7 +291,7 @@ def save(body: Service, user=Depends(current_user)):
             raise HTTPException(429, "Maximal 50 aktive Dienstzugänge.")
         encrypted = service_cipher().encrypt(json.dumps(value).encode()).decode()
         row = db.execute(
-            "INSERT INTO service_access(id,user_id,workspace_id,title,origin,config_cipher,revision) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false RETURNING *",
+            "INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false RETURNING *",
             (body.id, user["id"], storage, body.title, body.origin, encrypted, value["revision"]),
         ).fetchone()
     with _unlock_lock:
@@ -510,12 +510,12 @@ def propose(identity: UUID, body: Call, user=Depends(current_user)):
         ):
             raise HTTPException(429, "Maximal 100 Dienstanfragen pro Stunde.")
         proposal = db.execute(
-            "INSERT INTO service_calls(id,service_id,user_id,workspace_id,service_revision,operation,body,task_id,task_generation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO service_calls(id,service_id,user_id,data_owner,service_revision,operation,body,task_id,task_generation) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
                 identity,
                 user["id"],
-                row["workspace_id"],
+                row["data_owner"],
                 row["revision"],
                 body.operation,
                 Jsonb(body.body),

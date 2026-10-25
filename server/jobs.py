@@ -9,11 +9,12 @@ from typing import Annotated
 from pydantic import BaseModel, Field, ConfigDict
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, event, personal_storage
+from .content import access, event, personal_owner
 from .db import connection
 from .context import ContextRef, prepare, sources
 from .persona import Choice
 from .photo_recipe import Recipe
+from .data_ownership import DataOwner
 
 router = APIRouter(prefix="/api")
 
@@ -52,8 +53,8 @@ class TaskRequest(BaseModel):
 
 
 class NewTask(TaskRequest):
-    # Legacy ACL binding for resolved internal jobs, never a public request field.
-    workspace_id: UUID
+    # Resolved from an authorized resource, never a public request target.
+    data_owner: DataOwner
     photo_background: bool = False
 
 
@@ -61,43 +62,43 @@ def resolve_task(body: TaskRequest, user):
     if isinstance(body, NewTask):
         return body
     if body.parent_id:
-        target = get_task(body.parent_id, user)["workspace_id"]
+        target = get_task(body.parent_id, user)["data_owner"]
     elif body.photo_import_id:
         from .photo_import import manifest
         with connection(user["id"]) as db:
-            target = manifest(db, body.photo_import_id, write=True)["workspace_id"]
+            target = manifest(db, body.photo_import_id, write=True)["data_owner"]
     elif body.media_file:
         from .files import file_record
-        target = file_record(body.media_file, user)["workspace_id"]
+        target = file_record(body.media_file, user)["data_owner"]
     else:
-        target = personal_storage(user)
+        target = personal_owner(user)
     access(user, target, True)
-    return NewTask(**body.model_dump(), workspace_id=target)
+    return NewTask(**body.model_dump(), data_owner=target)
 
 
 def public_task(row):
-    return {key: value for key, value in row.items() if key not in ("workspace_id", "workspace_title", "photo_background")}
+    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
 
 
-def check_private_sources(kind, workspace_id, user_id):
+def check_private_sources(kind, data_owner, user_id):
     if kind == "backup_check":
         with connection(user_id) as db:
             private = db.execute(
-                "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-                (workspace_id, user_id),
+                "SELECT 1 WHERE (%s::lumen_data_owner).user_id=lumen_uid() AND (%s::lumen_data_owner).project_id IS NULL AND lumen_data_role(%s)='manager'",
+                (data_owner, data_owner, data_owner),
             ).fetchone()
         if not private:
             raise HTTPException(403, "Sicherungsberichte sind nur für das eigene Konto verfügbar.")
 
 
-def check_limits(db, user_id, workspace_id):
+def check_limits(db, user_id, data_owner):
     active = db.execute(
         "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
         (user_id,),
     ).fetchone()["n"]
-    workspace_active = db.execute(
-        "SELECT count(*) AS n FROM tasks WHERE workspace_id=%s AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
-        (workspace_id,),
+    owner_active = db.execute(
+        "SELECT count(*) AS n FROM tasks WHERE data_owner=%s AND NOT photo_background AND state IN ('queued','running','waiting_device','device_running','pause_requested','waiting_approval')",
+        (data_owner,),
     ).fetchone()["n"]
     recent = db.execute(
         "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND NOT photo_background AND created>now()-interval '1 hour'",
@@ -105,7 +106,7 @@ def check_limits(db, user_id, workspace_id):
     ).fetchone()["n"]
     if (
         active >= int(os.getenv("LUMEN_USER_PENDING_TASKS", "20"))
-        or workspace_active >= int(os.getenv("LUMEN_TASK_SCOPE_PENDING_TASKS", "100"))
+        or owner_active >= int(os.getenv("LUMEN_TASK_SCOPE_PENDING_TASKS", "100"))
         or recent >= int(os.getenv("LUMEN_USER_TASKS_PER_HOUR", "100"))
     ):
         raise HTTPException(
@@ -117,7 +118,7 @@ def _request(body, user):
     body = resolve_task(body, user)
     if body.photo_background and (body.kind not in ("photo_process", "photo_analyze") or body.target != "server"):
         raise HTTPException(422, "Hintergrundaufträge sind ausschließlich lokale Fotovorschauen und Fotoanalysen.")
-    access(user, body.workspace_id, True)
+    access(user, body.data_owner, True)
     if user.get("device_kind") == "mobile":
         from .mobile_devices import task_sources, AUDIO_KINDS, PHOTO_KINDS
         if body.kind not in ("assistant", "text_transform", *AUDIO_KINDS, *PHOTO_KINDS) or body.target != "server" or body.service_ids or (body.media_file and body.kind not in ("transcription", *PHOTO_KINDS)):
@@ -125,15 +126,19 @@ def _request(body, user):
         if body.kind in PHOTO_KINDS and (not body.media_file or body.context_ids or body.attachments or body.parent_id or body.model or body.photo_background):
             raise HTTPException(403, "Fotoaufträge benötigen genau ein freigegebenes Bild ohne weiteren Kontext.")
         with connection(user["id"]) as scope_db:
-            task_sources(scope_db, {**body.model_dump(mode="json"), "actor_id":user["id"], "tool_device_id":user["device_id"]})
-    check_private_sources(body.kind, body.workspace_id, user["id"])
+            task_sources(scope_db, {**body.model_dump(mode="json"), "data_owner":body.data_owner,
+                                    "actor_id":user["id"], "tool_device_id":user["device_id"]})
+    check_private_sources(body.kind, body.data_owner, user["id"])
     if body.service_ids and (body.target != "server" or body.kind != "assistant"):
         raise HTTPException(400, "Dienstaufträge benötigen einen Gesprächsauftrag auf dem Server.")
     if body.target != "server":
         with connection() as db:
             device = db.execute(
-                "SELECT 1 FROM devices d JOIN workspaces w ON w.owner_id=d.user_id AND w.private WHERE d.id::text=%s AND d.user_id=%s AND NOT d.revoked AND 'desktop'=ANY(d.capabilities) AND w.id=%s",
-                (body.target, user["id"], body.workspace_id),
+                """SELECT 1 FROM devices d JOIN users u ON u.id=d.user_id
+                WHERE d.id::text=%s AND d.user_id=%s AND u.active AND NOT d.revoked AND 'desktop'=ANY(d.capabilities)
+                AND (%s::lumen_data_owner).user_id=d.user_id AND (%s::lumen_data_owner).project_id IS NULL
+                FOR SHARE OF d,u""",
+                (body.target, user["id"], body.data_owner, body.data_owner),
             ).fetchone()
         if not device:
             raise HTTPException(403, "Zielgerät oder Auftrag gehört nicht zu deinem persönlichen Konto.")
@@ -166,7 +171,7 @@ def _request(body, user):
             or body.model
         ):
             raise HTTPException(400, "Fotoimport benötigt genau eine bestätigte Importvorschau.")
-        validate(body.photo_import_id, body.workspace_id, user)
+        validate(body.photo_import_id, body.data_owner, user)
     if body.kind == "transcription":
         from .speech import recording, ready
 
@@ -178,7 +183,7 @@ def _request(body, user):
             or body.service_ids
         ):
             raise HTTPException(400, "Spracherkennung benötigt genau eine ausgewählte Server-Aufnahme.")
-        recording(body.media_file, user, body.workspace_id)
+        recording(body.media_file, user, body.data_owner)
         if not ready():
             raise HTTPException(503, "Die lokale Spracherkennung ist noch nicht eingerichtet.")
     elif body.kind in ("photo_process", "photo_analyze", "photo_edit", "photo_ocr"):
@@ -194,7 +199,7 @@ def _request(body, user):
             or body.model
         ):
             raise HTTPException(400, "Fotovorschauen benötigen genau eine ausgewählte Drive-Datei.")
-        photo = original(body.media_file, user, body.workspace_id)
+        photo = original(body.media_file, user, body.data_owner)
         if body.kind != 'photo_process' and photo['mime'].startswith('video/'):
             raise HTTPException(422, 'Diese Aktion benötigt ein Standbild. Videos können in Photos abgespielt werden.')
         if body.kind == "photo_edit" and body.photo_recipe.operation in ("cutout", "upscale", "restore"):
@@ -245,7 +250,14 @@ def _request(body, user):
             or body.model not in {m["id"] for m in models(user=user)}
         ):
             raise HTTPException(400, "Dieses Servermodell ist nicht verfügbar.")
+    return body, request_fingerprint(body)
+
+
+def request_fingerprint(body, *, legacy_owner=None):
     request = body.model_dump(mode="json", exclude_none=True)
+    if legacy_owner is not None:
+        request.pop('data_owner')
+        request['workspace_id'] = str(legacy_owner)
     if not body.photo_background:
         request.pop("photo_background")  # Keep existing interactive idempotency receipts valid.
     if body.photo_recipe:
@@ -256,8 +268,7 @@ def _request(body, user):
         request.pop("service_ids")
     if not request["attachments"]:
         request.pop("attachments")  # Preserve idempotency hashes from before attachments existed.
-    request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
-    return body, request_hash
+    return hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
 
 
 def _replay(db, body, user, request_hash):
@@ -267,6 +278,9 @@ def _replay(db, body, user, request_hash):
         "SELECT * FROM tasks WHERE actor_id=%s AND idempotency_key=%s", (user["id"], body.idempotency_key)
     ).fetchone()
     if replay:
+        if (replay["request_hash"] != request_hash and replay.get('legacy_receipt_owner') is not None
+                and replay['data_owner'] == body.data_owner):
+            request_hash = request_fingerprint(body, legacy_owner=replay['legacy_receipt_owner'])
         if replay["request_hash"] != request_hash:
             raise HTTPException(409, "Auftrags-ID wurde bereits anders verwendet.")
         desktop_app_tasks.access(db, replay['id'], user)
@@ -290,8 +304,9 @@ def submit(body, user, *, transaction=None, snapshots=None):
             project_chat.inputs(db,parent_scope,body,user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
         db.execute(
-            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(body.workspace_id),)
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-owner:" + str(body.data_owner),)
         )
+        db.execute('SELECT lumen_lock_data_owner(%s,true)', (body.data_owner,))
         replay = _replay(db, body, user, request_hash)
         if replay:
             return replay
@@ -303,13 +318,13 @@ def submit(body, user, *, transaction=None, snapshots=None):
             ).fetchone():
                 raise HTTPException(409, "Dieser Import läuft bereits.")
         if not body.photo_background:
-            check_limits(db, user["id"], body.workspace_id)
+            check_limits(db, user["id"], body.data_owner)
         if body.kind in ("radio_script", "meeting_summary"):
             from .routines import validate_sources
 
-            validate_sources(db, body.context_ids, destination=body.workspace_id)
-        sources(db, body.context_ids, destination=body.workspace_id)
-        attachments = prepare(db, body.attachments, destination=body.workspace_id) if snapshots is None else snapshots
+            validate_sources(db, body.context_ids, destination=body.data_owner)
+        sources(db, body.context_ids, destination=body.data_owner)
+        attachments = prepare(db, body.attachments, destination=body.data_owner) if snapshots is None else snapshots
         identity = uuid4()
         conversation = identity
         persona_choice = body.persona_choice or ""
@@ -318,7 +333,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
             replay = _replay(db, body, user, request_hash)
             if replay:
                 return replay
-            if not parent or parent["workspace_id"] != body.workspace_id:
+            if not parent or parent["data_owner"] != body.data_owner:
                 raise HTTPException(404, "Gespräch nicht gefunden.")
             if (
                 body.kind != "assistant"
@@ -336,13 +351,13 @@ def submit(body, user, *, transaction=None, snapshots=None):
                 persona_choice = parent["persona_choice"]
         from .service_tasks import references
 
-        services = references(db, body.service_ids, user, body.workspace_id)
+        services = references(db, body.service_ids, user, body.data_owner)
         row = db.execute(
-            """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed)
+            """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,target,context_ids,idempotency_key,request_hash,parent_id,conversation_id,attachments,service_refs,media_file,speech_language,model,persona_choice,tools_enabled,tool_device_id,photo_import_id,photo_recipe,photo_background,dismissed)
           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING *""",
             (
                 identity,
-                body.workspace_id,
+                body.data_owner,
                 user["id"],
                 body.prompt[:100],
                 body.prompt,
@@ -380,7 +395,7 @@ def submit(body, user, *, transaction=None, snapshots=None):
             row["state"] = "waiting_device"
         if parent_scope:
             project_chat.inherit(db, row, parent_scope, user)
-        event(db, body.workspace_id, "task.created", {"id": str(row["id"])})
+        event(db, body.data_owner, "task.created", {"id": str(row["id"])})
     return row
 
 
@@ -398,10 +413,10 @@ def create_task(body: TaskRequest, user=Depends(current_user)):
 TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     r.revision AS current_routine_revision,p.item_id AS project_item_id,
     i.title AS project_item_title,i.kind AS project_kind,
-    lumen_role(t.workspace_id) IN ('manager','editor') AS can_write,
+    lumen_data_role(t.data_owner) IN ('manager','editor') AS can_write,
     root.title AS conversation_title,
     CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title') END AS project_context
-    FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id
+    FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner
     LEFT JOIN routines r ON r.id=t.routine_id
     LEFT JOIN project_runs p ON p.task_id=t.id
     LEFT JOIN project_items i ON i.id=p.item_id
@@ -468,7 +483,7 @@ def task_details(identity: UUID, user=Depends(current_user)):
 def _task_result(db, identity, user, selection):
     from .desktop_app_tasks import read_result
     # Preserve RLS 404 before the private provenance fence can reveal existence.
-    authority = db.execute('SELECT id,kind,context_ids,attachments,media_file,workspace_id FROM tasks WHERE id=%s', (identity,)).fetchone()
+    authority = db.execute('SELECT id,kind,context_ids,attachments,media_file,data_owner FROM tasks WHERE id=%s', (identity,)).fetchone()
     if not authority:
         raise HTTPException(404, "Auftrag nicht gefunden.")
     if user.get('device_kind') == 'mobile':
@@ -476,9 +491,9 @@ def _task_result(db, identity, user, selection):
         if authority['kind'] in PHOTO_KINDS:
             task_sources(db, {**authority, 'actor_id': user['id'], 'tool_device_id': user['device_id']})
     bound = read_result(db, identity, user)
-    root_join = 'LEFT JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id'
+    root_join = 'LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner'
     contributor = db.execute(
-        'SELECT root.id FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.workspace_id=t.workspace_id WHERE t.id=%s',
+        'SELECT root.id FROM tasks t JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner WHERE t.id=%s',
         (identity,),
     ).fetchone()
     root_id = contributor['id'] if contributor else None
@@ -525,7 +540,7 @@ def cancel_in_transaction(db, identity, user):
     """Keep the current reader and originating workflow locks through cancellation."""
     from .desktop_app_tasks import check_reader
     row = get_task(identity, user, transaction=db)
-    access(user, row["workspace_id"], True)
+    access(user, row["data_owner"], True)
     _control_access(db, identity, user)
     check_reader(db, user)
     cancel_task_effect(db, row)
@@ -543,13 +558,13 @@ def cancel_task_effect(db, row):
         (identity,),
     ).fetchone()
     if changed:
-        event(db, row["workspace_id"], "task.changed", {"id": str(identity), "state": "cancelled"})
+        event(db, row["data_owner"], "task.changed", {"id": str(identity), "state": "cancelled"})
 
 
 @router.post("/tasks/{identity}/dismiss")
 def dismiss_task(identity: UUID, user=Depends(current_user)):
     row = get_task(identity, user)
-    access(user, row["workspace_id"], True)
+    access(user, row["data_owner"], True)
     if row["state"] not in ("completed", "cancelled", "failed", "interrupted"):
         raise HTTPException(409, "Auftrag ist noch aktiv.")
     with connection(user["id"]) as db:
@@ -569,10 +584,10 @@ def conversations(before: UUID | None = None, user=Depends(current_user)):
         while len(rows) < 6:
             candidates = db.execute(
                 """WITH latest AS (
-                  SELECT DISTINCT ON (conversation_id) id,conversation_id,workspace_id,created FROM tasks
+                  SELECT DISTINCT ON (conversation_id) id,conversation_id,data_owner,created FROM tasks
                   WHERE kind='assistant' AND NOT dismissed ORDER BY conversation_id,created DESC,id DESC
                 ) SELECT latest.id FROM latest
-                JOIN tasks root ON root.id=latest.conversation_id AND root.workspace_id=latest.workspace_id
+                JOIN tasks root ON root.id=latest.conversation_id AND root.data_owner=latest.data_owner
                 WHERE (%s::uuid IS NULL OR (latest.created,latest.id)<(SELECT created,id FROM tasks WHERE id=%s))
                 ORDER BY latest.created DESC,latest.id DESC LIMIT 6""", (after, after),
             ).fetchall()

@@ -6,7 +6,7 @@ from uuid import UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from .auth import current_user
-from .content import NoteOptions, assigned_path, event, personal_storage, public_document
+from .content import NoteOptions, assigned_path, event, personal_owner, public_document
 from .db import connection
 from .photos import ELIGIBLE, original
 
@@ -36,8 +36,8 @@ def latest(identity: UUID, user=Depends(current_user)):
     photo = original(identity, user)
     with connection(user["id"]) as db:
         row = db.execute(
-            "SELECT * FROM tasks WHERE media_file=%s AND workspace_id=%s AND kind='photo_ocr' ORDER BY created DESC LIMIT 1",
-            (identity, photo["workspace_id"]),
+            "SELECT * FROM tasks WHERE media_file=%s AND data_owner=%s AND kind='photo_ocr' ORDER BY created DESC LIMIT 1",
+            (identity, photo["data_owner"]),
         ).fetchone()
     return public_task(row) if row else None
 
@@ -52,7 +52,7 @@ def extract(identity: UUID, body: Request, user=Depends(current_user)):
         photo = original(identity, user)
         task = submit(
             NewTask(
-                workspace_id=photo["workspace_id"],
+                data_owner=photo["data_owner"],
                 kind="photo_ocr",
                 media_file=identity,
                 prompt="Text aus Foto erkennen: " + photo["name"],
@@ -81,12 +81,12 @@ def save_note(task_id: UUID, body: SaveText, user=Depends(current_user)):
             raise HTTPException(404, "Abgeschlossene Texterkennung nicht gefunden.")
         from .memory_lifecycle import lock
 
-        lock(db, task["workspace_id"])
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(task["workspace_id"]),))
+        lock(db, task["data_owner"])
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(task["data_owner"]),))
         identity = uuid5(task_id, str(body.request_id))
         source = db.execute(
-            "SELECT * FROM files f WHERE id=%s AND workspace_id=%s AND " + ELIGIBLE,
-            (task["media_file"], task["workspace_id"]),
+            "SELECT * FROM files f WHERE id=%s AND data_owner=%s AND " + ELIGIBLE,
+            (task["media_file"], task["data_owner"]),
         ).fetchone()
         if not source:
             raise HTTPException(409, "Die erkannte Fotoversion wurde inzwischen ersetzt oder entfernt.")
@@ -95,25 +95,27 @@ def save_note(task_id: UUID, body: SaveText, user=Depends(current_user)):
             f"(?app=photos&photo={source['id']}) · Dateiversion {source['version']}\n\n"
             f"Lokal erkannt am: {task['updated'].isoformat()} · Tesseract (Deutsch/Englisch). Text vor Übernahme bearbeitbar.\n"
         )
-        previous = db.execute("SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write FROM documents WHERE id=%s", (identity,)).fetchone()
+        previous = db.execute("SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write FROM documents WHERE id=%s", (identity,)).fetchone()
         if previous:
             # Historical receipts retain their exact saved text and original target.
-            legacy_content = content.replace(
-                f"(?app=photos&photo={source['id']})",
-                f"(?app=photos&workspace={task['workspace_id']}&photo={source['id']})",
+            import re
+            legacy_pattern = re.escape(content).replace(
+                re.escape(f"(?app=photos&photo={source['id']})"),
+                re.escape('(?app=photos&workspace=') + r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+                + re.escape(f"&photo={source['id']})"),
             )
             if (
-                previous["body"] not in (content, legacy_content)
+                (previous["body"] != content and not re.fullmatch(legacy_pattern, previous['body']))
                 or previous["title"] != body.title
                 or previous["collection"] != (body.collection or "")
                 or previous["deleted"]
             ):
                 raise HTTPException(409, "Diese Übernahme wurde bereits mit anderen Daten gespeichert.")
             return public_document(previous)
-        destination = personal_storage(user)
+        destination = personal_owner(user)
         path = assigned_path(db, destination, identity, body.collection or "")
         row = db.execute(
-            "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path,ai_override) VALUES(%s,%s,%s,'note',%s,%s,%s,false) RETURNING *",
+            "INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path,ai_override) VALUES(%s,%s,%s,'note',%s,%s,%s,false) RETURNING *",
             (identity, destination, user["id"], body.title, content, path),
         ).fetchone()
         event(

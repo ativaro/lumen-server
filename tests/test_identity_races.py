@@ -36,7 +36,7 @@ def test_only_one_first_admin_in_fresh_database(monkeypatch):
         assert sorted(r.status_code for r in results) == [200, 409]
         with connection() as db:
             assert db.execute("SELECT count(*) AS n FROM users WHERE admin").fetchone()["n"] == 1
-            assert db.execute("SELECT count(*) AS n FROM workspaces WHERE private").fetchone()["n"] == 1
+            assert db.execute("SELECT count(*) AS n FROM users").fetchone()["n"] == 1
     finally:
         monkeypatch.setenv("LUMEN_DATABASE_URL", original)
         with psycopg.connect(original, autocommit=True) as db:

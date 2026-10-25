@@ -81,11 +81,11 @@ def review(include_items: bool = True, user=Depends(current_user)):
         lock_mobile(db, user, 'memory_sync')
         counts = db.execute(
             "SELECT count(*) FILTER (WHERE confirmed) AS available,"
-            "count(*) FILTER (WHERE NOT confirmed AND lumen_role(workspace_id) IN ('manager','editor')) AS pending FROM documents "
+            "count(*) FILTER (WHERE NOT confirmed AND lumen_data_role(data_owner) IN ('manager','editor')) AS pending FROM documents "
             "WHERE kind='memory' AND NOT deleted",
         ).fetchone()
         rows = db.execute(
-            "SELECT id,title,body,revision,memory_meta FROM documents WHERE lumen_role(workspace_id) IN ('manager','editor') "
+            "SELECT id,title,body,revision,memory_meta FROM documents WHERE lumen_data_role(data_owner) IN ('manager','editor') "
             "AND kind='memory' AND NOT deleted AND NOT confirmed ORDER BY updated DESC,id LIMIT 100",
         ).fetchall() if include_items else []
         return dict(counts, items=rows, enabled=load(db)["enabled"])
@@ -114,24 +114,24 @@ def permissions(body: Permissions, user=Depends(current_user)):
     with connection(user["id"]) as db:
         lock_mobile(db, user, 'memory_sync')
         targets = db.execute(
-            "SELECT id,workspace_id FROM documents WHERE id=ANY(%s::uuid[]) AND kind='memory' AND NOT deleted AND lumen_role(workspace_id) IN ('manager','editor')",
+            "SELECT id,data_owner FROM documents WHERE id=ANY(%s::uuid[]) AND kind='memory' AND NOT deleted AND lumen_data_role(data_owner) IN ('manager','editor')",
             ([item.id for item in body.items],),
         ).fetchall()
         if len(targets) != len(body.items):
             raise HTTPException(409, "Erinnerungen geändert oder nicht zum Bearbeiten freigegeben; nichts übernommen.")
-        for boundary in sorted({str(row["workspace_id"]) for row in targets}):
+        for boundary in sorted({str(row["data_owner"]) for row in targets}):
             lock(db, boundary)
-        destinations = {row["id"]: row["workspace_id"] for row in targets}
+        destinations = {row["id"]: row["data_owner"] for row in targets}
         for item in body.items:
-            workspace = destinations[item.id]
+            owner = destinations[item.id]
             row = db.execute(
                 "UPDATE documents SET confirmed=%s,revision=revision+1,updated=now() "
-                "WHERE id=%s AND workspace_id=%s AND kind='memory' AND NOT deleted "
+                "WHERE id=%s AND data_owner=%s AND kind='memory' AND NOT deleted "
                 "AND revision=%s RETURNING revision",
-                (body.confirmed, item.id, workspace, item.revision),
+                (body.confirmed, item.id, owner, item.revision),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Erinnerungen inzwischen geändert. Neu laden und erneut prüfen; nichts übernommen.")
-            event(db, workspace, "document.changed",
+            event(db, owner, "document.changed",
                   dict(id=str(item.id), kind="memory", revision=row["revision"]))
     return dict(changed=len(body.items))

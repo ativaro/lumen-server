@@ -8,13 +8,13 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from .auth import current_user
-from .content import personal_storage
+from .content import personal_owner
 from .db import connection
 from .files import _download, _read_file, public_file
 from .photo_formats import FORMATS, MIMES, SQL_MIMES
 
 router = APIRouter(prefix="/api/photos")
-CATALOG = f"f.purpose='user' AND f.current AND f.mime IN ({SQL_MIMES}) AND lumen_photo_contains(f.workspace_id,f.folder_id)"
+CATALOG = f"f.purpose='user' AND f.current AND f.mime IN ({SQL_MIMES}) AND lumen_photo_contains(f.data_owner,f.folder_id)"
 ELIGIBLE = CATALOG + " AND NOT f.trashed"
 CAPTURE_DAY = "CASE WHEN left(p.metadata->>'captured_local',10) ~ '^[0-9]{4}[:-][0-9]{2}[:-][0-9]{2}$' AND pg_input_is_valid(replace(left(p.metadata->>'captured_local',10),':','-'),'date') THEN replace(left(p.metadata->>'captured_local',10),':','-')::date END"
 # Pictus quality/tidy.go burstKey: same second, source folder, dimensions and camera.
@@ -24,7 +24,7 @@ SERIES = """CASE WHEN p.metadata->>'captured_local' ~ '^[0-9]{4}[:-][0-9]{2}[:-]
  replace(left(p.metadata->>'captured_local',10),':','-') || replace(substring(p.metadata->>'captured_local',11),'T',' '),
  p.width,p.height,coalesce(p.metadata->>'make',''),coalesce(p.metadata->>'model',''))::text) END"""
 PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || floor((p.metadata->>'longitude')::numeric * 10)::int::text"
-PROJECTION = """SELECT f.id,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
+PROJECTION = """SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
  p.width,p.height,p.metadata,p.processed_at,
  (p.thumbnail_id IS NOT NULL) AS ready,
@@ -42,11 +42,11 @@ def with_live_videos(db, rows):
     if stills:
         # Materialize authorized movies once; a correlated lookup rescans the folder per still.
         pairs = db.execute("""WITH movies AS MATERIALIZED (
-          SELECT id,workspace_id,folder_id,name,created FROM files
+          SELECT id,data_owner,folder_id,name,created FROM files
           WHERE folder_id=ANY(%s::uuid[]) AND current AND NOT trashed
           AND purpose='user' AND mime='video/quicktime'
         ) SELECT DISTINCT ON (f.id) f.id,v.id AS video_id FROM files f JOIN movies v
-          ON v.workspace_id=f.workspace_id AND v.folder_id=f.folder_id
+          ON v.data_owner=f.data_owner AND v.folder_id=f.folder_id
           AND lower(v.name)=lower(regexp_replace(f.name,'[.][^.]+$','')) || '.mov'
         WHERE f.id=ANY(%s::uuid[]) AND f.mime IN ('image/jpeg','image/heic','image/heif')
         ORDER BY f.id,v.created DESC,v.id DESC""",
@@ -73,22 +73,22 @@ def formats(user=Depends(current_user)):
     ]}
 
 
-def original(identity, user, workspace=None):
+def original(identity, user, owner=None):
     with connection(user["id"]) as db:
-        return _original(db, identity, user, workspace)
+        return _original(db, identity, user, owner)
 
 
-def _original(db, identity, user, workspace=None):
+def _original(db, identity, user, owner=None):
     row = _read_file(db, identity, user)[0]
     if (
         row["purpose"] != "user"
         or not row["current"]
         or row["trashed"]
         or row["mime"] not in MIMES
-        or (workspace is not None and row["workspace_id"] != workspace)
+        or (owner is not None and row["data_owner"] != owner)
     ):
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
-    if not db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (row["workspace_id"], row["folder_id"])).fetchone()["allowed"]:
+    if not db.execute("SELECT lumen_photo_contains(%s,%s) AS allowed", (row["data_owner"], row["folder_id"])).fetchone()["allowed"]:
         raise HTTPException(404, "Dieses Bild liegt außerhalb der Fotobibliothek. Bitte in Lumen Reader öffnen.")
     return row
 
@@ -111,22 +111,22 @@ def library(
     place: str | None = Query(default=None, pattern=r"^-?\d{1,4}:-?\d{1,4}$"),
     user=Depends(current_user),
 ):
-    workspace = None
+    owner = None
     from .photo_categories import CATEGORIES
     if category is not None and category not in CATEGORIES:
         raise HTTPException(422, "Unbekanntes Motiv.")
     with connection(user["id"]) as db:
         if album:
-            get_album(db, album, workspace)
+            get_album(db, album, owner)
         anchor = None
         if after:
             anchor = db.execute(
-                "SELECT created,id FROM files WHERE id=%s AND (%s::uuid IS NULL OR workspace_id=%s)", (after, workspace, workspace)
+                "SELECT created,id FROM files WHERE id=%s AND (%s::lumen_data_owner IS NULL OR data_owner=%s)", (after, owner, owner)
             ).fetchone()
             if not anchor:
                 raise HTTPException(404, "Die Fotoauswahl ist nicht mehr verfügbar. Bitte neu laden.")
         cursor = " AND (f.created,f.id)<(%s,%s)" if anchor else ""
-        args = [workspace, workspace, "%" + q + "%"]
+        args = [owner, owner, "%" + q + "%"]
         if anchor:
             args.extend([anchor["created"], anchor["id"]])
         filters = " AND f.trashed=%s"
@@ -148,10 +148,10 @@ def library(
         if favorites:
             filters += " AND EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family)"
         if album:
-            filters += " AND EXISTS(SELECT 1 FROM photo_album_items a WHERE a.album_id=%s AND a.family=f.family AND a.workspace_id=f.workspace_id)"
+            filters += " AND EXISTS(SELECT 1 FROM photo_album_items a WHERE a.album_id=%s AND a.family=f.family AND a.data_owner=f.data_owner)"
             args.append(album)
         if person:
-            filters += " AND EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.person_id=%s AND NOT x.hidden AND x.workspace_id=f.workspace_id)"
+            filters += " AND EXISTS(SELECT 1 FROM photo_faces x WHERE x.file_id=f.id AND x.person_id=%s AND NOT x.hidden AND x.data_owner=f.data_owner)"
             args.append(person)
         if category:
             filters += " AND EXISTS(SELECT 1 FROM photo_analysis a CROSS JOIN LATERAL jsonb_array_elements(a.categories) c WHERE a.file_id=f.id AND c->>'category'=%s)"
@@ -161,7 +161,7 @@ def library(
             args.append(place)
         rows = db.execute(
             PROJECTION
-            + " WHERE (%s::uuid IS NULL OR f.workspace_id=%s) AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE %s AND "
+            + " WHERE (%s::lumen_data_owner IS NULL OR f.data_owner=%s) AND (f.name || ' ' || coalesce((SELECT l.caption FROM photo_labels l WHERE l.family=f.family),'')) ILIKE %s AND "
             + CATALOG
             + cursor
             + filters
@@ -176,11 +176,11 @@ def library(
     }
 
 
-def get_album(db, identity, workspace=None, write=False):
+def get_album(db, identity, owner=None, write=False):
     row = db.execute("SELECT * FROM photo_albums WHERE id=%s", (identity,)).fetchone()
-    if not row or (workspace is not None and row["workspace_id"] != workspace):
+    if not row or (owner is not None and row["data_owner"] != owner):
         raise HTTPException(404, "Album nicht gefunden.")
-    if write and db.execute("SELECT lumen_role(%s) AS role", (row["workspace_id"],)).fetchone()["role"] not in ("manager", "editor"):
+    if write and db.execute("SELECT lumen_data_role(%s) AS role", (row["data_owner"],)).fetchone()["role"] not in ("manager", "editor"):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     if write:
         row = db.execute("SELECT * FROM photo_albums WHERE id=%s FOR UPDATE", (identity,)).fetchone()
@@ -198,22 +198,22 @@ def collections(user=Depends(current_user)):
           FROM files f WHERE """ + CATALOG).fetchone()
 
 
-ALBUM_SUMMARY = """SELECT a.*,lumen_role(a.workspace_id) IN ('manager','editor') AS can_write,
- (SELECT count(*) FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
+ALBUM_SUMMARY = """SELECT a.*,lumen_data_role(a.data_owner) IN ('manager','editor') AS can_write,
+ (SELECT count(*) FROM photo_album_items m JOIN files f ON f.family=m.family AND f.data_owner=m.data_owner
   WHERE m.album_id=a.id AND """ + ELIGIBLE + """) AS count,
- ARRAY(SELECT f.id FROM photo_album_items m JOIN files f ON f.family=m.family AND f.workspace_id=m.workspace_id
+ ARRAY(SELECT f.id FROM photo_album_items m JOIN files f ON f.family=m.family AND f.data_owner=m.data_owner
   JOIN photos p ON p.file_id=f.id WHERE m.album_id=a.id AND """ + ELIGIBLE + """
   ORDER BY f.created DESC,f.id DESC LIMIT 4) AS covers FROM photo_albums a"""
 
 
 @router.get("/albums")
 def albums(after: UUID | None = None, user=Depends(current_user)):
-    workspace = None
+    owner = None
     with connection(user["id"]) as db:
-        anchor = get_album(db, after, workspace) if after else None
-        rows = db.execute(ALBUM_SUMMARY + " WHERE (%s::uuid IS NULL OR a.workspace_id=%s)" +
+        anchor = get_album(db, after, owner) if after else None
+        rows = db.execute(ALBUM_SUMMARY + " WHERE (%s::lumen_data_owner IS NULL OR a.data_owner=%s)" +
             (" AND (a.created,a.id)<(%s,%s)" if anchor else "") + " ORDER BY a.created DESC,a.id DESC LIMIT 61",
-            (workspace, workspace, anchor["created"], anchor["id"]) if anchor else (workspace, workspace)).fetchall()
+            (owner, owner, anchor["created"], anchor["id"]) if anchor else (owner, owner)).fetchall()
     return {"items": [public_file(row) for row in rows[:60]], "next_cursor": str(rows[59]["id"]) if len(rows)>60 else None}
 
 
@@ -235,9 +235,9 @@ class AlbumEdit(AlbumName):
 
 @router.post("/albums")
 def new_album(body: AlbumName, user=Depends(current_user)):
-    workspace = personal_storage(user)
+    owner = personal_owner(user)
     with connection(user["id"]) as db:
-        return public_file({**db.execute("INSERT INTO photo_albums(id,workspace_id,title) VALUES(%s,%s,%s) RETURNING *", (uuid4(), workspace, body.title)).fetchone(), "can_write": True})
+        return public_file({**db.execute("INSERT INTO photo_albums(id,data_owner,title) VALUES(%s,%s,%s) RETURNING *", (uuid4(), owner, body.title)).fetchone(), "can_write": True})
 
 
 @router.get("/albums/{identity}")
@@ -275,7 +275,7 @@ class AlbumItems(BaseModel):
 def album_items(identity: UUID, body: AlbumItems, user=Depends(current_user)):
     with connection(user["id"]) as db:
         get_album(db, identity, write=True)
-        rows = db.execute("SELECT f.id,f.family,f.workspace_id FROM files f WHERE f.id=ANY(%s) AND " + ELIGIBLE,
+        rows = db.execute("SELECT f.id,f.family,f.data_owner FROM files f WHERE f.id=ANY(%s) AND " + ELIGIBLE,
             (body.files,)).fetchall()
         if len(rows) != len(set(body.files)):
             raise HTTPException(404, "Ein Foto ist nicht mehr verfügbar.")
@@ -284,8 +284,8 @@ def album_items(identity: UUID, body: AlbumItems, user=Depends(current_user)):
             if body.remove:
                 changed += db.execute("DELETE FROM photo_album_items WHERE album_id=%s AND family=%s", (identity, row["family"])).rowcount
             else:
-                changed += db.execute("INSERT INTO photo_album_items(album_id,workspace_id,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                    (identity, row["workspace_id"], row["family"], row["id"])).rowcount
+                changed += db.execute("INSERT INTO photo_album_items(album_id,data_owner,family,source_id) VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (identity, row["data_owner"], row["family"], row["id"])).rowcount
         if changed:
             db.execute("UPDATE photo_albums SET revision=revision+1 WHERE id=%s", (identity,))
     return {"updated": True}
@@ -331,10 +331,10 @@ class Prepare(BaseModel):
 def processing_original(db, identity, user, revision=None):
     photo = original(identity, user)
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(photo["workspace_id"]),))
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-space:" + str(photo["data_owner"]),))
     photo = db.execute(
-        "SELECT f.*,lumen_role(f.workspace_id) IN ('manager','editor') AS can_write FROM files f WHERE f.id=%s AND f.workspace_id=%s AND " + ELIGIBLE,
-        (identity, photo["workspace_id"]),
+        "SELECT f.*,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write FROM files f WHERE f.id=%s AND f.data_owner=%s AND " + ELIGIBLE,
+        (identity, photo["data_owner"]),
     ).fetchone()
     if not photo:
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
@@ -362,7 +362,7 @@ def submit_preview(db, photo, user, *, key, background=False, active_only=False,
 
     task = preview_task(db, photo["id"], active_only=active_only) if reuse else None
     return task or submit(NewTask(
-        workspace_id=photo["workspace_id"], kind="photo_process",
+        data_owner=photo["data_owner"], kind="photo_process",
         prompt="Fotovorschau erstellen: " + photo["name"], media_file=photo["id"],
         idempotency_key=key, photo_background=background,
     ), user, transaction=db)

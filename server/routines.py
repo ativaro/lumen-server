@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, personal_storage
+from .content import access, personal_owner
 from .db import connection
 from .jobs import check_private_sources
 
@@ -54,18 +54,18 @@ class Routine(BaseModel):
 def routines(user=Depends(current_user)):
     with connection(user["id"]) as db:
         rows = db.execute(
-            "SELECT *,lumen_role(workspace_id) IN ('manager','editor') AS can_write,(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=routines.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1) AS code_entry_id FROM routines WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created"
+            "SELECT *,lumen_data_role(data_owner) IN ('manager','editor') AS can_write,(SELECT e.id FROM code_library e WHERE e.definition->>'routine_id'=routines.id::text AND NOT e.archived ORDER BY e.updated DESC LIMIT 1) AS code_entry_id FROM routines WHERE project_item_id IS NULL AND NOT watch_project ORDER BY created"
         ).fetchall()
         return [public(row) for row in rows]
 
 
 def public(row):
-    return {key: value for key, value in row.items() if key != "workspace_id"}
+    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.post("/routines")
 def create(body: Routine, user=Depends(current_user)):
-    storage = personal_storage(user)
+    storage = personal_owner(user)
     check_private_sources(body.kind, storage, user["id"])
     if body.kind == "household_check":
         from .household import check_device
@@ -79,11 +79,11 @@ def create(body: Routine, user=Depends(current_user)):
     values = body.model_dump()
     values["source_ids"] = Jsonb([str(x) for x in body.source_ids])
     values["service_refs"] = Jsonb(service_refs)
-    values.update(id=uuid4(), user_id=user["id"], workspace_id=storage)
+    values.update(id=uuid4(), user_id=user["id"], data_owner=storage)
     with connection(user["id"]) as db:
         row = db.execute(
-            """INSERT INTO routines(id,user_id,workspace_id,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs)
-         VALUES (%(id)s,%(user_id)s,%(workspace_id)s,%(name)s,%(kind)s,%(prompt)s,%(trigger)s,%(interval_minutes)s,%(cron)s,%(timezone)s,%(quiet_start)s,%(quiet_end)s,%(source_ids)s,%(service_refs)s) RETURNING *""",
+            """INSERT INTO routines(id,user_id,data_owner,name,kind,prompt,trigger,interval_minutes,cron,timezone,quiet_start,quiet_end,source_ids,service_refs)
+         VALUES (%(id)s,%(user_id)s,%(data_owner)s,%(name)s,%(kind)s,%(prompt)s,%(trigger)s,%(interval_minutes)s,%(cron)s,%(timezone)s,%(quiet_start)s,%(quiet_end)s,%(source_ids)s,%(service_refs)s) RETURNING *""",
             values,
         ).fetchone()
     return public(dict(row, can_write=True))
@@ -102,13 +102,13 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
             raise HTTPException(404, "Routine nicht gefunden.")
         if r["project_item_id"] or r["watch_project"]:
             raise HTTPException(400, "Diese Automation wird in Projekte verwaltet.")
-        access(user, r["workspace_id"], True)
+        access(user, r["data_owner"], True)
         if r["revision"] != body.revision:
             raise HTTPException(409, "Routine inzwischen geändert. Bitte neu laden.")
         if body.enabled:
             entries=db.execute("SELECT archived FROM code_library WHERE definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(str(identity),)).fetchall()
             if any(e['archived'] for e in entries):raise HTTPException(409,'Der Code-Eintrag liegt im Papierkorb. Zuerst wiederherstellen.')
-            validate_sources(db, r["source_ids"], destination=r["workspace_id"])
+            validate_sources(db, r["source_ids"], destination=r["data_owner"])
         if body.enabled and r["kind"] == "household_check":
             from .household import check_device
 
@@ -116,7 +116,7 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
         if body.enabled and r["service_refs"]:
             from .service_tasks import references
 
-            fresh = references(db, [UUID(ref["id"]) for ref in r["service_refs"]], user, r["workspace_id"])
+            fresh = references(db, [UUID(ref["id"]) for ref in r["service_refs"]], user, r["data_owner"])
             if fresh != r["service_refs"]:
                 raise HTTPException(
                     409, "Dienstfreigabe geändert. Bitte die Routine bearbeiten und erneut prüfen."
@@ -136,7 +136,7 @@ def delete(identity: UUID, user=Depends(current_user)):
         row = db.execute("SELECT * FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if not row:
             raise HTTPException(404, "Routine nicht gefunden.")
-        access(user, row["workspace_id"], True)
+        access(user, row["data_owner"], True)
         if row["project_item_id"] or row["watch_project"]:
             raise HTTPException(400, "Diese Automation wird in Projekte verwaltet.")
         db.execute("DELETE FROM routines WHERE id=%s", (identity,))
@@ -157,24 +157,24 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
     values["identity"] = identity
     values["source_ids"] = Jsonb([str(x) for x in body.source_ids])
     with connection(user["id"]) as db:
-        old = db.execute("SELECT workspace_id,code_plan FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        old = db.execute("SELECT data_owner,code_plan FROM routines WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if not old:
             raise HTTPException(404, "Routine nicht gefunden.")
         if old.get('code_plan'):raise HTTPException(409,'Diesen Ablauf unter Code & Automation bearbeiten.')
-        storage = old["workspace_id"]
+        storage = old["data_owner"]
         access(user, storage, True)
         check_private_sources(body.kind, storage, user["id"])
         validate_sources(db, body.source_ids, destination=storage)
         from .service_tasks import references
 
         service_refs = references(db, body.service_ids, user, storage)
-        values["workspace_id"] = storage
+        values["data_owner"] = storage
         values["service_refs"] = Jsonb(service_refs)
         row = db.execute(
             """UPDATE routines SET name=%(name)s,kind=%(kind)s,prompt=%(prompt)s,
           trigger=%(trigger)s,interval_minutes=%(interval_minutes)s,cron=%(cron)s,timezone=%(timezone)s,
           quiet_start=%(quiet_start)s,quiet_end=%(quiet_end)s,source_ids=%(source_ids)s,service_refs=%(service_refs)s,revision=revision+1,enabled=false
-          WHERE id=%(identity)s AND workspace_id=%(workspace_id)s AND revision=%(revision)s AND project_item_id IS NULL AND NOT watch_project RETURNING *""",
+          WHERE id=%(identity)s AND data_owner=%(data_owner)s AND revision=%(revision)s AND project_item_id IS NULL AND NOT watch_project RETURNING *""",
             values,
         ).fetchone()
         if not row:
@@ -184,7 +184,7 @@ def edit(identity: UUID, body: Revision, user=Depends(current_user)):
 
 @router.post("/routines/preview")
 def preview(body: Routine, user=Depends(current_user)):
-    storage = personal_storage(user)
+    storage = personal_owner(user)
     check_private_sources(body.kind, storage, user["id"])
     if body.kind == "household_check":
         from .household import check_device
@@ -248,8 +248,8 @@ def tick(now=None):
         if not db.execute("SELECT pg_try_advisory_xact_lock(86249003) AS ok").fetchone()["ok"]:
             return
         rows = db.execute(
-            """SELECT r.* FROM routines r JOIN users u ON u.id=r.user_id JOIN memberships m ON m.user_id=r.user_id AND m.workspace_id=r.workspace_id
-            WHERE r.enabled AND u.active AND m.role IN ('manager','editor') AND r.next_run<=%s ORDER BY r.next_run FOR UPDATE OF r SKIP LOCKED LIMIT 20""",
+            """SELECT r.* FROM routines r JOIN users u ON u.id=r.user_id
+            WHERE r.enabled AND u.active AND lumen_data_actor_role(r.data_owner,r.user_id) IN ('manager','editor') AND r.next_run<=%s ORDER BY r.next_run FOR UPDATE OF r SKIP LOCKED LIMIT 20""",
             (now,),
         ).fetchall()
         from .project_automation import _CollectionBusy, _ProjectAdvisoryBusy
@@ -288,7 +288,7 @@ def tick(now=None):
                         dispatch(db, r, now)
                         continue
                     latest = db.execute(
-                        "SELECT COALESCE(max(e.id),0) AS n FROM events e JOIN memberships m ON m.workspace_id=e.workspace_id AND m.user_id=%s WHERE e.kind=%s",
+                        "SELECT COALESCE(max(e.id),0) AS n FROM events e WHERE lumen_data_actor_role(e.data_owner,%s) IS NOT NULL AND e.kind=%s",
                         (r["user_id"], r["trigger"]),
                     ).fetchone()["n"]
                     if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
@@ -301,11 +301,11 @@ def tick(now=None):
                         str(r["id"]) + ":" + (str(latest) if r["trigger"] not in ("interval", "schedule") else slot)
                     )
                     inserted = db.execute(
-                        """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs)
+                        """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,routine_id,routine_revision,context_ids,conversation_id,service_refs)
               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
                         (
                             task_id,
-                            r["workspace_id"],
+                            r["data_owner"],
                             r["user_id"],
                             r["name"],
                             r["prompt"] or r["name"],

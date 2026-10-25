@@ -39,8 +39,8 @@ class Change(BaseModel):
 
 def current(db, user, identity):
     return db.execute(
-        "SELECT " + FIELDS + " FROM documents WHERE id=%s AND workspace_id=%s AND kind='memory'",
-        (identity, user["workspace_id"]),
+        "SELECT " + FIELDS + " FROM documents WHERE id=%s AND data_owner=%s AND kind='memory'",
+        (identity, user["data_owner"]),
     ).fetchone()
 
 
@@ -49,11 +49,11 @@ def listing(after: int = Query(0, ge=0), user=Depends(device_user)):
     require(user, "memory_sync")
     with connection(user["id"]) as db:
         db.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["workspace_id"]),)
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["data_owner"]),)
         )
         latest = db.execute(
-            "SELECT coalesce(max(id),0) n FROM events WHERE workspace_id=%s AND payload->>'kind'='memory'",
-            (user["workspace_id"],),
+            "SELECT coalesce(max(id),0) n FROM events WHERE data_owner=%s AND payload->>'kind'='memory'",
+            (user["data_owner"],),
         ).fetchone()["n"]
         if after > latest:
             raise HTTPException(
@@ -62,10 +62,10 @@ def listing(after: int = Query(0, ge=0), user=Depends(device_user)):
         rows = db.execute(
             """SELECT d.id,d.title,d.body,d.revision,d.deleted,d.confirmed,d.memory_meta,d.updated,e.cursor
           FROM (SELECT (payload->>'id')::uuid id,max(id) cursor FROM events
-           WHERE workspace_id=%s AND payload->>'kind'='memory' AND id>%s GROUP BY payload->>'id') e
-          JOIN documents d ON d.id=e.id AND d.workspace_id=%s AND d.kind='memory'
+           WHERE data_owner=%s AND payload->>'kind'='memory' AND id>%s GROUP BY payload->>'id') e
+          JOIN documents d ON d.id=e.id AND d.data_owner=%s AND d.kind='memory'
           ORDER BY e.cursor LIMIT 101""",
-            (user["workspace_id"], after, user["workspace_id"]),
+            (user["data_owner"], after, user["data_owner"]),
         ).fetchall()
     return dict(
         protocol=2,
@@ -95,7 +95,7 @@ def change(identity: UUID, body: Change, user=Depends(device_user)):
         # Match existing row -> event ordering, not the workspace event lock itself.
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("memory-sync:" + str(user["workspace_id"]),),
+            ("memory-sync:" + str(user["data_owner"]),),
         )
         claimed = db.execute(
             "INSERT INTO memory_operations(user_id,operation_id,document_id,request_hash) "
@@ -125,8 +125,8 @@ def change(identity: UUID, body: Change, user=Depends(device_user)):
         row = db.execute(
             "SELECT "
             + FIELDS
-            + " FROM documents WHERE id=%s AND workspace_id=%s AND kind='memory' FOR UPDATE",
-            (identity, user["workspace_id"]),
+            + " FROM documents WHERE id=%s AND data_owner=%s AND kind='memory' FOR UPDATE",
+            (identity, user["data_owner"]),
         ).fetchone()
         before = row
         applied = False
@@ -149,18 +149,18 @@ def change(identity: UUID, body: Change, user=Depends(device_user)):
         elif not row and body.revision == 0:
             if (
                 db.execute(
-                    "SELECT count(*) n FROM documents WHERE workspace_id=%s AND kind='memory'",
-                    (user["workspace_id"],),
+                    "SELECT count(*) n FROM documents WHERE data_owner=%s AND kind='memory'",
+                    (user["data_owner"],),
                 ).fetchone()["n"]
                 >= 5000
             ):
                 raise HTTPException(413, "Maximal 5000 Erinnerungskennungen pro Konto.")
             row = db.execute(
-                "INSERT INTO documents(id,workspace_id,author_id,kind,title,body,deleted,confirmed,memory_meta) "
+                "INSERT INTO documents(id,data_owner,author_id,kind,title,body,deleted,confirmed,memory_meta) "
                 "VALUES(%s,%s,%s,'memory',%s,%s,%s,false,%s) ON CONFLICT(id) DO NOTHING RETURNING " + FIELDS,
                 (
                     identity,
-                    user["workspace_id"],
+                    user["data_owner"],
                     user["id"],
                     "" if body.deleted else body.title,
                     "" if body.deleted else body.body,
@@ -177,10 +177,10 @@ def change(identity: UUID, body: Change, user=Depends(device_user)):
             if before and row["deleted"]:
                 from .memory_lifecycle import forget
 
-                forget(db, user["workspace_id"], before)
+                forget(db, user["data_owner"], before)
             event(
                 db,
-                user["workspace_id"],
+                user["data_owner"],
                 "document.deleted" if row["deleted"] else "document.changed",
                 dict(id=str(identity), kind="memory", revision=row["revision"]),
             )

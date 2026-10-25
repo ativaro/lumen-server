@@ -170,16 +170,26 @@ def token_user(token, backup=False):
         raise HTTPException(401, "Gerät nicht verbunden.")
     with connection() as db:
         row = db.execute(
-            """SELECT u.id,u.name,d.id AS device_id,w.id AS workspace_id,d.notification_cursor,d.capabilities,d.protocol,d.permissions_revision FROM devices d
-          JOIN users u ON u.id=d.user_id JOIN workspaces w ON w.owner_id=u.id AND w.private
-          WHERE CASE WHEN %s THEN d.backup_hash ELSE d.token_hash END =%s AND NOT d.revoked AND u.active""",
+            """SELECT u.id,u.name FROM users u WHERE u.active AND EXISTS(
+          SELECT 1 FROM devices d WHERE d.user_id=u.id AND NOT d.revoked
+          AND CASE WHEN %s THEN d.backup_hash ELSE d.token_hash END =%s) FOR SHARE OF u""",
             (backup, digest(token)),
         ).fetchone()
         if not row:
             raise HTTPException(401, "Gerät nicht verbunden oder Zugriff beendet.")
+        device = db.execute(
+            """SELECT id AS device_id,notification_cursor,capabilities,protocol,permissions_revision FROM devices
+            WHERE user_id=%s AND NOT revoked AND CASE WHEN %s THEN backup_hash ELSE token_hash END=%s FOR UPDATE""",
+            (row['id'], backup, digest(token)),
+        ).fetchone()
+        if not device:
+            raise HTTPException(401, "Gerät nicht verbunden oder Zugriff beendet.")
+        row.update(device)
         if backup and "backup" not in row["capabilities"]:
             raise HTTPException(403, "Sicherungszugriff ist nicht freigegeben.")
         db.execute("UPDATE devices SET last_seen=now() WHERE id=%s", (row["device_id"],))
+    from .data_ownership import DataOwner
+    row['data_owner'] = DataOwner(row['id'])
     return row
 
 
@@ -218,7 +228,7 @@ def disconnect_self(request: Request):
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
     from .auth import me
-    return {**{k:v for k,v in user.items() if k != "workspace_id"}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
+    return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
 @bridge.get("/sync")
@@ -227,31 +237,31 @@ def sync(user=Depends(device_user), after: UUID | None = None, memory_version: s
     # rejects a changed snapshot before the desktop replaces its local mirror.
     with connection(user["id"]) as db:
         db.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["workspace_id"]),)
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["data_owner"]),)
         )
         latest = db.execute(
-            "SELECT COALESCE(max(id),0) AS n FROM events WHERE workspace_id=%s AND payload->>'kind'='memory'",
-            (user["workspace_id"],),
+            "SELECT COALESCE(max(id),0) AS n FROM events WHERE data_owner=%s AND payload->>'kind'='memory'",
+            (user["data_owner"],),
         ).fetchone()["n"]
         version = f"{latest}:{user['permissions_revision']}"
         if memory_version is not None and memory_version != version:
             raise HTTPException(409, "Das geteilte Gedächtnis hat sich geändert. Abgleich neu beginnen.")
         memories = db.execute(
-            "SELECT id,title,body,revision,updated FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted AND id>%s ORDER BY id LIMIT 100",
-            (user["workspace_id"], after or UUID(int=0)),
+            "SELECT id,title,body,revision,updated FROM documents WHERE data_owner=%s AND kind='memory' AND confirmed AND NOT deleted AND id>%s ORDER BY id LIMIT 100",
+            (user["data_owner"], after or UUID(int=0)),
         ).fetchall()
         tasks = db.execute(
             "SELECT id,title,prompt,kind,state,revision,generation,checkpoint,created FROM tasks WHERE actor_id=%s AND target=%s AND state='waiting_device' AND expires>now() ORDER BY created LIMIT 100",
             (user["id"], str(user["device_id"])),
         ).fetchall()
         notifications = db.execute(
-            """SELECT * FROM notifications WHERE workspace_id=%s AND id>%s
-            AND id<COALESCE((SELECT min(id) FROM notifications WHERE workspace_id=%s AND id>%s AND (visible_after>now() OR snoozed_until>now())),9223372036854775807)
+            """SELECT * FROM notifications WHERE data_owner=%s AND id>%s
+            AND id<COALESCE((SELECT min(id) FROM notifications WHERE data_owner=%s AND id>%s AND (visible_after>now() OR snoozed_until>now())),9223372036854775807)
             ORDER BY id LIMIT 100""",
             (
-                user["workspace_id"],
+                user["data_owner"],
                 user["notification_cursor"],
-                user["workspace_id"],
+                user["data_owner"],
                 user["notification_cursor"],
             ),
         ).fetchall()
@@ -264,7 +274,7 @@ def sync(user=Depends(device_user), after: UUID | None = None, memory_version: s
         "memory_version": version,
         "capabilities": user["capabilities"],
         "tasks": tasks,
-        "notifications": [{k:v for k,v in row.items() if k != "workspace_id"} for row in notifications],
+        "notifications": [{k:v for k,v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in notifications],
         "notification_protocol": 1,
         "user_id": str(user['id']),
     }
@@ -357,8 +367,8 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
         from .context import validate, sources
 
         if previous:
-            validate(db, previous["attachments"], destination=previous["workspace_id"])
-            sources(db, previous["context_ids"], destination=previous["workspace_id"])
+            validate(db, previous["attachments"], destination=previous["data_owner"])
+            sources(db, previous["context_ids"], destination=previous["data_owner"])
         row = db.execute(
             "UPDATE tasks SET result=%s,state='completed',revision=revision+1,updated=now() WHERE id=%s AND actor_id=%s AND target=%s AND (state='device_running' AND lease_until>now() OR state='waiting_device' AND generation=1) AND expires>now() AND revision=%s AND generation=%s RETURNING id",
             (
@@ -377,7 +387,7 @@ def complete(identity: UUID, body: Result, user=Depends(device_user)):
 
         artifact = result_artifact(db, previous, body.result)
         db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, identity))
-        event(db, previous["workspace_id"], "task.completed", {"id": str(identity)})
+        event(db, previous["data_owner"], "task.completed", {"id": str(identity)})
     return {"ok": True}
 
 
@@ -398,8 +408,8 @@ def acknowledge(body: Ack, user=Depends(device_user)):
     require(user, "notifications")
     with connection() as db:
         valid = db.execute(
-            "SELECT 1 FROM notifications WHERE id=%s AND user_id=%s AND workspace_id=%s",
-            (body.notification_id, user["id"], user["workspace_id"]),
+            "SELECT 1 FROM notifications WHERE id=%s AND user_id=%s AND data_owner=%s",
+            (body.notification_id, user["id"], user["data_owner"]),
         ).fetchone()
         if not valid:
             raise HTTPException(404, "Benachrichtigung nicht gefunden.")
@@ -446,7 +456,7 @@ def sync_complete(body: SyncReceipt, user=Depends(device_user)):
     require(user, "memory")
     with connection() as db:
         db.execute(
-            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["workspace_id"]),)
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))", (str(user["data_owner"]),)
         )
         device = db.execute(
             "SELECT permissions_revision,capabilities FROM devices WHERE id=%s AND NOT revoked FOR UPDATE",
@@ -455,14 +465,14 @@ def sync_complete(body: SyncReceipt, user=Depends(device_user)):
         if not device or "memory" not in device["capabilities"]:
             raise HTTPException(403, "Gedächtniszugriff beendet.")
         latest = db.execute(
-            "SELECT COALESCE(max(id),0) AS n FROM events WHERE workspace_id=%s AND payload->>'kind'='memory'",
-            (user["workspace_id"],),
+            "SELECT COALESCE(max(id),0) AS n FROM events WHERE data_owner=%s AND payload->>'kind'='memory'",
+            (user["data_owner"],),
         ).fetchone()["n"]
         if body.version != f"{latest}:{device['permissions_revision']}":
             raise HTTPException(409, "Der Abgleich ist nicht mehr aktuell.")
         count = db.execute(
-            "SELECT count(*) AS n FROM documents WHERE workspace_id=%s AND kind='memory' AND confirmed AND NOT deleted",
-            (user["workspace_id"],),
+            "SELECT count(*) AS n FROM documents WHERE data_owner=%s AND kind='memory' AND confirmed AND NOT deleted",
+            (user["data_owner"],),
         ).fetchone()["n"]
         db.execute(
             "UPDATE devices SET memory_synced_at=now(),memory_synced_version=%s,memory_synced_count=%s WHERE id=%s",
@@ -483,8 +493,8 @@ def connection_status(user=Depends(device_user)):
         rights = device["capabilities"]
         tasks = (
             db.execute(
-                "SELECT id,title,state,target,generation FROM tasks WHERE workspace_id=%s AND actor_id=%s ORDER BY created DESC LIMIT 20",
-                (user["workspace_id"], user["id"]),
+                "SELECT id,title,state,target,generation FROM tasks WHERE data_owner=%s AND actor_id=%s ORDER BY created DESC LIMIT 20",
+                (user["data_owner"], user["id"]),
             ).fetchall()
             if "tasks" in rights
             else []

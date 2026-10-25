@@ -20,17 +20,17 @@ def png(width=16, height=12):
     )
 
 
-def configure(client, workspace):
+def configure(client, owner):
     from server.db import connection
     with connection() as db:
         db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
     with connection() as db:
-        current = db.execute("SELECT * FROM photo_libraries WHERE workspace_id=%s", (workspace,)).fetchone()
+        current = db.execute("SELECT * FROM photo_libraries WHERE data_owner=%s", (owner,)).fetchone()
         if current and current['enabled']:
             return str(current['folder_id'])
-        # Historical ACL fixtures are seeded directly; no product scope-creation API.
+        # Synthetic project materials are seeded directly; no global target selector.
         folder = uuid4()
-        db.execute("INSERT INTO file_folders(id,workspace_id,name) VALUES(%s,%s,'Photos')", (folder,workspace))
+        db.execute("INSERT INTO file_folders(id,data_owner,name) VALUES(%s,%s,'Photos')", (folder,owner))
     response = client.put('/api/photos/settings', json={'library_id':str(current['id']) if current else None,
         'enabled':True,'folder_id':str(folder),'revision':current['revision'] if current else 0})
     assert response.status_code == 200, response.text
@@ -38,8 +38,8 @@ def configure(client, workspace):
 
 
 
-def upload(client, workspace, name="Lake.png", data=None, **fields):
-    folder = configure(client, workspace)
+def upload(client, owner, name="Lake.png", data=None, **fields):
+    folder = configure(client, owner)
     response = client.post(
         "/api/files",
         data={"folder": folder, **fields},

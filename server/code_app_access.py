@@ -212,7 +212,7 @@ def source_access(db,user,identities,attachments):
     if files:
         from .mobile_devices import file_area
         areas|={file_area(row) for row in db.execute(
-            'SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])',
+            'SELECT purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])',
             (files,)).fetchall()}
     try:
         for area in sorted(areas):
@@ -250,19 +250,19 @@ def _tool_task(db,identity,*,hold_task=True):
 def _tool_sources(db,task):
     source_access(db,{'device_id':task['tool_device_id']},task['context_ids'],task['attachments'])
     from .context import sources,validate
-    sources(db,task['context_ids'],destination=task['workspace_id'])
+    sources(db,task['context_ids'],destination=task['data_owner'])
     from .proposals import accepted_revision
     refs=[]
     for original in task['attachments']:
         ref=original
         if original['kind']=='note' and original['mode']=='reference':
-            current=sources(db,[original['id']],destination=task['workspace_id'])[0]
+            current=sources(db,[original['id']],destination=task['data_owner'])[0]
             if current['revision']!=original['revision'] and accepted_revision(db,task['id'],current,original['revision']):
                 # Validate the current exact own result without rewriting the
                 # original selected-reference contract stored in this task.
                 ref={**original,'revision':current['revision']}
         refs.append(ref)
-    validate(db,refs,destination=task['workspace_id'])
+    validate(db,refs,destination=task['data_owner'])
     # A bound assistant uses normal live tools. It must not inherit the pure-plan
     # worker shortcut which has no dynamic reads to validate.
     from .assistant_tools import validate_reads

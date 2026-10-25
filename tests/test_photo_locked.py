@@ -4,6 +4,28 @@ from uuid import uuid4
 from test_auth import account
 
 
+def configure(client, owner):
+    from server.db import connection
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+        current=db.execute('SELECT * FROM photo_libraries WHERE data_owner=%s', (owner,)).fetchone()
+    if current and current['enabled']:
+        return str(current['folder_id'])
+    folder=client.post('/api/file-folders',json={'name':'Photos'}).json()
+    response=client.put('/api/photos/settings',json={'library_id':str(current['id']) if current else None,
+        'enabled':True,'folder_id':folder['id'],'revision':current['revision'] if current else 0})
+    response.raise_for_status()
+    return response.json()['folder_id']
+
+
+def upload(client, owner, name='Lake.png', **fields):
+    from test_photos import png
+    response=client.post('/api/files',data={'folder':configure(client,owner),**fields},
+                         files={'file':(name,png(),'image/png')})
+    response.raise_for_status()
+    return response.json()
+
+
 def config():
     b64=lambda n:base64.b64encode(bytes(n)).decode()
     return {'id':str(uuid4()),'recovery':{'iv':b64(12),'ciphertext':b64(48)},'passkey':{'version':1,'credential':b64(32),'salt':b64(32),'iv':b64(12),'ciphertext':b64(96)}}
@@ -37,8 +59,8 @@ def test_locked_photos_are_private_opaque_immutable_and_recoverable_from_trash(m
     assert owner.get(route+'/content').content==envelope()
     assert other.get(route+'/content').status_code==404
     assert other.get(route+'/header').status_code==404
-    assert owner.get('/api/files',params={'workspace':str(user['workspace_id'])}).json()==[]
-    assert owner.get('/api/photos',params={'workspace':str(user['workspace_id'])}).json()['items']==[]
+    assert owner.get('/api/files').json()==[]
+    assert owner.get('/api/photos').json()['items']==[]
     asset=owner.get('/api/photos/locked/assets').json()['items'][0]
     assert set(asset)=={'id','created','trashed','revision'}
     assert owner.patch(route,json={'trashed':True,'revision':asset['revision']}).status_code==200
@@ -67,19 +89,17 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
     assert owner.post('/api/photos/locked',json=config()).status_code==200
     route='/api/photos/locked/assets/'+str(uuid4())
     assert owner.put(route,content=b'LMPHOT01'+struct.pack('>IIQ',1,1,1)+bytes(19),headers={"Content-Type":"application/octet-stream"}).status_code==422
-    from test_photos import configure
-    configure(owner,user['workspace_id'])
+    configure(owner,user['data_owner'])
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','1')
     assert owner.put(route,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==413
     assert owner.get('/api/photos/locked/assets').json()['items']==[]
 
 
 def test_locked_publication_journal_survives_failed_write_without_touching_drive(monkeypatch,tmp_path,isolated_database):
-    from test_photos import upload
     from server.db import connection
     from server.storage import Objects,collect_deleted
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user=account();original=upload(owner,user['workspace_id'])
+    owner,user=account();original=upload(owner,user['data_owner'])
     owner.post('/api/photos/locked',json=config()).raise_for_status()
     collision=owner.put('/api/photos/locked/assets/'+original['id'],content=envelope(),headers={"Content-Type":"application/octet-stream"})
     assert collision.status_code==409
@@ -106,12 +126,11 @@ def test_locked_publication_journal_survives_failed_write_without_touching_drive
 
 
 def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkeypatch, tmp_path):
-    from test_photos import upload
     from server.db import connection
     from server.storage import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account(); other, _ = account()
-    source = upload(owner, user['workspace_id'])
+    source = upload(owner, user['data_owner'])
     owner.post('/api/photos/locked', json=config()).raise_for_status()
     identity = str(uuid4()); route = '/api/photos/locked/assets/' + identity
     owner.put(route, content=envelope(), headers={'Content-Type':'application/octet-stream'}).raise_for_status()
@@ -124,12 +143,12 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
     assert owner.get('/api/files/'+source['id']).status_code == 404
     assert owner.get('/api/files/'+source['id']+'/content').status_code == 404
     assert owner.get('/api/photos/'+source['id']).status_code == 404
-    assert owner.get('/api/photos', params={'workspace':str(user['workspace_id']), 'trash':True}).json()['items'] == []
+    assert owner.get('/api/photos', params={'trash':True}).json()['items'] == []
     with connection() as db:
         assert db.execute('SELECT 1 FROM storage_gc WHERE key=%s', (source['id'],)).fetchone()
     collect_deleted()
     assert owner.get(route+'/content').content == envelope()
-    restored = upload(owner, user['workspace_id'])
+    restored = upload(owner, user['data_owner'])
     out = {'file_id':restored['id'],'revision':1,'sha256':restored['sha256']}
     assert owner.post(route+'/move-out', json={**out,'sha256':'0'*64}).status_code == 409
     assert owner.get('/api/photos/locked/assets').json()['items']
@@ -141,16 +160,18 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
 
 
 def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(monkeypatch, tmp_path):
-    from test_photos import upload, start
+    from test_photos import start
     from server.db import connection
     from server.photo_jobs import publish
     from server.files import open_content
     from server.storage import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    # This case publishes synthetic worker output below; it invokes no image converter.
+    monkeypatch.setattr('server.photos.ready',lambda:True)
     owner, user = account(); reader, reader_user = account()
-    source = upload(owner, user['workspace_id'])
-    versioned = upload(owner, user['workspace_id'], 'Version.png')
-    latest = upload(owner, user['workspace_id'], 'Version.png', replaces=versioned['id'])
+    source = upload(owner, user['data_owner'])
+    versioned = upload(owner, user['data_owner'], 'Version.png')
+    latest = upload(owner, user['data_owner'], 'Version.png', replaces=versioned['id'])
     owner.post('/api/photos/locked', json=config()).raise_for_status()
     reader.post('/api/photos/locked', json=config()).raise_for_status()
     def envelope_for(client):
@@ -159,11 +180,13 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
         return route
     route = envelope_for(owner); reader_route=envelope_for(reader)
     def body(file): return {'source_id':file['id'],'revision':file['revision'],'sha256':file['sha256']}
-    with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (user['workspace_id'],reader_user['id']))
+    owner.post('/api/drive/shares/file/'+source['id'],json={'email':reader_user['email'],
+        'revision':source['revision'],'role':'reader'}).raise_for_status()
     assert reader.post(reader_route+'/move-in',json=body(source)).status_code==403
     assert owner.post(route+'/move-in',json=body(latest)).status_code==409
-    task=start(owner,source).json()
+    started=start(owner,source)
+    assert started.status_code==200,started.text
+    task=started.json()
     assert owner.post(route+'/move-in',json=body(source)).status_code==409
     with connection() as db:
         task=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()

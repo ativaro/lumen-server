@@ -19,12 +19,12 @@ class EditFolder(FolderName):
     trashed: bool = False
 
 
-def tree(db, workspace):
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+def tree(db, owner):
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
     # Validate the complete existing ancestry without returning private ancestors to the caller.
     with db.transaction(force_rollback=True):
         db.execute("RESET ROLE")
-        rows = db.execute("SELECT * FROM file_folders WHERE workspace_id=%s LIMIT 10001", (workspace,)).fetchall()
+        rows = db.execute("SELECT * FROM file_folders WHERE data_owner=%s LIMIT 10001", (owner,)).fetchall()
     if len(rows) > 10000:
         raise HTTPException(413, "Maximal 10000 Drive-Ordner pro Bereich.")
     return {r["id"]: r for r in rows}
@@ -45,13 +45,13 @@ def parent(rows, identity, target):
     raise HTTPException(413, "Maximal 32 Ordnerebenen.")
 
 
-def create(body: CreateFolder, workspace, user):
+def create(body: CreateFolder, owner, user):
     identity = body.id or uuid4()
     try:
         with connection(user["id"]) as db:
-            rows = tree(db, workspace)
-            mobile_folder_access(db, user, workspace, body.parent_id)
-            write_access(db,workspace,folder=body.parent_id)
+            rows = tree(db, owner)
+            mobile_folder_access(db, user, owner, body.parent_id)
+            write_access(db,owner,folder=body.parent_id)
             parent(rows, identity, body.parent_id)
             if identity in rows:
                 old = db.execute("SELECT * FROM file_folders WHERE id=%s",(identity,)).fetchone()
@@ -63,12 +63,12 @@ def create(body: CreateFolder, workspace, user):
             if len(rows) >= 10000:
                 raise HTTPException(413, "Maximal 10000 Drive-Ordner pro Bereich.")
             row = db.execute(
-                "INSERT INTO file_folders(id,workspace_id,name,parent_id) VALUES(%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *",
-                (identity, workspace, body.name, body.parent_id),
+                "INSERT INTO file_folders(id,data_owner,name,parent_id) VALUES(%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING RETURNING *",
+                (identity, owner, body.name, body.parent_id),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Ordnerkennung nicht verfügbar.")
-            event(db, workspace, "folder.created", {"id": str(identity)})
+            event(db, owner, "folder.created", {"id": str(identity)})
             return row
     except UniqueViolation:
         raise HTTPException(409, "Ein Ordner mit diesem Namen ist bereits vorhanden.") from None
@@ -80,15 +80,15 @@ def edit(identity: UUID, body: EditFolder, user=Depends(current_user)):
         old = db.execute("SELECT * FROM file_folders WHERE id=%s", (identity,)).fetchone()
     if not old:
         raise HTTPException(404, "Ordner nicht gefunden.")
-    workspace = old["workspace_id"]
+    owner = old["data_owner"]
     with connection(user["id"]) as db:
-        write_access(db,workspace,folder=identity)
+        write_access(db,owner,folder=identity)
     try:
         with connection(user["id"]) as db:
-            rows = tree(db, workspace)
-            mobile_folder_access(db, user, workspace, identity)
-            mobile_folder_access(db, user, workspace, body.parent_id)
-            write_access(db,workspace,folder=identity)
+            rows = tree(db, owner)
+            mobile_folder_access(db, user, owner, identity)
+            mobile_folder_access(db, user, owner, body.parent_id)
+            write_access(db,owner,folder=identity)
             old = db.execute("SELECT * FROM file_folders WHERE id=%s FOR UPDATE",(identity,)).fetchone()
             if not old:
                 raise HTTPException(404, "Ordner nicht gefunden.")
@@ -102,7 +102,7 @@ def edit(identity: UUID, body: EditFolder, user=Depends(current_user)):
             if old["revision"] != body.revision:
                 raise HTTPException(409, "Ordner inzwischen geändert.")
             if old["parent_id"]!=body.parent_id:
-                write_access(db,workspace,folder=body.parent_id)
+                write_access(db,owner,folder=body.parent_id)
             parent(rows, identity, body.parent_id)
             # Moving an ancestor must also keep every descendant within the depth limit.
             candidate = {**rows, identity: {**old, "parent_id": body.parent_id}}
@@ -125,7 +125,7 @@ def edit(identity: UUID, body: EditFolder, user=Depends(current_user)):
                 "UPDATE file_folders SET name=%s,parent_id=%s,trashed=%s,revision=revision+1 WHERE id=%s RETURNING *",
                 (body.name, body.parent_id, body.trashed, identity),
             ).fetchone()
-            event(db, workspace, "folder.changed", {"id": str(identity)})
+            event(db, owner, "folder.changed", {"id": str(identity)})
             return row
     except UniqueViolation:
         raise HTTPException(409, "Ein Ordner mit diesem Namen ist bereits vorhanden.") from None

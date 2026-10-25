@@ -148,7 +148,7 @@ def authorize(request, user):
                   '/api/files/{identity}/access', '/api/files/{identity}/activity',
                   '/api/files/{identity}/versions', '/api/files/{identity}/restore', '/api/files/{identity}/save'):
         with connection(user['id']) as db:
-            row = db.execute('SELECT purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=%s', (object_id(request),)).fetchone()
+            row = db.execute('SELECT purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=%s', (object_id(request),)).fetchone()
         if not row:
             raise HTTPException(404, 'Datei nicht gefunden.')
         required = file_area(row)
@@ -229,8 +229,8 @@ def task_sources(db, task):
         if not task.get('media_file'):
             raise HTTPException(403, 'Der Fotoauftrag hat keine freigegebene Quelle.')
         from .photos import original
-        workspace = task.get('workspace_id')
-        original(task['media_file'], {'id': task['actor_id']}, UUID(str(workspace)) if workspace else None)
+        owner = task.get('data_owner')
+        original(task['media_file'], {'id': task['actor_id']}, owner)
     if task.get('kind') == 'text_transform' and task.get('id'):
         # Only an immutable server-created Code proof replaces the Translate grant.
         # A caller-supplied kind or idempotency prefix is never sufficient.
@@ -245,12 +245,12 @@ def task_sources(db, task):
     from .context import read
     for ref in task['attachments']:
         if ref['kind'] == 'conversation' and ref['mode'] == 'reference':
-            read(db, ref, metadata_only=True, destination=task.get('workspace_id'))
+            read(db, ref, metadata_only=True, destination=task.get('data_owner'))
     files = [a['id'] for a in task['attachments'] if a['kind'] == 'file']
     if task.get('media_file'):
         files.append(task['media_file'])
     if files:
-        rows = db.execute('SELECT id,version,trashed,purpose,lumen_photo_contains(workspace_id,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
+        rows = db.execute('SELECT id,version,trashed,purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=ANY(%s::uuid[])', (files,)).fetchall()
         visible = {str(row['id']): row for row in rows if not row['trashed']}
         if set(map(str,files)) != set(visible):
             raise HTTPException(403, 'Eine Kontextdatei ist nicht mehr freigegeben.')

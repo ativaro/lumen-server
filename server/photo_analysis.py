@@ -33,8 +33,8 @@ def ready():
 
 def check_background(db, task):
     if task.get('photo_background') and not db.execute(
-        "SELECT 1 FROM photo_libraries WHERE workspace_id=%s AND enabled AND auto_analysis FOR SHARE",
-        (task['workspace_id'],),
+        "SELECT 1 FROM photo_libraries WHERE data_owner=%s AND enabled AND auto_analysis FOR SHARE",
+        (task['data_owner'],),
     ).fetchone():
         raise RuntimeError('Die automatische Fotoanalyse wurde für diese Bibliothek deaktiviert.')
 
@@ -75,7 +75,7 @@ def validate(data):
 def process(task, check, progress):
 
     user = {"id": task["actor_id"]}
-    row = original(task["media_file"], user, task["workspace_id"])
+    row = original(task["media_file"], user, task["data_owner"])
     from .db import connection
 
     with connection(user["id"]) as db:
@@ -110,7 +110,7 @@ def process(task, check, progress):
             try:
                 while child.poll() is None:
                     check()
-                    original(row["id"], user, task["workspace_id"])
+                    original(row["id"], user, task["data_owner"])
                     if time.monotonic() - began > 180:
                         raise RuntimeError("Die Fotoanalyse hat das Zeitlimit erreicht.")
                     time.sleep(0.2)
@@ -132,11 +132,11 @@ def process(task, check, progress):
 def publish(db, task, data):
     from .photo_discover import lock
 
-    lock(db, task["workspace_id"])
+    lock(db, task["data_owner"])
     check_background(db, task)
     row = db.execute(
-        f"SELECT id FROM files WHERE id=%s AND workspace_id=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(workspace_id,folder_id) FOR UPDATE",
-        (task["media_file"], task["workspace_id"]),
+        f"SELECT id FROM files WHERE id=%s AND data_owner=%s AND current AND NOT trashed AND purpose='user' AND mime IN ({SQL_MIMES}) AND lumen_photo_contains(data_owner,folder_id) FOR UPDATE",
+        (task["media_file"], task["data_owner"]),
     ).fetchone()
     if not row:
         raise RuntimeError("Dieses Foto wurde während der Analyse ersetzt oder entfernt.")
@@ -146,8 +146,8 @@ def publish(db, task, data):
     # bounded household matching; replace with an index above 10,000 visible faces.
     candidates = db.execute(
         """SELECT x.person_id,x.embedding FROM photo_faces x JOIN files f ON f.id=x.file_id
-        WHERE x.workspace_id=%s AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.workspace_id,f.folder_id) ORDER BY x.id LIMIT 10001""",
-        (task["workspace_id"],),
+        WHERE x.data_owner=%s AND NOT x.hidden AND f.current AND NOT f.trashed AND f.purpose='user' AND lumen_photo_contains(f.data_owner,f.folder_id) ORDER BY x.id LIMIT 10001""",
+        (task["data_owner"],),
     ).fetchall()
     if len(candidates) + len(data["faces"]) > 10000:
         raise RuntimeError(
@@ -168,15 +168,15 @@ def publish(db, task, data):
         person = best[1] if best[0] < 0.50**2 else uuid4()
         if best[0] >= 0.50**2:
             db.execute(
-                "INSERT INTO photo_people(id,workspace_id) VALUES(%s,%s)", (person, task["workspace_id"])
+                "INSERT INTO photo_people(id,data_owner) VALUES(%s,%s)", (person, task["data_owner"])
             )
         db.execute(
-            "INSERT INTO photo_faces(id,workspace_id,file_id,person_id,box,embedding) VALUES(%s,%s,%s,%s,%s,%s)",
-            (uuid4(), task["workspace_id"], row["id"], person, face["box"], face["embedding"]),
+            "INSERT INTO photo_faces(id,data_owner,file_id,person_id,box,embedding) VALUES(%s,%s,%s,%s,%s,%s)",
+            (uuid4(), task["data_owner"], row["id"], person, face["box"], face["embedding"]),
         )
         db.execute("UPDATE photo_people SET revision=revision+1 WHERE id=%s", (person,))
         used.add(person)
     db.execute(
-        "INSERT INTO photo_analysis(file_id,workspace_id,model,categories) VALUES(%s,%s,%s,%s)",
-        (row["id"], task["workspace_id"], VERSION, Jsonb(data["categories"])),
+        "INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES(%s,%s,%s,%s)",
+        (row["id"], task["data_owner"], VERSION, Jsonb(data["categories"])),
     )

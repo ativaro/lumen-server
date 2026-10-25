@@ -20,6 +20,16 @@ def start(db,item,body,user,*,plan=None,event=None,revisions=None):
     sources.check(db,plan,user,revisions=revisions)
     if db.execute("SELECT count(*) AS n FROM code_block_runs WHERE state NOT IN ('completed','cancelled')").fetchone()['n']>=10:raise HTTPException(409,'Bitte zuerst offene Durchläufe abschließen oder abbrechen.')
     value=dict(plan=plan,initial='',text='',context={},executions=0,steps=[dict(state='pending',input='',output='',error='',task_id=None,attempt=0,context={}) for _ in plan['nodes']])
+    chosen=config(plan['nodes'][0])
+    if chosen.get('trigger',{}).get('kind') in ('message','calendar','service'):
+        from .code_event_sources import snapshot
+        captured=snapshot(db,chosen,user)
+        value['remote_input']=captured['data'];value['remote_proof']=captured['proof']
+        if event and event['observed'].get('proof')!=captured['proof']['signature']:
+            raise HTTPException(409,'Die Ereignisquelle wurde zwischen Beobachten und Start geändert.')
+        sender=chosen['trigger'].get('sender','')
+        if sender and sender.casefold() not in value['remote_input'].get('sender','').casefold():
+            raise HTTPException(422,'Das gewählte Nachrichtenbeispiel passt nicht zum Absenderfilter.')
     if event is not None:value['event']=event
     if revisions:value['project_revisions']=revisions
     if user.get('device_id'):value['device_id']=str(user['device_id'])
@@ -42,6 +52,9 @@ def fence(db,item,run,user):
     from .code_app_access import run_actor
     principal=run_actor(db,run,user)
     sources.check(db,run['value']['plan'],principal,revisions=run['value'].get('project_revisions'),events=run['value'].get('project_events'),metadata=run['value'].get('project_metadata'),contents=run['value'].get('contents'))
+    if run['value'].get('remote_proof'):
+        from .code_event_sources import check_snapshot
+        check_snapshot(db,config(run['value']['plan']['nodes'][0]),principal,run['value']['remote_proof'])
     return principal
 
 
@@ -67,7 +80,11 @@ def ai_result(raw,check):
 
 def effect(db,run,node,previous,user):
     kind=node['kind'];value=run['value'];text=previous.get('text','');output=copy.deepcopy(previous)
-    if kind=='manual':return sources.input_value(db,node,user,revisions=value.get('project_revisions'),contents=value.get('contents'))
+    if kind=='manual':
+        if 'remote_input' in value:
+            now=datetime.now(timezone.utc)
+            return dict(weekday=now.weekday(),hour=now.hour,success=True,**value['remote_input'])
+        return sources.input_value(db,node,user,revisions=value.get('project_revisions'),contents=value.get('contents'))
     if kind=='read_file':return {**output,**sources.file_value(db,config(node))}
     if kind in ('condition','choose'):return route(run,node,previous)
     if kind=='for_each':return enter(run,node,previous)
@@ -84,19 +101,19 @@ def effect(db,run,node,previous,user):
     if run['testing']:return {**output,'effect':dict(test=True,kind=kind,title=node['title'])}
     token=uuid5(run['id'],effect_key(node,previous))
     if kind in ('save_note','save_file','notify'):
-        from .content import personal_storage
-        sources.check(db,value['plan'],user,destination=personal_storage(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'),contents=value.get('contents'))
+        from .content import personal_owner
+        sources.check(db,value['plan'],user,destination=personal_owner(user),revisions=value.get('project_revisions'),events=value.get('project_events'),metadata=value.get('project_metadata'),contents=value.get('contents'))
     if kind=='save_note':
         from .content import create_document,DocumentRequest
         row=create_document(DocumentRequest(operation_id=token,title=(node['config'] or node['title'])[:200],body=text,ai_allowed=False),user)
         output['effect']=dict(kind=kind,id=str(row['id']))
     elif kind=='save_file':
         from .files import immutable_file
-        row=immutable_file(token,personal_storage(user),user,node['config'],text.encode(),mime='text/plain')
+        row=immutable_file(token,personal_owner(user),user,node['config'],text.encode(),mime='text/plain')
         output['effect']=dict(kind=kind,id=str(row['id']))
     elif kind=='notify':
         from .notifications import publish
-        publish(db,user['id'],personal_storage(user),node['title'],text[:2000],kind='result',
+        publish(db,user['id'],personal_owner(user),node['title'],text[:2000],kind='result',
                 key='code-notify:'+str(token),origin={'kind':'code_run','id':str(run['id'])})
         output['effect']=dict(kind=kind,id=str(token))
     elif kind in ('create_task','project_note'):

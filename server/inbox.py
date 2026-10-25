@@ -17,8 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
-from .content import access, personal_storage
+from .content import access, personal_owner
 from .db import connection
+from .data_ownership import DataOwner
 from .service_access import service_cipher, resolve
 from . import mail_transport
 from types import SimpleNamespace
@@ -261,7 +262,7 @@ def credentials(row):
         ) from None
     if any(
         str(cfg[k]) != str(row[k])
-        for k in ("id", "user_id", "workspace_id", "imap_target", "smtp_target", "address")
+        for k in ("id", "user_id", "data_owner", "imap_target", "smtp_target", "address")
     ):
         raise HTTPException(409, "Die Zuordnung dieses Mailkontos ist ungültig.")
     return cfg
@@ -270,24 +271,22 @@ def credentials(row):
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
     scoped(user)
-    workspace = personal_storage(user)
+    owner = personal_owner(user)
     target(body.imap_target, "imap")
     target(body.smtp_target, "smtp")
     cfg = {
         **body.model_dump(mode="json", exclude={"password", "store_credentials"}),
         "user_id": str(user["id"]),
-        "workspace_id": str(workspace),
+        "data_owner": str(owner),
         "password": body.password.get_secret_value(),
     }
     encrypted = service_cipher().encrypt(json.dumps(cfg).encode()).decode()
     with connection(user["id"]) as db:
         scoped(user, db)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
-        if not db.execute(
-            "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (workspace, user["id"]),
-        ).fetchone():
+        if owner != DataOwner(UUID(str(user['id']))):
             raise HTTPException(403, "Mailkonten gehören in deinen privaten Bereich.")
+        db.execute('SELECT lumen_lock_data_owner(%s,true)', (owner,))
         existing = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (body.id,)).fetchone()
         if existing:
             if existing["revoked"] or credentials(existing) != cfg:
@@ -301,11 +300,11 @@ def create(body: Account, user=Depends(current_user)):
         ):
             raise HTTPException(409, "Maximal zehn Mailkonten.")
         row = db.execute(
-            "INSERT INTO mail_accounts(id,user_id,workspace_id,title,address,config_cipher,imap_target,smtp_target) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
                 user["id"],
-                workspace,
+                owner,
                 body.title,
                 body.address,
                 encrypted,
@@ -446,7 +445,7 @@ def draft(body: Draft, user=Depends(current_user)):
         if existing:
             if any(existing[k] != getattr(body, k) for k in ("account_id", "recipients", "subject", "body")):
                 raise HTTPException(409, "Diese Entwurfs-ID wurde bereits anders verwendet.")
-            return {k: v for k, v in existing.items() if k != "workspace_id"}
+            return {k: v for k, v in existing.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
         if (
             db.execute(
                 "SELECT count(*) AS n FROM mail_drafts WHERE user_id=%s AND created>now()-interval '1 day'",
@@ -456,18 +455,18 @@ def draft(body: Draft, user=Depends(current_user)):
         ):
             raise HTTPException(429, "Maximal 100 Entwürfe pro Tag.")
         created = db.execute(
-            "INSERT INTO mail_drafts(id,user_id,workspace_id,account_id,recipients,subject,body) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO mail_drafts(id,user_id,data_owner,account_id,recipients,subject,body) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
                 user["id"],
-                row["workspace_id"],
+                row["data_owner"],
                 body.account_id,
                 Jsonb(body.recipients),
                 body.subject,
                 body.body,
             ),
         ).fetchone()
-        return {k: v for k, v in created.items() if k != "workspace_id"}
+        return {k: v for k, v in created.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.get("/drafts")
@@ -484,7 +483,7 @@ def drafts(user=Depends(current_user)):
         ).fetchall()
 
 
-    return [{k: v for k, v in row.items() if k != "workspace_id"} for row in rows]
+    return [{k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
 
 
 @router.post("/drafts/{identity}/decline")

@@ -43,9 +43,9 @@ def start(identity, body, user):
         if row['revision'] != body.revision:raise HTTPException(409, 'Routine inzwischen geändert. Bitte neu laden.')
         if row['project_item_id'] or row['watch_project'] or row.get('code_plan'):
             raise HTTPException(409, 'Diesen Ablauf direkt in Code öffnen.')
-        access(user, row['workspace_id'], True)
-        validate_sources(db, row['source_ids'], destination=row['workspace_id'])
-        if references(db, [UUID(r['id']) for r in row['service_refs']], user, row['workspace_id']) != row['service_refs']:
+        access(user, row['data_owner'], True)
+        validate_sources(db, row['source_ids'], destination=row['data_owner'])
+        if references(db, [UUID(r['id']) for r in row['service_refs']], user, row['data_owner']) != row['service_refs']:
             raise HTTPException(409, 'Dienstfreigaben wurden geändert.')
         proof = device(db, principal)
         for area in ({'services'} if row['service_refs'] else set()) | ({'backup'} if row['kind']=='backup_check' else {'household'} if row['kind']=='household_check' else set()):

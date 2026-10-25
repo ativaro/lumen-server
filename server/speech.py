@@ -102,10 +102,10 @@ def admin_user_check(user):
             raise HTTPException(403, "Diese Administration ist nicht mehr freigegeben.")
 
 
-def recording(identity, user, workspace):
+def recording(identity, user, owner):
     row = file_record(identity, user)
     if (
-        row["workspace_id"] != workspace
+        row["data_owner"] != owner
         or row["mime"] not in ("audio/wav", "audio/x-wav", "audio/wave")
         or row["size"] > 32 * 1024**2
     ):
@@ -119,7 +119,7 @@ def transcribe(task, check, progress):
 
     def authorized():
         check()
-        recording(identity, user, task["workspace_id"])
+        recording(identity, user, task["data_owner"])
 
     authorized()
     with recognition_slot():

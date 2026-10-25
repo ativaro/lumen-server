@@ -246,9 +246,9 @@ def test_stale_error_cleanup_cannot_overwrite_new_user_revision(monkeypatch,sche
         monkeypatch.setattr(code_block_triggers,'dispatch',lambda *args:(_ for _ in ()).throw(HTTPException(409,'Old trigger error')))
     else:
         advance_original=code_block_runtime.advance
-        def fail_next(db,item,run,command,*args):
+        def fail_next(db,item,run,command,*args,**kwargs):
             if command=='next':raise HTTPException(409,'Old run error')
-            return advance_original(db,item,run,command,*args)
+            return advance_original(db,item,run,command,*args,**kwargs)
         monkeypatch.setattr(code_block_runtime,'advance',fail_next)
     tick(now)
     assert changed.get('revision')

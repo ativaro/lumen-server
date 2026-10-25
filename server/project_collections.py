@@ -63,13 +63,13 @@ def grant(user, kind, *, db=None, identity=None):
     if user.get('device_kind') == 'mobile' and db is not None and identity is not None and kind in ('file', 'folder'):
         from .mobile_devices import lock, file_area
         if kind == 'file':
-            row=db.execute("""SELECT f.purpose,lumen_photo_contains(f.workspace_id,f.folder_id) AS photo
-                FROM files a JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+            row=db.execute("""SELECT f.purpose,lumen_photo_contains(f.data_owner,f.folder_id) AS photo
+                FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
                 WHERE a.id=%s AND NOT a.trashed AND f.current AND NOT f.trashed""",(identity,)).fetchone()
             if not row:raise HTTPException(404,'Die Projektdatei ist nicht mehr freigegeben.')
             area=file_area(row)
         else:
-            row=db.execute('SELECT lumen_photo_contains(workspace_id,id) AS photo FROM file_folders WHERE id=%s AND NOT trashed',(identity,)).fetchone()
+            row=db.execute('SELECT lumen_photo_contains(data_owner,id) AS photo FROM file_folders WHERE id=%s AND NOT trashed',(identity,)).fetchone()
             if not row:raise HTTPException(404,'Der Projektordner ist nicht mehr freigegeben.')
             area='photos' if row['photo'] else 'drive'
         with db.transaction():
@@ -118,16 +118,16 @@ def changed(db, identity, payload):
 
 def file_link_resource(db, identity):
     return db.execute("""SELECT f.id,f.name AS title,f.mime,f.size,f.version AS revision
-        FROM files a JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+        FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
         WHERE a.id=%s AND a.purpose='user' AND NOT a.trashed
         AND f.purpose='user' AND f.current AND NOT f.trashed""", (identity,)).fetchone()
 
 
 def file_link_anchor(db, project_id, source_id, *, historical=False):
     # Selection only; the shared preview fence must lock and recheck this exact anchor.
-    return db.execute("""SELECT l.resource_id,l.created,a.family,a.workspace_id
+    return db.execute("""SELECT l.resource_id,l.created,a.family,a.data_owner
         FROM project_collection_links l JOIN files a ON a.id=l.resource_id
-        JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+        JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
         WHERE l.project_id=%s AND l.kind='file' AND f.id=%s
         AND a.purpose='user' AND NOT a.trashed AND f.purpose='user' AND NOT f.trashed
         AND (%s OR f.current) ORDER BY l.created,l.resource_id LIMIT 1""",
@@ -203,8 +203,8 @@ class WebLink(BaseModel):
 
 @router.post('/{identity}/web-links')
 def add_web_link(identity:UUID,body:WebLink,user=Depends(current_user)):
-    from .content import personal_storage
-    storage=personal_storage(user)
+    from .content import personal_owner
+    storage=personal_owner(user)
     with connection(user['id']) as db:
         from .mobile_devices import lock
         lock(db,user,'projects')
@@ -215,7 +215,7 @@ def add_web_link(identity:UUID,body:WebLink,user=Depends(current_user)):
             if saved['owner_id']==user['id'] and saved['title']==body.title and saved['url']==body.url and linked:return public(current)
             raise HTTPException(409,'Linkkennung bereits verwendet.')
         if current['revision']!=body.revision or current['archived']:raise HTTPException(409,'Projekt inzwischen geändert. Bitte neu laden.')
-        inserted=db.execute('INSERT INTO project_web_links(id,workspace_id,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',(body.id,storage,user['id'],body.title,body.url)).fetchone()
+        inserted=db.execute('INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',(body.id,storage,user['id'],body.title,body.url)).fetchone()
         if not inserted:raise HTTPException(409,'Linkkennung nicht verfügbar.')
         db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'url',%s)",(identity,body.id))
         row=db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *',(identity,)).fetchone()
@@ -380,7 +380,7 @@ def resources(kind: Kind, query: str = Query("", max_length=200), offset: int = 
         if mobile_files:
             areas=mobile_file_areas(db,user)
             if not areas:raise HTTPException(403,'Dateien sind für dieses mobile Gerät nicht freigegeben.')
-            selections[kind]+=" AND CASE WHEN lumen_photo_contains(workspace_id,"+('folder_id' if kind=='file' else 'id')+") THEN %s ELSE %s END"
+            selections[kind]+=" AND CASE WHEN lumen_photo_contains(data_owner,"+('folder_id' if kind=='file' else 'id')+") THEN %s ELSE %s END"
             parameters=[ 'photos' in areas, 'drive' in areas ]
         rows = db.execute("SELECT * FROM (" + selections[kind] + ") resources WHERE strpos(lower(title),lower(%s))>0" + result_filter + " ORDER BY updated DESC,id LIMIT 51 OFFSET %s", (*parameters, query, offset)).fetchall()
         items=[]
@@ -556,12 +556,12 @@ def question_source_page(db,identity,offset,user):
     links = db.execute(FOLDER_TREE+"""SELECT * FROM (
       SELECT l.kind,coalesce(f.id,l.resource_id) AS id FROM project_collection_links l
       LEFT JOIN files a ON %s AND l.kind='file' AND a.id=l.resource_id AND a.purpose='user' AND NOT a.trashed
-      LEFT JOIN files f ON f.family=a.family AND f.workspace_id=a.workspace_id
+      LEFT JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
         AND f.purpose='user' AND f.current AND NOT f.trashed
       WHERE l.project_id=%s AND l.kind IN ('note','file')
       UNION SELECT 'conversation',t.id FROM project_collection_links l JOIN tasks t ON t.conversation_id=l.resource_id
       WHERE l.project_id=%s AND l.kind='conversation' AND t.kind='assistant' AND t.state='completed' AND NOT t.dismissed
-      UNION SELECT 'file',f.id FROM files f JOIN source_folders d ON f.folder_id=d.id AND f.workspace_id=d.workspace_id
+      UNION SELECT 'file',f.id FROM files f JOIN source_folders d ON f.folder_id=d.id AND f.data_owner=d.data_owner
       WHERE %s AND f.purpose='user' AND f.current AND NOT f.trashed
     ) refs ORDER BY kind,id LIMIT 51 OFFSET %s""", (folders, can_read_files, identity, identity, can_read_files, offset)).fetchall()
     items = []
@@ -602,7 +602,7 @@ def question_source_belongs(db,project_id,ref,*,historical=False):
         if file_link_anchor(db, project_id, identity, historical=historical):return True
         from .context import FOLDER_TREE
         return bool(db.execute(FOLDER_TREE+"""SELECT 1 FROM files f JOIN source_folders d
-          ON f.folder_id=d.id AND f.workspace_id=d.workspace_id WHERE f.id=%s AND f.purpose='user'
+          ON f.folder_id=d.id AND f.data_owner=d.data_owner WHERE f.id=%s AND f.purpose='user'
           AND (%s OR f.current) AND NOT f.trashed""",(project_folders(db,project_id),identity,historical)).fetchone())
     if ref.kind=='conversation':
         row=db.execute("SELECT conversation_id FROM tasks WHERE id=%s AND kind='assistant' AND state='completed' AND NOT dismissed",(identity,)).fetchone()

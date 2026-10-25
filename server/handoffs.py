@@ -11,6 +11,7 @@ from .context import validate, text, sources
 from .db import connection
 from .devices import device_user, require
 from .jobs import get_task, check_limits, public_task
+from .data_ownership import DataOwner
 
 router = APIRouter()
 
@@ -25,7 +26,7 @@ class Handoff(BaseModel):
 @router.post("/api/tasks/{identity}/handoff")
 def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
     task = get_task(identity, user)
-    access(user, task["workspace_id"], True)
+    access(user, task["data_owner"], True)
     digest = hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
     with connection(user["id"]) as db:
         from .code_library import check_task_entry
@@ -33,7 +34,7 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("task-user:" + str(user["id"]),))
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
-            ("task-space:" + str(task["workspace_id"]),),
+            ("task-owner:" + str(task["data_owner"]),),
         )
         task = db.execute("SELECT * FROM tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         existing = db.execute(
@@ -42,8 +43,8 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
         if existing:
             if existing["request_hash"] != digest:
                 raise HTTPException(409, "Diese Übergabe-ID wurde anders verwendet.")
-            return {k: v for k, v in existing.items() if k != "workspace_id"}
-        check_limits(db, user["id"], task["workspace_id"])
+            return {k: v for k, v in existing.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
+        check_limits(db, user["id"], task["data_owner"])
         if task["revision"] != body.revision or task["state"] not in ("completed", "paused", "interrupted"):
             raise HTTPException(
                 409, "Vor der Übergabe muss der Auftrag an einem bestätigten Checkpoint angehalten sein."
@@ -60,12 +61,9 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
             )
         if task["actor_id"] != user["id"] or body.target == task["target"]:
             raise HTTPException(403, "Nur eigene Aufträge an ein anderes Ziel übergeben.")
-        private = db.execute(
-            "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (task["workspace_id"], user["id"]),
-        ).fetchone()
-        if not private:
+        if task['data_owner'] != DataOwner(UUID(str(user['id']))):
             raise HTTPException(403, "Geräteübergaben sind nur für eigene persönliche Aufträge möglich.")
+        db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
         if body.target != "server":
             try:
                 device = UUID(body.target)
@@ -84,15 +82,15 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
                 raise HTTPException(403, "Dateikontext erfordert die Freigabe für Artefakte.")
             if not permitted:
                 raise HTTPException(403, "Zielgerät ist nicht freigegeben.")
-        validate(db, task["attachments"], destination=task["workspace_id"])
-        sources(db, task["context_ids"], destination=task["workspace_id"])
+        validate(db, task["attachments"], destination=task["data_owner"])
+        sources(db, task["context_ids"], destination=task["data_owner"])
         generation = task["generation"] + 1
         row = db.execute(
-            "INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 uuid4(),
                 identity,
-                task["workspace_id"],
+                task["data_owner"],
                 generation,
                 task["target"],
                 body.target,
@@ -117,8 +115,8 @@ def transfer(identity: UUID, body: Handoff, user=Depends(current_user)):
                 "INSERT INTO outbox(task_id) VALUES(%s) ON CONFLICT(task_id) DO UPDATE SET queued=false",
                 (identity,),
             )
-        event(db, task["workspace_id"], "task.handoff", {"id": str(identity), "generation": generation})
-        return {k: v for k, v in row.items() if k != "workspace_id"}
+        event(db, task["data_owner"], "task.handoff", {"id": str(identity), "generation": generation})
+        return {k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
 @router.get("/api/tasks/{identity}/handoffs")
@@ -134,7 +132,7 @@ def history(identity: UUID, user=Depends(current_user)):
 @router.post("/api/tasks/{identity}/pause")
 def pause(identity: UUID, user=Depends(current_user)):
     task = get_task(identity, user)
-    access(user, task["workspace_id"], True)
+    access(user, task["data_owner"], True)
     with connection(user["id"]) as db:
         from . import desktop_app_tasks
         desktop_app_tasks.lock(db, identity)
@@ -144,7 +142,7 @@ def pause(identity: UUID, user=Depends(current_user)):
             "UPDATE tasks SET state=CASE WHEN state IN ('queued','waiting_device') THEN 'paused' ELSE 'pause_requested' END,revision=revision+1 WHERE id=%s AND state IN ('queued','running','device_running','waiting_device')",
             (identity,),
         )
-        event(db, task["workspace_id"], "task.changed", {"id": str(identity)})
+        event(db, task["data_owner"], "task.changed", {"id": str(identity)})
         response = public_task(get_task(identity, user, transaction=db))
         desktop_app_tasks.check_reader(db, user)
         desktop_app_tasks.lock(db, identity)
@@ -161,8 +159,8 @@ def owned(db, identity, user):
     require(user, "desktop")
     require(user, "tasks")
     task = db.execute(
-        "SELECT * FROM tasks WHERE id=%s AND workspace_id=%s AND actor_id=%s AND target=%s FOR UPDATE",
-        (identity, user["workspace_id"], user["id"], str(user["device_id"])),
+        "SELECT * FROM tasks WHERE id=%s AND data_owner=%s AND actor_id=%s AND target=%s FOR UPDATE",
+        (identity, user["data_owner"], user["id"], str(user["device_id"])),
     ).fetchone()
     if not task:
         raise HTTPException(404, "Übergabe nicht gefunden.")
@@ -191,10 +189,10 @@ def claim(identity: UUID, body: Generation, user=Depends(device_user)):
             or task["state"] != "waiting_device"
         ):
             raise HTTPException(409, "Diese Übergabe wurde bereits übernommen oder geändert.")
-        validate(db, task["attachments"], destination=task["workspace_id"])
-        context = text(db, task["attachments"], destination=task["workspace_id"])
+        validate(db, task["attachments"], destination=task["data_owner"])
+        context = text(db, task["attachments"], destination=task["data_owner"])
         # Legacy explicit note selection remains explicit, never expand to all notes.
-        for note in sources(db, task["context_ids"], destination=task["workspace_id"]):
+        for note in sources(db, task["context_ids"], destination=task["data_owner"]):
             context += "\n\n" + note["title"] + "\n" + note["body"]
         if len(context) > 60000:
             raise HTTPException(413, "Der freigegebene Kontext überschreitet 60.000 Zeichen.")
@@ -204,7 +202,7 @@ def claim(identity: UUID, body: Generation, user=Depends(device_user)):
         ).fetchone()
         if not row:
             raise HTTPException(410, "Übergabe abgelaufen.")
-        event(db, task["workspace_id"], "task.changed", {"id": str(identity)})
+        event(db, task["data_owner"], "task.changed", {"id": str(identity)})
         return {
             **{k: row[k] for k in ("id", "prompt", "checkpoint", "generation", "revision")},
             "context": context,
@@ -221,8 +219,8 @@ def renew(identity: UUID, body: Generation, user=Depends(device_user)):
             or task["state"] != "device_running"
         ):
             raise HTTPException(409, "Die Ausführungszuständigkeit ist nicht mehr gültig.")
-        validate(db, task["attachments"], destination=task["workspace_id"])
-        sources(db, task["context_ids"], destination=task["workspace_id"])
+        validate(db, task["attachments"], destination=task["data_owner"])
+        sources(db, task["context_ids"], destination=task["data_owner"])
         row = db.execute(
             "UPDATE tasks SET lease_until=now()+interval '60 seconds' WHERE id=%s AND lease_until>now() RETURNING id",
             (identity,),
@@ -247,5 +245,5 @@ def paused(identity: UUID, body: Generation, user=Depends(device_user)):
             "UPDATE tasks SET state='paused',revision=revision+1,lease_until=NULL WHERE id=%s AND state IN ('waiting_device','device_running','pause_requested')",
             (identity,),
         )
-        event(db, task["workspace_id"], "task.changed", {"id": str(identity)})
+        event(db, task["data_owner"], "task.changed", {"id": str(identity)})
     return {"ok": True}

@@ -726,7 +726,7 @@ def record_native_trace(task, messages, model):
         )
         if not learning and written.rowcount == 1 and task.get("_activity", []) != trace["activity"]:
             from .content import event
-            event(db, task["workspace_id"], "task.changed", {"id": str(task["id"])})
+            event(db, task["data_owner"], "task.changed", {"id": str(task["id"])})
             task["_activity"] = trace["activity"]
 
 

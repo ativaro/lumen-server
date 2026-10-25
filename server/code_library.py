@@ -47,6 +47,7 @@ class Edit(Entry):
     favorite: bool = False
     archived: bool = False
     adopt: list[Adoption] = Field(default_factory=list,max_length=100)
+    event_settings_version: Literal[1] | None = None
 
 
 ROUTINE = """e.kind='automation' AND (coalesce(e.definition->>'editor','')='routine' OR
@@ -309,6 +310,9 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if old is None:raise HTTPException(404,'Sammlungseintrag nicht gefunden.')
         if old['revision'] != body.revision: raise HTTPException(409, 'Eintrag inzwischen geändert. Bitte neu laden.')
         if old['kind'] != body.kind: raise HTTPException(422, 'Die Eintragsart bleibt erhalten.')
+        if old['kind']=='automation' and old['definition'].get('flow') and body.definition.get('flow'):
+            from .code_event_sources import guard_legacy_edit
+            guard_legacy_edit(old['definition']['flow'],body.definition['flow'],body.event_settings_version)
         if (body.archived and not old['archived']) or old['definition'].get('routine_id')!=body.definition.get('routine_id'):check_archive(db,old,body.definition,user)
         if old['definition'].get('flow') and (not body.definition.get('flow') or old['definition'].get('routine_id')!=body.definition.get('routine_id')):
             raise HTTPException(422,'Die verknüpfte Routine eines Ablaufs bleibt erhalten.')

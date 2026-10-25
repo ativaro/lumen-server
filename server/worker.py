@@ -21,11 +21,11 @@ _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector
 
 def _app_denied(db, task_id, generation):
     row = db.execute(
-        "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING workspace_id",
+        "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING data_owner",
         (task_id, generation),
     ).fetchone()
     if row:
-        event(db, row['workspace_id'], 'task.changed', {'id': str(task_id)})
+        event(db, row['data_owner'], 'task.changed', {'id': str(task_id)})
 
 
 @queue.task(name="lumen.execute")
@@ -67,13 +67,14 @@ def execute(task_id, generation=1):
                 check_background(scope_db, task)
             from .code_block_runtime import check_child
             check_child(scope_db,task)
-        with connection() as db:
+        with connection(task['actor_id']) as db:
             desktop_app_tasks.worker_lock(db, task_id)
+            db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
             valid = db.execute(
-                """UPDATE tasks t SET lease_until=now()+interval '60 seconds' FROM users u,memberships m
-              WHERE u.id=t.actor_id AND m.user_id=t.actor_id AND m.workspace_id=t.workspace_id
-              AND t.id=%s AND t.generation=%s AND t.state='running' AND t.lease_until>now() AND u.active
-              AND m.role IN ('manager','editor')
+                """UPDATE tasks t SET lease_until=now()+interval '60 seconds'
+              WHERE t.actor_id=lumen_uid()
+              AND t.id=%s AND t.generation=%s AND t.state='running' AND t.lease_until>now()
+              AND lumen_data_role(t.data_owner) IN ('manager','editor')
               AND (t.routine_id IS NULL OR EXISTS(SELECT 1 FROM routines r WHERE r.id=t.routine_id AND (r.enabled OR t.manual_run) AND r.revision=t.routine_revision)) RETURNING t.state""",
                 (task_id, generation),
             ).fetchone()
@@ -82,15 +83,15 @@ def execute(task_id, generation=1):
 
         with connection(task["actor_id"]) as db:
             app_bound = desktop_app_tasks.lock(db, task_id)
-            validate(db, task["attachments"], destination=task["workspace_id"])
-            sources(db, task["context_ids"], destination=task["workspace_id"])
+            validate(db, task["attachments"], destination=task["data_owner"])
+            sources(db, task["context_ids"], destination=task["data_owner"])
             from .assistant_tools import validate_reads
 
             project_chat.validate(db,task,task_ids=source_task_ids)
             if not app_bound:
                 validate_reads(db, task, source_task_ids)
             from .memory_sources import validate as validate_context
-            validate_context(db, source_task_ids, destination=task['workspace_id'])
+            validate_context(db, source_task_ids, destination=task['data_owner'])
             if task.get("watch_snapshot"):
                 from .project_watch import validate as validate_watch
 
@@ -98,7 +99,7 @@ def execute(task_id, generation=1):
             if task.get("routine_id") or task["kind"] in ("radio_script", "meeting_summary"):
                 from .routines import validate_sources
 
-                validate_sources(db, task["context_ids"], destination=task["workspace_id"])
+                validate_sources(db, task["context_ids"], destination=task["data_owner"])
         if not valid or valid["state"] != "running":
             raise RuntimeError("Auftrag abgebrochen oder Berechtigung entzogen.")
 
@@ -110,15 +111,15 @@ def execute(task_id, generation=1):
                 "UPDATE tasks SET result=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s",
                 (text[:200000], task_id, generation),
             )
-            event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
+            event(db, task["data_owner"], "task.changed", {"id": str(task_id), "state": "running"})
             desktop_app_tasks.lock(db, task_id)
 
     try:
         check()
         with connection(task["actor_id"]) as db:
             desktop_app_tasks.lock(db, task_id)
-            event(db, task["workspace_id"], "task.changed", {"id": str(task_id), "state": "running"})
-        check_private_sources(task["kind"], task["workspace_id"], task["actor_id"])
+            event(db, task["data_owner"], "task.changed", {"id": str(task_id), "state": "running"})
+        check_private_sources(task["kind"], task["data_owner"], task["actor_id"])
         with connection(task['actor_id']) as db:
             coding = db.execute('SELECT 1 FROM code_project_runs WHERE task_id=%s', (task_id,)).fetchone()
         if coding:
@@ -132,22 +133,22 @@ def execute(task_id, generation=1):
         with connection(task["actor_id"]) as db:
             from .context import sources
 
-            rows = sources(db, task["context_ids"], destination=task["workspace_id"])
+            rows = sources(db, task["context_ids"], destination=task["data_owner"])
             if task["kind"] == "summary" and not task["context_ids"]:
                 from .context import audience_storages
-                allowed = audience_storages(db, task["workspace_id"])
+                allowed = audience_storages(db, task["data_owner"])
                 rows = db.execute(
-                    "SELECT id FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted AND workspace_id=ANY(%s::uuid[]) ORDER BY updated DESC LIMIT 30",
+                    "SELECT id FROM documents WHERE kind='note' AND ai_allowed AND NOT deleted AND data_owner=ANY(%s::lumen_data_owner[]) ORDER BY updated DESC LIMIT 30",
                     (allowed,),
                 ).fetchall()
-                rows = sources(db, [row["id"] for row in rows], destination=task["workspace_id"])
+                rows = sources(db, [row["id"] for row in rows], destination=task["data_owner"])
             if task["kind"] == "assistant" and not task.get("watch_snapshot") and not native and not project_scope:
                 from .memory_retrieval import memories, notes
                 from .mobile_devices import task_scope
                 scopes = task_scope(task)
-                recalled = memories(db, task["prompt"], limit=6, destination=task["workspace_id"]) if scopes is None or "memory" in scopes else []
+                recalled = memories(db, task["prompt"], limit=6, destination=task["data_owner"]) if scopes is None or "memory" in scopes else []
                 if scopes is None or "notes" in scopes:
-                    recalled += notes(db, task["prompt"], limit=4, destination=task["workspace_id"])
+                    recalled += notes(db, task["prompt"], limit=4, destination=task["data_owner"])
                 known = {row['id'] for row in rows}
                 rows += [dict(row, excerpt=row.get('excerpt', row['body'])[:1900]) for row in recalled if row['id'] not in known]
 
@@ -157,7 +158,7 @@ def execute(task_id, generation=1):
             source_task_ids.extend(str(row["id"]) for row in previous)
             from .context import text as attachment_text
 
-            attachments = attachment_text(db, task["attachments"], destination=task["workspace_id"])
+            attachments = attachment_text(db, task["attachments"], destination=task["data_owner"])
             if project_scope:task['_project_chat_characters']=len(attachments)
         context = project_chat.instruction(task) if project_scope else ''
         delivered = []
@@ -321,7 +322,7 @@ def execute(task_id, generation=1):
                     # A chat answer is already in PostgreSQL; its extra file is optional.
                     if task["kind"] != "assistant" or task.get("routine_id") or audio is not None or error.status_code not in (503, 507):
                         raise
-                    event(db, task["workspace_id"], "task.artifact_unavailable", {
+                    event(db, task["data_owner"], "task.artifact_unavailable", {
                         "id": str(task_id), "status": error.status_code,
                     })
                     logging.getLogger("lumen.worker").warning("task.artifact_unavailable task_id=%s", task_id)
@@ -359,7 +360,7 @@ def execute(task_id, generation=1):
                 elif previous and not routine.get('code_plan'):
                     db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:
-                event(db, task["workspace_id"], "task.completed", {"id": str(task_id)})
+                event(db, task["data_owner"], "task.completed", {"id": str(task_id)})
                 desktop_app_tasks.lock(db, task_id)
         if changed and not task.get("photo_background"):
             from .proposals import finish as finish_proposals
@@ -378,17 +379,17 @@ def execute(task_id, generation=1):
     except WaitingForService:
         with connection(task["actor_id"]) as db:
             changed = db.execute(
-                "UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING workspace_id",
+                "UPDATE tasks SET state='waiting_approval',result='',lease_until=NULL,revision=revision+1,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING data_owner",
                 (task_id, generation),
             ).fetchone()
             if changed:
                 from .notifications import publish
                 call = db.execute("SELECT id FROM service_calls WHERE task_id=%s AND state='pending' ORDER BY created DESC LIMIT 1", (task_id,)).fetchone()
-                publish(db, task['actor_id'], task['workspace_id'], 'Eine Dienstanfrage wartet auf deine Freigabe',
+                publish(db, task['actor_id'], task['data_owner'], 'Eine Dienstanfrage wartet auf deine Freigabe',
                         'Prüfe die angefragte Aktion. Erst deine ausdrückliche Bestätigung erlaubt die Ausführung.',
                         kind='decision', key='task-approval:' + str(task_id), task_id=task_id, attention=True,
                         origin={'kind':'service_call','id':str(call['id'])} if call else {'kind':'task','id':str(task_id)})
-                event(db, changed["workspace_id"], "task.changed", {"id": str(task_id)})
+                event(db, changed["data_owner"], "task.changed", {"id": str(task_id)})
     except Exception as error:
         logging.getLogger("lumen.worker").error(
             json.dumps({"event": "task.failed", "task_id": str(task_id), "error_type": type(error).__name__})
@@ -406,7 +407,7 @@ def execute(task_id, generation=1):
             ).fetchone()
             if failed and not task.get("photo_background"):
                 from .notifications import publish
-                publish(db, task['actor_id'], task['workspace_id'], 'Lumen konnte den Auftrag nicht abschließen',
+                publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte den Auftrag nicht abschließen',
                         message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
                         origin={'kind':'task','id':str(task_id)}, attention=True)
             if task.get("project_run") and not task.get("manual_run"):
@@ -416,7 +417,7 @@ def execute(task_id, generation=1):
                     (SELECT 1 FROM tasks WHERE id=%s AND state='failed')""",
                     (message[:300], task["routine_id"], task["routine_revision"], task_id),
                 )
-            event(db, task["workspace_id"], "task.changed", {"id": str(task_id)})
+            event(db, task["data_owner"], "task.changed", {"id": str(task_id)})
 
     finally:
         if task["kind"] == "photo_edit":
@@ -431,18 +432,18 @@ def execute(task_id, generation=1):
             cleanup(task["id"])
         with connection() as db:
             paused = db.execute(
-                "UPDATE tasks SET state='paused',lease_until=NULL,revision=revision+1 WHERE id=%s AND generation=%s AND state='pause_requested' RETURNING workspace_id",
+                "UPDATE tasks SET state='paused',lease_until=NULL,revision=revision+1 WHERE id=%s AND generation=%s AND state='pause_requested' RETURNING data_owner",
                 (task_id, generation),
             ).fetchone()
             if paused:
-                event(db, paused["workspace_id"], "task.changed", {"id": str(task_id)})
+                event(db, paused["data_owner"], "task.changed", {"id": str(task_id)})
 
 
 def recover_expired(db):
     db.execute("UPDATE tasks SET memory_learning='failed' WHERE memory_learning='running' AND state='completed' AND updated<now()-interval '5 minutes'")
     rows = db.execute("""UPDATE tasks SET state='interrupted',
       error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
-      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,workspace_id,kind""").fetchall()
+      WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner,kind""").fetchall()
     for row in rows:
         if row["kind"] == "photo_edit":
             from .photo_edits import cleanup
@@ -462,7 +463,7 @@ def recover_expired(db):
             from .speech import cleanup
 
             cleanup(row["id"])
-        event(db, row["workspace_id"], "task.changed", {"id": str(row["id"])})
+        event(db, row["data_owner"], "task.changed", {"id": str(row["id"])})
 
     from .photo_jobs import cleanup_finished
 
@@ -534,6 +535,7 @@ async def dispatch():
                 "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
                 ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
             )
+            db.execute("INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",('code-events-producer-enabled' if os.getenv('LUMEN_CODE_EVENTS','true')=='true' else 'code-events-producer-paused',))
             db.execute(
                 "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
             )

@@ -100,7 +100,7 @@ def inherit(db, task, parent, user):
         try:
             grant(user,ref['kind'])
             allowed(db,parent,ref)
-            context_read(db,{**ref,'mode':'reference'},metadata_only=True,destination=task['workspace_id'])
+            context_read(db,{**ref,'mode':'reference'},metadata_only=True,destination=task['data_owner'])
         except HTTPException as error:
             if error.status_code not in (403,404,409):raise
             raise HTTPException(409,'Die gewählte Projektquelle wurde geändert oder entzogen.') from None
@@ -159,7 +159,7 @@ def read(task,user,ref,*,offset=0):
     grant(user,ref['kind'])
     with connection(user['id']) as db:
         allowed(db,scope,ref)
-        value=context_read(db,ref,destination=task['workspace_id'],offset=offset)
+        value=context_read(db,ref,destination=task['data_owner'],offset=offset)
         allowed(db,scope,ref)
     evidence=value.get('evidence',dict(sha256=hashlib.sha256(value['text'].encode()).hexdigest(),revision=ref['revision']))
     return dict(**value,source={**ref,'mode':'reference'},provenance=evidence,project_id=str(scope['project_id']))
@@ -190,7 +190,7 @@ def validate(db, task, row=None, *, task_ids=()):
         for ref in turn['attachments']:
             if ref['mode']!='reference':raise HTTPException(403,'Projektgespräche erlauben nur widerrufbare Quellenverweise.')
             grant(user,ref['kind'])
-            allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['workspace_id'])
+            allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['data_owner'])
     if row is None:return
     prior=lookup(db,row['task_id'])
     if not prior or prior['project_id']!=scope['project_id']:raise HTTPException(403,'Der Gesprächsverlauf gehört nicht zu diesem Projekt.')
@@ -200,7 +200,7 @@ def validate(db, task, row=None, *, task_ids=()):
         _,kind,identity=key.split(':',2)
         ref=dict(id=identity,kind=kind,revision=revision,mode='reference')
         grant(user,kind)
-        allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['workspace_id'])
+        allowed(db,prior,ref);context_read(db,ref,metadata_only=True,destination=task['data_owner'])
 
 
 def instruction(task):

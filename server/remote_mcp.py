@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, Strict
 from psycopg.errors import InsufficientPrivilege, UniqueViolation
 
 from .auth import current_user
-from .content import personal_storage
+from .content import personal_owner
 from .db import connection
 from . import service_access as broker
 
@@ -122,8 +122,8 @@ def save(body: RemoteConnection, user=Depends(current_user)):
                 raise HTTPException(409, "Dieser Dienstzugang hat einen anderen Verbindungstyp.")
             if (old and old["revision"] != body.revision) or (not old and body.revision):
                 raise HTTPException(409, "Dienstzugang inzwischen geändert.")
-            storage = personal_storage(user)
-            if old and old["workspace_id"] != storage:
+            storage = personal_owner(user)
+            if old and old["data_owner"] != storage:
                 raise HTTPException(403, "Dieser Dienstzugang ist nicht persönlich zugeordnet.")
             url = body.url.get_secret_value() if body.url is not None else previous.get("url")
             if not url:
@@ -142,11 +142,11 @@ def save(body: RemoteConnection, user=Depends(current_user)):
                 raise HTTPException(409, "Bitte die Verbindung mit einer neuen Kennung anlegen.")
             if len(rows) >= 50 or (body.enabled and sum(broker.config(r).get("enabled") for r in remote) >= LIMIT):
                 raise HTTPException(429, "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.")
-            cfg = dict(kind="remote_mcp", id=str(body.id), user_id=str(user["id"]), workspace_id=str(storage),
+            cfg = dict(kind="remote_mcp", id=str(body.id), user_id=str(user["id"]), data_owner=str(storage),
                        revision=body.revision + 1, origin=target, url=url, headers=headers, enabled=body.enabled,
                        allow_tools=True, allow_plaintext=plaintext)
             encrypted = broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode()
-            row = db.execute("""INSERT INTO service_access(id,user_id,workspace_id,title,origin,config_cipher,revision)
+            row = db.execute("""INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
                 origin=excluded.origin,config_cipher=excluded.config_cipher,revision=excluded.revision,revoked=false
                 RETURNING *""", (body.id, user["id"], storage, body.title, target, encrypted, cfg["revision"])).fetchone()
@@ -168,14 +168,13 @@ def authority(db, task):
     current = guard(db, task["id"], user, task["generation"], ("running",))
     if (current["kind"] != "assistant" or current["target"] != "server" or not current["tools_enabled"]
             or current.get("routine_id") or current.get("service_refs")
-            or any(str(current.get(k)) != str(task.get(k)) for k in ("actor_id", "workspace_id", "tool_device_id"))
-            or current["workspace_id"] != personal_storage(user)
-            or db.execute("SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id!=%s LIMIT 1",
-                          (current["workspace_id"], user["id"])).fetchone()
+            or any(str(current.get(k)) != str(task.get(k)) for k in ("actor_id", "data_owner", "tool_device_id"))
+            or current["data_owner"] != personal_owner(user)
             or db.execute("""SELECT 1 FROM project_chat_contexts WHERE task_id=%s UNION ALL
                 SELECT 1 FROM project_runs WHERE task_id=%s UNION ALL
                 SELECT 1 FROM code_project_runs WHERE task_id=%s LIMIT 1""", (current["id"],) * 3).fetchone()):
         raise HTTPException(403, "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.")
+    db.execute('SELECT lumen_lock_data_owner(%s,true)', (current['data_owner'],))
     if current.get("tool_device_id"):
         from .devices import require
         user["device_id"] = current["tool_device_id"]
@@ -215,7 +214,7 @@ def configuration(task):
         cfg = broker.config(row)
         if cfg.get("kind") != "remote_mcp" or not cfg["enabled"]:
             continue
-        if row["workspace_id"] != task["workspace_id"] or alias(row["id"]) in result["entries"]:
+        if row["data_owner"] != task["data_owner"] or alias(row["id"]) in result["entries"]:
             raise HTTPException(409, "Die persönliche Remote-MCP-Zuordnung ist ungültig.")
         ref = dict(id=str(row["id"]), revision=row["revision"], origin=row["origin"])
         port = checked(row, cfg)
@@ -254,7 +253,7 @@ def check(task, refs):
             seen.add(identity)
             row = db.execute("SELECT * FROM service_access WHERE id=%s AND user_id=%s FOR SHARE",
                              (identity, user["id"])).fetchone()
-            if (not row or row["workspace_id"] != task["workspace_id"]
+            if (not row or row["data_owner"] != task["data_owner"]
                     or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]):
                 raise HTTPException(409, "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.")
             cfg = broker.config(row)

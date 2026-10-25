@@ -14,8 +14,8 @@ router = APIRouter(prefix="/api/photos/discover")
 ANALYZABLE = ELIGIBLE + " AND f.mime NOT LIKE 'video/%%'"
 
 
-def lock(db, workspace):
-    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+def lock(db, owner):
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
 
 
 @router.get("")
@@ -31,7 +31,7 @@ def overview(user=Depends(current_user)):
             + ANALYZABLE,
         ).fetchone()
         pending = db.execute(
-            """SELECT f.id FROM files f WHERE lumen_role(f.workspace_id) IN ('manager','editor') AND """
+            """SELECT f.id FROM files f WHERE lumen_data_role(f.data_owner) IN ('manager','editor') AND """
             + ANALYZABLE
             + """
             AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
@@ -46,16 +46,16 @@ def overview(user=Depends(current_user)):
             ORDER BY t.created DESC,t.id DESC LIMIT 10""",
         ).fetchall()
         automatic = db.execute("""SELECT count(*) AS total,count(*) FILTER(WHERE auto_analysis) AS enabled
-            FROM photo_libraries WHERE enabled AND lumen_photo_contains(workspace_id,folder_id)""").fetchone()
+            FROM photo_libraries WHERE enabled AND lumen_photo_contains(data_owner,folder_id)""").fetchone()
         statuses = db.execute("""SELECT status,count(*) AS count FROM (
-            SELECT CASE WHEN NOT coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) THEN 'read_only'
+            SELECT CASE WHEN NOT coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) THEN 'read_only'
               ELSE """ + ANALYSIS_STATE + """ END AS status
-            FROM files f JOIN photo_libraries library ON library.workspace_id=f.workspace_id
+            FROM files f JOIN photo_libraries library ON library.data_owner=f.data_owner
             """ + ANALYSIS_HISTORY + " WHERE " + ANALYZABLE + """
             AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
             ) remaining GROUP BY status""").fetchall()
         retry = db.execute("""SELECT analysis_task.id,f.id AS media_file,f.name,analysis_task.state,analysis_task.error,
-            coalesce(lumen_role(f.workspace_id) IN ('manager','editor'),false) AS can_write
+            coalesce(lumen_data_role(f.data_owner) IN ('manager','editor'),false) AS can_write
             FROM files f """ + ANALYSIS_HISTORY + " WHERE " + ANALYZABLE + """
             AND NOT EXISTS(SELECT 1 FROM photo_analysis a WHERE a.file_id=f.id)
             AND analysis_task.state IN ('failed','interrupted','cancelled')
@@ -113,16 +113,16 @@ def people(after: UUID | None = None, merge_from: UUID | None = None, user=Depen
     with connection(user["id"]) as db:
         origin = person(db, merge_from) if merge_from else None
         rows = db.execute(
-            """SELECT p.id,p.name,p.revision,lumen_role(p.workspace_id) IN ('manager','editor') AS can_write,count(DISTINCT f.id) AS count,
+            """SELECT p.id,p.name,p.revision,lumen_data_role(p.data_owner) IN ('manager','editor') AS can_write,count(DISTINCT f.id) AS count,
             (array_agg(f.id ORDER BY f.created DESC,f.id DESC,x.id))[1] AS cover_id,
             (array_agg(to_jsonb(x.box) ORDER BY f.created DESC,f.id DESC,x.id))[1] AS box
             FROM photo_people p JOIN photo_faces x ON x.person_id=p.id
             JOIN files f ON f.id=x.file_id WHERE NOT x.hidden AND """
             + ELIGIBLE
-            + (" AND p.workspace_id=%s" if origin else "")
+            + (" AND p.data_owner=%s" if origin else "")
             + (" AND p.id>%s" if after else "")
             + " GROUP BY p.id ORDER BY p.id LIMIT 61",
-            ([origin["workspace_id"]] if origin else []) + ([after] if after else []),
+            ([origin["data_owner"]] if origin else []) + ([after] if after else []),
         ).fetchall()
     return {"items": rows[:60], "next_cursor": rows[59]["id"] if len(rows) > 60 else None}
 
@@ -131,10 +131,10 @@ def person(db, identity):
     row = db.execute("SELECT * FROM photo_people WHERE id=%s", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Person nicht gefunden.")
-    role = db.execute("SELECT lumen_role(%s) AS role", (row["workspace_id"],)).fetchone()["role"]
+    role = db.execute("SELECT lumen_data_role(%s) AS role", (row["data_owner"],)).fetchone()["role"]
     if role not in ("manager", "editor"):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
-    lock(db, row["workspace_id"])
+    lock(db, row["data_owner"])
     row = db.execute("SELECT * FROM photo_people WHERE id=%s FOR UPDATE", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Person nicht gefunden.")
@@ -164,8 +164,8 @@ def merge(identity: UUID, body: Merge, user=Depends(current_user)):
     with connection(user["id"]) as db:
         source = person(db, identity)
         target = db.execute(
-            "SELECT * FROM photo_people WHERE id=%s AND workspace_id=%s FOR UPDATE",
-            (body.target, source["workspace_id"]),
+            "SELECT * FROM photo_people WHERE id=%s AND data_owner=%s FOR UPDATE",
+            (body.target, source["data_owner"]),
         ).fetchone()
         if not target or body.target == identity:
             raise HTTPException(404, "Zielperson nicht gefunden.")
@@ -207,20 +207,20 @@ def reassign(identity: UUID, body: Reassign, user=Depends(current_user)):
         ).fetchone()
         if not face:
             raise HTTPException(409, "Die Zuordnung wurde inzwischen geändert. Bitte neu laden.")
-        original(face["file_id"], user, source["workspace_id"])
+        original(face["file_id"], user, source["data_owner"])
         if source["revision"] != body.revision:
             raise HTTPException(409, "Die Person wurde inzwischen geändert. Bitte neu laden.")
         target = body.person_id
         if target:
             if not db.execute(
-                "SELECT id FROM photo_people WHERE id=%s AND workspace_id=%s",
-                (target, source["workspace_id"]),
+                "SELECT id FROM photo_people WHERE id=%s AND data_owner=%s",
+                (target, source["data_owner"]),
             ).fetchone():
                 raise HTTPException(404, "Zielperson nicht gefunden.")
         else:
             target = uuid4()
             db.execute(
-                "INSERT INTO photo_people(id,workspace_id) VALUES(%s,%s)", (target, source["workspace_id"])
+                "INSERT INTO photo_people(id,data_owner) VALUES(%s,%s)", (target, source["data_owner"])
             )
         db.execute("UPDATE photo_faces SET person_id=%s WHERE id=%s", (target, identity))
         db.execute("UPDATE photo_people SET revision=revision+1 WHERE id=ANY(%s)", ([target, source["id"]],))
@@ -235,13 +235,13 @@ class Categories(BaseModel):
 @router.put("/photo/{identity}/categories")
 def set_categories(identity: UUID, body: Categories, user=Depends(current_user)):
     photo = original(identity, user)
-    access(user, photo["workspace_id"], True)
+    access(user, photo["data_owner"], True)
     if len(set(body.categories)) != len(body.categories) or any(
         key not in CATEGORIES for key in body.categories
     ):
         raise HTTPException(422, "Unbekanntes oder doppeltes Motiv.")
     with connection(user["id"]) as db:
-        lock(db, photo["workspace_id"])
+        lock(db, photo["data_owner"])
         row = db.execute(
             """UPDATE photo_analysis SET categories=%s,revision=revision+1 WHERE file_id=%s AND revision=%s RETURNING revision""",
             (Jsonb([{"category": key, "manual": True} for key in body.categories]), identity, body.revision),
@@ -266,7 +266,7 @@ def face_visibility(identity: UUID, body: FaceVisibility, user=Depends(current_u
         ).fetchone()
         if not face or source["revision"] != body.revision:
             raise HTTPException(409, "Die Zuordnung wurde inzwischen geändert. Bitte neu laden.")
-        original(face["file_id"], user, source["workspace_id"])
+        original(face["file_id"], user, source["data_owner"])
         db.execute("UPDATE photo_faces SET hidden=%s WHERE id=%s", (body.hidden, identity))
         db.execute("UPDATE photo_people SET revision=revision+1 WHERE id=%s", (source["id"],))
     return {"hidden": body.hidden}

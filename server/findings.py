@@ -65,10 +65,10 @@ def record(db, task, evaluation, now=None):
             or (due_now and not previous["due_notified"])
         )
         db.execute(
-            """INSERT INTO routine_findings(routine_id,workspace_id,key,title,detail,due,due_notified)
+            """INSERT INTO routine_findings(routine_id,data_owner,key,title,detail,due,due_notified)
         VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(routine_id,key) DO UPDATE SET
         title=excluded.title,detail=excluded.detail,due=excluded.due,due_notified=excluded.due_notified,active=true,updated=now()""",
-            (task["routine_id"], task["workspace_id"], item.key, item.title, item.detail, item.due, due_now),
+            (task["routine_id"], task["data_owner"], item.key, item.title, item.detail, item.due, due_now),
         )
         if new:
             changed.append(item.title)

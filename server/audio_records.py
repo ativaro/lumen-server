@@ -111,9 +111,9 @@ def save(db, identity, revision, body, user):
     raw = json.dumps(content, ensure_ascii=False, sort_keys=True).encode()
     if len(raw) > MAX_PAYLOAD:
         raise HTTPException(413, 'Dieser Audio-Inhalt ist zu groß.')
-    from .content import personal_storage
+    from .content import personal_owner
     from .files import immutable_file
-    saved = immutable_file(uuid5(identity, 'audio-record:' + str(revision)), personal_storage(user), user,
+    saved = immutable_file(uuid5(identity, 'audio-record:' + str(revision)), personal_owner(user), user,
                            'Lumen Audio-' + str(identity) + '-' + str(revision) + '.json', raw,
                            'application/json', purpose='context', transaction=db, require_dedicated=True)
     authorize(db, user)
@@ -140,7 +140,7 @@ def detail(identity: UUID, user=Depends(current_user)):
 
 @router.post('')
 def create(body: Create, user=Depends(current_user)):
-    from .content import personal_storage, event
+    from .content import personal_owner, event
     fingerprint = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
     with connection(user['id']) as db:
         authorize(db, user)
@@ -158,13 +158,13 @@ def create(body: Create, user=Depends(current_user)):
                            (body.id, user['id'], body.title, body.mode, saved, fingerprint)).fetchone()
         if not value:
             raise HTTPException(409, 'Diese Audio-Kennung ist nicht verfügbar.')
-        event(db, personal_storage(user), 'media.changed', {'id': str(body.id), 'revision': 1})
+        event(db, personal_owner(user), 'media.changed', {'id': str(body.id), 'revision': 1})
         return load(db, value, user)
 
 
 @router.put('/{identity}')
 def edit(identity: UUID, body: Edit, user=Depends(current_user)):
-    from .content import personal_storage, event
+    from .content import personal_owner, event
     with connection(user['id']) as db:
         authorize(db, user)
         old = row(db, identity, write=True)
@@ -173,13 +173,13 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         saved = save(db, identity, body.revision + 1, body, user)
         value = db.execute('''UPDATE audio_records SET title=%s,mode=%s,revision=revision+1,payload_revision=revision+1,
             payload_id=%s,updated=now() WHERE id=%s RETURNING *''', (body.title, body.mode, saved, identity)).fetchone()
-        event(db, personal_storage(user), 'media.changed', {'id': str(identity), 'revision': value['revision']})
+        event(db, personal_owner(user), 'media.changed', {'id': str(identity), 'revision': value['revision']})
         return load(db, value, user)
 
 
 @router.patch('/{identity}/archive')
 def archive(identity: UUID, body: Archive, user=Depends(current_user)):
-    from .content import personal_storage, event
+    from .content import personal_owner, event
     with connection(user['id']) as db:
         authorize(db, user)
         old = row(db, identity, write=True)
@@ -187,6 +187,6 @@ def archive(identity: UUID, body: Archive, user=Depends(current_user)):
             raise HTTPException(409, 'Der Audio-Inhalt wurde inzwischen geändert.')
         value = db.execute('UPDATE audio_records SET archived=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',
                            (body.archived, identity)).fetchone()
-        event(db, personal_storage(user), 'media.changed', {'id': str(identity), 'revision': value['revision']})
+        event(db, personal_owner(user), 'media.changed', {'id': str(identity), 'revision': value['revision']})
         authorize(db, user)
         return metadata(value)

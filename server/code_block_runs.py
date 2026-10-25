@@ -1,6 +1,7 @@
 """Foreground block runs: durable checkpoints, private input and replay-safe actions."""
 import hashlib
 import json
+import os
 from uuid import UUID,uuid4,uuid5
 from fastapi import APIRouter,Depends,HTTPException,Query
 from pydantic import BaseModel,ConfigDict,Field
@@ -58,7 +59,7 @@ def source(db,ref,user,destination=None,metadata_only=False):
         row=file_record(UUID(ref['id']),user)
         if row['mime']=='application/pdf':
             if row['trashed'] or row['version']!=ref['revision']:raise HTTPException(409,'Die Dateiversion stimmt nicht überein.')
-            ensure_audience(db,[row['workspace_id']],destination)
+            ensure_audience(db,[row['data_owner']],destination)
             if row['size']>10*1024*1024:raise HTTPException(413,'PDF: höchstens 10 MB und 100 Seiten.')
             text=''
             if not metadata_only:
@@ -95,7 +96,37 @@ def listing(identity:UUID,selected:UUID|None=None,user=Depends(current_user)):
         return [public_run(db,run,user) for run in runs]
 
 
+def reader_sources(db,run,user):
+    from .code_block_sources import references
+    from .code_event_sources import checked
+    from .context import read
+    plan=run['value']['plan']
+    refs=references(plan) if plan['version']==3 else [json.loads(n['config']) for n in plan['nodes'] if n['kind']=='read_file']
+    if REVISION in user:
+        from .code_app_access import source_access
+        source_access(db,user,[],refs)
+    for ref in refs:read(db,ref,metadata_only=True)
+    if plan['version']==3:
+        from .code_block_v3 import config
+        source=config(plan['nodes'][0]);checked(db,source,user)
+        if source['kind']=='project' and user.get('device_id'):
+            from .devices import require
+            require(user,'projects')
+
+
 def public_run(db,run,user):
+    try:
+        with db.transaction():
+            origin=run_actor(db,run,user)
+            reader_sources(db,run,user);reader_sources(db,run,origin)
+            if run['value']['plan']['version']==3:
+                from .code_block_v3 import config
+                source=config(run['value']['plan']['nodes'][0])
+                if run['value'].get('remote_proof'):
+                    from .code_event_sources import check_snapshot
+                    check_snapshot(db,source,origin,run['value']['remote_proof'])
+    except HTTPException:
+        return {**run,'value':dict(redacted=True,text='',initial='',steps=[],plan=dict(version=3,nodes=[]))}
     if run['value'].get('contents'):
         from .code_content import authorize_snapshot
         from psycopg.errors import InsufficientPrivilege
@@ -124,6 +155,7 @@ def start(identity:UUID,body:Start,user=Depends(current_user)):
 
 
 def start_entry(db, identity, body, user):
+    if os.getenv('LUMEN_CODE_EVENTS','true')!='true':raise HTTPException(503,'Automationen werden gerade gewartet. Bitte später erneut versuchen.')
     item=record(db,identity,True)
     replay=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND idempotency_key=%s',(identity,body.idempotency_key)).fetchone()
     if replay:
@@ -143,6 +175,8 @@ def start_entry(db, identity, body, user):
 
 
 def save(db,run):
+    from .code_approval_notices import update
+    update(db,run)
     return db.execute('UPDATE code_block_runs SET state=%s,cursor=%s,value=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(run['state'],run['cursor'],Jsonb(run['value']),run['id'])).fetchone()
 
 
@@ -150,8 +184,8 @@ def action(db,run,node,step,user):
     kind=node['kind'];value=run['value'];text=value['text'];token=uuid5(run['id'],node['id'])
     check_sources(db,value['plan'],user)
     if not run['testing'] and kind in ('save_note','save_file','notify'):
-        from .content import personal_storage
-        check_sources(db,value['plan'],user,destination=personal_storage(user))
+        from .content import personal_owner
+        check_sources(db,value['plan'],user,destination=personal_owner(user))
     if kind=='read_file':
         result=source(db,json.loads(node['config']),user);value.update(text=result['text'],pdf=result['pdf']);return result['title']+'\n'+result['text']
     if kind=='if_pdf':
@@ -169,8 +203,8 @@ def action(db,run,node,step,user):
         return 'Notiz gespeichert: '+str(row['id'])
     if kind=='save_file':
         from .files import immutable_file
-        from .content import personal_storage
-        row=immutable_file(token,personal_storage(user),user,node['config'],text.encode(),mime='text/plain')
+        from .content import personal_owner
+        row=immutable_file(token,personal_owner(user),user,node['config'],text.encode(),mime='text/plain')
         return 'Datei gespeichert: '+str(row['id'])
     if kind=='create_task':
         if len(text)>12000:raise HTTPException(413,'Aufgabeninhalt überschreitet 12.000 Zeichen. Bitte zuvor zusammenfassen.')
@@ -183,19 +217,19 @@ def action(db,run,node,step,user):
         for n in value['plan']['nodes']:
             if n['kind']=='read_file':
                 ref=source_ref(json.loads(n['config']));table={'note':'documents','file':'files'}[ref['kind']]
-                row=db.execute('SELECT workspace_id FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
+                row=db.execute('SELECT data_owner FROM '+table+' WHERE id=%s',(UUID(ref['id']),)).fetchone()
                 if not row:raise HTTPException(403,'Quelle nicht mehr freigegeben.')
                 members=db.execute('SELECT user_id FROM project_collection_members WHERE project_id=%s UNION SELECT owner_id AS user_id FROM project_collections WHERE id=%s',(project,project)).fetchall()
                 # Project grants are checked independently of the personal storage destination.
                 for member in members:
-                    if not db.execute('SELECT 1 FROM memberships WHERE workspace_id=%s AND user_id=%s',(row['workspace_id'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
+                    if not db.execute('SELECT 1 FROM lumen_data_members(%s) WHERE user_id=%s',(row['data_owner'],member['user_id'])).fetchone():raise HTTPException(403,'Eine Quelle ist nicht für alle Projektmitglieder freigegeben.')
         db.execute("INSERT INTO project_items(id,project_id,parent_id,kind,title,notes) VALUES(%s,%s,%s,'manual',%s,%s)",(token,project,parent,node['title'],text))
         db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'project_task',%s)",(project,token));db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s',(project,));changed(db,project,{'id':str(token)})
         return 'Aufgabe erstellt: '+str(token)
     if kind=='notify':
-        from .content import personal_storage
+        from .content import personal_owner
         from .notifications import publish
-        publish(db,user['id'],personal_storage(user),node['title'],text[:2000],kind='result',
+        publish(db,user['id'],personal_owner(user),node['title'],text[:2000],kind='result',
                 key='code-notify:'+str(token),origin={'kind':'code_run','id':str(run['id'])})
         return 'Benachrichtigung gespeichert.'
     raise HTTPException(422,'Baustein nicht unterstützt.')
@@ -208,10 +242,12 @@ def advance(identity:UUID,run_id:UUID,body:Advance,user=Depends(current_user)):
 
 
 def advance_entry(db, identity, run_id, body, user,*,request_user=None):
+    if body.action not in ('pause','cancel') and os.getenv('LUMEN_CODE_EVENTS','true')!='true':raise HTTPException(503,'Automationen werden gerade gewartet. Bitte später erneut versuchen.')
     item=record(db,identity,True)
     run=db.execute('SELECT * FROM code_block_runs WHERE id=%s AND entry_id=%s FOR UPDATE',(run_id,identity)).fetchone()
     if not run:raise HTTPException(404,'Durchlauf nicht gefunden.')
     if run['revision']!=body.revision:raise HTTPException(409,'Durchlauf inzwischen geändert. Bitte neu laden.')
+    if body.action=='approve':reader_sources(db,run,user)
     if run['value']['plan']['version']==3:
         from .code_block_runtime import advance as advance_v3
         return public_run(db,advance_v3(db,item,run,body.action,user,request_user=request_user),user)

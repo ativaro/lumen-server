@@ -9,11 +9,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
+from psycopg.errors import InsufficientPrivilege
 from starlette.concurrency import run_in_threadpool
 from .auth import current_user
 from .db import connection
 from .files import check_quota, download, open_content, file_record, public_file
-from .content import access, event, personal_storage
+from .content import access, event, personal_owner
 from .photos import ELIGIBLE
 from .storage import Objects, target
 
@@ -91,9 +92,9 @@ def setup(body: Setup, user=Depends(current_user)):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("photo-lock:" + str(user["id"]),))
         if db.execute("SELECT 1 FROM photo_locks").fetchone():
             raise HTTPException(409, "Der gesperrte Ordner ist bereits eingerichtet. Bitte neu laden.")
-        workspace = personal_storage(user)
-        return public_file(db.execute("""INSERT INTO photo_locks(id,user_id,workspace_id,recovery,passkey)
-          VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], workspace, Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone())
+        owner = personal_owner(user)
+        return public_file(db.execute("""INSERT INTO photo_locks(id,user_id,data_owner,recovery,passkey)
+          VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], owner, Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone())
 
 
 class NewPasskey(BaseModel):
@@ -157,14 +158,14 @@ def persist(identity, body, size, checksum, header_size, vault, user):
     store = Objects(destination)
     with connection(user["id"]) as db:
         # Same lock order as Drive; one immutable envelope per asset, retries cannot replace it.
-        check_quota(db, vault["workspace_id"], 0)
+        check_quota(db, vault["data_owner"], 0)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("photo-asset:" + str(identity),))
         old = db.execute("SELECT f.sha256 FROM photo_locked_assets a JOIN files f ON f.id=a.id WHERE a.id=%s", (identity,)).fetchone()
         if old:
             if old["sha256"] != checksum:
                 raise HTTPException(409, "Diese Foto-Kennung ist bereits belegt.")
             return {"id": identity}
-        check_quota(db, vault["workspace_id"], size)
+        check_quota(db, vault["data_owner"], size)
         key = "photo-locked-" + str(identity)
         # Commit the GC journal before writing. Lock it until publication and remove
         # it in the SAME transaction as the file rows: a crash leaves either a
@@ -179,9 +180,9 @@ def persist(identity, body, size, checksum, header_size, vault, user):
         if not pending:
             raise HTTPException(503, "Die Übertragung wurde bereinigt. Bitte erneut versuchen.")
         store.put(key, body)
-        db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,storage_key,purpose)
+        db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,storage_key,purpose)
           VALUES(%s,%s,%s,%s,'application/octet-stream',%s,%s,%s,%s,%s,'photo_locked')""",
-          (identity, vault["workspace_id"], user["id"], str(identity)+".lumen-photo", size, checksum, identity, destination["id"], key))
+          (identity, vault["data_owner"], user["id"], str(identity)+".lumen-photo", size, checksum, identity, destination["id"], key))
         db.execute("INSERT INTO photo_locked_assets(id,lock_id,user_id,header_size) VALUES(%s,%s,%s,%s)", (identity, vault["id"], user["id"], header_size))
         db.execute("RESET ROLE")
         db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s", (destination["id"], key))
@@ -240,10 +241,10 @@ def move_in(identity: UUID, body: MoveIn, user=Depends(current_user)):
         source = db.execute("SELECT * FROM files WHERE id=%s", (body.source_id,)).fetchone()
     if not source:
         raise HTTPException(404, "Datei nicht gefunden.")
-    access(user, source["workspace_id"], True)
+    access(user, source["data_owner"], True)
     with connection(user["id"]) as db:
         # Serialize against Drive edits and photo worker publication before row locks.
-        check_quota(db, source["workspace_id"], 0)
+        check_quota(db, source["data_owner"], 0)
         asset = db.execute("SELECT * FROM photo_locked_assets WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         encrypted = db.execute("SELECT * FROM files WHERE id=%s", (identity,)).fetchone()
         if asset and not asset["trashed"] and source["purpose"] == "photo_locked" and source["storage_key"] == encrypted["storage_key"] and source["storage_target"] == encrypted["storage_target"]:
@@ -262,12 +263,11 @@ def move_in(identity: UUID, body: MoveIn, user=Depends(current_user)):
         previews = db.execute("SELECT * FROM files WHERE saved_from=%s AND purpose='photo_preview' FOR UPDATE", (row["id"],)).fetchall()
         # Keep opaque tombstones for existing foreign keys, never a plaintext trash copy.
         # Privileged cleanup is limited to the already authorized source and its previews.
+        try:
+            db.execute('SELECT lumen_lock_data_owner(%s,true)', (row['data_owner'],))
+        except InsufficientPrivilege:
+            raise HTTPException(403, "Keine Schreibberechtigung für dieses Projekt.") from None
         db.execute("RESET ROLE")
-        permission = db.execute("""SELECT m.role FROM memberships m JOIN users u ON u.id=m.user_id
-          WHERE m.workspace_id=%s AND m.user_id=%s AND u.active FOR SHARE OF m,u""",
-          (row["workspace_id"], user["id"])).fetchone()
-        if not permission or permission["role"] not in ("manager", "editor"):
-            raise HTTPException(403, "Keine Schreibberechtigung für dieses Projekt.")
         db.execute("DELETE FROM photos WHERE file_id=%s", (row["id"],))
         db.execute("DELETE FROM photo_analysis WHERE file_id=%s", (row["id"],))
         db.execute("DELETE FROM photo_faces WHERE file_id=%s", (row["id"],))
@@ -286,7 +286,7 @@ def move_in(identity: UUID, body: MoveIn, user=Depends(current_user)):
               (SELECT 1 FROM files WHERE storage_target=%s AND coalesce(storage_key,id::text)=%s)
               ON CONFLICT DO NOTHING""", (old["storage_target"], old["storage_key"] or str(old["id"]), old["storage_target"], old["storage_key"] or str(old["id"])))
         db.execute("SET LOCAL ROLE lumen_app")
-        event(db, row["workspace_id"], "file.removed", {"id": str(row["id"]), "family": str(row["family"])})
+        event(db, row["data_owner"], "file.removed", {"id": str(row["id"]), "family": str(row["family"])})
     return {"id": identity}
 
 
@@ -300,9 +300,9 @@ class MoveOut(BaseModel):
 def move_out(identity: UUID, body: MoveOut, user=Depends(current_user)):
     asset_record(identity, user)
     output = file_record(body.file_id, user)
-    access(user, output["workspace_id"], True)
+    access(user, output["data_owner"], True)
     with connection(user["id"]) as db:
-        check_quota(db, output["workspace_id"], 0)
+        check_quota(db, output["data_owner"], 0)
         asset = db.execute("SELECT * FROM photo_locked_assets WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         row = db.execute("SELECT * FROM files f WHERE f.id=%s AND " + ELIGIBLE + " FOR SHARE", (body.file_id,)).fetchone()
         if not asset or asset["revision"] != body.revision + (1 if asset["trashed"] else 0) or not row or row["sha256"] != body.sha256 or row["author_id"] != user["id"]:

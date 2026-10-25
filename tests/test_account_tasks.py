@@ -1,9 +1,10 @@
-"""Account task contracts, with legacy ACL fixtures instead of a product space API."""
+"""Account task contracts with direct owners and real project collaboration."""
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 from server import jobs
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
@@ -15,14 +16,13 @@ def submit(client, **fields):
     })
 
 
-def legacy_conversation(owner, guest, role='reader'):
+def project_conversation(owner, guest, role='reader'):
     identity = uuid4()
     with connection() as db:
-        db.execute("INSERT INTO workspaces(id,title,private,owner_id) VALUES(%s,'Legacy fixture',false,%s)",
+        db.execute("INSERT INTO project_collections(id,title,owner_id) VALUES(%s,'Project conversation',%s)",
                    (identity, owner['id']))
-        for person, permission in ((owner, 'manager'), (guest, role)):
-            db.execute('INSERT INTO memberships VALUES(%s,%s,%s)', (identity, person['id'], permission))
-    task = jobs.submit(jobs.NewTask(workspace_id=identity, prompt='Preserved conversation',
+        db.execute('INSERT INTO project_collection_members VALUES(%s,%s,%s)', (identity, guest['id'], role))
+    task = jobs.submit(jobs.NewTask(data_owner=DataOwner(owner['id'],identity), prompt='Preserved conversation',
                                    idempotency_key=str(uuid4())), owner)
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',result='Preserved reply' WHERE id=%s", (task['id'],))
@@ -40,18 +40,18 @@ def test_new_task_personal_idempotent_and_not_selectable():
     assert 'workspace_id' not in row and 'workspace_title' not in row
     assert submit(client, idempotency_key=key).json()['id'] == row['id']
     assert submit(client, idempotency_key=key, prompt='Changed').status_code == 409
-    assert submit(client, workspace_id=str(outsider['workspace_id'])).status_code == 422
+    assert submit(client, workspace_id=str(outsider['id'])).status_code == 422
     assert other.get('/api/tasks/' + row['id']).status_code == 404
     with connection(user['id']) as db:
-        saved = db.execute('SELECT workspace_id FROM tasks WHERE id=%s', (row['id'],)).fetchone()
-    assert saved['workspace_id'] == user['workspace_id']
+        saved = db.execute('SELECT data_owner FROM tasks WHERE id=%s', (row['id'],)).fetchone()
+    assert saved['data_owner'] == DataOwner(user['id'])
 
 
-def test_account_lists_preserve_legacy_access_and_revocation():
+def test_account_lists_preserve_project_access_and_revocation():
     _, owner = account()
     reader_client, reader = account()
     outsider, _ = account()
-    task = legacy_conversation(owner, reader)
+    task = project_conversation(owner, reader)
     own = submit(reader_client).json()
     rows = reader_client.get('/api/tasks').json()
     assert {str(task['id']), own['id']} <= {row['id'] for row in rows}
@@ -64,8 +64,8 @@ def test_account_lists_preserve_legacy_access_and_revocation():
     assert str(task['id']) in {row['id'] for row in conversations}
     assert all('workspace_id' not in row and 'can_write' in row for row in conversations)
     with connection() as db:
-        db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',
-                   (task['workspace_id'], reader['id']))
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',
+                   (task['data_owner'].project_id, reader['id']))
     assert reader_client.get('/api/tasks/' + str(task['id'])).status_code == 404
     assert str(task['id']) not in {row['id'] for row in reader_client.get('/api/tasks').json()}
 
@@ -74,23 +74,23 @@ def test_followup_uses_parent_identity_and_existing_rights():
     _, owner = account()
     editor_client, editor = account()
     outsider, _ = account()
-    task = legacy_conversation(owner, editor, 'editor')
+    task = project_conversation(owner, editor, 'editor')
     assert submit(outsider, parent_id=str(task['id'])).status_code == 404
     result = submit(editor_client, parent_id=str(task['id']))
     assert result.status_code == 200, result.text
     row = jobs.get_task(result.json()['id'], editor)
-    assert row['workspace_id'] == task['workspace_id']
+    assert row['data_owner'] == task['data_owner']
     assert row['conversation_id'] == task['conversation_id']
     assert submit(editor_client, parent_id=str(task['id'])).status_code == 409
 
 
-def test_missing_default_does_not_break_existing_conversation(monkeypatch):
+def test_unavailable_personal_owner_does_not_break_existing_conversation(monkeypatch):
     client, user = account()
     _, person = account()
-    task = legacy_conversation(user, person)
+    task = project_conversation(user, person)
     def unavailable(_user):
         raise HTTPException(409, 'No unique destination')
-    monkeypatch.setattr(jobs, 'personal_storage', unavailable)
+    monkeypatch.setattr(jobs, 'personal_owner', unavailable)
     assert submit(client).status_code == 409
     assert client.get('/api/tasks/' + str(task['id'])).status_code == 200
     assert submit(client, parent_id=str(task['id'])).status_code == 200
@@ -105,7 +105,7 @@ def test_explicit_missing_media_does_not_fall_back():
 def test_conversation_paging_spans_authorized_sources():
     client, user = account()
     _, guest = account()
-    legacy = legacy_conversation(user, guest)
+    legacy = project_conversation(user, guest)
     for _ in range(7):
         assert submit(client).status_code == 200
     first = client.get('/api/conversations').json()
@@ -180,13 +180,13 @@ def test_media_library_filters_shared_result_audience_before_limit():
     from server import media
     owner, user = account()
     _, reader = account()
-    target = legacy_conversation(user, reader)['workspace_id']
+    target = project_conversation(user, reader)['data_owner']
     shared = uuid4()
     with connection() as db:
-        db.execute("""INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256)
+        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256)
             SELECT id,id,%s,%s,'Private recording ' || id::text,'audio/wav',0,%s
-            FROM (SELECT gen_random_uuid() id FROM generate_series(1,200)) fixture""", (user['workspace_id'],user['id'],'0'*64))
-        db.execute("""INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256,created)
+            FROM (SELECT gen_random_uuid() id FROM generate_series(1,200)) fixture""", (DataOwner(user['id']),user['id'],'0'*64))
+        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256,created)
             VALUES(%s,%s,%s,%s,'Shared recording','audio/wav',0,%s,now()-interval '1 day')""", (shared,shared,target,user['id'],'0'*64))
     assert len(owner.get('/api/media/library').json()) == 200
     rows = media.list_library(user, destination=target)

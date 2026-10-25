@@ -13,7 +13,7 @@ router = APIRouter(prefix="/api/files")
 
 def document(identity, user, write=False):
     row = file_record(identity, user)
-    access(user, row["workspace_id"], write)
+    access(user, row["data_owner"], write)
     if row["mime"] != "application/pdf":
         raise HTTPException(400, "Reader benötigt eine PDF-Datei.")
     return row
@@ -53,8 +53,8 @@ def add_mark(identity: UUID, body: Mark, user=Depends(current_user)):
         ):
             raise HTTPException(429, "Maximal 1.000 Markierungen pro Dateiversion.")
         return db.execute(
-            "INSERT INTO reader_marks(id,workspace_id,file_id,author_id,page,quote,note) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-            (body.id, file["workspace_id"], identity, user["id"], body.page, body.quote, body.note),
+            "INSERT INTO reader_marks(id,data_owner,file_id,author_id,page,quote,note) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            (body.id, file["data_owner"], identity, user["id"], body.page, body.quote, body.note),
         ).fetchone()
 
 

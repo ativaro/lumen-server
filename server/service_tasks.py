@@ -84,7 +84,7 @@ def references(db, identities, user, destination):
     for identity in dict.fromkeys(identities):
         row = owned(db, identity, user)
         from .context import ensure_audience
-        ensure_audience(db, [row["workspace_id"]], destination)
+        ensure_audience(db, [row["data_owner"]], destination)
         if not config(row)["always_on"]:
             raise HTTPException(
                 403,
@@ -124,12 +124,12 @@ def resume(db, call):
     if not call.get("task_id"):
         return
     row = db.execute(
-        "UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=%s AND state='waiting_approval' AND generation=%s RETURNING id,workspace_id",
+        "UPDATE tasks SET state='queued',generation=generation+1,revision=revision+1,lease_until=NULL,updated=now() WHERE id=%s AND state='waiting_approval' AND generation=%s RETURNING id,data_owner",
         (call["task_id"], call["task_generation"]),
     ).fetchone()
     if row:
         db.execute("UPDATE outbox SET queued=false WHERE task_id=%s", (row["id"],))
-        event(db, row["workspace_id"], "task.changed", {"id": str(row["id"])})
+        event(db, row["data_owner"], "task.changed", {"id": str(row["id"])})
 
 
 def run(task, context, check, respond):

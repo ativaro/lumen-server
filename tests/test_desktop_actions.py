@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
 from test_auth import account
+from server.data_ownership import DataOwner
 
 
 def test_dismiss_unsuccessful_attempts_preserves_receipts_and_owner_boundary():
@@ -48,7 +49,6 @@ def test_one_file_target_expiry_claim_and_revocation(monkeypatch, tmp_path):
     wrong = TestClient(app, headers={"Authorization": "Bearer " + second["token"]})
     file = owner.post(
         "/api/files",
-        data={"workspace": str(user["workspace_id"])},
         files={"file": ("result.txt", b"Synthetic artifact", "text/plain")},
     ).json()
     url = "/api/devices/" + device["id"] + "/open-artifact"
@@ -229,9 +229,14 @@ def _userfile_bridge_loss(case, loss):
         elif loss == 'revoked': db.execute('UPDATE devices SET revoked=true WHERE id=%s', (case['device']['id'],))
         elif loss == 'kind': db.execute("UPDATE devices SET kind='mobile' WHERE id=%s", (case['device']['id'],))
         elif loss == 'user': db.execute('UPDATE users SET active=false WHERE id=%s', (case['user']['id'],))
-        elif loss == 'membership': db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',
-                                              (case['user']['workspace_id'], case['user']['id']))
-        elif loss == 'private': db.execute('UPDATE workspaces SET private=false WHERE id=%s', (case['user']['workspace_id'],))
+        elif loss == 'foreign_owner':
+            other=uuid4()
+            db.execute("INSERT INTO users(id,email,name,password_hash) VALUES(%s,%s,'Other synthetic account','unused')", (other,str(other)+'@test.invalid'))
+            db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (DataOwner(other),case['file']['id']))
+        elif loss == 'project_owner':
+            project=uuid4()
+            db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Synthetic project')", (project,case['user']['id']))
+            db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (DataOwner(case['user']['id'],project),case['file']['id']))
         elif loss == 'trash': db.execute('UPDATE files SET trashed=true WHERE id=%s', (case['file']['id'],))
         elif loss == 'purpose': db.execute("UPDATE files SET purpose='context' WHERE id=%s", (case['file']['id'],))
         elif loss == 'hash': db.execute("UPDATE files SET sha256=%s WHERE id=%s", ('0'*64, case['file']['id']))
@@ -268,7 +273,7 @@ def test_userfile_bridge_dual_grant_range_and_immutable_version(userfile_bridge)
     assert c['native'].get('/bridge/artifacts/' + newer.json()['id']).status_code == 404
 
 
-@pytest.mark.parametrize('loss', ['desktop','artifacts','revoked','kind','user','membership','private','trash',
+@pytest.mark.parametrize('loss', ['desktop','artifacts','revoked','kind','user','foreign_owner','project_owner','trash',
                                   'purpose','pending','completed','failed','declined','expired','dismissed','app','deleted'])
 def test_userfile_bridge_actual_revocation_and_action_boundaries(userfile_bridge, loss):
     c = userfile_bridge
@@ -381,7 +386,7 @@ def test_userfile_bridge_actual_action_wait_expiry_and_device_order(userfile_bri
     assert c['native'].get(c['path']).status_code == 403
 
 
-@pytest.mark.parametrize('loss', ['desktop','artifacts','revoked','kind','user','membership','private','trash','purpose',
+@pytest.mark.parametrize('loss', ['desktop','artifacts','revoked','kind','user','foreign_owner','project_owner','trash','purpose',
                                   'revision','completed','replacement','hash','object','file_revision','ttl'])
 def test_userfile_bridge_slow_real_read_rechecks_and_closes(userfile_bridge, monkeypatch, loss):
     c = userfile_bridge

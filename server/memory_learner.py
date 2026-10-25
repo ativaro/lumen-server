@@ -1,6 +1,8 @@
 """One native skill/tool learning pass after an opted-in personal conversation."""
 
 from .db import connection
+from .data_ownership import DataOwner
+from uuid import UUID
 from .memory_preferences import load
 from .memory_learning import validated_items
 from .memory_agent import LearningSession, PROMPT
@@ -21,14 +23,12 @@ def learn(task):
         settings = load(db)
         if not settings["enabled"] or not settings["learn"]:
             return
-        if not db.execute(
-            "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (task["workspace_id"], user["id"]),
-        ).fetchone():
+        if task['data_owner'] != DataOwner(UUID(str(user['id']))):
             return
+        db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
         if not db.execute(
-            "UPDATE tasks SET memory_learning='running' WHERE id=%s AND generation=%s AND state='completed' AND memory_learning='' RETURNING id",
-            (task["id"], task["generation"]),
+            "UPDATE tasks SET memory_learning='running' WHERE id=%s AND data_owner=%s AND generation=%s AND state='completed' AND memory_learning='' RETURNING id",
+            (task["id"], task['data_owner'], task["generation"]),
         ).fetchone():
             return
         rows = db.execute(
@@ -54,11 +54,12 @@ def learn(task):
         if task.get('tool_device_id'):
             task_scope(task)
         with connection(user["id"]) as db:
+            db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
             if load(db) != settings:
                 raise RuntimeError("Memory consent changed")
             if not db.execute(
-                "SELECT 1 FROM tasks WHERE id=%s AND actor_id=%s AND generation=%s AND state='completed' AND NOT dismissed",
-                (task["id"], user["id"], task["generation"]),
+                "SELECT 1 FROM tasks WHERE id=%s AND actor_id=%s AND data_owner=%s AND generation=%s AND state='completed' AND NOT dismissed",
+                (task["id"], user["id"], task['data_owner'], task["generation"]),
             ).fetchone():
                 raise RuntimeError("Conversation unavailable")
             for r in rows:

@@ -160,6 +160,7 @@ def dispatch_once(state):
         __name__="dispatch_audit.worker",
         __package__="dispatch_audit",
         asyncio=types.SimpleNamespace(sleep=stop),
+        os=types.SimpleNamespace(getenv=lambda name, default=None: default),
         connection=lambda: DB(state),
         execute=Task(state),
         _dispatch_queue=Task(state),

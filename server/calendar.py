@@ -10,8 +10,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr, model_validator, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, personal_storage
+from .content import access, personal_owner
 from .db import connection
+from .data_ownership import DataOwner
 from .inbox import scoped, target
 from .service_access import service_cipher
 from . import calendar_dav as dav
@@ -59,7 +60,7 @@ def credentials(row):
         raise HTTPException(
             423, "Der Dienstschlüssel fehlt. Bitte die vollständige Serversicherung wiederherstellen."
         ) from None
-    if any(str(cfg[k]) != str(row[k]) for k in ("id", "user_id", "workspace_id", "target_id", "path")):
+    if any(str(cfg[k]) != str(row[k]) for k in ("id", "user_id", "data_owner", "target_id", "path")):
         raise HTTPException(409, "Die Zuordnung dieses Kalenderkontos ist ungültig.")
     return cfg
 
@@ -67,7 +68,7 @@ def credentials(row):
 @router.post("/accounts")
 def create(body: Account, user=Depends(current_user)):
     scoped(user)
-    workspace = personal_storage(user)
+    owner = personal_owner(user)
     destination = target(body.target_id, "caldav")
     try:
         path = dav.safe_path(body.path, destination)
@@ -77,17 +78,15 @@ def create(body: Account, user=Depends(current_user)):
         **body.model_dump(mode="json", exclude={"password", "store_credentials"}),
         "path": path,
         "user_id": str(user["id"]),
-        "workspace_id": str(workspace),
+        "data_owner": str(owner),
         "password": body.password.get_secret_value(),
     }
     with connection(user["id"]) as db:
         scoped(user, db)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
-        if not db.execute(
-            "SELECT 1 FROM workspaces WHERE id=%s AND owner_id=%s AND private",
-            (workspace, user["id"]),
-        ).fetchone():
+        if owner != DataOwner(UUID(str(user['id']))):
             raise HTTPException(403, "Kalenderkonten gehören in deinen privaten Bereich.")
+        db.execute('SELECT lumen_lock_data_owner(%s,true)', (owner,))
         existing = db.execute("SELECT * FROM calendar_accounts WHERE id=%s", (body.id,)).fetchone()
         if existing:
             if existing["revoked"] or credentials(existing) != cfg:
@@ -101,11 +100,11 @@ def create(body: Account, user=Depends(current_user)):
         ):
             raise HTTPException(409, "Maximal zehn Kalenderkonten.")
         row = db.execute(
-            "INSERT INTO calendar_accounts(id,user_id,workspace_id,title,target_id,path,config_cipher) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO calendar_accounts(id,user_id,data_owner,title,target_id,path,config_cipher) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
                 user["id"],
-                workspace,
+                owner,
                 body.title,
                 body.target_id,
                 path,
@@ -244,8 +243,8 @@ def propose(body: Proposal, user=Depends(current_user)):
             raise HTTPException(429, "Maximal 100 Terminvorschläge pro Tag.")
         payload = read(body.account_id, user, lambda t, c: dav.prepare(t, c, body.model_dump()))
         row = db.execute(
-            "INSERT INTO calendar_proposals(id,user_id,workspace_id,account_id,request_hash,payload) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
-            (body.id, user["id"], account["workspace_id"], body.account_id, digest, Jsonb(payload)),
+            "INSERT INTO calendar_proposals(id,user_id,data_owner,account_id,request_hash,payload) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
+            (body.id, user["id"], account["data_owner"], body.account_id, digest, Jsonb(payload)),
         ).fetchone()
         return public_proposal(row)
 

@@ -30,11 +30,13 @@ def test_login_logout_and_csrf():
     assert client.get("/api/me").status_code == 401
 
 
-def test_non_admin_cannot_invite_or_access_other_workspace():
+def test_non_admin_cannot_invite_or_read_another_account():
     client, user = account()
     other, person = account()
     assert client.post("/api/people/invitations", json={}).status_code == 403
-    assert str(person["workspace_id"]) not in str(client.get("/api/me").json())
+    response = client.get('/api/me').json()
+    assert str(person['id']) not in str(response)
+    assert 'data_owner' not in response['user'] and 'workspace_id' not in response['user']
 
 
 def test_invitation_is_single_use():

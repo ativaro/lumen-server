@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from server import files, storage
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.engine import cipher
 from server.storage_crypto import encoded_size
 from test_auth import account
@@ -32,12 +33,12 @@ def env(isolated_database, monkeypatch, tmp_path):
     _, other = account()
     with connection() as db:
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
-    return SimpleNamespace(client=client, user=user, other=other, root=tmp_path, identity=uuid4(),
+    return SimpleNamespace(client=client, user=user, owner=user['data_owner'], other=other, root=tmp_path, identity=uuid4(),
                            raw=b'small immutable publication', target=storage.target(category='data'))
 
 
 def publish(env, **kwargs):
-    return files.immutable_file(env.identity, env.user['workspace_id'], env.user, 'Immutable.txt', env.raw,
+    return files.immutable_file(env.identity, env.owner, env.user, 'Immutable.txt', env.raw,
                                 'text/plain', **kwargs)
 
 
@@ -411,13 +412,22 @@ def test_marker_remains_locked_during_real_caller_wait_then_outer_rollback(env, 
     collect_orphan(env, encrypted)
 
 
-@pytest.mark.parametrize('change', ['membership', 'active_user'])
+def project_editor(env):
+    project=uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Publication project')", (project,env.other['id']))
+        db.execute("INSERT INTO project_collection_members(project_id,user_id,role) VALUES(%s,%s,'editor')", (project,env.user['id']))
+    env.owner=DataOwner(env.other['id'],project)
+
+
+@pytest.mark.parametrize('change', ['project_membership', 'active_user'])
 def test_actual_acl_share_locks_remain_until_borrowed_caller_commit(env, change):
+    if change == 'project_membership':project_editor(env)
     def revoke():
         with connection() as writer:
-            if change == 'membership':
-                writer.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s",
-                               (env.user['workspace_id'], env.user['id']))
+            if change == 'project_membership':
+                writer.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s",
+                               (env.owner.project_id, env.user['id']))
             else:
                 writer.execute('UPDATE users SET active=false WHERE id=%s', (env.user['id'],))
 
@@ -427,15 +437,16 @@ def test_actual_acl_share_locks_remain_until_borrowed_caller_commit(env, change)
             row = publish(env, transaction=db)
             attempt = pool.submit(revoke)
             query = wait_blocked(db.info.backend_pid, attempt)
-            assert ('UPDATE memberships' if change == 'membership' else 'UPDATE users') in query
+            assert ('UPDATE project_collection_members' if change == 'project_membership' else 'UPDATE users') in query
             assert not attempt.done() and principal(db) == before
             assert state(env)[2] is None
         attempt.result(timeout=5)
     assert state(env)[2] == row and state(env)[0] is None
 
 
-@pytest.mark.parametrize('change', ['membership', 'active_user'])
+@pytest.mark.parametrize('change', ['project_membership', 'active_user'])
 def test_acl_revocation_winning_before_locked_recheck_refuses_io_and_restores_caller(env, monkeypatch, change):
+    if change == 'project_membership':project_editor(env)
     puts = []
     monkeypatch.setattr(storage.Objects, 'put', lambda *args, **kwargs: puts.append(True))
 
@@ -448,13 +459,13 @@ def test_acl_revocation_winning_before_locked_recheck_refuses_io_and_restores_ca
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as writer:
-            if change == 'membership':
-                writer.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s",
-                               (env.user['workspace_id'], env.user['id']))
+            if change == 'project_membership':
+                writer.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s",
+                               (env.owner.project_id, env.user['id']))
             else:
                 writer.execute('UPDATE users SET active=false WHERE id=%s', (env.user['id'],))
             attempt = pool.submit(caller)
-            assert 'FOR SHARE OF m,u' in wait_blocked(writer.info.backend_pid, attempt)
+            assert 'lumen_lock_data_owner' in wait_blocked(writer.info.backend_pid, attempt)
             assert not puts
         attempt.result(timeout=5)
     assert not puts and state(env) == (None, None, None)
@@ -497,9 +508,9 @@ def test_global_id_collision_preserves_foreign_row_bytes_and_cleanup_owner(env, 
 
     def occupy():
         with connection() as db:
-            return db.execute("""INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,storage_key)
+            return db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,storage_key)
               VALUES(%s,%s,%s,'Foreign.txt','text/plain',%s,%s,%s,%s,%s) RETURNING *""",
-              (env.identity, env.other['workspace_id'], env.other['id'], len(foreign_body), hashlib.sha256(foreign_body).hexdigest(),
+              (env.identity, env.other['data_owner'], env.other['id'], len(foreign_body), hashlib.sha256(foreign_body).hexdigest(),
                uuid4(), env.target['id'], foreign_key)).fetchone()
 
     original, collision = storage.RawObjects.put, []

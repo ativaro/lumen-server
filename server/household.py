@@ -5,9 +5,9 @@ from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from .auth import current_user
-from .content import access, event, personal_storage
+from .content import access, event, personal_owner
 from .db import connection
 
 router = APIRouter(prefix="/api/household")
@@ -21,6 +21,7 @@ def check_device(user):
 
 
 class Entry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: UUID
     kind: Literal["device", "contract", "event"] = "contract"
     title: str = Field(min_length=1, max_length=160)
@@ -58,16 +59,16 @@ def list_entries(user, archived=False, offset=0, *, destination=None):
     with connection(user["id"]) as db:
         allowed = audience_storages(db, destination)
         rows = db.execute(
-            """SELECT h.*,lumen_role(h.workspace_id) IN ('manager','editor') AS can_write,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'version',f.version))
-            FROM files f WHERE f.id=ANY(h.file_ids) AND (%(allowed)s::uuid[] IS NULL OR f.workspace_id=ANY(%(allowed)s::uuid[]))),'[]'::jsonb) linked_files
-            FROM household h WHERE archived=%(archived)s AND (%(allowed)s::uuid[] IS NULL OR h.workspace_id=ANY(%(allowed)s::uuid[]))
+            """SELECT h.*,lumen_data_role(h.data_owner) IN ('manager','editor') AS can_write,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',f.id,'name',f.name,'version',f.version))
+            FROM files f WHERE f.id=ANY(h.file_ids) AND (%(allowed)s::lumen_data_owner[] IS NULL OR f.data_owner=ANY(%(allowed)s::lumen_data_owner[]))),'[]'::jsonb) linked_files
+            FROM household h WHERE archived=%(archived)s AND (%(allowed)s::lumen_data_owner[] IS NULL OR h.data_owner=ANY(%(allowed)s::lumen_data_owner[]))
             ORDER BY due NULLS LAST,title,id LIMIT 500 OFFSET %(offset)s""",
             dict(archived=archived, offset=offset, allowed=allowed),
         ).fetchall()
     if destination is not None:
         for row in rows:
             row["file_ids"] = [item["id"] for item in row["linked_files"]]
-    return [{k: v for k, v in row.items() if k != "workspace_id"} for row in rows]
+    return [{k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
 
 @router.put("/{identity}")
 def save(identity: UUID, body: Entry, user=Depends(current_user)):
@@ -81,17 +82,17 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
     values = body.model_dump()
     with connection(user["id"]) as db:
         found = db.execute("SELECT * FROM household WHERE id=%s", (identity,)).fetchone()
-        workspace = found["workspace_id"] if found else personal_storage(user)
-        access(user, workspace, True)
-        values["workspace_id"] = workspace
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(workspace),))
+        owner = found["data_owner"] if found else personal_owner(user)
+        access(user, owner, True)
+        values["data_owner"] = owner
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
         if found:
             found = db.execute("SELECT * FROM household WHERE id=%s FOR UPDATE", (identity,)).fetchone()
             if not found:
                 raise HTTPException(404, "Eintrag nicht mehr zum Bearbeiten freigegeben.")
             # A lost successful response may be retried with the identical previous revision.
             if all(found[key] == value for key, value in values.items() if key != "revision"):
-                return {**{k: v for k, v in found.items() if k != "workspace_id"}, "can_write": True}
+                return {**{k: v for k, v in found.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_write": True}
             if found["revision"] != body.revision:
                 raise HTTPException(409, "Dieser Eintrag wurde inzwischen geändert. Bitte neu laden.")
         elif body.revision:
@@ -108,8 +109,8 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
         if not body.archived and (not found or found["archived"]):
             if (
                 db.execute(
-                    "SELECT count(*) n FROM household WHERE workspace_id=%s AND NOT archived",
-                    (workspace,),
+                    "SELECT count(*) n FROM household WHERE data_owner=%s AND NOT archived",
+                    (owner,),
                 ).fetchone()["n"]
                 >= 500
             ):
@@ -121,19 +122,19 @@ def save(identity: UUID, body: Entry, user=Depends(current_user)):
                 """UPDATE household SET kind=%(kind)s,title=%(title)s,provider=%(provider)s,
                 reference=%(reference)s,starts=%(starts)s,due=%(due)s,remind_days=%(remind_days)s,
                 notes=%(notes)s,file_ids=%(file_ids)s,archived=%(archived)s,revision=revision+1,updated=now()
-                WHERE id=%(id)s AND workspace_id=%(workspace_id)s RETURNING *""",
+                WHERE id=%(id)s AND data_owner=%(data_owner)s RETURNING *""",
                 values,
             ).fetchone()
         else:
             row = db.execute(
-                """INSERT INTO household(id,workspace_id,kind,title,provider,reference,starts,due,remind_days,notes,file_ids,archived)
-                VALUES(%(id)s,%(workspace_id)s,%(kind)s,%(title)s,%(provider)s,%(reference)s,%(starts)s,%(due)s,%(remind_days)s,%(notes)s,%(file_ids)s,%(archived)s) ON CONFLICT(id) DO NOTHING RETURNING *""",
+                """INSERT INTO household(id,data_owner,kind,title,provider,reference,starts,due,remind_days,notes,file_ids,archived)
+                VALUES(%(id)s,%(data_owner)s,%(kind)s,%(title)s,%(provider)s,%(reference)s,%(starts)s,%(due)s,%(remind_days)s,%(notes)s,%(file_ids)s,%(archived)s) ON CONFLICT(id) DO NOTHING RETURNING *""",
                 values,
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Diese Eintrags-ID ist bereits vergeben.")
-        event(db, workspace, "household.changed", {"id": str(identity)})
-        return {**{k: v for k, v in row.items() if k != "workspace_id"}, "can_write": True}
+        event(db, owner, "household.changed", {"id": str(identity)})
+        return {**{k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_write": True}
 
 
 def deadlines(task, now=None):
@@ -147,10 +148,10 @@ def deadlines(task, now=None):
         zone = ZoneInfo(routine["timezone"] if routine else "UTC")
         today = now.astimezone(zone).date()
         from .context import audience_storages
-        allowed = audience_storages(db, task["workspace_id"])
+        allowed = audience_storages(db, task["data_owner"])
         rows = db.execute(
             """SELECT id,title,due FROM household WHERE NOT archived
-            AND workspace_id=ANY(%s::uuid[]) AND due IS NOT NULL AND due - remind_days <= %s
+            AND data_owner=ANY(%s::lumen_data_owner[]) AND due IS NOT NULL AND due - remind_days <= %s
             ORDER BY due,id LIMIT 500""",
             (allowed, today),
         ).fetchall()
