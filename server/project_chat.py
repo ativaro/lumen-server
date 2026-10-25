@@ -151,7 +151,7 @@ def inventory(db, task, project_id, offset, user):
                 next_offset=offset+50 if len(scope['sources'])>offset+50 else None)
 
 
-def read(task,user,ref,*,offset=0):
+def read(task,user,ref,*,offset=0,page=None):
     from .context import read as context_read
     from .project_collections import grant
     scope=bound(task)
@@ -159,7 +159,7 @@ def read(task,user,ref,*,offset=0):
     grant(user,ref['kind'])
     with connection(user['id']) as db:
         allowed(db,scope,ref)
-        value=context_read(db,ref,destination=task['data_owner'],offset=offset)
+        value=context_read(db,ref,destination=task['data_owner'],offset=offset,page=page)
         allowed(db,scope,ref)
     evidence=value.get('evidence',dict(sha256=hashlib.sha256(value['text'].encode()).hexdigest(),revision=ref['revision']))
     return dict(**value,source={**ref,'mode':'reference'},provenance=evidence,project_id=str(scope['project_id']))

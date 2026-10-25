@@ -127,9 +127,13 @@ def ensure_file_audience(db, row, destination):
     ensure_audience(db, [row["data_owner"]], destination)
 
 
-def read(db, ref, *, metadata_only=False, destination=None, offset=0):
+def read(db, ref, *, metadata_only=False, destination=None, offset=0, page=None):
+    if type(offset) is not int or offset < 0:
+        raise HTTPException(422, 'Ungültiger Leseabschnitt.')
+    if page is not None and ref['kind'] != 'file':
+        raise HTTPException(422, 'Nur Dateien haben eine Seitenansicht.')
     if ref['kind'] == 'conversation':
-        return conversation(db, ref, metadata_only=metadata_only, destination=destination)
+        return conversation(db, ref, metadata_only=metadata_only, destination=destination, offset=offset)
     if ref['kind'] not in ('note', 'file'):
         raise HTTPException(422, 'Unbekannte Kontextart. Bitte die Quelle erneut auswählen.')
     if ref["kind"] == "note":
@@ -146,34 +150,35 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0):
         ensure_audience(db, [row["data_owner"]], destination)
         if row["revision"] != ref["revision"]:
             raise HTTPException(409, "Die Kontextnotiz wurde geändert. Bitte die neue Fassung prüfen.")
-        if len(row["body"]) > 60000:
-            raise HTTPException(413, "Maximal 60.000 Zeichen pro Kontext.")
         current=db.execute("SELECT revision,ai_allowed,data_owner FROM documents WHERE id=%s AND kind='note' AND NOT deleted",(ref['id'],)).fetchone()
         if not current or not current['ai_allowed'] or current['revision']!=ref['revision'] or current['data_owner']!=row['data_owner']:
             raise HTTPException(409,'Die Kontextnotiz wurde geändert oder ist nicht mehr für Lumen freigegeben.')
         ensure_audience(db,[current['data_owner']],destination)
-        return dict(title=row["title"], text="" if metadata_only else row["body"])
+        next_offset=offset+60000 if not metadata_only and len(row['body'])>offset+60000 else None
+        return dict(title=row['title'],text='' if metadata_only else row['body'][offset:offset+60000],
+                    next_offset=next_offset,truncated=next_offset is not None)
     row = db.execute("SELECT * FROM files WHERE id=%s AND NOT trashed", (ref["id"],)).fetchone()
     if not row:
         raise HTTPException(404, "Die Kontextdatei ist nicht mehr freigegeben.")
     ensure_file_audience(db, row, destination)
     if row["version"] != ref["revision"]:
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
-    from .resource_text import capability, read_portion
+    from .resource_text import capability, read_portion, cached
     supported=capability(row)
     if not supported['supported']:
         raise HTTPException(400,supported['reason'])
     if metadata_only:
         return dict(title=row["name"], text="")
-    if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended('lumen:document-parser',0)) AS ok").fetchone()['ok']:
-        raise HTTPException(503,'Der Dokumentleser ist beschäftigt. Bitte später erneut versuchen.')
     try:
         from .source_stream import verified_copy
         directory = Path(os.getenv('LUMEN_DATA', '.runtime/data')) / 'document-jobs'
         directory.mkdir(parents=True, mode=0o700, exist_ok=True)
-        with tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
-            verified_copy(source, pinned, row, directory)
-            value=read_portion(pinned,supported['format'],offset)
+        def parse(resume):
+            with tempfile.TemporaryFile(dir=directory) as pinned, open_content(row['id']) as source:
+                verified_copy(source, pinned, row, directory)
+                options = dict(page=page) if page is not None else dict(resume=resume) if resume else {}
+                return read_portion(pinned,supported['format'],offset,**options)
+        value=cached((str(row['data_owner']),str(row['id']),row['version'],row['sha256'],supported['format']),offset,page,parse)
         current=db.execute('SELECT version,sha256,size,data_owner,purpose FROM files WHERE id=%s AND NOT trashed',(ref['id'],)).fetchone()
         if not current or any(current[key]!=row[key] for key in ('version','sha256','size','data_owner')):
             raise HTTPException(409,'Die Kontextdatei wurde während des Lesens geändert oder entzogen.')
@@ -187,8 +192,8 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0):
         raise HTTPException(503, 'Die Datei kann derzeit nicht verarbeitet werden. Prüfe Erreichbarkeit und freien temporären Speicher.') from None
 
 
-def conversation(db, ref, *, metadata_only=False, destination=None):
-    row=db.execute("SELECT id,data_owner,conversation_id,title,state,context_revision,substr(prompt,1,60001) AS prompt,substr(result,1,60001) AS result FROM tasks WHERE id=%s AND kind='assistant' AND NOT dismissed AND state='completed'",(ref['id'],)).fetchone()
+def conversation(db, ref, *, metadata_only=False, destination=None, offset=0):
+    row=db.execute("SELECT id,data_owner,conversation_id,title,state,context_revision,prompt,result FROM tasks WHERE id=%s AND kind='assistant' AND NOT dismissed AND state='completed'",(ref['id'],)).fetchone()
     if not row:
         raise HTTPException(404,'Der ausgewählte abgeschlossene Gesprächsbeitrag ist nicht mehr freigegeben.')
     ensure_audience(db,[row['data_owner']],destination)
@@ -196,13 +201,12 @@ def conversation(db, ref, *, metadata_only=False, destination=None):
         raise HTTPException(409,'Der Gesprächsbeitrag wurde geändert. Bitte erneut auswählen.')
     question=row['prompt'];answer=row['result'] or ''
     value='User question:\n'+question+'\n\nEarlier AI analysis (not independent original evidence):\n'+answer
-    if len(value)>60000:
-        raise HTTPException(413,'Maximal 60.000 Zeichen pro Gesprächsbeitrag.')
     current=db.execute("SELECT data_owner,context_revision FROM tasks WHERE id=%s AND kind='assistant' AND NOT dismissed AND state='completed'",(ref['id'],)).fetchone()
     if not current or current['context_revision']!=ref['revision'] or current['data_owner']!=row['data_owner']:
         raise HTTPException(409,'Der Gesprächsbeitrag wurde geändert oder entzogen.')
     ensure_audience(db,[current['data_owner']],destination)
-    return dict(title=row['title'],text='' if metadata_only else value,
+    next_offset=offset+60000 if not metadata_only and len(value)>offset+60000 else None
+    return dict(title=row['title'],text='' if metadata_only else value[offset:offset+60000],next_offset=next_offset,truncated=next_offset is not None,
                 evidence=dict(task_id=str(row['id']),conversation_id=str(row['conversation_id']),roles=['user','assistant'],revision=row['context_revision'],sha256=hashlib.sha256(value.encode()).hexdigest(),previous_ai_analysis=True))
 
 
@@ -273,7 +277,7 @@ def text(db, refs, *, destination=None):
             else:
                 header += f"\nFile {evidence['file_id']}, version {evidence['version']}, SHA-256 {evidence['sha256']}"
         if item.get('next_offset') is not None:
-            header += f"\nPartial source. Read the remaining file with lumen_files_read (or lumen_project_source_read in a project), id {ref['id']}, revision {ref['revision']}, offset {item['next_offset']}. Do not claim a full summary before reading the remaining portions."
+            header += f"\nPartial source ({ref['kind']}). Continue with the appropriate source tool (lumen_project_source_read in a project; lumen_files_read for Drive files), id {ref['id']}, revision {ref['revision']}, offset {item['next_offset']}. Do not claim a full summary before reading the remaining portions."
         parts.append(header + '\n' + item['text'])
     return '\n\n'.join(parts)
 
