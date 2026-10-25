@@ -13,7 +13,7 @@ def setup():
         r=owner.post('/api/documents',json=dict(title=title,body='Evidence 日本語',ai_allowed=True));r.raise_for_status();return r.json()
     a,b=note('Source'),note('Target')
     task=owner.post('/api/tasks',json=dict(prompt='Find relations',idempotency_key=str(uuid4()))).json()
-    task={**task,'id':UUID(task['id']),'actor_id':user['id'],'workspace_id':user['workspace_id']}
+    task={**task,'id':UUID(task['id']),'actor_id':user['id'],'data_owner':user['data_owner']}
     return owner,user,a,b,task
 
 
@@ -34,7 +34,7 @@ def test_preview_manual_apply_connection_resolution_and_undo(isolated_database):
 
 
 @pytest.mark.parametrize('change',['revision','consent','foreign'])
-def test_connection_targets_rechecked_and_workspace_scoped(isolated_database,change):
+def test_connection_targets_rechecked_and_resource_scoped(isolated_database,change):
     owner,user,a,b,task=setup()
     if change=='foreign':
         other,who=account();foreign=other.post('/api/documents',json=dict(title='Private',body='Hidden',ai_allowed=True)).json()

@@ -6,7 +6,6 @@ from server.app import app
 
 def test_collection_consent_inheritance_revocation_and_sync():
     owner, user = account()
-    space = str(user["workspace_id"])
     route = "/api/knowledge-permissions"
 
     def note(folder="Work", **extra):
@@ -50,7 +49,6 @@ def test_permission_is_account_scoped_and_prepared_proposal_is_rechecked():
 
     owner, user = account()
     stranger, _ = account()
-    space = str(user["workspace_id"])
     route = "/api/knowledge-permissions"
     body = dict(collection="Work", allowed=True, revision=0)
     assert stranger.get(route).json() == []
@@ -91,7 +89,6 @@ def test_undo_preserves_later_edits_and_is_not_repeatable():
 
 def test_paired_context_needs_both_capabilities_and_fresh_grant():
     owner, user = account()
-    space = str(user["workspace_id"])
     doc = owner.post(
         "/api/documents",
         json=dict(title="Galaxy", body="Galaxy context", ai_allowed=True),
@@ -120,7 +117,6 @@ def test_automatic_edits_only_after_success_and_with_current_generation():
     from server.proposals import finish
 
     owner, user = account()
-    space = str(user["workspace_id"])
     route = "/api/knowledge-permissions"
     owner.put(
         route, json=dict(collection="Work", allowed=True, edit_notes=True, revision=0)
@@ -192,7 +188,6 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "false")
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
-    space = str(user["workspace_id"])
     owner.put(
         "/api/knowledge-permissions",
         json=dict(collection="Work", allowed=True, edit_notes=True, revision=0),
@@ -228,3 +223,7 @@ def test_worker_keeps_read_sources_valid_until_answer_then_applies(monkeypatch, 
     assert owner.get("/api/documents/" + doc["id"]).json()["body"] == "Take the bus"
     changes = owner.get("/api/tasks/" + job["id"] + "/proposals").json()
     assert changes[0]["state"] == "applied" and changes[0]["applied_automatically"]
+
+
+import pytest
+pytestmark = pytest.mark.usefixtures("isolated_database")

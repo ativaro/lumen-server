@@ -83,12 +83,14 @@ def test_shared_reader_history_is_revoked_with_note_membership(isolated_database
     reader,person=account()
     note=owner.post('/api/documents',json={'title':'Shared','body':'Readable'}).json()
     path='/api/notes/'+note['id']
+    from test_account_sync import share
+    shared = share(user,person)
     with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')",(user['workspace_id'],person['id']))
+        db.execute("UPDATE documents SET data_owner=%s WHERE id=%s",(shared,note["id"]))
     assert reader.get(path+'/versions/1').json()['body']=='Readable'
     assert reader.post(path+'/restore',json={'revision':1,'version':1}).status_code==403
     with connection() as db:
-        db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',(user['workspace_id'],person['id']))
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(shared.project_id,person['id']))
     assert reader.get(path+'/versions').status_code==404
     assert reader.get(path+'/versions/1').status_code==404
     with connection(person['id']) as db:
