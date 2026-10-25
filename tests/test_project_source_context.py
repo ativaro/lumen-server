@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from server.context import ContextRef, read, prepare, text
 from server.db import connection
+from server import resource_text
 from server.files import immutable_file
 from test_project_collections import account, create
 
@@ -33,7 +34,14 @@ def test_office_capability_preview_and_post_read_revision_guard(isolated_databas
     assert preview.status_code==200,preview.text
     assert 'Paragraph 1' in preview.json()['text'] and 'VCF source decision' in preview.json()['text']
     assert preview.json()['evidence']['sha256']==hashlib.sha256(data).hexdigest()
-    from server import resource_text
+    # A cached extraction is never permission: exercise a hit after actual revocation.
+    with connection() as db:
+        db.execute('UPDATE files SET trashed=true WHERE id=%s',(file['id'],))
+    assert client.post('/api/context/preview',json=ref).status_code in (403,404,409)
+    with connection() as db:
+        db.execute('UPDATE files SET trashed=false WHERE id=%s',(file['id'],))
+    # Force a cache miss for the separate read/revocation race below.
+    monkeypatch.setattr(resource_text,'cached',lambda identity,offset,page,read:read(None))
     original=resource_text.read_portion
     def revoked(data,format,offset=0):
         with connection() as db: db.execute('UPDATE files SET trashed=true WHERE id=%s',(file['id'],))

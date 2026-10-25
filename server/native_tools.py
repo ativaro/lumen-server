@@ -20,6 +20,15 @@ import uvicorn
 
 from . import assistant_tools
 
+
+def source_content(name, result):
+    image = result.get('_image') if isinstance(result, dict) and name in ('lumen_files_read', 'lumen_project_source_read') else None
+    visible = {key: value for key, value in result.items() if key != '_image'} if image else result
+    content = [types.TextContent(type='text', text=json.dumps(visible, ensure_ascii=False))]
+    if image:
+        content.append(types.ImageContent(type='image', mimeType=image['mime_type'], data=image['data']))
+    return content
+
 @contextmanager
 def binding(task, check, *, learning=None):
     task = deepcopy(task)
@@ -72,8 +81,10 @@ def binding(task, check, *, learning=None):
                 and row["arguments"] == arguments
             ):
                 raise RuntimeError("Eine schreibende Werkzeugausführung wird nicht automatisch wiederholt.")
-        if len(rows) >= 12:
-            raise RuntimeError("Maximal zwölf Werkzeugaufrufe pro Auftrag.")
+        if assistant_tools.TOOLS[name]['writes'] and sum(
+            bool(assistant_tools.TOOLS.get(row['name'], {}).get('writes')) for row in rows
+        ) >= 12:
+            raise RuntimeError("Maximal zwölf schreibende Werkzeugaufrufe pro Auftrag.")
         result = assistant_tools.execute(task, name, arguments, call_id, validate)
         if isinstance(result, dict) and result.get("uncertain"):
             raise RuntimeError("Unklarer Schreibausgang; Ergebnis zuerst prüfen.")
@@ -100,7 +111,7 @@ def binding(task, check, *, learning=None):
                     call, ctx.request_id, params.name, params.arguments or {}
                 )
                 return types.CallToolResult(
-                    content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
+                    content=source_content(params.name, result),
                     isError=isinstance(result, dict) and "error" in result,
                 )
             except ValueError as error:
