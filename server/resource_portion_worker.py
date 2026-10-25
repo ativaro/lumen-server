@@ -23,9 +23,9 @@ def parts(stream, format):
     elif format == "pdf":
         from pypdf import PdfReader
 
-        reader = PdfReader(stream, strict=True)
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDF")
+        reader = PdfReader(stream, strict=False)
+        if reader.is_encrypted and not reader.decrypt(''):
+            raise PermissionError('password_required')
         for index, page in enumerate(reader.pages, 1):
             text = page.extract_text() or ""
             if text.strip():
@@ -62,5 +62,11 @@ if __name__ == "__main__":
         with os.fdopen(int(sys.argv[1]), "rb", closefd=False) as stream:
             stream.seek(0)
             print(json.dumps(portion(stream, sys.argv[2], int(sys.argv[3])), ensure_ascii=False))
+    except PermissionError:
+        print(json.dumps(dict(error='password_required')))
+    except (MemoryError, OverflowError):
+        print(json.dumps(dict(error='resource_limit')))
+    except ImportError:
+        print(json.dumps(dict(error='parser_unavailable')))
     except Exception:
-        raise SystemExit(2)
+        print(json.dumps(dict(error='parse_failed')))

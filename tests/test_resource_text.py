@@ -9,6 +9,36 @@ from fastapi import HTTPException
 from server import resource_text
 
 
+def pdf(text='Invoice total CHF 123.45', password=None):
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
+    writer=PdfWriter()
+    page=writer.add_blank_page(width=612,height=792)
+    font=writer._add_object(DictionaryObject({NameObject('/Type'):NameObject('/Font'),NameObject('/Subtype'):NameObject('/Type1'),NameObject('/BaseFont'):NameObject('/Helvetica')}))
+    page[NameObject('/Resources')]=DictionaryObject({NameObject('/Font'):DictionaryObject({NameObject('/F1'):font})})
+    content=DecodedStreamObject()
+    content.set_data(f'BT /F1 12 Tf 20 740 Td ({text}) Tj ET'.encode())
+    page[NameObject('/Contents')]=writer._add_object(content)
+    if password is not None:
+        writer.encrypt(password)
+    stream=BytesIO()
+    writer.write(stream)
+    return stream.getvalue()
+
+
+def test_readable_pdf_with_recoverable_header_and_empty_open_password():
+    for data in (b'\n'+pdf(),pdf(password='')):
+        assert 'CHF 123.45' in resource_text.extract(data,'pdf')
+
+
+def test_password_and_invalid_documents_have_distinct_diagnostics():
+    for data,code in ((pdf(password='not-in-logs'),'password_required'),(b'not a PDF','parse_failed')):
+        with pytest.raises(HTTPException) as error:
+            resource_text.extract(data,'pdf')
+        assert error.value.headers['X-Lumen-Document-Error']==code
+        assert 'not-in-logs' not in str(error.value.detail)
+
+
 def archive(parts):
     stream=BytesIO()
     with zipfile.ZipFile(stream,'w',compression=zipfile.ZIP_DEFLATED) as z:

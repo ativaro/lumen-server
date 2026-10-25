@@ -20,6 +20,16 @@ OFFICE_MIMES = {
 }
 OFFICE_SUFFIXES = set(OFFICE_MIMES.values())
 MAX_TEXT = 60000
+ERRORS = {
+    'password_required': 'Diese Datei benötigt ein Öffnungspasswort. Der Dokumentleser hat keinen Zugriff auf dieses Passwort.',
+    'resource_limit': 'Die Verarbeitung hat ihr Ressourcenbudget erreicht. Die Datei ist damit nicht als beschädigt eingestuft.',
+    'parser_unavailable': 'Der benötigte Dokumentleser ist auf diesem Server nicht verfügbar.',
+    'parse_failed': 'Der Dokumentleser konnte diesen Inhalt nicht verarbeiten. Das ist kein Nachweis einer beschädigten Datei.',
+}
+
+
+def failure(code):
+    return HTTPException(422, ERRORS[code], headers={'X-Lumen-Document-Error': code})
 
 
 def capability(row):
@@ -74,9 +84,13 @@ def read_portion(stream, format, offset=0):
             )
             output.seek(0)
             raw = output.read(300001)
+        if result.returncode < 0:
+            raise failure('resource_limit')
         if result.returncode or len(raw) > 300000:
             raise ValueError("Parser resource budget or invalid document")
         value = json.loads(raw)
+        if value.get('error') in ERRORS:
+            raise failure(value['error'])
         text, cursor = value["text"], value["next_offset"]
         if (
             not isinstance(text, str)
@@ -89,11 +103,12 @@ def read_portion(stream, format, offset=0):
         ):
             raise ValueError("Invalid portion")
         return dict(text=text, next_offset=cursor, truncated=cursor is not None)
-    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
-        raise HTTPException(
-            422,
-            "Dieser Abschnitt konnte nicht gelesen werden. Die Datei ist ungültig, verschlüsselt oder die Verarbeitung benötigt mehr Arbeitsspeicher beziehungsweise Zeit.",
-        ) from None
+    except subprocess.TimeoutExpired:
+        raise failure('resource_limit') from None
+    except OSError:
+        raise failure('parser_unavailable') from None
+    except (ValueError, KeyError):
+        raise failure('parse_failed') from None
 
 
 def extract(data, format):
