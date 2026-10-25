@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Real ordering and replay probes; only the model response is synthetic."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
@@ -80,7 +81,7 @@ def test_project_prepares_actual_three_levels_before_old_task(project_case, monk
         with connection() as probe:
             record_property('probe_backend', probe.info.backend_pid)
             assert db.info.backend_pid != probe.info.backend_pid
-            for name, value in [('project', project), ('task-user', user['id']), ('task-space', user['workspace_id'])]:
+            for name, value in [('project', project), ('task-user', user['id']), ('task-space', DataOwner(user['id']))]:
                 assert not probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS ok', (name+':'+str(value),)).fetchone()['ok'], name
             with pytest.raises(LockNotAvailable):
                 with probe.transaction():
@@ -229,7 +230,7 @@ def test_project_replay_waits_for_ordinary_same_key_creator(project_case, monkey
     with connection() as db:
         assert db.execute('SELECT count(*) AS n FROM tasks WHERE actor_id=%s', (user['id'],)).fetchone()['n'] == 1
         assert db.execute('SELECT count(*) AS n FROM outbox WHERE task_id=%s', (created.json()['id'],)).fetchone()['n'] == 1
-        assert db.execute("SELECT count(*) AS n FROM events WHERE workspace_id=%s AND kind='task.created'", (user['workspace_id'],)).fetchone()['n'] == 1
+        assert db.execute("SELECT count(*) AS n FROM events WHERE data_owner=%s AND kind='task.created'", (DataOwner(user['id']),)).fetchone()['n'] == 1
 
 
 def test_rerun_replay_and_copies_survive_source_deletion(monkeypatch):
@@ -305,7 +306,7 @@ def test_canonical_request_and_replay_helper_contract(monkeypatch):
     from fastapi import HTTPException
     from server import desktop_app_tasks
     owner, user = account()
-    body = jobs.NewTask(workspace_id=user['workspace_id'], prompt='Canonical', idempotency_key=str(uuid4()))
+    body = jobs.NewTask(data_owner=DataOwner(user['id']), prompt='Canonical', idempotency_key=str(uuid4()))
     response = owner.post('/api/tasks', json=dict(prompt=body.prompt, idempotency_key=body.idempotency_key))
     response.raise_for_status()
     resolved, digest = jobs._request(body, user)
@@ -365,12 +366,13 @@ def test_rare_replay_branches_keep_s1_and_missing_conflict(monkeypatch, position
         def fetchone(self): return None
     class NoInsert:
         def __init__(self, db): self.db = db
+        def transaction(self): return self.db.transaction()
         def execute(self, query, params=None):
             if query.lstrip().startswith('INSERT INTO tasks('): return Empty()
             return self.db.execute(query, params)
     def submit():
         with connection(user['id']) as db:
-            return jobs.submit(jobs.NewTask(**payload, workspace_id=user['workspace_id']), user,
+            return jobs.submit(jobs.NewTask(**payload, data_owner=DataOwner(user['id'])), user,
                                transaction=db if position == 'parent' else NoInsert(db))
     if position in ('insert-missing', 'insert-conflict'):
         with pytest.raises(HTTPException) as error:

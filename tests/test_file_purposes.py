@@ -1,5 +1,8 @@
 import hashlib
+import pytest
+from server.data_ownership import DataOwner
 from uuid import uuid4, uuid5
+from pathlib import Path
 from psycopg.types.json import Jsonb
 from fastapi.testclient import TestClient
 from test_auth import account
@@ -29,7 +32,7 @@ def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch,
     checksum = hashlib.sha256(data).hexdigest()
     attachment = native.post("/bridge/notes/assets/" + checksum, content=data).json()
     assert attachment["purpose"] == "note_asset"
-    query = {"workspace": str(user["workspace_id"])}
+    query = {}
     assert owner.get("/api/files", params=query).json() == []
     assert owner.get("/api/search", params={**query, "q": "Gedächtnis"}).json() == []
     for item in (context, attachment):
@@ -73,61 +76,53 @@ def test_app_files_stay_in_apps_and_explicit_copies_are_independent(monkeypatch,
     assert owner.get("/api/files", params=query).json() == []
 
 
-def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(
-    monkeypatch, tmp_path, isolated_database
-):
-    monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    owner, user = account()
-    workspace = user["workspace_id"]
-
-    def file(name, identity=None, body=b"content"):
-        return immutable_file(identity or uuid4(), workspace, user, name, body)
-
-    automatic = file("Report.md")
-    organized = file("Edited report.md")
-    ambiguous = file("Gedächtnis · internal-looking.txt")
-    for row in (automatic, organized):
-        task = owner.post(
-            "/api/tasks",
-            json={
-                "prompt": "Report",
-                "kind": "summary",
-                "idempotency_key": str(uuid4()),
-            },
-        ).json()
+@pytest.fixture
+def old_file_schema(monkeypatch,request):
+    from server import db as database
+    def legacy_schema():
         with connection() as db:
-            db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (row["id"], task["id"]))
-    owner.patch("/api/files/" + str(organized["id"]), json={"name": "User name.md", "revision": 1})
-    content = b"asset"
-    checksum = hashlib.sha256(content).hexdigest()
-    asset = file("Notizanhang-" + checksum, uuid5(workspace, "note-asset:" + checksum), content)
-    note = owner.post(
-        "/api/documents", json={"title": "Note", "kind": "note"}
-    ).json()
+            db.execute('CREATE TABLE schema_migrations(version text PRIMARY KEY)')
+            for path in sorted((Path(__file__).parents[1]/'server/migrations').glob('*.sql')):
+                if path.name>='057':break
+                db.execute(path.read_text())
+                db.execute('INSERT INTO schema_migrations VALUES(%s)',(path.name,))
+    with monkeypatch.context() as setup:
+        setup.setattr(database,'migrate',legacy_schema)
+        request.getfixturevalue('isolated_database')
+
+
+def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(monkeypatch,tmp_path,old_file_schema):
+    from server.identity import create_user
+    from server.files import storage
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    workspace=uuid4();automatic,organized,ambiguous=(uuid4() for _ in range(3))
+    checksum=hashlib.sha256(b'asset').hexdigest();asset=uuid5(workspace,'note-asset:'+checksum)
+    contents={automatic:b'content',organized:b'content',ambiguous:b'content',asset:b'asset'}
     with connection() as db:
-        db.execute(
-            "UPDATE documents SET note_assets=%s WHERE id=%s",
-            (Jsonb([{"path": "attachments/" + checksum + ".bin", "sha256": checksum}]), note["id"]),
-        )
-        db.execute("ALTER TABLE files DROP COLUMN purpose")
-        db.execute("ALTER TABLE files DROP COLUMN saved_from")
-        db.execute(
-            "CREATE UNIQUE INDEX files_current_name ON files(workspace_id,coalesce(folder_id,'00000000-0000-0000-0000-000000000000'::uuid),name) WHERE current AND NOT trashed"
-        )
-        db.execute("DELETE FROM storage_classes WHERE name='app_data'")
-        db.execute("DELETE FROM schema_migrations WHERE version='057_file_purposes.sql'")
-    migrate()
-    for row, purpose in (
-        (automatic, "task_result"),
-        (organized, "user"),
-        (ambiguous, "user"),
-        (asset, "note_asset"),
-    ):
-        response = owner.get("/api/files/" + str(row["id"]))
-        assert response.json()["purpose"] == purpose
-        assert owner.get("/api/files/" + str(row["id"]) + "/content").status_code == 200
-    visible = owner.get("/api/files", params={"workspace": str(workspace)}).json()
-    assert {r["id"] for r in visible} == {str(organized["id"]), str(ambiguous["id"])}
+        user=create_user(uuid4().hex+'@test.invalid','Legacy owner','synthetic legacy test password',db=db)
+        db.execute("INSERT INTO workspaces(id,owner_id,title,private) VALUES(%s,%s,'Original private data',true)",(workspace,user['id']))
+        db.execute("INSERT INTO memberships VALUES(%s,%s,'manager')",(workspace,user['id']))
+        for identity,name,revision in ((automatic,'Report.md',1),(organized,'User name.md',2),(ambiguous,'Gedächtnis · internal-looking.txt',1),(asset,'Notizanhang-'+checksum,1)):
+            raw=contents[identity]
+            db.execute("INSERT INTO files(id,family,workspace_id,author_id,name,mime,size,sha256,revision) VALUES(%s,%s,%s,%s,%s,'text/plain',%s,%s,%s)",(identity,identity,workspace,user['id'],name,len(raw),hashlib.sha256(raw).hexdigest(),revision))
+        for identity in (automatic,organized):
+            task=uuid4()
+            db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,artifact_id,conversation_id) VALUES(%s,%s,%s,'Report','Report','summary',%s,'legacy-proof',%s,%s)",(task,workspace,user['id'],str(task),identity,task))
+        db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,note_assets) VALUES(%s,%s,%s,'note','Note',%s)",(uuid4(),workspace,user['id'],Jsonb([{'path':'attachments/'+checksum+'.bin','sha256':checksum}])))
+    for identity,raw in contents.items():(storage()/str(identity)).write_bytes(raw)
+    migrate(ownership_cutover=True)
+    owner=TestClient(app,client=(uuid4().hex,50000))
+    response=owner.post('/api/auth/login',json={'email':user['email'],'password':'synthetic legacy test password'},headers={'Origin':'http://testserver'})
+    assert response.status_code==200,response.text
+    owner.headers.update({'Origin':'http://testserver','X-Lumen-CSRF':response.json()['csrf']})
+    for identity,purpose in ((automatic,'task_result'),(organized,'user'),(ambiguous,'user'),(asset,'note_asset')):
+        response=owner.get('/api/files/'+str(identity))
+        assert response.status_code==200,response.text
+        assert response.json()['purpose']==purpose
+        assert owner.get('/api/files/'+str(identity)+'/content').content==contents[identity]
+    assert {r['id'] for r in owner.get('/api/files').json()}=={str(organized),str(ambiguous)}
+    with connection(user['id']) as db:
+        assert {r['data_owner'] for r in db.execute('SELECT data_owner FROM files')}=={DataOwner(user['id'])}
 
 
 def test_cache_measurement_does_not_follow_links(monkeypatch, tmp_path):

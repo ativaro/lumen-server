@@ -109,7 +109,7 @@ def test_weather_unavailable_is_a_failed_receipt(monkeypatch, tmp_path):
     task = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
+
             prompt="Wetter Zürich",
             idempotency_key=str(uuid4()),
         ),
@@ -144,7 +144,7 @@ def test_worker_weather_receipts_and_source_reach_answer(monkeypatch, tmp_path):
     task = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
+
             prompt="Wie ist das Wetter heute und morgen in Zürich?",
             idempotency_key=str(uuid4()),
         ),
