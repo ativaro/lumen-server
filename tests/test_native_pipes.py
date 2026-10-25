@@ -3,16 +3,25 @@ import socket
 import selectors
 import subprocess
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import pytest
 
 
+@pytest.fixture
+def pipe_root():
+    # AF_UNIX paths must fit the kernel limit even when pytest's data volume has a long path.
+    with TemporaryDirectory(prefix='lumen-pipes-', dir='/tmp') as directory:
+        yield Path(directory)
+
+
 @pytest.mark.parametrize("abi", [6, 7, 0])
-def test_native_stream_pipes_are_not_retargetable(tmp_path, abi):
-    own = tmp_path / "own"
+def test_native_stream_pipes_are_not_retargetable(pipe_root, abi):
+    own = pipe_root / "own"
     own.mkdir()
-    path, abstract = str(tmp_path / "outside.sock"), "\0lumen-" + uuid4().hex
+    path, abstract = str(pipe_root / "outside.sock"), "\0lumen-" + uuid4().hex
     with socket.socket(socket.AF_UNIX) as outside, socket.socket(socket.AF_UNIX) as hidden:
         outside.bind(path)
         hidden.bind(abstract)
