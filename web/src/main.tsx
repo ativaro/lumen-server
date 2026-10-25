@@ -4,6 +4,7 @@ import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
 import { InstallationSetup } from "./installation-setup";
 import { AppIcon } from "./app-icon";
+import { AppNavigation } from "./app-navigation";
 import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
@@ -72,7 +73,7 @@ const nav = [
   ["backups", "Sicherungen", "backups"],
 ] as const;
 function Logo() {
-  return <span className="brandmark" aria-hidden="true" />;
+  return <AppIcon name="mark" size={32}/>;
 }
 function Auth({ done, token = "", setup = "" }: { done: () => void; token?: string; setup?: string }) {
   const [ready, setReady] = useState<boolean | null>(null),
@@ -271,7 +272,6 @@ function App() {
     window.addEventListener("hashchange", captureSetup);
     return () => window.removeEventListener("hashchange", captureSetup);
   }, [desktop]);
-  const [navigationOpen, setNavigationOpen] = useState(false);
   const [pendingInvitation, setPendingInvitation] = useState(() => desktop ? "" : invitationToken(location.hash));
   useEffect(() => {
     if (desktop) return;
@@ -333,36 +333,6 @@ function App() {
     setJump(next.jump); setReferenceRevision(value => value + 1); return true;
   });
   useAccountPreferences(desktop || mobile ? undefined : profile?.user.id);
-  useEffect(() => {
-    if (loading) return;
-    const navigation = document.querySelector<HTMLElement>(".server-nav > .panorama-apps");
-    const current = navigation?.querySelector<HTMLElement>("[aria-current]");
-    if (!navigation) return;
-    const header = navigation.parentElement!;
-    const buttons = [...navigation.querySelectorAll<HTMLButtonElement>("button")];
-    const siblings = [...header.children].filter(item => item !== navigation) as HTMLElement[];
-    const reveal = () => {
-      const headerStyle = getComputedStyle(header), navStyle = getComputedStyle(navigation);
-      const visible = buttons.filter(button => button.getBoundingClientRect().width > 0);
-      // Measure the inline arrangement even when the labels currently sit beneath their icons.
-      const required = visible.reduce((width, button) => {
-        const style = getComputedStyle(button);
-        return width + (button.querySelector(".lumen-app-icon")?.getBoundingClientRect().width ?? 0)
-          + (button.querySelector("span")?.getBoundingClientRect().width ?? 0)
-          + parseFloat(style.columnGap) + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
-          + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
-      }, Math.max(0, visible.length - 1) * parseFloat(navStyle.columnGap));
-      const available = header.clientWidth - parseFloat(headerStyle.paddingLeft) - parseFloat(headerStyle.paddingRight)
-        - siblings.reduce((width, item) => width + item.getBoundingClientRect().width, 0)
-        - siblings.length * parseFloat(headerStyle.columnGap);
-      header.classList.toggle("navigation-expanded", required > available);
-      current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    };
-    reveal();
-    const observer = new ResizeObserver(reveal);
-    [header, navigation, ...siblings, ...buttons].forEach(item => observer.observe(item));
-    return () => observer.disconnect();
-  }, [page, profile?.user.id, loading]);
   useEffect(() => {
     let active = true;
     if (!profile || selected?.project_context || prompt.trim().length < 2) {
@@ -616,7 +586,6 @@ function App() {
     setBusy(false);
     setRoutineKind(undefined);
     setPlannedProjectTask(null);
-    setNavigationOpen(false);
     setPage(next === "spaces" ? "projects" : next);
     setJump(null);
     setSelected(null);
@@ -624,13 +593,14 @@ function App() {
     return true;
   }
   function openConversation(task: Task | null) {
-    if (task && conversationVersionRef.current !== conversationVersion) return;
-    if ((prompt.trim() || attachments.length) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return;
-    if (!go("conversations")) return;
+    if (task && conversationVersionRef.current !== conversationVersion) return false;
+    if ((prompt.trim() || attachments.length) && !confirm(tr("Ungespeicherte Änderungen verwerfen?"))) return false;
+    if (!go("conversations")) return false;
     setPrompt("");
     setAttachments([]);
     setSelected(task);
     if (!task) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".conversation-composer textarea")?.focus());
+    return true;
   }
   async function submit(
     kind = "assistant",
@@ -706,9 +676,6 @@ function App() {
         {tr("Zum Inhalt")}
       </a>
       {!desktop && !mobile && <><header className="server-nav">
-        <button className="panorama-menu" aria-label={tr("Apps öffnen")}
-          aria-expanded={navigationOpen} aria-controls="panorama-navigation"
-          onClick={() => setNavigationOpen(v => !v)}><Grid2X2 size={20}/></button>
         <a
           className="brand"
           aria-label="Lumen"
@@ -721,16 +688,15 @@ function App() {
           <Logo />
           <span>Lumen</span>
         </a>
-      <nav className="panorama-apps" aria-label={tr("Hauptnavigation")}>
-            {nav.map(([id, name, icon]) => {
-              const active = page === id || id === "conversations" && ["reader", "translate"].includes(page)
-                || id === "projects" && page === "household" || id === "code" && page === "routines";
-              return <button key={id} aria-current={active ? "page" : undefined} onClick={() => {
-                if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); setNavigationOpen(false); }
-                else go(id);
-              }}><AppIcon name={icon} size={24}/><span>{tr(name)}</span></button>;
-            })}
-          </nav>
+        <AppNavigation items={nav}
+          active={["reader", "translate"].includes(page) ? "conversations" : page === "household" ? "projects" : page === "routines" ? "code" : page}
+          select={id => {
+            if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); return true; }
+            return go(id);
+          }} catalog={() => go("apps")}>
+          {["conversations", "reader", "translate"].includes(page) && <RecentConversations key={profile.user.id} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
+            open={task => { if (openConversation(task)) document.querySelector<HTMLElement>(".app-navigation-popover")?.hidePopover(); }}/>}
+        </AppNavigation>
         <div className="nav-tools">
           <LanguageSwitch />
           <NotificationBell open={()=>go("notifications")}/>
@@ -790,13 +756,12 @@ function App() {
         </div>
 </header></>}
       <div className="main">
-        {!desktop && <aside id="panorama-navigation" className={"panorama-rail" + (navigationOpen ? " is-open" : "")}>
+        {!desktop && <aside className="panorama-rail">
 
           {["conversations", "reader", "translate"].includes(page) && <div className="panorama-recent">
             <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
           </div>}
 
-          <nav className="panorama-overflow" aria-label={tr("Alle Apps")}>{nav.map(([id, name, icon]) => <button key={id} onClick={() => go(id)}><AppIcon name={icon} size={24}/>{tr(name)}</button>)}</nav>
           <footer className="panorama-rail-footer">
             <button onClick={() => go("apps")} aria-current={page === "apps" ? "page" : undefined}><Grid2X2 size={17}/>{tr("Alle Apps")}</button>
             <button onClick={() => go("tasks")} aria-current={page === "tasks" ? "page" : undefined}>{tr("Alle Tasks · Diagnose")}</button>

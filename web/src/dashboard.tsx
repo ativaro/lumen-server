@@ -99,7 +99,7 @@ export function AppCatalog({
           : []),
       ].map((app) => (
         <button key={app.id} onClick={() => go(app.id)}>
-          {appIcons[app.id] ? <AppIcon name={appIcons[app.id]} size={compact ? 56 : 72} /> : <app.icon size={31} strokeWidth={1.6} />}
+    {appIcons[app.id] ? <AppIcon name={appIcons[app.id]} size={compact ? 56 : 72} variant="app" /> : <app.icon size={31} strokeWidth={1.6} />}
           <strong>{tr(app.name)}</strong>
           <small>{tr(app.text)}</small>
         </button>
