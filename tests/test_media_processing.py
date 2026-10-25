@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from server import engine, jobs, media, speech, voice
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_desktop_app_session import paired
 from test_desktop_audio import connect
 from test_mobile_scopes import paired_mobile
@@ -115,7 +116,7 @@ def test_text_model_cannot_replace_the_audio_codec(kind, isolated_database, monk
     monkeypatch.setattr(voice, 'ready', lambda: True)
     monkeypatch.setattr(voice, 'resources', lambda: True)
     body = jobs.NewTask(prompt='Synthetic input', kind=kind, model=MODELS[0]['id'],
-                        workspace_id=user['workspace_id'], speech_language='de',
+                        data_owner=DataOwner(user['id']), speech_language='de',
                         media_file=uuid4() if kind == 'transcription' else None,
                         idempotency_key=str(uuid4()))
     with pytest.raises(HTTPException) as denied:
@@ -215,7 +216,7 @@ def test_audio_task_model_mutation_invalidates_the_original_contract(audio_sessi
     with connection() as db:
         if original_model is None:
             unchanged = db.execute("""SELECT a.contract_hash=sha256(convert_to(jsonb_build_array(
-                t.actor_id,t.workspace_id,t.tool_device_id,t.kind,t.prompt,t.request_hash,t.idempotency_key,
+                t.actor_id,coalesce(t.legacy_receipt_owner::text,lumen_data_key(t.data_owner)),t.tool_device_id,t.kind,t.prompt,t.request_hash,t.idempotency_key,
                 t.media_file,t.speech_language,t.context_ids,t.attachments)::text,'UTF8')) AS unchanged
                 FROM tasks t JOIN audio_desktop_tasks a ON a.task_id=t.id WHERE t.id=%s""", (identity,)).fetchone()
             assert unchanged['unchanged'], 'Existing default-model task proofs must retain their original hash'

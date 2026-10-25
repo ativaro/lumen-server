@@ -5,6 +5,7 @@ from test_mobile_scopes import paired_mobile
 from test_auth import account
 from test_photos import configure
 from server.db import connection
+from server.data_ownership import DataOwner
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
@@ -38,7 +39,7 @@ def test_picker_and_explicit_reads_use_notes_drive_and_photos_grants_without_cod
     owner, user, mobile, device = paired_mobile()
     document, ordinary = note(owner), file(owner)
     photo = file(owner, 'Photo-library-source.txt')
-    folder = configure(owner, user['workspace_id'])
+    folder = configure(owner, DataOwner(user['id']))
     with connection() as db:
         db.execute('UPDATE files SET folder_id=%s WHERE id=%s', (folder, photo['id']))
     other, _ = account()
