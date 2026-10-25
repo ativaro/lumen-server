@@ -33,15 +33,15 @@ def test_search_terms_and_limit_fail_explicitly(monkeypatch):
 
 def test_tags_filter_before_pagination_and_recheck_current_content(isolated_database):
     client, user = account()
-    workspace = str(user['workspace_id'])
+    owner = user['data_owner']
     ids = [uuid4() for _ in range(105)]
     with connection() as db:
         for index, identity in enumerate(ids):
-            db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,body,note_path) VALUES(%s,%s,%s,'note',%s,%s,%s)",
-                       (identity, workspace, user['id'], f'Bericht {index:03}', '---\ntags: [Projekt/Grün, OFFEN]\n---', f'Archiv/{index}.md'))
+            db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body,note_path) VALUES(%s,%s,%s,'note',%s,%s,%s)",
+                       (identity, owner, user['id'], f'Bericht {index:03}', '---\ntags: [Projekt/Grün, OFFEN]\n---', f'Archiv/{index}.md'))
         # A newer non-match must not hide older matching notes.
         for _ in range(105):
-            db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,body,updated) VALUES(%s,%s,%s,'note','Andere','#anderes',now()+interval '1 second')", (uuid4(), workspace, user['id']))
+            db.execute("INSERT INTO documents(id,data_owner,author_id,kind,title,body,updated) VALUES(%s,%s,%s,'note','Andere','#anderes',now()+interval '1 second')", (uuid4(), owner, user['id']))
     params = dict(q='Bericht #projekt #OFFEN')
     first = client.get('/api/documents', params=params); first.raise_for_status()
     second = client.get('/api/documents', params={**params, 'offset': 100}); second.raise_for_status()
