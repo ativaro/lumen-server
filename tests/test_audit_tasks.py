@@ -8,17 +8,23 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 
 def test_media_filter_precedes_task_limit():
-    _, user = account()
+    from test_mobile_scopes import paired_mobile
+    from test_code_project_runs import grant_native
+    owner, user, mobile, device_id = paired_mobile()
+    grant_native(owner,device_id,['tasks'])
     text = uuid4()
     with connection() as db:
         for index in range(101):
-            db.execute("""INSERT INTO tasks(id,conversation_id,workspace_id,actor_id,title,prompt,kind,state,idempotency_key,request_hash,created)
+            db.execute("""INSERT INTO tasks(id,conversation_id,data_owner,actor_id,title,prompt,kind,state,idempotency_key,request_hash,created)
                 VALUES(%s,%s,%s,%s,'Fixture','Synthetic',%s,'completed',%s,'fixture',now() + %s * interval '1 second')""",
-                (identity := text if index == 0 else uuid4(), identity, user['workspace_id'], user['id'],
+                (identity := text if index == 0 else uuid4(), identity, user['data_owner'], user['id'],
                  'assistant' if index == 0 else 'transcription', str(uuid4()), index))
-    mobile = {**user, 'device_kind': 'mobile', 'capabilities': ['tasks']}
-    rows = jobs.tasks(mobile, limit=100)
-    assert [row['id'] for row in rows] == [text]
-    with_media = jobs.tasks({**mobile, 'capabilities': ['tasks', 'media']}, limit=100)
+    response = mobile.get('/api/tasks',params={'limit':100})
+    assert response.status_code == 200,response.text
+    assert [row['id'] for row in response.json()] == [str(text)]
+    grant_native(owner,device_id,['tasks','media'])
+    response = mobile.get('/api/tasks',params={'limit':100})
+    assert response.status_code == 200,response.text
+    with_media = response.json()
     assert len(with_media) == 100 and all(row['kind'] == 'transcription' for row in with_media)
-    assert len(jobs.tasks(user, limit=100)) == 100
+    assert len(owner.get('/api/tasks',params={'limit':100}).json()) == 100

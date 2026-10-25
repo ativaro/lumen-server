@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from server import assistant_tools, worker
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_code_project_runs import case, native_device, grant_native
 from test_code_project_preparation import head, path
 from test_code_project_readers import credential
@@ -103,7 +104,6 @@ def test_revocation_and_regrant_between_model_and_tool_never_writes_a_candidate(
 
 
 def test_project_file_tools_are_not_exposed_to_an_ordinary_assistant(case):
-    from server.data_ownership import DataOwner
     task = {'actor_id': case[1]['id'], 'data_owner': DataOwner(case[1]['id'])}
     names = {row['name'] for row in assistant_tools.catalogue(task)}
     assert 'lumen_code_file_read' not in names and 'lumen_code_file_write' not in names

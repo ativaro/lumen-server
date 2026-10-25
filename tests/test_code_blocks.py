@@ -28,7 +28,8 @@ def test_checkpoint_confirmation_pause_resume_no_duplicate_actions():
     assert step()['state']=='completed'
     with connection(user['id']) as db:
         assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Ergebnis'").fetchone()['n']==1
-        assert db.execute('SELECT count(*) AS n FROM notifications').fetchone()['n']==1
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE source_key LIKE 'code-notify:%%'").fetchone()['n']==1
+        assert db.execute("SELECT count(*) AS n FROM notifications WHERE kind='decision' AND NOT resolved").fetchone()['n']==0
     test=a.post(url,json={**body,'testing':True,'idempotency_key':uuid4().hex}).json();run=test
     step();step();step('approve');step();step()
     with connection(user['id']) as db:assert db.execute("SELECT count(*) AS n FROM documents WHERE title='Ergebnis'").fetchone()['n']==1

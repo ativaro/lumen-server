@@ -1,6 +1,18 @@
 """Reject retired routing fields; pending data uses explicit resource migration."""
 
 from fastapi import HTTPException
+from pydantic import BaseModel, model_validator
+
+
+class ResourceRequest(BaseModel):
+    @model_validator(mode='before')
+    @classmethod
+    def reject_removed_targets(cls, value):
+        if isinstance(value, dict):
+            internal = {'data_owner', 'owner_user_id', 'owner_project_id', 'legacy_receipt_owner'} - cls.model_fields.keys()
+            if value.keys() & ({'workspace', 'workspace_id'} | internal):
+                raise ValueError('Die alte oder interne Zielauswahl wird nicht unterstützt. Bitte die Übertragung prüfen.')
+        return value
 
 
 def checked_legacy(value, user, write=False):

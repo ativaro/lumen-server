@@ -143,11 +143,18 @@ def test_real_isolated_edit_diff_test_prepare_review_apply(case, monkeypatch):
     assert head(case)['revision'] == 2 and snapshots.load(head(case)['snapshot'])['main.py'] == 'value=2\n'
 
 
-def test_mobile_write_scope_stays_closed_without_a_new_mobile_grant(case):
-    client, _, _ = credential(case, 'mobile', ['code', 'tasks', 'artifacts'])
+@pytest.mark.parametrize('missing', ['code', 'tasks', 'artifacts'])
+def test_mobile_source_write_stays_closed_without_each_required_grant(case, missing):
+    client, _, _ = credential(case, 'mobile', [area for area in ('code', 'tasks', 'artifacts') if area != missing])
+    entry = case[0].post('/api/code-library', json={'kind': 'code', 'title': 'Not initialized', 'definition': {}}).json()
     response = client.post('/api/code-library/' + case[4]['id'] + '/sources',
         json={'entry_revision': 1, 'files': {'main.py': 'must not write'}})
     assert response.status_code == 403 and head(case)['revision'] == 1
+    response = client.post('/api/code-library/' + entry['id'] + '/sources',
+        json={'entry_revision': entry['revision'], 'files': {'main.py': 'must not initialize'}})
+    assert response.status_code == 403
+    with connection() as db:
+        assert not db.execute('SELECT 1 FROM code_project_repos WHERE entry_id=%s', (entry['id'],)).fetchone()
 
 
 def test_expired_current_request_rolls_back_apply_after_actual_candidate_read(case, monkeypatch):

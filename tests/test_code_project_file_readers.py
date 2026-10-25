@@ -10,7 +10,9 @@ import pytest
 from fastapi import HTTPException
 from server import files, code_project_results as coding
 from server.db import connection
-from test_code_project_readers import saved, credential, expiry, elapsed
+from server.data_ownership import DataOwner
+from test_projects import collection
+from test_code_project_readers import saved, credential, expiry, elapsed, publish
 from test_code_project_runs import case, grant_native, wait_origin_lock
 
 
@@ -30,9 +32,9 @@ def result(saved):
 def retained(result):
     with connection() as db:
         task = db.execute('SELECT * FROM tasks WHERE id=%s', (result.saved[1]['task_id'],)).fetchone()
-        db.execute("""INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash)
+        db.execute("""INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash)
                       VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)""",
-                   (uuid4(), task['id'], task['workspace_id'], result.identity, uuid4().hex, 'a'*64))
+                   (uuid4(), task['id'], task['data_owner'], result.identity, uuid4().hex, 'a'*64))
         db.execute('UPDATE tasks SET artifact_id=NULL,generation=generation+1 WHERE id=%s', (task['id'],))
 
 
@@ -263,28 +265,37 @@ def test_expected_unbound_token_is_concrete_and_compared_before_code_authority(r
         assert db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone() == before
 
 
-def test_foreign_editor_code_cookie_and_legacy_do_not_gain_file_access(result):
-    foreign = result.case[2]
+def test_foreign_editor_code_cookie_and_legacy_do_not_gain_file_access(case):
+    owner, user, foreign, editor, entry, repo = case
+    project = collection(owner)
     with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'editor') ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role",
-                   (result.row['workspace_id'], result.case[3]['id']))
-    assert foreign.get('/api/files/' + str(result.identity)).status_code == 404
-    client, _, _ = credential(result.case, 'code')
-    assert client.get('/api/files/' + str(result.identity)).status_code == 403
-    assert client.post(result.save, json={}).status_code == 403
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (project['id'], editor['id']))
+    changed = owner.put('/api/code-library/' + entry['id'], json={
+        **{key: entry[key] for key in ('kind', 'title', 'description', 'definition', 'revision')}, 'project_id': project['id']})
+    assert changed.status_code == 200, changed.text
+    local = owner, user, foreign, editor, changed.json(), repo
+    identity = UUID(publish(local)[2]['artifact_id'])
+    with connection() as db:
+        row = db.execute('SELECT * FROM files WHERE id=%s', (identity,)).fetchone()
+    assert owner.get('/api/files/' + str(identity)).status_code == 200
+    assert foreign.get('/api/project-collections/' + project['id']).status_code == 200
+    assert foreign.get('/api/files/' + str(identity)).status_code == 404
+    client, _, _ = credential(local, 'code')
+    assert client.get('/api/files/' + str(identity)).status_code == 403
+    assert client.post('/api/files/' + str(identity) + '/save', json={}).status_code == 403
     with pytest.raises(HTTPException) as denied:
-        files.file_record(result.identity, {'id': result.case[1]['id']})
+        files.file_record(identity, {'id': user['id']})
     assert denied.value.status_code == 403
     from server.resource_text import capability
-    assert capability(result.row)['supported'] is False  # Code custom MIME remains outside Context.
+    assert capability(row)['supported'] is False  # Code custom MIME remains outside Context.
 
 
 def test_same_direct_and_retained_task_is_deduplicated_but_ambiguity_is_hidden(result):
     _, user, _ = credential(result.case, 'native')
     with connection() as db:
-        db.execute("""INSERT INTO handoffs(id,task_id,workspace_id,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash)
+        db.execute("""INSERT INTO handoffs(id,task_id,data_owner,generation,source,target,checkpoint,artifact_id,idempotency_key,request_hash)
             VALUES(%s,%s,%s,2,'server','server','',%s,%s,%s)""",
-            (uuid4(), result.saved[1]['task_id'], result.row['workspace_id'], result.identity, uuid4().hex, 'b'*64))
+            (uuid4(), result.saved[1]['task_id'], result.row['data_owner'], result.identity, uuid4().hex, 'b'*64))
     with connection(user['id']) as db:
         proof = coding.file_access(db, result.identity, user)
         assert proof[0] == (result.saved[1]['task_id'],)
@@ -299,7 +310,7 @@ def test_same_direct_and_retained_task_is_deduplicated_but_ambiguity_is_hidden(r
 
 def test_code_file_versions_do_not_expand_a_family_sibling(result):
     owner, user, _ = credential(result.case, 'browser')
-    sibling = files.immutable_file(uuid4(), result.row['workspace_id'], {'id': user['id']},
+    sibling = files.immutable_file(uuid4(), result.row['data_owner'], {'id': user['id']},
                                    'Synthetic unrelated sibling', b'Not the Code result')
     with connection() as db:
         db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s', (result.identity, sibling['id']))
@@ -312,7 +323,7 @@ def test_code_file_versions_do_not_expand_a_family_sibling(result):
 def test_code_false_save_keeps_collision_and_real_publication_rollback(result, monkeypatch, ending):
     owner, user, _ = credential(result.case, 'browser')
     if ending == 'collision':
-        files.immutable_file(uuid4(), result.row['workspace_id'], {'id': user['id']},
+        files.immutable_file(uuid4(), result.row['data_owner'], {'id': user['id']},
                              result.row['name'], b'Existing ordinary name')
     else:
         original = files.event
@@ -366,21 +377,26 @@ def test_code_collection_dto_expiry_is_checked_after_actual_rows(result, monkeyp
 @pytest.mark.parametrize('kind', ['code', 'ordinary'])
 def test_file_access_returns_only_exact_scope_names_on_same_actor(result, monkeypatch, kind):
     from test_auth import account
-    _, hidden = account()
+    hidden_client, hidden = account()
     _, user, _ = credential(result.case, 'browser')
     shared = result.case[3]
+    project = collection(result.case[0])
+    excluded = collection(hidden_client)
     identity = result.identity
+    owner = result.row['data_owner']
     if kind == 'ordinary':
-        identity = files.immutable_file(uuid4(), result.row['workspace_id'], {'id': user['id']},
+        owner = DataOwner(UUID(user['id']), UUID(project['id']))
+        identity = files.immutable_file(uuid4(), owner, {'id': user['id']},
                                         'Synthetic ordinary metadata', b'Ordinary file')['id']
     with connection() as db:
         db.execute("UPDATE users SET name='Zulu owner' WHERE id=%s", (user['id'],))
         db.execute("UPDATE users SET name='Alpha shared' WHERE id=%s", (shared['id'],))
         db.execute("UPDATE users SET name='Excluded other scope' WHERE id=%s", (hidden['id'],))
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (result.row['workspace_id'], shared['id']))
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')", (hidden['workspace_id'], user['id']))
-        expected = db.execute('''SELECT u.id,u.name,m.role FROM memberships m JOIN users u ON u.id=m.user_id
-            WHERE m.workspace_id=%s ORDER BY u.name,u.id''', (result.row['workspace_id'],)).fetchall()
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], shared['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (excluded['id'], user['id']))
+        expected = db.execute('''SELECT id,name,'manager'::text AS role FROM users WHERE id=%s
+            UNION ALL SELECT u.id,u.name,m.role FROM project_collection_members m JOIN users u ON u.id=m.user_id
+            WHERE m.project_id=%s ORDER BY name,id''', (owner.user_id, owner.project_id)).fetchall()
     with connection(user['id']) as db:
         original = db.execute
         original("SELECT set_config('lumen.reader_probe','keep-r4',true)")
@@ -556,16 +572,21 @@ def test_code_expiry_after_actual_range_response_dto_closes_source(result, monke
 
 def test_empty_visible_member_set_never_queries_users_and_rechecks_source(result, monkeypatch):
     _, user, _ = credential(result.case, 'browser')
-    identity = files.immutable_file(uuid4(), result.row['workspace_id'], {'id': user['id']},
+    manager, manager_user = result.case[2:4]
+    project = collection(manager)
+    owner = DataOwner(manager_user['id'], UUID(project['id']))
+    with connection() as db:
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
+    identity = files.immutable_file(uuid4(), owner, {'id': manager_user['id']},
                                     'Synthetic disappearing scope', b'Ordinary file')['id']
     with connection(user['id']) as db:
         original = db.execute
         observed = []
         def execute(query, params=None, **kwargs):
-            if isinstance(query, str) and query.startswith('SELECT user_id,role FROM memberships'):
+            if isinstance(query, str) and query.startswith('SELECT user_id,role FROM lumen_data_members'):
                 with connection() as writer:
-                    writer.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',
-                                   (result.row['workspace_id'], user['id']))
+                    writer.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',
+                                   (project['id'], user['id']))
                 cursor = original(query, params, **kwargs)
                 assert cursor.fetchall() == []
                 observed.append('actual empty RLS set')

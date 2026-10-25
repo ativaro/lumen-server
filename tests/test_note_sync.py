@@ -68,12 +68,14 @@ def test_shared_notebook_requires_current_membership(isolated_database):
     path = '/bridge/notes/' + str(uuid4())
     result = a.post(path, json=dict(revision=0, title='Team', body='Shared text'))
     assert result.status_code == 200, result.text
-    share(user, person, 'editor')
+    shared = share(user, person, 'editor')
+    with connection() as db:
+        db.execute('UPDATE documents SET data_owner=%s WHERE id=%s',(shared,path.rsplit('/',1)[-1]))
     assert native.get('/bridge/note-workspaces').status_code == 404
     assert len(native.get('/bridge/notes').json()['items']) == 1
     assert native.post(path, json=dict(revision=1,title='Team',body='Member edit')).json()['applied']
     with connection() as db:
-        db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (user['workspace_id'], person['id']))
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (shared.project_id, person['id']))
     assert native.get(path).status_code == 404
     assert native.post(path, json=dict(revision=2, title='Changed', body='No')).status_code == 409
 
@@ -135,7 +137,7 @@ def test_empty_collection_sync_cas_and_scope(isolated_database):
     assert not native.post(route, json=dict(before=body["after"], after=[])).json()["applied"]
     for bad in ["../escape", "attachments", "/absolute", " bad"]:
         assert native.post(route, json=dict(before=[], after=[bad])).status_code == 422
-    assert native.get(route + "?workspace=" + str(stranger["workspace_id"])).status_code == 410
+    assert native.get(route + "?workspace=" + str(uuid4())).status_code == 410
     note = owner.post(
         "/api/documents", json=dict(title="Kept", collection="Empty")
     ).json()
@@ -148,7 +150,6 @@ def test_empty_collection_sync_cas_and_scope(isolated_database):
 
 def test_collection_rename_keeps_note_identity_and_content(isolated_database):
     owner, user = account()
-    space = str(user["workspace_id"])
     path = "/api/note-collections"
     owner.post(path, json={"collection": "Old/Empty"})
     note = owner.post(

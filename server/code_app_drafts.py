@@ -3,6 +3,7 @@ import hashlib
 import json
 from uuid import UUID, uuid5
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
@@ -261,12 +262,9 @@ def tool_test(identity:UUID,body:ToolTest,user=Depends(current_user)):
 @router.get('/{identity}/tool-usages')
 def tool_usages(identity:UUID,user=Depends(current_user)):
     from .code_flow import parse
-    from .desktop_app_session import lock
-    with connection(user['id']) as db:
-        lock(db,user,'code')
+    with connection(user['id']) as db,app_request(db,user):
         item=record(db,identity)
         if item['kind']!='tool':raise HTTPException(422,'Dieser Eintrag ist kein Werkzeug.')
         rows=db.execute("SELECT id,title,revision,definition FROM code_library WHERE kind='automation' AND NOT archived AND definition ? 'flow' ORDER BY id").fetchall()
-        result=[{k:r[k] for k in ('id','title','revision')} for r in rows if any(s.get('tool_id')==str(identity) for s in parse(r['definition']['flow']).get('steps',[]))]
-        lock(db,user,'code')
-        return result
+        result=[dict(id=str(r['id']),title=r['title'],revision=r['revision']) for r in rows if any(s.get('tool_id')==str(identity) for s in parse(r['definition']['flow']).get('steps',[]))]
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})

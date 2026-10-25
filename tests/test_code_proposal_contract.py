@@ -30,7 +30,8 @@ class ProposalContract(unittest.TestCase):
         self.assertEqual(set(examples), set(contract['triggers']))
         expected = {(kind, trigger) for kind in contract['source_kinds']
                     for trigger in ('manual', 'clock')}
-        expected |= {('file', 'file'), ('file', 'folder'), ('project', 'project')}
+        expected |= {('file', 'file'), ('file', 'folder'), ('file', 'note'), ('project', 'project'),
+                     ('message', 'message'), ('calendar', 'calendar'), ('text', 'service')}
         found = set()
         for trigger, values in examples.items():
             for value in values:

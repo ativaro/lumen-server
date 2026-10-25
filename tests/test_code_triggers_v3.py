@@ -5,6 +5,7 @@ from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.code_block_triggers import tick
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
@@ -131,13 +132,18 @@ def test_waiting_batch_does_not_starve_a_later_ready_run():
 
 def test_file_revocation_pauses_and_requires_explicit_reactivation():
     client,user=account();file=client.post('/api/files',files={'file':('explicit.txt',b'Only this file','text/plain')}).json()
+    _,manager=account();project=uuid4()
+    with connection() as db:
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Selected file project')",(project,manager['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,user['id']))
+        db.execute('UPDATE files SET data_owner=%s WHERE id=%s',(DataOwner(manager['id'],project),file['id']))
     ref=dict(id=file['id'],kind='file',revision=file['version'],mode='reference')
     item=entry(client,plan(dict(kind='file',ref=ref,trigger={'kind':'file'}),node('notify')))
     test_saved(client,item);assert enable(client,item).status_code==200
-    with connection() as db:db.execute('DELETE FROM memberships WHERE user_id=%s',(user['id'],))
+    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s',(project,user['id']))
     now=datetime.now(timezone.utc);due(item,now);tick(now)
     status=client.get('/api/code-library/'+item['id']+'/block-trigger').json();assert not status['enabled'] and status['error']
-    with connection() as db:db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'manager')",(user['workspace_id'],user['id']))
+    with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,user['id']))
     tick(now+timedelta(seconds=20));assert not client.get('/api/code-library/'+item['id']+'/block-trigger').json()['enabled']
     assert enable(client,item).status_code==200
     assert len(client.get('/api/code-library/'+item['id']+'/block-runs').json())==1

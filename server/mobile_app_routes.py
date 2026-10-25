@@ -47,7 +47,7 @@ permit('code', 'GET', '/api/code-library/app-drafts/{operation_id}')
 permit('code', 'POST', '/api/code-library/content/preview', extra=('tasks',))
 permit('code', 'GET', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/sources',
        '/api/code-library/{identity}/coding-runs', '/api/code-library/{identity}/coding-runs/{run_id}',
-       '/api/code-library/{identity}/block-trigger')
+       '/api/code-library/{identity}/block-trigger', '/api/code-library/{identity}/tool-usages')
 permit('code', 'PATCH', '/api/code-library/{identity}/block-trigger')
 permit('code', 'GET', '/api/code-library/event-catalog', '/api/code-library/event-sources')
 permit('code', 'POST', '/api/code-library/{identity}/event-test', extra=('tasks',))

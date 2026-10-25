@@ -1,6 +1,8 @@
 import hashlib
 import json
 import os
+import tempfile
+from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from server import code_project_tools as tools
@@ -46,22 +48,24 @@ def test_cancelled_or_readonly_scope_cannot_change_files(tmp_path):
     assert (tmp_path/'main.py').read_text() == 'old'
 
 
-def test_workroot_requires_explicit_marker_dedicated_filesystem_and_permissions(monkeypatch, tmp_path):
-    monkeypatch.delenv('LUMEN_CODING_WORK_ROOT', raising=False)
-    with pytest.raises(HTTPException):
-        with tools.workroot(): pass
-    monkeypatch.setenv('LUMEN_CODING_WORK_ROOT', 'fixture')
-    monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps({'fixture': {'path': str(tmp_path), 'marker':'synthetic', 'coding':True}}))
-    (tmp_path/'.lumen-storage').write_text('wrong')
-    with pytest.raises(HTTPException):
-        with tools.workroot(): pass
-    (tmp_path/'.lumen-storage').write_text('synthetic')
-    with tools.workroot() as fd: assert os.fstat(fd).st_dev == tmp_path.stat().st_dev
-    monkeypatch.setattr(tools,'system_devices',lambda:{tmp_path.stat().st_dev})
-    # A marker does not override the deployment's system-disk exclusion.
-    with pytest.raises(HTTPException):
-        with tools.workroot(): pass
-    assert sorted(p.name for p in tmp_path.iterdir()) == ['.lumen-storage']
+def test_workroot_requires_explicit_marker_dedicated_filesystem_and_permissions(monkeypatch):
+    with tempfile.TemporaryDirectory(dir=os.environ['LUMEN_TEST_SOURCE_OBJECTS']) as directory:
+        root = Path(directory)
+        monkeypatch.delenv('LUMEN_CODING_WORK_ROOT', raising=False)
+        with pytest.raises(HTTPException):
+            with tools.workroot(): pass
+        monkeypatch.setenv('LUMEN_CODING_WORK_ROOT', 'fixture')
+        monkeypatch.setenv('LUMEN_STORAGE_ROOTS', json.dumps({'fixture': {'path': str(root), 'marker':'synthetic', 'coding':True}}))
+        (root/'.lumen-storage').write_text('wrong')
+        with pytest.raises(HTTPException):
+            with tools.workroot(): pass
+        (root/'.lumen-storage').write_text('synthetic')
+        with tools.workroot() as fd: assert os.fstat(fd).st_dev == root.stat().st_dev
+        monkeypatch.setattr(tools,'system_devices',lambda:{root.stat().st_dev})
+        # A marker does not override the deployment's system-disk exclusion.
+        with pytest.raises(HTTPException):
+            with tools.workroot(): pass
+        assert sorted(p.name for p in root.iterdir()) == ['.lumen-storage']
 
 
 @pytest.mark.parametrize('name', ['a'*252+'.py', 'ä'*126+'.py'], ids=['ascii-255','utf8-255'])
