@@ -1,4 +1,4 @@
-async page => {
+async (page, themes=[['graphite',1440],['glass',1440],['atelier',1440],['midnight',1440],['graphite',900]]) => {
  const assert=(v,message)=>{if(!v)throw Error(message);};
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private fixture required');
@@ -50,11 +50,34 @@ async page => {
  await page.getByText('Datei in der privaten Projektkopie gespeichert.',{exact:true}).waitFor();
  assert(content.includes('Vollständiges Projekt'),'Editor save missing: '+JSON.stringify({content,calls:calls.filter(v=>v.path.includes('/runtime/file'))}));
  const images=[];
- for(const [theme,width] of [['graphite',1440],['glass',1440],['atelier',1440],['midnight',1440],['graphite',900]]){
+ for(const [theme,width] of themes){
   await page.setViewportSize({width,height:1000});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal clipping');
   const path='/home/user/Documents/work/output/playwright/code-native-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:"disabled"});images.push(path);
  }
+ await page.setViewportSize({width:900,height:1000});
+ const menu=page.getByRole('button',{name:'Projekte',exact:true}),dialog=page.getByRole('dialog');
+ await menu.click();await dialog.waitFor();
+ await page.keyboard.press('Escape');await dialog.waitFor({state:'hidden'});
+ assert(await menu.evaluate(element=>document.activeElement===element),'Project menu did not restore focus');
+ await menu.click();
+ const longTitle='Kleine Inventar-App mit einem langen Projektnamen für Materialverwaltung und wiederkehrende Aufgaben';
+ entries[1].title=longTitle;
+ await dialog.getByRole('button',{name:'Kleine Inventar-App',exact:true}).click();
+ await page.getByRole('heading',{name:longTitle,exact:true}).waitFor();
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Long project name clips the document');
+ await menu.click();await dialog.getByRole('button',{name:'Meine Projektverwaltung',exact:true}).click();
+ await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
+ await menu.click();
+ await page.screenshot({path:'/home/user/Documents/work/output/playwright/code-native-project-menu-900.png',fullPage:true,animations:'disabled'});
+ await dialog.getByRole('button',{name:'Neues Projekt',exact:true}).click();
+ await page.getByRole('heading',{name:'Code im Projekt',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Schließen',exact:true}).click();
+ await page.getByRole('list',{name:'Sammlungseinträge'}).waitFor();
+ await page.getByRole('button',{name:'Öffnen: Meine Projektverwaltung',exact:true}).click();
+ await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
+ await menu.click();await dialog.getByRole('button',{name:'Sammlung & Automationen',exact:true}).click();
+ await page.getByRole('list',{name:'Sammlungseinträge'}).waitFor();
  assert(!errors.length,errors.join('\n'));
- return {passed:true,apiMocked:true,customQuestion:true,projectDraftPreserved:true,fileCAS:true,images,requests:calls.length};
+ return {passed:true,apiMocked:true,customQuestion:true,projectDraftPreserved:true,fileCAS:true,narrowNavigation:true,images,requests:calls.length};
 }
