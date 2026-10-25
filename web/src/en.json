@@ -3735,7 +3735,7 @@
   "Dieser Dateityp ist nicht als Textquelle unterstützt.": "This file type is not supported as a text source.",
   "Die Datei überschreitet die Lesegrenze für dieses Format.": "The file exceeds the reading limit for this format.",
   "Die Quellenprüfung passt nicht mehr zur gewählten Datei.": "The source check no longer matches the selected file.",
-  "Öffnet einen Entwurf. Du sendest selbst.": "Opens a draft. You send it yourself.",
+  "Öffnet einen Entwurf. Du sendest selbst.": "Opens a draft. You choose when to send.",
   "Für dieses Dateiformat ist kein Lumen-Text verfügbar.": "No Lumen text source is available for this format.",
   "Dateiformat wird geprüft …": "Checking file format…",
   "Teilen": "Share",
@@ -4161,7 +4161,7 @@
   "Füge Text ein oder übernimm das Ergebnis einer Spracherkennung.": "Paste text or use a speech recognition result.",
   "Sprache & Länge": "Language & length",
   "Gewählte Texte gehen an deinen eingerichteten KI-Anbieter.": "Selected text is sent to your configured AI provider.",
-  "Zusammenfassen": "Summarise",
+  "Zusammenfassen": "Summarize",
   "Material für diesen Inhalt": "Material for this content",
   "Füge Notizen und Textdateien hinzu. Ihre Originale bleiben an ihrem Ort.": "Add notes and text files. The originals stay where they are.",
   "Dein Auftrag läuft auf dem Server weiter.": "Your task continues on the server.",
@@ -4668,5 +4668,14 @@
   "Überspringen": "Skip",
   "Weitere TCP-Verbindungen": "Additional TCP connections",
   "Verbindungsport": "Connection port",
-  "TCP-Verbindung ermöglichen": "Allow TCP connection"
+  "TCP-Verbindung ermöglichen": "Allow TCP connection",
+  "Mit Lumen …": "With Lumen…",
+  "Besprechen": "Discuss",
+  "Analysieren": "Analyze",
+  "Erklären": "Explain",
+  "Beschreiben": "Describe",
+  "Bitte analysiere diese Datei und belege deine Ergebnisse mit Fundstellen.": "Please analyze this file and cite the relevant locations.",
+  "Bitte erkläre mir den Inhalt dieser Datei verständlich.": "Please explain the contents of this file clearly.",
+  "Bitte übersetze diese Datei. Frage nach der Zielsprache, falls sie noch nicht bekannt ist.": "Please translate this file. Ask for the target language if it is not known yet.",
+  "Bitte beschreibe diese Datei. Nutze bei Bildern und PDF-Seiten auch die Seitenansicht, wenn sie für die Beschreibung nötig ist.": "Please describe this file. Inspect the actual image or PDF pages when needed."
 }

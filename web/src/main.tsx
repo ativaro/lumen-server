@@ -1014,11 +1014,11 @@ function App() {
               initialId={jump?.kind === "file" ? jump.id : undefined}
               initialFolder={jump?.kind === "folder" ? jump.id : undefined}
               openPhotos={(id) => { setJump({ id, kind: "photo" }); setPage("photos"); }}
-              summarize={(attachment) => {
+              discuss={(attachment, instruction) => {
                 if (!go("conversations")) return;
                 setSelected(null);
                 setAttachments([attachment]);
-                setPrompt(tr("Bitte fasse diese Datei zusammen."));
+                setPrompt(instruction);
               }}
               openReader={(id) => {
                 setReaderOrigin("files");
