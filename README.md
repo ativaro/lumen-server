@@ -101,7 +101,7 @@ Unterstützt werden neben JPEG und PNG unter anderem HEIC/HEIF, WebP, AVIF, JPEG
 
 Öffne PDFs mit Seitenwechsel und Zoom, lies verfügbaren Text und speichere wichtige Seiten oder Textstellen. Die Markierungen bleiben mit der konkreten Dateiversion verknüpft; das Original wird nicht verändert. Auch andere unterstützte Inhalte lassen sich aus Drive öffnen.
 
-Gescannte PDFs erhalten dadurch nicht automatisch durchsuchbaren Text. OCR, passwortgeschützte PDFs und eine layoutgetreue Übersetzung sind nicht durch den PDF-Leser abgedeckt. [Reader und Dokumentgrenzen](docs/apps.md#reader).
+Die KI-Lesewerkzeuge können PDFs, Scans, moderne Office-/OpenDocument-Dateien und Rasterbilder als Quellen lesen. Sie verwenden lokale OCR und liefern Seiten-/Zellbelege; ein bildfähiges konfiguriertes Modell kann tatsächliche Seitenansichten prüfen. Das verändert weder Originale noch deren Textebene. Dateien mit erforderlichem Öffnungspasswort bleiben geschützt. [Dokumentenlesen und Grenzen](docs/document-reading.md), [Reader](docs/apps.md#reader).
 
 ### Lumen Compose – Texte übersetzen und überarbeiten
 
