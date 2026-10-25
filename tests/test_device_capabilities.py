@@ -16,7 +16,7 @@ def test_device_rights_are_independent_and_revoked_live():
     assert native.post("/mcp/", json={}).status_code == 403
     assert native.get("/bridge/sync").json()["memories"] == []
     body = dict(
-        workspace_id=str(user["workspace_id"]),
+
         prompt="Test report",
         kind="summary",
         idempotency_key=str(uuid4()),
