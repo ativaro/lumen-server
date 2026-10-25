@@ -21,3 +21,15 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.lumen_lock_mobile_upload(uuid,text,integer,uuid,jsonb) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lumen_lock_mobile_upload(uuid,text,integer,uuid,jsonb) TO lumen_app;
+
+-- Native staged publication uses its existing exact-transfer guard without a Tasks grant.
+-- Keep the current account/device authority until the publication transaction commits.
+CREATE OR REPLACE FUNCTION public.lumen_drive_migration_upload(key uuid, device uuid)
+RETURNS TABLE(data_owner lumen_data_owner,metadata jsonb,received bigint)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+ SELECT t.data_owner,t.metadata,t.received FROM public.drive_uploads t
+ JOIN public.devices d ON d.id=t.device_id JOIN public.users u ON u.id=d.user_id
+ WHERE t.id=key AND t.user_id=public.lumen_uid() AND t.device_id=device
+ AND d.user_id=public.lumen_uid() AND d.kind='desktop' AND NOT d.revoked
+ AND u.active AND 'drive'=ANY(d.capabilities) FOR SHARE OF d,u
+$$;

@@ -1,8 +1,6 @@
 """Durable, bounded Drive chunks; Files remains responsible for the final version."""
 
 import errno
-import hashlib
-import json
 import os
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -159,10 +157,8 @@ def assert_destination(row,user,db=None):
         else:
             authorize_resume(db, row, user)
         return
-    metadata=row["metadata"]
-    destination=files.upload_destination(user, UUID(metadata["folder"]) if metadata.get("folder") else None, UUID(metadata["replaces"]) if metadata.get("replaces") else None)
-    if destination!=row["data_owner"]:
-        raise HTTPException(409,"Die Freigabe des Uploadziels wurde geändert.")
+    with (connection(user['id']) if db is None else nullcontext(db)) as visible:
+        files.staged_upload_access(visible,row,user)
 
 
 @contextmanager
@@ -212,7 +208,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         destination = files.upload_destination(user, body.folder, body.replaces)
         key = identity(user, destination, request_id)
         from .drive_binding_migration import validate_upload
-        fingerprint = hashlib.sha256(json.dumps([str(destination),body.name,str(body.folder),str(body.replaces),body.revision,body.sha256]).encode()).hexdigest()
+        fingerprint = files.upload_fingerprint(destination,body.name,body.folder,body.replaces,body.revision,body.sha256)
         validate_upload(db,user,key,fingerprint)
         if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)).fetchone()["locked"]:
             raise HTTPException(409, "Übertragung wird gerade verarbeitet. Bitte kurz warten.")
@@ -299,13 +295,15 @@ async def finish(key: UUID, user=Depends(upload_user)):
             return files.metadata(key, user)
         if row["received"] != row["size"]:
             raise HTTPException(409, "Übertragung noch unvollständig.")
-        if user.get('device_kind')=='mobile' and legacy_session(row,user):
-            from .mobile_upload_migration import completed_upload
+        if legacy_session(row,user):
+            from .drive_binding_migration import completed_upload
+            if user.get('device_kind')=='mobile':
+                from .mobile_upload_migration import completed_upload
             with connection(user['id']) as visible:
                 saved=completed_upload(visible,row)
         else:
-            from .drive_binding_migration import completed_upload
-            saved=completed_upload(db,row)
+            with connection(user['id']) as visible:
+                saved=files.staged_upload_access(visible,row,user)
         if saved is not None:
             db.execute("UPDATE drive_uploads SET completed=true,updated=now() WHERE id=%s", (key,))
             discard(key)

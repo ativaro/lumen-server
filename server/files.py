@@ -102,6 +102,23 @@ class CreateFolder(FolderName):
     parent_id: UUID | None = None
 
 
+def upload_name(value):
+    return FolderName(name=Path((value or "Datei").replace("\\", "/")).name[:200]).name
+
+
+def upload_fingerprint(owner, name, folder, replaces, revision, sha256):
+    return hashlib.sha256(json.dumps([str(owner), upload_name(name), str(folder),
+        str(replaces), revision, sha256]).encode()).hexdigest()
+
+
+def staged_upload_mime(db, owner, folder, name, mime):
+    from .photo_formats import normalize_mime
+    normalized = normalize_mime(name, mime)
+    if folder and normalized and db.execute("SELECT lumen_photo_contains(%s,%s) yes", (owner,folder)).fetchone()["yes"]:
+        return normalized
+    return mime
+
+
 class FileEdit(FolderName):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(ge=1)
@@ -151,6 +168,75 @@ def upload_destination(user, folder=None, replaces=None, legacy=None):
     if legacy is not None and legacy!=scope:
         raise HTTPException(409,"Die alte Übertragung benötigt einen ausdrücklich gewählten Zielordner. Sie wurde nicht umgeleitet.")
     return scope
+
+
+def staged_upload_access(db, stage, user, *, verified_receipt=None):
+    """Authorize the original destination or this exact transfer's published version."""
+    from .drive_sharing import write_access
+    meta = stage["metadata"]
+    owner = stage["data_owner"]
+    folder = UUID(meta["folder"]) if meta.get("folder") else None
+    replaces = UUID(meta["replaces"]) if meta.get("replaces") else None
+    from .mobile_devices import lock
+    if user.get("device_kind") == "mobile":
+        from .mobile_upload_migration import authority
+        authority(db, user)
+    if "device_id" in user and user.get("device_kind") != "mobile":
+        current = db.execute("SELECT * FROM lumen_drive_migration_upload(%s,%s)",
+            (stage["id"],user["device_id"])).fetchone()
+        if not current or (current["data_owner"],current["metadata"]) != (owner,meta):
+            raise HTTPException(403, "Die ursprüngliche Gerätefreigabe ist nicht mehr verfügbar.")
+    photo = user.get("device_kind") == "mobile" and db.execute(
+        "SELECT lumen_photo_contains(%s,%s) yes", (owner,folder)).fetchone()["yes"]
+    lock(db, user, "photos" if photo else "drive")
+    saved = db.execute("SELECT * FROM files WHERE id=%s FOR SHARE", (stage["id"],)).fetchone()
+    if saved is None:
+        if stage["completed"]:
+            raise HTTPException(409, "Das ursprüngliche Upload-Receipt ist nicht mehr verfügbar.")
+        check_folder(db, owner, folder, existing=bool(replaces))
+        mobile_folder_access(db, user, owner, folder)
+        upload_access(db, owner, folder=folder, replaces=replaces)
+        return
+    # A replacement makes its parent noncurrent in this transaction. Only the saved
+    # transfer ID, original bytes/metadata and exact parent lineage may cross that boundary.
+    name = upload_name(meta["name"])
+    fingerprints = {upload_fingerprint(value, name, folder, replaces, meta.get("revision"), meta["sha256"])
+        for value in (owner, meta.get("workspace"), meta.get("workspace_id")) if value is not None}
+    if (verified_receipt is not None and verified_receipt == saved
+            and not (meta.get("workspace") or meta.get("workspace_id"))):
+        # Historical scope-free Mobile receipts are byte checked and their full snapshot
+        # is bound to the explicit approval; their original hash cannot be reconstructed.
+        fingerprints.add(saved["upload_fingerprint"])
+    mime = staged_upload_mime(db, owner, folder, meta["name"], meta["mime"])
+    if (saved["data_owner"] != owner or saved["author_id"] != stage["user_id"]
+            or saved["purpose"] != "user" or not saved["current"] or saved["trashed"]
+            or any(saved[key] != meta[key] for key in ("size", "sha256")) or saved["name"] != name
+            or saved["size"] != stage["size"] or saved["mime"] != mime
+            or saved["upload_fingerprint"] not in fingerprints):
+        raise HTTPException(409, "Das ursprüngliche Upload-Receipt wurde verändert.")
+    moved = False
+    if saved["folder_id"] != folder:
+        from fastapi.encoders import jsonable_encoder
+        from psycopg.types.json import Jsonb
+        moved = bool(db.execute("""SELECT 1 FROM drive_binding_receipts WHERE user_id=%s
+            AND result->>'applied'='true' AND result->'files' @> %s LIMIT 1""",
+            (user["id"], Jsonb([jsonable_encoder(public_file(saved))]))).fetchone())
+        if not moved:
+            raise HTTPException(409, "Die ursprüngliche Dateizuordnung wurde verändert.")
+    if replaces:
+        previous = db.execute("SELECT * FROM files WHERE id=%s FOR SHARE", (replaces,)).fetchone()
+        if (not previous or previous["data_owner"] != owner or previous["purpose"] != "user"
+                or previous["current"] or previous["trashed"] or previous["family"] != saved["family"]
+                or previous["version"] + 1 != saved["version"] or previous["name"] != name
+                or previous["folder_id"] != saved["folder_id"]
+                or (meta.get("revision") is not None and previous["revision"] != meta["revision"] + int(moved))):
+            raise HTTPException(409, "Die ursprüngliche Dateiversion wurde verändert.")
+    elif saved["family"] != saved["id"] or saved["version"] != 1:
+        raise HTTPException(409, "Das ursprüngliche Upload-Receipt gehört zu einer anderen Version.")
+    check_folder(db, owner, saved["folder_id"], existing=True)
+    mobile_folder_access(db, user, owner, saved["folder_id"])
+    write_access(db, owner, file=saved["id"])
+    return saved
 
 
 def public_file(row):
@@ -463,14 +549,10 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
             if sha256 is not None and hasher.hexdigest() != sha256:
                 raise HTTPException(409, "Übertragungsprüfung fehlgeschlagen.")
             try:
-                name = FolderName(name=Path((file.filename or "Datei").replace("\\", "/")).name[:200]).name
+                name = upload_name(file.filename)
             except ValueError:
                 raise HTTPException(422, "Ungültiger Dateiname.") from None
-            fingerprint = hashlib.sha256(
-                json.dumps(
-                    [str(owner), name, str(folder), str(replaces), expected_revision, hasher.hexdigest()]
-                ).encode()
-            ).hexdigest()
+            fingerprint = upload_fingerprint(owner, name, folder, replaces, expected_revision, hasher.hexdigest())
             def publish(source):
                 with source, connection(user["id"]) as db:
                     from .mobile_devices import lock as lock_mobile

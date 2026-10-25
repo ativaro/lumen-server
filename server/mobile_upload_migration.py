@@ -51,9 +51,11 @@ def completed_upload(db,row):
         if row['completed']:raise HTTPException(409,'Die ursprüngliche abgeschlossene Datei ist nicht verfügbar. Keine neue Datei erstellt.')
         return None
     meta=row['metadata']
+    mime=files.staged_upload_mime(db,row['data_owner'],UUID(meta['folder']) if meta.get('folder') else None,meta['name'],meta['mime'])
     if (saved['author_id']!=row['user_id'] or saved['data_owner']!=row['data_owner']
         or saved['purpose']!='user' or not saved['current'] or saved['trashed']
-        or any(saved[key]!=meta[key] for key in ('name','size','mime','sha256'))
+        or saved['name']!=files.upload_name(meta['name'])
+        or any(saved[key]!=meta[key] for key in ('size','sha256')) or saved['mime']!=mime
         or str(saved['folder_id'])!=str(meta.get('folder'))
         or not re.fullmatch('[a-f0-9]{64}',saved['upload_fingerprint'] or '')):
         raise HTTPException(409,'Die ursprüngliche Datei wurde verändert. Keine neue Datei erstellt.')
@@ -69,14 +71,16 @@ def completed_upload(db,row):
     return saved
 
 
-def resource(db,row,user):
+def resource(db,row,user,*,completed_snapshot=None,review=False):
     meta=row['metadata']
     folder=UUID(meta['folder']) if meta.get('folder') else None
     files.mobile_folder_access(db,user,row['data_owner'],folder)
     if db.execute('SELECT lumen_data_role(%s) role',(row['data_owner'],)).fetchone()['role'] in ('manager','editor'):
         db.execute('SELECT lumen_lock_data_owner(%s,true)',(row['data_owner'],))
-    files.upload_access(db,row['data_owner'],folder=folder,
-                        replaces=UUID(meta['replaces']) if meta.get('replaces') else None)
+    saved=completed_upload(db,row)
+    verified=saved if review or (saved is not None and digest(saved)==completed_snapshot) else None
+    files.staged_upload_access(db,row,user,verified_receipt=verified)
+    return saved
 
 
 def proof(db,row,user,revision):
@@ -84,7 +88,7 @@ def proof(db,row,user,revision):
 
 
 def authorize_resume(db,row,user,fingerprint=None):
-    revision=authority(db,user);resource(db,row,user)
+    revision=authority(db,user)
     fingerprint=fingerprint or user.get('upload_approval')
     if not re.fullmatch('[a-f0-9]{64}',fingerprint or ''):
         raise HTTPException(409,'Die konkrete Bestätigung dieser Übertragung fehlt. Erneut prüfen.')
@@ -94,8 +98,8 @@ def authorize_resume(db,row,user,fingerprint=None):
         (user['id'],user['device_id'],fingerprint,str(row['id']),proof(db,row,user,revision))).fetchone()
     if not approved:raise HTTPException(409,'Diese ältere Mobile-Übertragung zuerst prüfen und ausdrücklich bestätigen.')
     authority(db,user,revision,approved)
-    saved=completed_upload(db,row)
     expected=approved['result']['mobile_resume'].get('completed_file')
+    saved=resource(db,row,user,completed_snapshot=expected)
     if expected is not None and (saved is None or digest(saved)!=expected):
         raise HTTPException(409,'Das bestätigte ursprüngliche Datei-Receipt wurde verändert.')
     authority(db,user,revision,approved)
@@ -119,8 +123,7 @@ def original(request_id,user):
 def inspect(db,row,expected,user,revision):
     if any(row['metadata'].get(k)!=v for k,v in expected.model_dump().items()):
         raise HTTPException(409,'Die lokale Datei stimmt nicht mit dem ursprünglichen Serverauftrag überein.')
-    resource(db,row,user)
-    saved=completed_upload(db,row)
+    saved=resource(db,row,user,review=True)
     if saved is not None and row['received']!=row['size']:
         raise HTTPException(409,'Die ursprüngliche Veröffentlichung ist nicht eindeutig.')
     folder=None

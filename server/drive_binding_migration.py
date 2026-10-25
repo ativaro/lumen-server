@@ -110,12 +110,12 @@ def completed_upload(db, row):
         return None
     meta = row["metadata"]
     old = legacy_upload_scope(drive_uploads.Upload.model_validate({k:v for k,v in meta.items() if k != "request_id"}))
-    fingerprints = {hashlib.sha256(json.dumps([str(owner),meta["name"],str(meta.get("folder")),
-        str(meta.get("replaces")),meta.get("revision"),meta["sha256"]]).encode()).hexdigest()
+    fingerprints = {files.upload_fingerprint(owner,meta["name"],meta.get("folder"),
+        meta.get("replaces"),meta.get("revision"),meta["sha256"])
         for owner in (row["data_owner"], old) if owner is not None}
     if (saved["data_owner"] != row["data_owner"] or saved["purpose"] != "user" or not saved["current"]
             or saved["trashed"] or saved["sha256"] != meta["sha256"] or saved["size"] != row["size"]
-            or saved["name"] != meta["name"] or saved["upload_fingerprint"] not in fingerprints):
+            or saved["name"] != files.upload_name(meta["name"]) or saved["upload_fingerprint"] not in fingerprints):
         raise HTTPException(409, "Das ursprüngliche Upload-Receipt wurde verändert. Keine neue Datei erstellt.")
     return saved
 
@@ -129,9 +129,7 @@ def authorize_resume(db, row, user):
         raise HTTPException(403, "Die ursprüngliche Gerätefreigabe ist nicht mehr verfügbar.")
     access(user, row["data_owner"], True)
     db.execute("SELECT lumen_lock_data_owner(%s,true)", (row["data_owner"],))
-    files.upload_access(db, row["data_owner"],
-                        folder=UUID(row["metadata"]["folder"]) if row["metadata"].get("folder") else None,
-                        replaces=UUID(row["metadata"]["replaces"]) if row["metadata"].get("replaces") else None)
+    files.staged_upload_access(db, row, user)
     approved = db.execute(
         """SELECT 1 FROM drive_binding_receipts WHERE user_id=%s AND device_id=%s
         AND result->'resume_upload'->>'id'=%s AND result->'resume_upload'->>'proof'=%s LIMIT 1""",
@@ -256,18 +254,8 @@ def inspect(db, body, user):
             )
         if row and row["metadata"] != meta:
             raise HTTPException(409, "Der gespeicherte Upload-Body stimmt nicht mit dem Server überein.")
-        fingerprint = hashlib.sha256(
-            json.dumps(
-                [
-                    str(target),
-                    item.body.name,
-                    str(item.body.folder),
-                    str(item.body.replaces),
-                    item.body.revision,
-                    item.body.sha256,
-                ]
-            ).encode()
-        ).hexdigest()
+        fingerprint = files.upload_fingerprint(target,item.body.name,item.body.folder,
+            item.body.replaces,item.body.revision,item.body.sha256)
         if completed:
             if (
                 completed["data_owner"] != target
@@ -276,9 +264,8 @@ def inspect(db, body, user):
                 or completed["trashed"]
                 or completed["upload_fingerprint"] not in {
                     fingerprint,
-                    hashlib.sha256(json.dumps([str(body.legacy_target), item.body.name,
-                        str(item.body.folder), str(item.body.replaces), item.body.revision,
-                        item.body.sha256]).encode()).hexdigest(),
+                    files.upload_fingerprint(body.legacy_target,item.body.name,item.body.folder,
+                        item.body.replaces,item.body.revision,item.body.sha256),
                 }
             ):
                 raise HTTPException(
@@ -539,18 +526,8 @@ def apply(identity: UUID, body: Apply, user=Depends(device_user)):
                 elif upload.get("replacement_revision"):
                     next_body["revision"] = upload["replacement_revision"]
                 upload["next_body"] = next_body
-                upload["approved_upload_fingerprint"] = hashlib.sha256(
-                    json.dumps(
-                        [
-                            str(target),
-                            next_body["name"],
-                            str(next_body["folder"]),
-                            str(next_body["replaces"]),
-                            next_body["revision"],
-                            next_body["sha256"],
-                        ]
-                    ).encode()
-                ).hexdigest()
+                upload["approved_upload_fingerprint"] = files.upload_fingerprint(target,next_body["name"],
+                    next_body["folder"],next_body["replaces"],next_body["revision"],next_body["sha256"])
             result = jsonable_encoder(
                 dict(
                     applied=True,
