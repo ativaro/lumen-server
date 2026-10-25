@@ -1,7 +1,7 @@
 import { uploadDrive } from "./drive-upload";
 import { AppIcon } from "./app-icon";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info } from "lucide-react";
+import { Folder, FolderPlus, Upload, Download, Search, Star, Clock, Trash2, List, LayoutGrid, ArrowLeft, Pencil, Share2, X, FileText, Image, Server, RotateCcw, RefreshCw, Sparkles, BookOpen, ExternalLink, MoreHorizontal, Info, ChevronRight } from "lucide-react";
 import { api, type Profile } from "./api";
 import { tr, locale } from "./i18n";
 import { inPhotoLibrary, type PhotoLibrary } from "./photo-settings";
@@ -21,6 +21,14 @@ const textFile = (f: FileRow) => ["text/plain", "text/markdown", "application/js
 const bytes = (n: number) => n < 1024 ? n + " B" : n < 1024 ** 2 ? (n / 1024).toFixed(1) + " KB" : n < 1024 ** 3 ? (n / 1024 ** 2).toFixed(1) + " MB" : (n / 1024 ** 3).toFixed(1) + " GB";
 const date = (s: string) => new Date(s).toLocaleDateString(locale(), { day: "2-digit", month: "short" });
 const url = (f: FileRow) => "/api/files/" + f.id + "/content";
+const lumenFileActions = [
+  ["Besprechen", ""],
+  ["Zusammenfassen", "Bitte fasse diese Datei zusammen."],
+  ["Analysieren", "Bitte analysiere diese Datei und belege deine Ergebnisse mit Fundstellen."],
+  ["Erklären", "Bitte erkläre mir den Inhalt dieser Datei verständlich."],
+  ["Übersetzen", "Bitte übersetze diese Datei. Frage nach der Zielsprache, falls sie noch nicht bekannt ist."],
+  ["Beschreiben", "Bitte beschreibe diese Datei. Nutze bei Bildern und PDF-Seiten auch die Seitenansicht, wenn sie für die Beschreibung nötig ist."],
+] as const;
 type MenuTarget = { id: string; opener: HTMLElement; x: number; y: number };
 
 function FileMenu({ target, close, children }: { target: MenuTarget; close: () => void; children: ReactNode }) {
@@ -44,18 +52,21 @@ function FileMenu({ target, close, children }: { target: MenuTarget; close: () =
     onClick={event => { if ((event.target as HTMLElement).closest('[role="menuitem"]')) { ref.current?.hidePopover(); close(); } }}
     onKeyDown={event => {
       if (event.key === "Tab") { ref.current?.hidePopover(); close(); return; }
+      const group = (document.activeElement as HTMLElement)?.closest("details");
+      if (group && event.key === "ArrowRight") { event.preventDefault(); group.open = true; group.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus(); return; }
+      if (group && event.key === "ArrowLeft") { event.preventDefault(); group.open = false; group.querySelector("summary")?.focus(); return; }
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
       event.preventDefault();
-      const items = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)')];
+      const items = [...ref.current!.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled), summary')].filter(item => item.getClientRects().length);
       const current = items.indexOf(document.activeElement as HTMLElement);
       const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (current + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
       items[next]?.focus();
     }}>{children}</div>;
 }
 
-export function Files({ initialId, initialFolder, openReader, openPhotos, summarize }: {
+export function Files({ initialId, initialFolder, openReader, openPhotos, discuss }: {
   canCreate: boolean; action: (fn: () => Promise<unknown>) => Promise<void>; initialId?: string; initialFolder?: string;
-  openPhotos: (id: string) => void; openReader: (id: string) => void; summarize: (attachment: Attachment) => void;
+  openPhotos: (id: string) => void; openReader: (id: string) => void; discuss: (attachment: Attachment, prompt: string) => void;
 }) {
   const [account, setAccount] = useState<Profile | null>(null);
   const [photoLibraries, setPhotoLibraries] = useState<PhotoLibrary[]>([]);
@@ -253,9 +264,10 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, summar
     {!f.trashed && <><button role="menuitem" onClick={() => photoInLibrary(f) ? openPhotos(f.id) : openReader(f.id)}>{photoInLibrary(f) ? <Image size={17}/> : <BookOpen size={17}/>}{tr(photoInLibrary(f) ? "In Photos öffnen" : "In Lumen Reader öffnen")}</button>
       {photoInLibrary(f) && <button role="menuitem" onClick={() => openReader(f.id)}><BookOpen size={17}/>{tr("In Lumen Reader öffnen")}</button>}</>}
     <a role="menuitem" href={url(f)}><Download size={17}/>{tr("Herunterladen")}</a>
-    {!f.trashed && <button role="menuitem" aria-label={tr("Mit Lumen zusammenfassen")} aria-describedby="drive-source-capability" disabled={busy || currentCapability?.value?.supported !== true} onClick={() => {
-      if (currentCapability?.value?.supported === true) summarize({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name});
-    }}><Sparkles size={17}/><span>{tr("Mit Lumen zusammenfassen")}<small id="drive-source-capability">{tr(capabilityHint)}</small></span></button>}
+    {!f.trashed && <details><summary><Sparkles size={17}/><span>{tr("Mit Lumen …")}<small>{tr(capabilityHint)}</small></span><ChevronRight size={15}/></summary>
+      <div role="group" aria-label={tr("Mit Lumen …")}>{lumenFileActions.map(([label, instruction]) => <button key={label} role="menuitem" disabled={busy || currentCapability?.value?.supported !== true}
+        onClick={() => { if (currentCapability?.value?.supported === true) discuss({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}, tr(instruction)); }}>{tr(label)}</button>)}</div>
+    </details>}
     <hr/>
     {!f.trashed && <>
       <button role="menuitem" disabled={busy} onClick={() => show("share", f)}><Share2 size={17}/>{tr("Teilen")}</button>
