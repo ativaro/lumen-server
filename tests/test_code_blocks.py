@@ -59,11 +59,11 @@ def test_real_ai_task_retry_input_and_saved_plan_fence(monkeypatch):
 def test_pdf_limits_and_text_layer():
     import io
     from pypdf import PdfWriter
-    from server.code_pdf import extract
+    from server.resource_text import extract as document_extract
     from fastapi import HTTPException
     writer=PdfWriter();writer.add_blank_page(width=100,height=100);out=io.BytesIO();writer.write(out)
-    with pytest.raises(HTTPException):extract(out.getvalue())
-    with pytest.raises(HTTPException):extract(b'not pdf')
+    with pytest.raises(HTTPException):document_extract(out.getvalue(),'pdf')
+    with pytest.raises(HTTPException):document_extract(b'not pdf','pdf')
 
 
 def test_new_common_source_kind_has_explicit_legacy_capability_error():
