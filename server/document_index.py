@@ -26,7 +26,7 @@ def matches(db, identities, query):
           AND search @@ websearch_to_tsquery('simple',%s)
         ) SELECT s.file_id,s.offset_start,coalesce(b.location,'{}') AS location,
         ts_headline('simple',s.payload->>'text',websearch_to_tsquery('simple',%s),
-                    'StartSel=, StopSel=, MaxWords=28, MinWords=10') AS snippet
+                    'StartSel="", StopSel="", MaxWords=28, MinWords=10') AS snippet
         FROM hits s LEFT JOIN LATERAL (
           SELECT block->'location' AS location FROM jsonb_array_elements(s.payload->'blocks') block
           WHERE to_tsvector('simple',substring(s.payload->>'text'

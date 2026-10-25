@@ -119,7 +119,7 @@ def test_content_search_preview_settings_and_source_changes(isolated_database):
     assert found.status_code == 200, found.text
     rows = found.json()
     assert [row["id"] for row in rows] == [str(file["id"])]
-    assert "Alpine" in rows[0]["matches"][0]["snippet"]
+    assert "contractor Alpine signed" in rows[0]["matches"][0]["snippet"]
     assert "offset=0" in rows[0]["matches"][0]["open_url"]
     assert other.get("/api/drive/documents/search", params={"query": "Alpine"}).json() == []
     path = f"/api/drive/documents/{file['id']}/content?revision=1"
