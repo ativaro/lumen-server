@@ -1,0 +1,6 @@
+.lumen-symbol { position: relative; display: inline-block; flex-shrink: 0; }
+.lumen-symbol::before, .lumen-symbol::after { content: ""; position: absolute; inset: 0; mask-position: center; mask-size: contain; mask-repeat: no-repeat; }
+.lumen-symbol::before { mask-image: url("/app-icons/ui/halo.svg"); background: linear-gradient(135deg, var(--icon-shine), var(--icon-ring) 35%, var(--icon-edge)); }
+.lumen-symbol::after { mask-image: var(--symbol-glyph); background: var(--icon-ink); }
+.lumen-halo { display: inline-flex; width: var(--halo-size); height: var(--halo-size); }
+.lumen-halo > .lumen-symbol { width: 100% !important; height: 100% !important; }
