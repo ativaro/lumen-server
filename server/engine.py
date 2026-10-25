@@ -402,9 +402,12 @@ def assistant_messages(payload):
         yield info, text
 
 
-async def _structured_response(url, password, session, payload, check, cfg, deadline=None, delete_session=False):
-    deadline = deadline or time.monotonic() + 180
-    async with httpx.AsyncClient(base_url=url, auth=("opencode", password), timeout=180) as client:
+async def session_response(url, password, session, payload, check, cfg, deadline=None, delete_session=False, headers=None):
+    if deadline is None:
+        deadline = time.monotonic() + 180
+    async with httpx.AsyncClient(base_url=url, auth=("opencode", password) if password else None,
+                                timeout=None if deadline is False else 180,
+                                **({'headers': headers} if headers else {})) as client:
         pending = None
         try:
             check()
@@ -413,10 +416,10 @@ async def _structured_response(url, password, session, payload, check, cfg, dead
                 check()
                 if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
                     raise RuntimeError("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben.")
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                remaining = deadline - time.monotonic() if deadline is not False else None
+                if remaining is not None and remaining <= 0:
                     raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
-                done, _ = await asyncio.wait({pending}, timeout=min(1, remaining))
+                done, _ = await asyncio.wait({pending}, timeout=min(1, remaining) if remaining is not None else 1)
                 check()
                 if done:
                     return pending.result()
@@ -579,7 +582,7 @@ def respond(task, context, check, progress=None):
         try:
             reply = (
                 asyncio.run(
-                    _structured_response(
+                    session_response(
                         url, password, session, payload, check, cfg, learning_deadline,
                         delete_session=learning or task.get("_ephemeral", False),
                     )

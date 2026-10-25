@@ -165,7 +165,7 @@ class EngineCancellationTests(unittest.TestCase):
             n
             for n in ast.parse(path.read_text()).body
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name in ("respond", "assistant_messages", "_structured_response")
+            and n.name in ("respond", "assistant_messages", "session_response")
         ]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "server/engine.py", "exec"), self.namespace)
 
@@ -274,7 +274,7 @@ class EngineCancellationTests(unittest.TestCase):
 
         with self.assertRaises(Cancelled):
             asyncio.run(
-                self.namespace["_structured_response"]("synthetic", "synthetic", "session", {}, check, {})
+                self.namespace["session_response"]("synthetic", "synthetic", "session", {}, check, {})
             )
         self.assertFalse(self.started.is_set())
         self.assertTrue(self.aborted.is_set())
@@ -296,7 +296,7 @@ class EngineCancellationTests(unittest.TestCase):
         self.namespace["provider_origin_allowed"] = lambda origin: False
         with self.assertRaisesRegex(RuntimeError, "nicht mehr"):
             asyncio.run(
-                self.namespace["_structured_response"](
+                self.namespace["session_response"](
                     "synthetic", "synthetic", "session", {}, lambda: None, {"base_url": "synthetic"}
                 )
             )

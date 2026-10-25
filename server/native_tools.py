@@ -21,10 +21,10 @@ import uvicorn
 from . import assistant_tools
 
 @contextmanager
-def binding(task, check, *, learning=None):
+def binding(task, check, *, learning=None, provider=None):
     task = deepcopy(task)
     remote = dict(entries={}, refs=[], ports=[])
-    if learning is None:
+    if learning is None and task.get('_code_project') is not True:
         from . import remote_mcp
         remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
@@ -37,7 +37,7 @@ def binding(task, check, *, learning=None):
         if not active or failure:
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
-        if learning is None:
+        if learning is None and task.get('_code_project') is not True:
             remote_mcp.check(task, remote["refs"])
 
     validate()
@@ -67,12 +67,12 @@ def binding(task, check, *, learning=None):
                     raise RuntimeError("Wiederholter Aufruf mit abweichenden Parametern.")
                 return row["result"]
             if (
-                assistant_tools.TOOLS[name]["writes"]
+                assistant_tools.TOOLS[name]["writes"] and task.get('_code_project') is not True
                 and row["name"] == name
                 and row["arguments"] == arguments
             ):
                 raise RuntimeError("Eine schreibende Werkzeugausführung wird nicht automatisch wiederholt.")
-        if len(rows) >= 12:
+        if len(rows) >= 12 and task.get('_code_project') is not True:
             raise RuntimeError("Maximal zwölf Werkzeugaufrufe pro Auftrag.")
         result = assistant_tools.execute(task, name, arguments, call_id, validate)
         if isinstance(result, dict) and result.get("uncertain"):
@@ -133,10 +133,17 @@ def binding(task, check, *, learning=None):
     async def app(scope, receive, send):
         if scope["type"] == "http":
             headers = dict(scope["headers"])
-            if not active or not secrets.compare_digest(
-                headers.get(b"authorization", b""), ("Bearer " + token).encode()
-            ):
+            authorized = secrets.compare_digest(headers.get(b"authorization", b""), ("Bearer " + token).encode())
+            if scope['path'].startswith('/model/') and provider is not None:
+                authorized |= any(secrets.compare_digest(headers.get(name, b''), token.encode())
+                                  for name in (b'x-api-key', b'api-key', b'x-goog-api-key'))
+            if not active or not authorized:
                 await Response(status_code=401)(scope, receive, send)
+                return
+            if scope['path'].startswith('/model/') and provider is not None:
+                from .code_model_proxy import forward
+                response = await forward(Request(scope, receive), provider, validate)
+                await response(scope, receive, send)
                 return
             if scope["path"].startswith("/remote/"):
                 ref = next((r for r in remote["refs"] if scope["path"] == "/remote/"+r["id"]
