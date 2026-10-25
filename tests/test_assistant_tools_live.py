@@ -17,7 +17,7 @@ def test_model_discovers_and_reads_server_note(live_engine):  # noqa: F811
     response = client.post(
         "/api/documents",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
+
             title="Werkzeugprobe",
             body="Der Prüfwert lautet " + marker,
             ai_allowed=True,
@@ -27,7 +27,7 @@ def test_model_discovers_and_reads_server_note(live_engine):  # noqa: F811
     task = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
+
             prompt="Suche meine freigegebene Notiz Werkzeugprobe, lies sie und nenne mir den Prüfwert daraus.",
             idempotency_key=str(uuid4()),
         ),
@@ -49,7 +49,7 @@ def test_model_uses_server_metrics_for_english_request(live_engine):  # noqa: F8
     task = client.post(
         "/api/tasks",
         json=dict(
-            workspace_id=str(user["workspace_id"]),
+
             prompt="Check the actual RAM usage of this server and report it briefly.",
             idempotency_key=str(uuid4()),
         ),
