@@ -9,7 +9,7 @@ from server.db import connection
 
 
 def task(user, device=None):
-    return dict(actor_id=user['id'], workspace_id=user['workspace_id'], attachments=[], tool_device_id=device)
+    return dict(actor_id=user['id'], data_owner=user['data_owner'], attachments=[], tool_device_id=device)
 
 
 def read(user, app, device=None):
