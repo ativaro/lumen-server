@@ -35,12 +35,6 @@ export async function api<T = any>(
     );
   return data;
 }
-export type Space = {
-  id: string;
-  title: string;
-  role: string;
-  private: boolean;
-};
 export type Profile = {
   installation_pending?: boolean;
   user: {
