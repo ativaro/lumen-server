@@ -1,6 +1,7 @@
 """Explicit native material capture is idempotent, current and account bound."""
 from uuid import uuid4
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 from test_desktop_project_chat import environment
 
@@ -36,7 +37,7 @@ def test_capture_rejects_revoked_grants_and_non_drive_reference_without_writes()
 def test_capture_links_the_exact_drive_version_without_copying_file_content():
     from server.files import immutable_file
     owner,user,device,native,app,project,note=environment(('projects','drive'))
-    source=immutable_file(uuid4(),user['workspace_id'],user,'Lumen Original.txt',b'Original file stays untouched','text/plain')
+    source=immutable_file(uuid4(),DataOwner(user['id']),user,'Lumen Original.txt',b'Original file stays untouched','text/plain')
     request=body(project);request['files']=[dict(kind='file',id=str(source['id']),revision=source['version'])]
     response=app.post('/api/project-collections/'+project['id']+'/capture',json=request)
     assert response.status_code==200,response.text

@@ -10,6 +10,7 @@ from test_auth import account
 from test_mobile_audio import scopes
 from test_mobile_scopes import paired_mobile
 from server.db import connection
+from server.data_ownership import DataOwner
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
@@ -28,7 +29,7 @@ def event(user, kind, payload, *, project=None):
             from server.project_collections import changed
             changed(db, project, payload)
         else:
-            publish(db, user['workspace_id'], kind, payload)
+            publish(db, DataOwner(user['id']), kind, payload)
         return db.execute('SELECT max(id) AS id FROM events').fetchone()['id']
 
 
@@ -70,7 +71,7 @@ def test_replay_gap_future_and_filtered_cursor_are_bounded():
     with connection(user['id']) as db:
         from server.content import event as publish
         for _ in range(202):
-            publish(db, user['workspace_id'], 'private.ignored', {'body': 'never read'})
+            publish(db, DataOwner(user['id']), 'private.ignored', {'body': 'never read'})
     result = frames(mobile, start, initial['revision'])
     assert len(result['frames']) == 1 and result['frames'][0]['event'] == 'reset'
     assert result['frames'][0]['data']['reason'] == 'gap'
@@ -81,8 +82,8 @@ def test_resource_scope_and_task_sources_rechecked(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user, mobile, identity = paired_mobile()
     from server.files import immutable_file
-    drive = immutable_file(uuid4(), user['workspace_id'], user, 'Drive.wav', b'synthetic')
-    photo = immutable_file(uuid4(), user['workspace_id'], user, 'Locked.jpg', b'synthetic')
+    drive = immutable_file(uuid4(), DataOwner(user['id']), user, 'Drive.wav', b'synthetic')
+    photo = immutable_file(uuid4(), DataOwner(user['id']), user, 'Locked.jpg', b'synthetic')
     with connection() as db:
         db.execute("UPDATE files SET purpose='photo_locked' WHERE id=%s", (photo['id'],))
     job = owner.post('/api/media/script', json=dict(mode='radio', text='text', idempotency_key=str(uuid4()))).json()
@@ -210,7 +211,7 @@ def test_file_purpose_grants_and_expired_session_fail_closed(monkeypatch, tmp_pa
     owner, user, mobile, identity = paired_mobile()
     objects = {}
     for purpose in ('note_asset', 'task_result', 'context'):
-        item = immutable_file(uuid4(), user['workspace_id'], user, purpose+'.txt', b'synthetic')
+        item = immutable_file(uuid4(), DataOwner(user['id']), user, purpose+'.txt', b'synthetic')
         with connection() as db:
             db.execute('UPDATE files SET purpose=%s WHERE id=%s', (purpose, item['id']))
         objects[purpose] = str(item['id'])

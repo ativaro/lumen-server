@@ -9,11 +9,12 @@ from uuid import UUID, uuid4
 import pytest
 from psycopg.errors import LockNotAvailable
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.files import immutable_file
 from test_auth import account
 from test_desktop_app_session import paired
 from test_desktop_app_scopes import app_client
-from test_project_collections import create
+from test_project_collections import create, shared_project
 
 
 def areas(owner, device, values):
@@ -37,7 +38,7 @@ def material(request, monkeypatch, tmp_path, isolated_database):
     elif kind == 'file':
         with connection() as db:
             db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
-        row = immutable_file(uuid4(), user['workspace_id'], user, 'Source.txt', b'Bound source content', 'text/plain')
+        row = immutable_file(uuid4(), DataOwner(user['id']), user, 'Source.txt', b'Bound source content', 'text/plain')
         ref = dict(id=str(row['id']), kind=kind, revision=row['version'])
         linked = ref['id']
     else:
@@ -56,6 +57,19 @@ def material(request, monkeypatch, tmp_path, isolated_database):
 
 def endpoint(project):
     return '/api/project-collections/' + project['id'] + '/source-preview'
+
+
+def shared_source(material, role='reader'):
+    _, user, _, _, _, _, ref, *_ = material
+    _, manager = account()
+    source = shared_project(manager, user, role)
+    table = {'note': 'documents', 'file': 'files', 'conversation': 'tasks'}[ref['kind']]
+    key = 'family' if ref['kind'] == 'file' else 'id'
+    with connection() as db:
+        db.execute('UPDATE ' + table + ' SET data_owner=%s WHERE ' + key + '=%s', (source['data_owner'], ref['id']))
+        if ref['kind'] == 'conversation':
+            ref['revision'] = db.execute('SELECT context_revision FROM tasks WHERE id=%s', (ref['id'],)).fetchone()['context_revision']
+    return source
 
 
 def test_scoped_preview_reuses_source_evidence_without_global_content_access(material):
@@ -191,7 +205,7 @@ def test_current_version_identity_is_not_replaced_by_family_or_old_link(material
     owner, user, device, native, client, project, ref, area, linked = material
     with connection() as db:
         db.execute('UPDATE files SET current=false WHERE id=%s', (ref['id'],))
-    newer = immutable_file(uuid4(), user['workspace_id'], user, 'Source.txt', b'New version content', 'text/plain')
+    newer = immutable_file(uuid4(), DataOwner(user['id']), user, 'Source.txt', b'New version content', 'text/plain')
     with connection() as db:
         db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s', (ref['id'], newer['id']))
     current = {'id': str(newer['id']), 'kind': 'file', 'revision': 2}
@@ -236,6 +250,8 @@ def test_folder_membership_is_current_and_cannot_reach_unlinked_files(material):
 def test_rights_removal_after_last_metadata_waits_for_reader_commit(material, monkeypatch, mode):
     from server import context
     owner, user, device, native, client, project, ref, area, linked = material
+    if mode == 'source_acl':
+        source = shared_source(material, 'editor')
     if mode == 'membership':
         other, person = account()
         project = create(other)
@@ -274,7 +290,7 @@ def test_rights_removal_after_last_metadata_waits_for_reader_commit(material, mo
             elif mode == 'membership':
                 db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (project['id'], user['id']))
             elif mode == 'source_acl':
-                db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (user['workspace_id'], user['id']))
+                db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (source['id'], user['id']))
             elif ref['kind'] == 'note':
                 db.execute('UPDATE documents SET ai_allowed=false WHERE id=%s', (ref['id'],))
             elif ref['kind'] == 'file':
@@ -309,12 +325,12 @@ def test_rights_removal_after_last_metadata_waits_for_reader_commit(material, mo
 def test_project_and_source_readers_keep_read_authority_without_write_policies(material):
     owner, user, device, native, client, project, ref, area, linked = material
     other, person = account()
+    shared_source(material)
     project = create(other)
     with connection() as db:
         db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
         db.execute('INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s)',
                    (project['id'], ref['kind'], linked))
-        db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (user['workspace_id'], user['id']))
     result = client.post(endpoint(project), json=ref)
     assert result.status_code == 200 and 'Bound source content' in result.text, result.text
     assert owner.put('/api/project-collections/' + project['id'], json={
@@ -347,8 +363,8 @@ def test_source_fence_stays_held_while_preparing_the_returned_evidence(material,
 @pytest.fixture
 def family_material(material):
     owner, user, device, native, client, project, ref, area, linked = material
-    second = immutable_file(UUID(int=1), user['workspace_id'], user, 'Old.txt', b'Old anchor', 'text/plain')
-    head = immutable_file(uuid4(), user['workspace_id'], user, 'Current.txt', b'Current family content', 'text/plain')
+    second = immutable_file(UUID(int=1), DataOwner(user['id']), user, 'Old.txt', b'Old anchor', 'text/plain')
+    head = immutable_file(uuid4(), DataOwner(user['id']), user, 'Current.txt', b'Current family content', 'text/plain')
     with connection() as db:
         db.execute('UPDATE files SET current=false WHERE id IN (%s,%s)', (linked, second['id']))
         for identity, version in ((second['id'], 2), (head['id'], 3)):
@@ -427,11 +443,10 @@ def test_family_preview_holds_the_selected_anchor_and_link(family_material, monk
 @pytest.mark.parametrize('material', ['file'], indirect=True)
 @pytest.mark.parametrize('mutation', ['link_aba', 'anchor_delete', 'family', 'scope'])
 def test_family_anchor_changed_while_waiting_cannot_publish(family_material, mutation):
-    from test_project_collections import legacy_storage
     material, ref, first, second = family_material
     owner, user, device, native, client, project, *_ = material
     _, person = account()
-    scope = legacy_storage(user, person)
+    scope = shared_project(user, person)
     with connection() as db:
         db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND resource_id<>%s", (project['id'], first))
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -447,12 +462,12 @@ def test_family_anchor_changed_while_waiting_cannot_publish(family_material, mut
             elif mutation == 'family':
                 writer.execute('UPDATE files SET family=%s WHERE id=%s', (uuid4(), first))
             else:
-                writer.execute('UPDATE files SET workspace_id=%s WHERE id=%s', (scope['id'], first))
+                writer.execute('UPDATE files SET data_owner=%s WHERE id=%s', (scope['data_owner'], first))
         result = preview.result(timeout=5)
     assert result.status_code in (403, 404, 409) and 'Current family content' not in result.text, result.text
     with connection(user['id']) as db:
         assert db.execute('SELECT id FROM files WHERE id=%s', (ref['id'],)).fetchone()
-        assert db.execute('SELECT id FROM workspaces WHERE id=%s', (scope['id'],)).fetchone()
+        assert db.execute('SELECT id FROM project_collections WHERE id=%s', (scope['id'],)).fetchone()
     if mutation == 'link_aba':
         assert client.post(endpoint(project), json=ref).status_code == 200
 
@@ -482,12 +497,12 @@ def test_family_preview_allows_another_target_and_readers(material, monkeypatch,
     owner, user, device, native, client, project, ref, area, first = material
     target = configure(owner, user, monkeypatch, tmp_path, 'filesystem')
     owner.put('/api/storage/classes/data', json={'target_id': target}).raise_for_status()
-    head = immutable_file(uuid4(), user['workspace_id'], user, 'Current.txt', b'New target content', 'text/plain')
+    head = immutable_file(uuid4(), DataOwner(user['id']), user, 'Current.txt', b'New target content', 'text/plain')
     with connection() as db:
         db.execute('UPDATE files SET current=false WHERE id=%s', (first,))
         db.execute('UPDATE files SET family=%s,version=2 WHERE id=%s', (first, head['id']))
         original = db.execute('SELECT storage_target FROM files WHERE id=%s', (first,)).fetchone()
         assert original['storage_target'] != head['storage_target']
-        db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (user['workspace_id'], user['id']))
+    shared_source(material)
     result = client.post(endpoint(project), json=dict(id=str(head['id']), kind='file', revision=2))
     assert result.status_code == 200 and result.json()['text'] == 'New target content', result.text

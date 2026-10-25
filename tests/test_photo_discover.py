@@ -1,4 +1,5 @@
-from legacy_photo_fixtures import shared_library, revoke
+from photo_fixtures import private_owner
+from photo_fixtures import shared_library, revoke
 from uuid import uuid4
 from copy import deepcopy
 import pytest
@@ -36,13 +37,13 @@ def setup(monkeypatch, tmp_path):
 def test_discover_filters_corrections_retry_and_cross_workspace(setup, monkeypatch):
     owner, user = account()
     stranger, other = account()
-    a = upload(owner, user["workspace_id"])
-    b = upload(owner, user["workspace_id"], "Second.png")
-    hidden = upload(stranger, other["workspace_id"])
+    a = upload(owner, private_owner(user))
+    b = upload(owner, private_owner(user), "Second.png")
+    hidden = upload(stranger, private_owner(other))
     run(owner, a)
     run(owner, b)
     run(stranger, hidden)
-    params = {"workspace": str(user["workspace_id"])}
+    params = {}
     view = owner.get("/api/photos/discover", params=params).json()
     assert view["analyzed"] == 2 and view["pending"] == []
     assert next(c for c in view["categories"] if c["key"] == "landscape")["count"] == 2
@@ -130,7 +131,7 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
     run(owner, a)
     monkeypatch.setattr(photo_analysis, "process", lambda *args: result(1))
     run(owner, b)
-    people = owner.get("/api/photos/discover/people", params={"workspace": workspace}).json()["items"]
+    people = owner.get("/api/photos/discover/people", params={}).json()["items"]
     assert len(people) == 2
     x, y = people
     body = {"target": y["id"], "revision": x["revision"], "target_revision": y["revision"]}
@@ -146,7 +147,7 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
         == 409
     )
     owner.post("/api/photos/discover/people/" + x["id"] + "/merge", json=body).raise_for_status()
-    people = owner.get("/api/photos/discover/people", params={"workspace": workspace}).json()["items"]
+    people = owner.get("/api/photos/discover/people", params={}).json()["items"]
     assert len(people) == 1 and people[0]["count"] == 2
     revoke(workspace, person)
     assert reader.get("/api/photos/discover/people").json()["items"] == []
@@ -154,7 +155,7 @@ def test_merge_is_revision_bound_scoped_and_reader_cannot_analyze(setup, monkeyp
 
 def test_cancelled_generation_and_changed_original_cannot_publish(setup, monkeypatch):
     owner, user = account()
-    a = upload(owner, user["workspace_id"])
+    a = upload(owner, private_owner(user))
 
     def cancelled(task, *_):
         owner.post("/api/tasks/" + str(task["id"]) + "/cancel").raise_for_status()
@@ -207,7 +208,7 @@ def test_real_models_through_fenced_queue(monkeypatch, tmp_path):
     source = Path(os.getenv("LUMEN_PHOTO_TEST_IMAGE", ""))
     if not source.is_file():
         pytest.skip("Local synthetic qualification photo unavailable")
-    a = upload(owner, user["workspace_id"], "Synthetic friends.png", source.read_bytes())
+    a = upload(owner, private_owner(user), "Synthetic friends.png", source.read_bytes())
     run(owner, a)
     detail = owner.get("/api/photos/" + a["id"]).json()
     assert detail["ready"]
@@ -217,9 +218,9 @@ def test_real_models_through_fenced_queue(monkeypatch, tmp_path):
     assert annotations["analysis"]["categories"]
     assert owner.get("/api/files/" + a["id"] + "/content").content == source.read_bytes()
     # An identical second image groups the three people without joining co-occurring faces.
-    b = upload(owner, user["workspace_id"], "Same friends.png", source.read_bytes())
+    b = upload(owner, private_owner(user), "Same friends.png", source.read_bytes())
     run(owner, b)
-    people = owner.get("/api/photos/discover/people", params={"workspace": str(user["workspace_id"])}).json()[
+    people = owner.get("/api/photos/discover/people", params={}).json()[
         "items"
     ]
     assert len(people) == 3 and all(p["count"] == 2 for p in people)
@@ -235,7 +236,7 @@ def test_analysis_cancellation_terminates_child_and_removes_plaintext(monkeypatc
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     monkeypatch.setattr(photo_analysis, "ready", lambda: True)
     owner, user = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     preview = start(owner, photo).json()
     execute(preview["id"])
     real = subprocess.Popen

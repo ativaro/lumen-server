@@ -187,11 +187,11 @@ def test_manual_automation_run_does_not_enable_schedule_and_can_be_disabled():
 def test_reader_cannot_control_shared_tasks():
     owner, user = account()
     reader, person = account()
-    from test_project_collections import legacy_storage
+    from test_project_collections import shared_project
     from server.jobs import NewTask,submit
     # Retained ACL data exercises reader controls without a public storage selector.
-    space=legacy_storage(user,person)['id']
-    row=submit(NewTask(workspace_id=space,prompt='Shared synthetic task',idempotency_key=str(uuid4())),user)
+    destination=shared_project(user,person)['data_owner']
+    row=submit(NewTask(data_owner=destination,prompt='Shared synthetic task',idempotency_key=str(uuid4())),user)
     task=owner.get('/api/tasks/'+str(row['id'])).json()
     assert reader.post("/api/tasks/" + task["id"] + "/cancel").status_code == 403
     assert restart(reader, task).status_code == 403

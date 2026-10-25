@@ -1,6 +1,6 @@
 from uuid import uuid4
 from test_auth import account
-from legacy_photo_fixtures import shared_library
+from photo_fixtures import shared_library,project_folder
 
 
 def test_pdf_marks_are_versioned_and_workspace_authorized(monkeypatch, tmp_path):
@@ -41,15 +41,17 @@ def test_shared_reader_can_read_but_cannot_change_marks(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, _ = account()
     reader, user = account()
-    shared_library(owner, user, personal=True)
+    target=shared_library(owner,user)
+    folder=project_folder(owner,target,'PDF material')
     uploaded = owner.post(
         "/api/files",
+        data={'folder':folder['id']},
         files={"file": ("read.pdf", b"%PDF-1.7", "application/pdf")},
     )
     assert uploaded.status_code == 200
     file = uploaded.json()
     url = "/api/files/" + file["id"] + "/marks"
-    body = {"id": str(uuid4()), "page": 1, "note": "Visible to workspace"}
+    body={"id":str(uuid4()),"page":1,"note":"Visible to project readers"}
     assert owner.post(url, json=body).status_code == 200
     assert reader.get(url).json()[0]["note"] == body["note"]
     assert reader.post(url, json={**body, "id": str(uuid4())}).status_code == 403

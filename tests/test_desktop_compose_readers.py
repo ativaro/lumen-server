@@ -12,7 +12,8 @@ from server.devices import token_user
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_app_scopes import app_client
-from test_desktop_compose_pause import principal, wait_blocked
+from test_desktop_compose_pause import principal, wait_blocked, expose_corrupt_bound_row
+from test_account_sync import share
 
 
 @pytest.fixture
@@ -37,8 +38,8 @@ def test_actual_getter_rejects_a_deleted_current_reader_session(environment, res
 
 def test_foreign_editor_cannot_read_private_bound_compose_result(environment, result):
     stranger, person = account()
-    with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+    assert environment[0].get('/api/tasks/' + str(result['id'])).status_code == 200
+    expose_corrupt_bound_row(result, environment[1], person)
     response = stranger.get('/api/tasks/' + str(result['id']))
     assert response.status_code == 403, response.text
 
@@ -256,9 +257,14 @@ def test_native_shape_cannot_override_actual_mobile_device_kind(environment, res
 
 
 def test_current_reader_role_is_sufficient_without_execution_rights(environment, result):
+    _, manager = account()
+    scope = share(manager, environment[1], 'editor')
+    actor = principal(environment[0])
+    task = jobs.submit(jobs.NewTask(data_owner=scope, prompt='Actual shared project result', idempotency_key=str(uuid4())), actor)
     with connection() as db:
-        db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (result['workspace_id'], result['actor_id']))
-    row = jobs.get_task(result['id'], principal(environment[0]))
+        db.execute('UPDATE tasks SET state=\'completed\',result=%s WHERE id=%s', (result['result'], task['id']))
+        db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (scope.project_id, environment[1]['id']))
+    row = jobs.get_task(task['id'], actor)
     assert row['result'] == result['result'] and row['can_write'] is False and row['can_control'] is False
 
 
@@ -329,8 +335,8 @@ def test_public_history_fences_every_actual_ancestor(environment, result):
     stranger, person = account()
     actor = principal(stranger)
     child = jobs.submit(jobs.TaskRequest(prompt='Own child', idempotency_key=str(uuid4())), actor)
+    expose_corrupt_bound_row(result, environment[1], person, 'reader')
     with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')", (result['workspace_id'], person['id']))
         db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (result['id'], child['id']))
     assert jobs.get_task(child['id'], actor)['id'] == child['id']
     with pytest.raises(HTTPException) as error:
@@ -439,8 +445,7 @@ def test_conversation_routes_reject_corrupt_known_bound_provenance(environment, 
     client = environment[0]
     if foreign_editor:
         client, person = account()
-        with connection() as db:
-            db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+        expose_corrupt_bound_row(result, environment[1], person)
     with connection() as db:
         db.execute("UPDATE tasks SET kind='assistant',conversation_id=id WHERE id=%s", (result['id'],))
     before = snapshot()
@@ -510,8 +515,8 @@ def test_history_parent_change_while_ancestor_waits_cannot_add_unchecked_bound_r
     actor = principal(stranger)
     values = [jobs.submit(jobs.TaskRequest(prompt='Legacy chain', idempotency_key=str(uuid4())), actor) for _ in range(3)]
     middle, tail, root = sorted(values, key=lambda row: row['id'])
+    expose_corrupt_bound_row(result, environment[1], person)
     with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
         db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (middle['id'], root['id']))
         db.execute('UPDATE tasks SET parent_id=%s WHERE id=%s', (tail['id'], middle['id']))
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -542,12 +547,12 @@ def test_normal_assistant_conversation_pagination_and_response_survive(environme
 @pytest.mark.parametrize('channel', ['detail', 'list', 'conversation', 'conversations'])
 def test_joined_root_title_is_a_fenced_payload_contributor(environment, result, foreign_editor, channel):
     client = environment[0]
+    scope = result['data_owner']
     if foreign_editor:
         client, person = account()
-        with connection() as db:
-            db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (result['workspace_id'], person['id']))
+        scope = expose_corrupt_bound_row(result, environment[1], person)
     actor = principal(client)
-    child = jobs.submit(jobs.NewTask(workspace_id=result['workspace_id'], prompt='Legacy child', idempotency_key=str(uuid4())), actor)
+    child = jobs.submit(jobs.NewTask(data_owner=scope, prompt='Legacy child', idempotency_key=str(uuid4())), actor)
     marker = 'ROOT-TITLE-MUST-STAY-PRIVATE'
     with connection() as db:
         db.execute('UPDATE tasks SET title=%s WHERE id=%s', (marker, result['id']))
@@ -568,7 +573,7 @@ def test_joined_root_title_is_a_fenced_payload_contributor(environment, result, 
     assert marker not in response.text and snapshot() == before
 
 
-def test_root_outside_actual_workspace_join_keeps_null_metadata_fallback(environment, result):
+def test_root_outside_actual_owner_join_keeps_null_metadata_fallback(environment, result):
     stranger, _ = account()
     actor = principal(stranger)
     child = jobs.submit(jobs.TaskRequest(prompt='Own legacy child', idempotency_key=str(uuid4())), actor)

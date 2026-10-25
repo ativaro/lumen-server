@@ -87,7 +87,7 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
     def ask(prompt, listing=True):
         created = client.post(
             "/api/tasks",
-            json=dict(workspace_id=str(user["workspace_id"]), prompt=prompt, idempotency_key=str(uuid4())),
+            json=dict(prompt=prompt, idempotency_key=str(uuid4())),
         ).json()
         worker.execute(created["id"])
         result = client.get("/api/tasks/" + created["id"]).json()
@@ -122,7 +122,7 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
     assert "zug" in recalled["result"].lower() or "train" in recalled["result"].lower()
     assert "bus" not in recalled["result"].lower()
     rows = client.get(
-        "/api/documents", params=dict(workspace=str(user["workspace_id"]), kind="memory")
+        "/api/documents", params=dict(kind="memory")
     ).json()
     assert len(rows) == 1 and rows[0]["id"] == old["id"]
     _, trace = ask('Bitte öffne die vollständige Erinnerung mit der ID '+old['id']+
@@ -136,7 +136,7 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
     assert client.post('/api/proposals/'+proposals[0]['id']+'/approve').status_code==200
     assert client.get('/api/documents/'+old['id']).status_code==404
     recalled, _ = ask('Welche Reisepräferenz steht aktuell in meinem Gedächtnis? Suche danach. Erfinde keine Präferenz.')
-    assert not client.get('/api/documents',params=dict(workspace=str(user['workspace_id']),kind='memory')).json()
+    assert not client.get('/api/documents',params=dict(kind='memory')).json()
     assert not engine._processes
     assert not list(tmp_path.glob("engines/*/*/native/*"))
     print(

@@ -48,7 +48,7 @@ def test_project_references_real_content_without_storage_scope(monkeypatch, tmp_
     assert [n["id"] for n in project["notes"]] == [note["id"]]
     assert [f["id"] for f in project["files"]] == [file["id"]]
     assert other.get("/api/projects/" + identity).status_code == 404
-    assert owner.get("/api/projects/" + str(user["workspace_id"])).status_code == 404
+    assert owner.get("/api/projects/" + str(user["id"])).status_code == 404
 
 
 def test_project_hierarchy_permissions_conflicts_and_archive():
@@ -71,7 +71,7 @@ def test_project_hierarchy_permissions_conflicts_and_archive():
     assert owner.post(f"/api/projects/{space}/items", json=payload).status_code == 400
     assert (
         owner.post(
-            f"/api/projects/{space}/items", json={**payload, "parent_id": str(person["workspace_id"])}
+            f"/api/projects/{space}/items", json={**payload, "parent_id": str(person["id"])}
         ).status_code
         == 404
     )

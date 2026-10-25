@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 from pathlib import Path
 from uuid import uuid4
 import shutil
@@ -15,7 +16,7 @@ def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     client, user = account()
     other, _ = account()
     image = Path("tests/fixtures/photo-ocr.png").read_bytes()
-    source = upload(client, user["workspace_id"], data=image)
+    source = upload(client, private_owner(user), data=image)
     route = f"/api/photos/{source['id']}/text"
     assert other.post(route, json={"request_id": str(uuid4())}).status_code == 404
     body = {"request_id": str(uuid4())}
@@ -29,7 +30,7 @@ def test_real_ocr_and_reviewed_wissen_copy(monkeypatch, tmp_path):
     assert "Lumen Workshop" in task["result"] and "12. Oktober 2026" in task["result"]
     assert client.get(route).json()["id"] == task["id"]
     assert client.post(route, json=body).json()["result"] == task["result"]
-    assert client.get("/api/documents", params={"workspace": user["workspace_id"]}).json() == []
+    assert client.get("/api/documents", params={}).json() == []
     copy = {
         "request_id": str(uuid4()),
         "title": "Geprüfter Workshop",
@@ -62,7 +63,7 @@ def test_ocr_cannot_publish_or_copy_a_revoked_photo(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     client, user = account()
-    source = upload(client, user["workspace_id"], data=Path("tests/fixtures/photo-ocr.png").read_bytes())
+    source = upload(client, private_owner(user), data=Path("tests/fixtures/photo-ocr.png").read_bytes())
     task = client.post(f"/api/photos/{source['id']}/text", json={"request_id": str(uuid4())}).json()
     original_process = photo_jobs.process
 

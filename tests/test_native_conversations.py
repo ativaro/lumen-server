@@ -1,7 +1,8 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi.testclient import TestClient
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 
 
@@ -14,7 +15,7 @@ def test_native_history_receipts_scope_and_revocation():
     foreign = TestClient(app, headers={"Authorization": "Bearer " + foreign_device["token"]})
     key = str(uuid4())
     assert client.get("/bridge/task-receipts/" + key).json() is None
-    body = dict(workspace_id=str(user["workspace_id"]), prompt="Synthetic 日本語", idempotency_key=key)
+    body = dict(prompt="Synthetic 日本語", idempotency_key=key)
     created = client.post("/bridge/tasks", json=body)
     assert created.status_code == 200, created.text
     task = created.json()
@@ -73,7 +74,6 @@ def test_native_context_receipts_limits_and_model_scope(isolated_database, monke
     )
     monkeypatch.setattr("server.engine.models", lambda *args, **kwargs: [{"id": "synthetic/test", "name": "Test"}])
     payload = dict(
-        workspace_id=str(user["workspace_id"]),
         prompt="Summarize",
         model="synthetic/test",
         idempotency_key=str(uuid4()),
@@ -164,27 +164,36 @@ def test_native_receipt_rejects_changed_bound_provenance(native_receipt,change):
         elif change=='proof_origin':db.execute("UPDATE desktop_app_tasks SET origin='https://other.test.invalid' WHERE task_id=%s", (case['task']['id'],))
         elif change=='proof_owner':db.execute('UPDATE desktop_app_tasks SET user_id=%s WHERE task_id=%s', (uuid4(),case['task']['id']))
         elif change=='proof_contract':db.execute('UPDATE desktop_app_tasks SET contract_hash=%s WHERE task_id=%s', (b'x'*32,case['task']['id']))
-        else:db.execute('UPDATE workspaces SET private=false WHERE id=%s', (case['task']['workspace_id'],))
+        else:
+            project = uuid4(); user = case['environment'][1]
+            db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Changed receipt ownership')", (project,user['id']))
+            db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s', (DataOwner(user['id'],project),case['task']['id']))
     before=_receipt_state(case['task']['id'])
     response=case['client'].get(case['path'])
-    assert response.status_code==(401 if change=='private_storage' else 403),response.text
+    assert response.status_code==403,response.text
     assert _receipt_state(case['task']['id'])==before
 
 
 def test_native_receipt_preserves_rls_unknown_keys_and_reader_role(native_receipt):
+    from server.jobs import NewTask, submit
+    from test_projects import collection
     case=native_receipt;owner,user,*_=case['environment']
     assert case['client'].get('/bridge/task-receipts/'+str(uuid4())).json() is None
-    other,_=account();device=other.post('/api/devices',json=dict(name='Foreign receipt',capabilities=['tasks'])).json()
+    other,manager=account();device=other.post('/api/devices',json=dict(name='Foreign receipt',capabilities=['tasks'])).json()
     foreign=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
     try:
         response=foreign.get(case['path'])
         assert response.status_code==200 and response.json() is None
     finally:
         foreign.close()
-    with connection() as db:db.execute("UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s", (case['task']['workspace_id'],user['id']))
-    assert case['client'].get(case['path']).json()['id']==str(case['task']['id'])
-    with connection() as db:db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (case['task']['workspace_id'],user['id']))
-    response=case['client'].get(case['path'])
+    project=collection(other);key=str(uuid4())
+    with connection() as db:db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (project['id'],user['id']))
+    task=submit(NewTask(data_owner=DataOwner(manager['id'],UUID(project['id'])),prompt='Readable project receipt',idempotency_key=key),{'id':user['id']})
+    path='/bridge/task-receipts/'+key
+    with connection() as db:db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (project['id'],user['id']))
+    assert case['client'].get(path).json()['id']==str(task['id'])
+    with connection() as db:db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (project['id'],user['id']))
+    response=case['client'].get(path)
     assert response.status_code==200 and response.json() is None
 
 

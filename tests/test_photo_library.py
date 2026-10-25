@@ -1,23 +1,19 @@
-from legacy_photo_fixtures import shared_library, revoke
+from photo_fixtures import private_owner
+from photo_fixtures import shared_library,revoke,project_album
 from uuid import uuid4
 
 from test_auth import account
 from test_photos import upload
 
 
-def test_collections_preserve_originals_versions_and_workspace_boundaries(monkeypatch, tmp_path):
+def test_collections_preserve_originals_versions_and_project_boundaries(monkeypatch,tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     reader, guest = account()
     space = shared_library(owner, guest)
     photo = upload(owner, space)
-    foreign = upload(reader, guest["workspace_id"])
-    response = owner.post("/api/photos/albums", params={"workspace": space}, json={"title": "Holiday"})
-    assert response.status_code == 200, response.text
-    album = response.json()
-    from server.db import connection
-    with connection() as db:
-        db.execute("INSERT INTO memberships VALUES(%s,%s,'reader')",(user["workspace_id"],guest["id"]))
+    foreign = upload(reader, private_owner(guest))
+    album=project_album(owner,space,'Holiday')
     route = "/api/photos/albums/" + album["id"]
     assert owner.put(route + "/items", json={"files": [photo["id"]]}).status_code == 200
     assert owner.put(route + "/items", json={"files": [photo["id"]]}).status_code == 200
@@ -26,7 +22,7 @@ def test_collections_preserve_originals_versions_and_workspace_boundaries(monkey
     assert reader.post("/api/photos/albums", json={"title": "Personal album"}).status_code == 200
     owner.put(f"/api/files/{photo['id']}/favorite", json={"favorite": True})
     def feed(client=owner, **params):
-        r = client.get("/api/photos", params={"workspace": space, **params})
+        r = client.get("/api/photos", params={ **params})
         assert r.status_code == 200, r.text
         return r.json()["items"]
     assert len(feed(album=album["id"])) == 1
@@ -50,7 +46,7 @@ def test_collections_preserve_originals_versions_and_workspace_boundaries(monkey
     assert owner.delete(route, params={"revision": revision}).status_code == 200
     assert len(feed()) == 1
     assert owner.get(f"/api/files/{newer['id']}/content").status_code == 200
-    assert owner.get("/api/photos", params={"workspace": space, "album": album["id"]}).status_code == 404
+    assert owner.get("/api/photos", params={ "album": album["id"]}).status_code == 404
 
 
 def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeypatch, tmp_path):
@@ -62,11 +58,11 @@ def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeyp
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, other = account()
-    photo = upload(owner, user["workspace_id"])
+    photo = upload(owner, private_owner(user))
     execute(start(owner, photo).json()["id"])
     with connection() as db:
         db.execute("UPDATE photos SET metadata=metadata || %s WHERE file_id=%s", (Jsonb({"latitude": 47.37, "longitude": 8.54}), photo["id"]))
-    params = {"workspace": str(user["workspace_id"])}
+    params = {}
     response = owner.get("/api/photos/places", params=params)
     assert response.status_code == 200, response.text
     places = response.json()["items"]
@@ -79,5 +75,5 @@ def test_places_group_only_visible_current_gps_and_filter_the_same_cells(monkeyp
     assert [f["id"] for f in found.json()["items"]] == [photo["id"]]
     assert owner.get("/api/photos", params={**params, "place": "invalid"}).status_code == 422
     assert stranger.get("/api/photos/places").json()["items"] == []
-    assert stranger.get("/api/photos/places", params={"workspace": str(other["workspace_id"])}).json()["items"] == []
+    assert stranger.get("/api/photos/places", params={}).json()["items"] == []
     assert owner.get("/api/photos/albums/" + str(uuid4())).status_code == 404

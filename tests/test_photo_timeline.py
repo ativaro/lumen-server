@@ -1,3 +1,4 @@
+from photo_fixtures import private_owner
 from datetime import datetime, timezone
 from test_auth import account
 from test_photos import upload
@@ -8,7 +9,7 @@ from uuid import uuid4
 
 
 def dated(client, user, name, value):
-    file = upload(client, user["workspace_id"], name)
+    file = upload(client, private_owner(user), name)
     task = client.post("/api/photos/" + file["id"] + "/process", json={"request_id": str(uuid4())}).json()
     execute(task["id"])
     with connection(user["id"]) as db:
@@ -35,7 +36,7 @@ def test_calendar_dates_unknowns_and_timezone_boundary(monkeypatch, tmp_path):
             return datetime(2026, 1, 1, 0, 30, tzinfo=timezone.utc).astimezone(zone)
 
     monkeypatch.setattr(photo_timeline, "datetime", Clock)
-    params = {"workspace": str(user["workspace_id"])}
+    params = {}
     zurich = owner.get("/api/photos/timeline", params={**params, "timezone": "Europe/Zurich"})
     assert zurich.status_code == 200, zurich.text
     z = zurich.json()

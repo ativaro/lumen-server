@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Drive discovery can lead to bounded document reads without attachment UI workarounds."""
 
 import json
@@ -59,10 +60,10 @@ def pdf():
     return out.getvalue()
 
 
-def stored(user, name="Generic evidence.pdf", data=None, **kwargs):
+def stored(user, name="Generic evidence.pdf", data=None, *, owner=None, **kwargs):
     return immutable_file(
         uuid4(),
-        user["workspace_id"],
+        owner or DataOwner(user['id']),
         user,
         name,
         pdf() if data is None else data,
@@ -138,7 +139,7 @@ def test_private_drive_read_cannot_expand_the_conversation_audience():
     shared, _ = legacy_content(user, reader)
     file = stored(user)
     task = task_for(user)
-    task["workspace_id"] = shared
+    task["data_owner"] = shared
     with pytest.raises(HTTPException) as error:
         tools.invoke(task, "lumen_files_read", {"id": str(file["id"])}, uuid4())
     assert error.value.status_code == 403
@@ -228,7 +229,7 @@ def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
 
         _, owner = account()
         shared, _ = legacy_content(owner, user)
-        file = stored({**owner, "workspace_id": shared})
+        file = stored(owner,owner=shared)
     else:
         file = stored(user)
     task = running(client, user)
@@ -237,7 +238,7 @@ def test_tool_history_rechecks_current_drive_permission_before_reuse(change):
     assert tools.history(task)[0]["state"] == "completed"
     with connection() as db:
         if change == "revoked":
-            db.execute("DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s", (shared, user["id"]))
+            db.execute("DELETE FROM project_collection_members WHERE project_id=(%s::lumen_data_owner).project_id AND user_id=%s", (shared, user["id"]))
         else:
             db.execute(
                 "UPDATE files SET "

@@ -8,7 +8,7 @@ def test_translation_modes_use_only_requested_text_and_persist_results(monkeypat
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     other, _ = account()
-    workspace = str(user["workspace_id"])
+
     owner.post(
         "/api/documents",
         json=dict(

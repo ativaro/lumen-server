@@ -105,6 +105,7 @@ def test_revoked_regranted_device_and_changed_tool_do_not_revive_queued_work(mon
 
 
 def test_normal_tool_reads_remain_live_even_when_worker_has_a_code_binding(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from server.worker import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
     item=tool(code);source=note(owner);response=run(code,item)

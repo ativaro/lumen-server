@@ -5,9 +5,11 @@ from test_auth import account
 from test_mobile_scopes import paired_mobile
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_compose_pause import wait_blocked
+from test_account_sync import share
 from test_speech import wav
 from server import speech, voice, worker
 from server.db import connection
+from server.data_ownership import DataOwner
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
 
@@ -120,16 +122,16 @@ def audio_reader(request):
     return SimpleNamespace(owner=owner, user=user, client=client, device=device, actor=principal(client))
 
 
-def audio_rows(reader, count=1, kind='radio_script'):
+def audio_rows(reader, count=1, kind='radio_script', data_owner=None):
     """Persist synthetic list inputs, without invoking a producer, worker or codec."""
     identities = [uuid4() for _ in range(count)]
     with connection() as db:
         for index, identity in enumerate(identities):
             db.execute(
-                """INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,
+                """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
                    conversation_id,created) VALUES(%s,%s,%s,%s,'Synthetic audio input',%s,%s,%s,%s,
                    now()+%s*interval '1 second')""",
-                (identity, reader.user['workspace_id'], reader.user['id'], 'Audio ' + str(index),
+                (identity, data_owner or DataOwner(reader.user['id']), reader.user['id'], 'Audio ' + str(index),
                  kind, str(identity), '0' * 64, identity, index),
             )
     return identities
@@ -274,15 +276,17 @@ def test_audio_reader_task_wait_rechecks_exact_cookie_expiry(audio_reader):
 def test_audio_reader_payload_and_write_flag_are_fresh_after_task_wait(audio_reader):
     from concurrent.futures import ThreadPoolExecutor
 
-    identity = audio_rows(audio_reader)[0]
+    _, manager = account()
+    source = share(manager, audio_reader.user, 'editor')
+    identity = audio_rows(audio_reader, data_owner=source)[0]
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
             blocker.execute('SELECT id FROM tasks WHERE id=%s FOR UPDATE', (identity,))
             attempt = pool.submit(audio_reader.client.get, '/api/media/tasks')
             wait_blocked(blocker.info.backend_pid, attempt)
             blocker.execute("UPDATE tasks SET title='Fresh title',result='Fresh result',revision=revision+1 WHERE id=%s", (identity,))
-            blocker.execute("UPDATE memberships SET role='reader' WHERE user_id=%s AND workspace_id=%s",
-                            (audio_reader.user['id'], audio_reader.user['workspace_id']))
+            blocker.execute("UPDATE project_collection_members SET role='reader' WHERE user_id=%s AND project_id=%s",
+                            (audio_reader.user['id'], source.project_id))
         response = attempt.result(timeout=8)
     assert response.status_code == 200, response.text
     row, = response.json()

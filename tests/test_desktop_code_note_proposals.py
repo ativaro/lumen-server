@@ -14,6 +14,8 @@ AREAS = ('code', 'tasks', 'memory', 'notes')
 
 
 def proposed(monkeypatch, *, areas=AREAS, memory=False, attached=False):
+    # This fixture scripts worker.respond, so run the matching worker loop.
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from server.worker import execute
 
     owner, user, device, native, code, actor = environment(areas)
@@ -209,6 +211,7 @@ def test_receipts_follow_only_same_task_exact_approved_revision_chain(monkeypatc
 
 
 def test_existing_explicit_collection_rule_can_apply_after_successful_code_tool(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     from server.worker import execute
 
     owner, user, device, native, code, actor = environment(AREAS)

@@ -12,11 +12,13 @@ from fastapi.testclient import TestClient
 from server import files, mcp
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.devices import token_user
 from test_desktop_app_tasks import environment as environment
 from test_desktop_compose_artifact_reads import published as published
 from test_desktop_compose_pause import wait_blocked
 from test_auth import account
+from test_account_sync import share
 
 
 @pytest.fixture
@@ -30,7 +32,7 @@ def native_files(published):
     assert set(actor['capabilities']) == {'desktop', 'artifacts'}
     assert 'csrf' not in actor and 'device_kind' not in actor
     native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
-    ordinary = files.immutable_file(uuid4(), user['workspace_id'], user,
+    ordinary = files.immutable_file(uuid4(), DataOwner(user['id']), user,
                                     'ordinary.txt', b'Independent user file', 'text/plain')
     return env, task, identity, data, device, actor, native, ordinary
 
@@ -121,18 +123,18 @@ def test_file_guards_and_action_sql_share_actual_actor_transaction(native_files,
 
 
 @pytest.mark.parametrize('operation', ['preview', 'decision', 'replay'])
-@pytest.mark.parametrize('damage', ['membership', 'kind', 'pointer'])
+@pytest.mark.parametrize('damage', ['source_owner', 'kind', 'pointer'])
 def test_actual_file_source_loss_denies_metadata_decision_and_replay(native_files, operation, damage):
     env, task, identity, _, _, actor, native, _ = native_files
     action = open_on_self(actor, identity)
     path = '/bridge/actions/' + action['id']
     if operation == 'replay':
         native.post(path, json={'revision': 1, 'state': 'claimed'}).raise_for_status()
+    _, foreign = account()
     with connection() as db:
         before = db.execute('SELECT * FROM desktop_actions WHERE id=%s', (action['id'],)).fetchone()
-        if damage == 'membership':
-            db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s',
-                       (task['workspace_id'], env[1]['id']))
+        if damage == 'source_owner':
+            db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (DataOwner(foreign['id']), identity))
         elif damage == 'kind':
             db.execute("UPDATE tasks SET kind='assistant' WHERE id=%s", (task['id'],))
         else:
@@ -204,12 +206,12 @@ def test_native_action_expiry_after_actual_action_row_wait(native_files, operati
                           (action['id'],)).fetchone() == before
 
 
-def test_source_guard_owner_sql_error_restores_real_actor_and_outer_transaction(native_files, monkeypatch):
+def test_result_guard_sql_error_preserves_real_actor_and_outer_transaction(native_files, monkeypatch):
     _, _, identity, _, _, actor, _, _ = native_files
     original = psycopg.Connection.execute
 
     def failing(db, query, *args, **kwargs):
-        if isinstance(query, str) and query.startswith('SELECT 1 FROM memberships WHERE workspace_id='):
+        if isinstance(query, str) and query.startswith('SELECT lumen_lock_desktop_task_result('):
             return original(db, 'SELECT * FROM nonexistent_native_consumer_fixture')
         return original(db, query, *args, **kwargs)
 
@@ -264,18 +266,16 @@ def test_completed_device_revoke_precedes_stale_real_native_principal(native_fil
                           (device['id'],)).fetchone()['n'] == 0
 
 
-def test_source_acl_change_between_membership_and_file_lock_fails_closed(native_files, monkeypatch):
+def test_source_acl_change_between_owner_guard_and_file_lock_fails_closed(native_files, monkeypatch):
     _, _, _, _, _, actor, _, ordinary = native_files
     _, other = account()
-    with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')",
-                   (other['workspace_id'], actor['id']))
+    scope = share(other, actor, 'editor')
     original = psycopg.Connection.execute
     entered, release = Event(), Event()
 
     def executing(db, query, *args, **kwargs):
         result = original(db, query, *args, **kwargs)
-        if isinstance(query, str) and query.startswith('SELECT 1 FROM memberships WHERE workspace_id='):
+        if isinstance(query, str) and query == 'SELECT lumen_data_role(%s) AS role':
             entered.set()
             assert release.wait(4)
         return result
@@ -290,10 +290,10 @@ def test_source_acl_change_between_membership_and_file_lock_fails_closed(native_
         attempt = pool.submit(read)
         try:
             assert entered.wait(3)
-            # A real ACL/storage-row race, not a new public workspace operation.
+            # The new project source stays readable; the captured ownership must still match.
             with connection() as db:
-                db.execute('UPDATE files SET workspace_id=%s WHERE id=%s',
-                           (other['workspace_id'], ordinary['id']))
+                db.execute('UPDATE files SET data_owner=%s WHERE id=%s',
+                           (scope, ordinary['id']))
         finally:
             release.set()
         with pytest.raises(HTTPException) as denied:

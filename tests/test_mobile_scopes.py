@@ -1,8 +1,9 @@
 from test_auth import account
 from test_mobile_login import phone, start
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID, uuid4
 import pytest
 from server.db import connection
+from server.data_ownership import DataOwner
 
 
 @pytest.fixture
@@ -43,8 +44,12 @@ def test_mobile_is_a_retained_device_with_revocable_area_grants():
     current = owner.get(path).json()
     assert owner.put(path, json={'areas': ['notes'], 'revision': current['revision']}).status_code == 200
     assert mobile.get('/api/documents').status_code == 200
-    for route in ['/api/devices', '/api/auth/mobile/sessions', '/api/vault/personal/versions', '/api/drive/inventory?workspace='+str(user['workspace_id']), '/api/search?workspace='+str(user['workspace_id'])+'&q=x']:
+    for route in ['/api/devices', '/api/auth/mobile/sessions', '/api/vault/personal/versions', '/api/drive/inventory', '/api/search?q=x']:
         assert mobile.get(route).status_code == 403, route
+    retired = str(uuid4())
+    for route in ['/api/drive/inventory?workspace='+retired, '/api/search?workspace='+retired+'&q=x']:
+        response = mobile.get(route)
+        assert response.status_code == 410 and set(response.json()) == {'detail'}, response.text
     assert owner.delete('/api/auth/mobile/sessions/' + identity).status_code == 200
     assert mobile.get('/api/me').status_code == 401
     assert next(d for d in owner.get('/api/devices').json() if d['id'] == identity)['revoked']
@@ -64,7 +69,7 @@ def test_notes_only_rejects_memory_creation_and_indirect_context():
     path = '/api/devices/' + identity + '/data-access'
     owner.put(path, json={'areas':['notes','tasks'], 'revision':owner.get(path).json()['revision']})
     payload = {'title':'Private memory', 'body':'synthetic', 'kind':'memory'}
-    assert mobile.post('/api/documents', json={**payload, 'workspace_id':str(user['workspace_id'])}).status_code == 422
+    assert mobile.post('/api/documents', json={**payload, 'workspace_id':str(uuid4())}).status_code == 422
     assert mobile.post('/api/documents', json=payload).status_code == 403
     memory = owner.post('/api/documents', json=payload).json()
     assert mobile.get('/api/documents/'+memory['id']).status_code == 403
@@ -130,7 +135,7 @@ def test_mobile_ai_catalogue_and_expired_session_fail_closed():
     owner, user, mobile, identity = paired_mobile()
     path = '/api/devices/'+identity+'/data-access'
     owner.put(path,json={'areas':['notes','tasks'], 'revision':owner.get(path).json()['revision']})
-    task = dict(actor_id=user['id'], workspace_id=user['workspace_id'],tool_device_id=identity)
+    task = dict(actor_id=user['id'], data_owner=DataOwner(user['id']),tool_device_id=identity)
     names = {tool['name'] for tool in assistant_tools.catalogue(task)}
     assert 'lumen_notes_read' in names and 'lumen_weather_forecast' in names
     assert not names & {'lumen_memory_read','lumen_vault_entries','lumen_files_search','lumen_devices_list','lumen_projects_list'}
@@ -147,7 +152,7 @@ def test_mobile_ai_catalogue_and_expired_session_fail_closed():
 def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     from test_photos import upload
     owner, user, mobile, identity = paired_mobile()
-    photo = upload(owner,user['workspace_id'])
+    photo = upload(owner,DataOwner(user['id']))
     other, stranger = account()
     path = '/api/devices/'+identity+'/data-access'
     owner.put(path,json={'areas':['drive'], 'revision':owner.get(path).json()['revision']})
@@ -155,8 +160,8 @@ def test_drive_does_not_leak_photo_area_or_foreign_account(mobile_storage):
     assert inventory.status_code == 200
     assert inventory.json()['items'] == [] and inventory.json()['folders'] == []
     assert mobile.get('/api/files/'+photo['id']+'/content').status_code == 403
-    assert mobile.get('/api/drive/inventory',params={'workspace':str(stranger['workspace_id'])}).status_code == 410
-    foreign = upload(other, stranger['workspace_id'])
+    assert mobile.get('/api/drive/inventory',params={'workspace':str(uuid4())}).status_code == 410
+    foreign = upload(other, DataOwner(stranger['id']))
     assert mobile.get('/api/files/'+foreign['id']+'/content').status_code == 404
     assert mobile.post('/api/files',data={'folder':photo['folder_id']},files={'file':('secret.png',b'x','image/png')}).status_code == 403
 
@@ -165,9 +170,11 @@ def test_revoked_during_upload_cannot_commit(monkeypatch, mobile_storage):
     from fastapi import HTTPException
     from server import files, mobile_devices
     from server.storage import Objects, target
+    from server.drive_uploads import identity as upload_identity
     owner, user, mobile, identity = paired_mobile()
     request_id = uuid4()
-    file_id = uuid5(user['id'], str(user['workspace_id']) + ':' + str(request_id))
+    actor = dict(id=user['id'],device_kind='mobile',device_id=UUID(identity))
+    file_id = upload_identity(actor, DataOwner(user['id']), request_id)
     run = files.run_in_threadpool
     lock = mobile_devices.lock
     phases = []

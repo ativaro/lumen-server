@@ -1,4 +1,5 @@
 """Live-photo pairing must stay folder- and access-bound when the gallery batches it."""
+from photo_fixtures import private_owner
 from uuid import uuid4
 
 import pytest
@@ -14,19 +15,19 @@ def test_live_pairs_preserve_folder_case_version_and_revocation(monkeypatch, tmp
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     client, user = account()
     stranger, foreign = account()
-    root = configure(client, user['workspace_id'])
-    other_root = configure(stranger, foreign['workspace_id'])
+    root = configure(client, private_owner(user))
+    other_root = configure(stranger, private_owner(foreign))
     nested = uuid4()
     with connection() as db:
-        db.execute("INSERT INTO file_folders(id,workspace_id,name,parent_id) VALUES(%s,%s,'Nested',%s)",
-                   (nested, user['workspace_id'], root))
+        db.execute("INSERT INTO file_folders(id,data_owner,name,parent_id) VALUES(%s,%s,'Nested',%s)",
+                   (nested, private_owner(user), root))
 
     def file(name, mime, folder=root, actor=user, **fields):
         identity = uuid4()
         with connection() as db:
-            db.execute("""INSERT INTO files(id,family,workspace_id,author_id,folder_id,name,mime,size,sha256,current,trashed,purpose,created)
+            db.execute("""INSERT INTO files(id,family,data_owner,author_id,folder_id,name,mime,size,sha256,current,trashed,purpose,created)
               VALUES(%s,%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,now()+(%s * interval '1 second'))""",
-              (identity, identity, actor['workspace_id'], actor['id'], folder, name, mime, 'a' * 64,
+              (identity, identity, private_owner(actor), actor['id'], folder, name, mime, 'a' * 64,
                fields.get('current', True), fields.get('trashed', False), fields.get('purpose', 'user'), fields.get('age', 0)))
         return str(identity)
 
@@ -62,9 +63,9 @@ def test_live_pairs_preserve_folder_case_version_and_revocation(monkeypatch, tmp
     assert stranger.get('/api/photos/' + still).status_code == 404
     with connection() as db:
         db.execute('UPDATE files SET trashed=true WHERE id=%s', (newest,))
-        db.execute('UPDATE photo_libraries SET enabled=false WHERE workspace_id=%s', (foreign['workspace_id'],))
+        db.execute('UPDATE photo_libraries SET enabled=false WHERE data_owner=%s', (private_owner(foreign),))
     assert read_all()[still]['live_video_id'] == older
     with connection() as db:
-        db.execute('UPDATE photo_libraries SET enabled=false WHERE workspace_id=%s', (user['workspace_id'],))
+        db.execute('UPDATE photo_libraries SET enabled=false WHERE data_owner=%s', (private_owner(user),))
     assert client.get('/api/photos').json()['items'] == []
     assert client.get('/api/photos/' + still).status_code == 404

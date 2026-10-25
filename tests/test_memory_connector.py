@@ -18,7 +18,7 @@ def test_personal_mirror_pairing_switch_and_revocation(isolated_database, tmp_pa
         owner, user = account()
         device = owner.post('/api/devices', json=dict(name='Synthetic desktop', capabilities=['memory'])).json()
         config = dict(server='https://same.example.test', device_id=device['id'], token=device['token'])
-        note = owner.post('/api/documents', json=dict(workspace_id=str(user['workspace_id']),
+        note = owner.post('/api/documents', json=dict(
             kind='memory', title=title, body=title, confirmed=True)).json()
         pairs.append((owner, device, config, note))
 

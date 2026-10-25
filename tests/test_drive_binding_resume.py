@@ -197,18 +197,26 @@ def test_project_editor_revocation_after_resume_denies_without_touching_stage(or
     assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"][:2]
 
 
-def test_device_revoked_during_object_publication_keeps_stage_and_rolls_back_file(original,monkeypatch):
+def test_device_revoke_waits_for_publication_then_blocks_next_request(original,monkeypatch):
+    from psycopg.errors import LockNotAvailable
     c=original;client=c["client"];key=str(c["key"])
     ok(resume(c,preview(c)))
     ok(client.put("/bridge/drive/uploads/"+key,params={"offset":2},content=c["payload"][2:]))
     put=files.Objects.put
+    blocked=[]
     def revoke_after_put(store,*args,**kwargs):
         result=put(store,*args,**kwargs)
-        with connection() as db:db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
+        with pytest.raises(LockNotAvailable),connection() as db:
+            db.execute("SET LOCAL lock_timeout='75ms'")
+            db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
+        blocked.append(True)
         return result
     monkeypatch.setattr(files.Objects,"put",revoke_after_put)
-    assert client.post("/bridge/drive/uploads/"+key+"/finish").status_code==403
+    assert ok(client.post("/bridge/drive/uploads/"+key+"/finish"))["id"]==key
+    assert blocked
     with connection() as db:
-        assert not db.execute("SELECT 1 FROM files WHERE id=%s",(c["key"],)).fetchone()
-        assert not db.execute("SELECT completed FROM drive_uploads WHERE id=%s",(c["key"],)).fetchone()["completed"]
-    assert drive_uploads.stage(c["key"]).read_bytes()==c["payload"]
+        assert db.execute("SELECT 1 FROM files WHERE id=%s",(c["key"],)).fetchone()
+        assert db.execute("SELECT completed FROM drive_uploads WHERE id=%s",(c["key"],)).fetchone()["completed"]
+        db.execute("UPDATE devices SET revoked=true WHERE id=%s",(c["device"]["id"],))
+    assert client.post("/bridge/drive/uploads/"+key+"/finish").status_code==401
+    assert not drive_uploads.stage(c["key"]).exists()

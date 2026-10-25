@@ -85,7 +85,6 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     def upload(name, content):
         return client.post(
             "/api/files",
-            data={"workspace": str(user["workspace_id"])},
             files={"file": (name, content, "text/plain")},
         )
 
@@ -101,9 +100,9 @@ def test_storage_files_backups_and_fail_closed(kind, monkeypatch, tmp_path, isol
     assert client.get("/api/files/" + old["id"] + "/content").content == b"local bytes"
     assert client.get("/api/files/" + new["id"] + "/content").content == b"external bytes"
     assert stranger.get("/api/files/" + new["id"] + "/content").status_code == 404
-    native = immutable_file(uuid4(), user["workspace_id"], user, "native.txt", b"native")
+    native = immutable_file(uuid4(), user["data_owner"], user, "native.txt", b"native")
     assert native["storage_target"] == identity
-    task = dict(id=uuid4(), workspace_id=user["workspace_id"], actor_id=user["id"])
+    task = dict(id=uuid4(), data_owner=user["data_owner"], actor_id=user["id"])
     with connection(user["id"]) as db:
         result = result_artifact(db, task, "generated report")
     assert client.get("/api/files/" + str(result)).status_code == 404

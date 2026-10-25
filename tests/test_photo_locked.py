@@ -1,4 +1,5 @@
 import base64
+from photo_fixtures import private_owner
 import struct
 from uuid import uuid4
 from test_auth import account
@@ -89,7 +90,7 @@ def test_locked_photo_header_limits_keys_and_quota(monkeypatch,tmp_path):
     assert owner.post('/api/photos/locked',json=config()).status_code==200
     route='/api/photos/locked/assets/'+str(uuid4())
     assert owner.put(route,content=b'LMPHOT01'+struct.pack('>IIQ',1,1,1)+bytes(19),headers={"Content-Type":"application/octet-stream"}).status_code==422
-    configure(owner,user['data_owner'])
+    configure(owner,private_owner(user))
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES','1')
     assert owner.put(route,content=envelope(),headers={"Content-Type":"application/octet-stream"}).status_code==413
     assert owner.get('/api/photos/locked/assets').json()['items']==[]
@@ -99,7 +100,7 @@ def test_locked_publication_journal_survives_failed_write_without_touching_drive
     from server.db import connection
     from server.storage import Objects,collect_deleted
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    owner,user=account();original=upload(owner,user['data_owner'])
+    owner,user=account();original=upload(owner,private_owner(user))
     owner.post('/api/photos/locked',json=config()).raise_for_status()
     collision=owner.put('/api/photos/locked/assets/'+original['id'],content=envelope(),headers={"Content-Type":"application/octet-stream"})
     assert collision.status_code==409
@@ -130,7 +131,7 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
     from server.storage import collect_deleted
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     owner, user = account(); other, _ = account()
-    source = upload(owner, user['data_owner'])
+    source=upload(owner,private_owner(user))
     owner.post('/api/photos/locked', json=config()).raise_for_status()
     identity = str(uuid4()); route = '/api/photos/locked/assets/' + identity
     owner.put(route, content=envelope(), headers={'Content-Type':'application/octet-stream'}).raise_for_status()
@@ -148,7 +149,7 @@ def test_move_in_removes_plaintext_routes_and_move_out_checks_destination(monkey
         assert db.execute('SELECT 1 FROM storage_gc WHERE key=%s', (source['id'],)).fetchone()
     collect_deleted()
     assert owner.get(route+'/content').content == envelope()
-    restored = upload(owner, user['data_owner'])
+    restored=upload(owner,private_owner(user))
     out = {'file_id':restored['id'],'revision':1,'sha256':restored['sha256']}
     assert owner.post(route+'/move-out', json={**out,'sha256':'0'*64}).status_code == 409
     assert owner.get('/api/photos/locked/assets').json()['items']
@@ -169,9 +170,9 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
     # This case publishes synthetic worker output below; it invokes no image converter.
     monkeypatch.setattr('server.photos.ready',lambda:True)
     owner, user = account(); reader, reader_user = account()
-    source = upload(owner, user['data_owner'])
-    versioned = upload(owner, user['data_owner'], 'Version.png')
-    latest = upload(owner, user['data_owner'], 'Version.png', replaces=versioned['id'])
+    source=upload(owner,private_owner(user))
+    versioned=upload(owner,private_owner(user),'Version.png')
+    latest=upload(owner,private_owner(user),'Version.png',replaces=versioned['id'])
     owner.post('/api/photos/locked', json=config()).raise_for_status()
     reader.post('/api/photos/locked', json=config()).raise_for_status()
     def envelope_for(client):

@@ -1,4 +1,5 @@
 """Real container inputs, poster frames and a browser playback derivative."""
+from photo_fixtures import private_owner
 import hashlib
 import json
 import os
@@ -76,8 +77,8 @@ def test_discover_analyzes_stills_without_video_blocking(monkeypatch, tmp_path):
     from test_photos import configure, upload
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path/'data'))
     client, user = account()
-    image = upload(client, user['workspace_id'])
-    folder = configure(client, user['workspace_id'])
+    image = upload(client, private_owner(user))
+    folder = configure(client, private_owner(user))
     response = client.post('/api/files', data={'folder':folder,'photos':'true'},
                           files={'file':('Movie.mov', b'not-yet-processed', 'video/quicktime')})
     assert response.status_code == 200, response.text
@@ -94,7 +95,7 @@ def test_video_catalog_playback_ranges_live_pair_and_revocation(monkeypatch, tmp
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path / 'data'))
     client, user = account()
     stranger, _ = account()
-    folder = configure(client, user['workspace_id'])
+    folder = configure(client, private_owner(user))
     movie = tmp_path / 'movie.mov'
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x96:r=10',
                     '-t', '0.5', '-threads', '2', '-c:v', 'libx264', str(movie)], check=True, capture_output=True)

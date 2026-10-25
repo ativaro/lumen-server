@@ -38,7 +38,8 @@ def owned(db, project_id, lock=False):
 
 
 def capture(db, project_id, source_ids):
-    collection(db, project_id)
+    if collection(db, project_id)["role"] not in ("manager", "editor"):
+        raise HTTPException(403, "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.")
     rows = db.execute(
         "SELECT id,parent_id,kind,title,notes,goal,done,archived,depends,revision FROM project_items "
         "WHERE project_id=%s ORDER BY id LIMIT 201",

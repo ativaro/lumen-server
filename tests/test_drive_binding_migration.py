@@ -2,7 +2,10 @@
 
 import hashlib
 import pytest
-from uuid import uuid4, UUID
+from uuid import uuid4, UUID, uuid5
+from psycopg.types.json import Jsonb
+from server.data_ownership import DataOwner
+from server import drive_uploads
 from test_auth import account
 from test_project_sync import paired
 from server.db import connection
@@ -18,6 +21,7 @@ def ok(response):
 def setup(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "objects"))
     owner, user = account()
+    user['legacy_target']=uuid4()  # Saved binding provenance; never the current owner.
     client, device = paired(owner, ["drive"])
     file = ok(
         client.post(
@@ -32,7 +36,7 @@ def setup(monkeypatch, tmp_path):
 def plan(user, file, **extra):
     return dict(
         binding_fingerprint="a" * 64,
-        legacy_target=str(user["workspace_id"]),
+        legacy_target=str(user["legacy_target"]),
         folder=str(uuid4()),
         new_name="Converted",
         files=[file["id"]],
@@ -54,13 +58,50 @@ def apply(client, body, view, identity=None):
 
 def upload_body(user, payload=b"queued", **extra):
     return dict(
-        workspace=str(user["workspace_id"]),
+        workspace=str(user["legacy_target"]),
         name="queued.txt",
         size=len(payload),
         sha256=hashlib.sha256(payload).hexdigest(),
         **extra,
     )
 
+
+
+def historical_stage(user, device, request, body, payload=b"queued", received=0):
+    """Persist one original pre-cut contract; a retired normal POST is never intercepted."""
+    device=UUID(device['id'] if isinstance(device,dict) else str(device))
+    request=UUID(str(request));legacy=UUID(body['workspace'])
+    model=drive_uploads.Upload.model_validate(body)
+    assert model.size==len(payload) and model.sha256==hashlib.sha256(payload).hexdigest()
+    metadata=dict(model.model_dump(mode='json'),request_id=str(request))
+    identity=uuid5(device,str(legacy)+':'+str(request))
+    with connection() as db:
+        db.execute("""INSERT INTO drive_uploads(id,user_id,device_id,data_owner,size,received,metadata)
+            VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+            (identity,user['id'],device,user['data_owner'],len(payload),received,Jsonb(metadata)))
+    drive_uploads.stage(identity).write_bytes(payload[:received])
+    return dict(id=str(identity),offset=received,size=len(payload),completed=False)
+
+
+
+def historical_file(user, device, request, name, payload):
+    import io,json
+    from server.storage import Objects,target
+    from server.files import public_file
+    from fastapi.encoders import jsonable_encoder
+    identity=uuid5(UUID(device['id']),str(user['legacy_target'])+':'+str(request))
+    checksum=hashlib.sha256(payload).hexdigest()
+    fingerprint=hashlib.sha256(json.dumps([str(user['legacy_target']),name,str(None),str(None),None,checksum]).encode()).hexdigest()
+    destination=target();Objects(destination).put(str(identity),io.BytesIO(payload))
+    with connection() as db:
+        row=db.execute("""INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,storage_key,upload_fingerprint)
+            VALUES(%s,%s,%s,%s,'text/plain',%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (identity,user['data_owner'],user['id'],name,len(payload),checksum,identity,destination['id'],str(identity),fingerprint)).fetchone()
+    return jsonable_encoder(public_file(row))
+
+def resume(client, body, view, identity):
+    return ok(client.post(BASE+'/uploads/'+str(identity)+'/resume',
+        json=dict(plan=body,fingerprint=view['fingerprint'])))
 
 def test_move_receipt_cancel_rights_and_revisions(isolated_database, monkeypatch, tmp_path):
     owner, user, client, device, file = setup(monkeypatch, tmp_path)
@@ -87,8 +128,8 @@ def test_move_receipt_cancel_rights_and_revisions(isolated_database, monkeypatch
     assert client.get("/bridge/drive/files/" + file["id"] + "/content").content == b"original"
     with connection() as db:
         assert (
-            db.execute("SELECT workspace_id FROM files WHERE id=%s", (file["id"],)).fetchone()["workspace_id"]
-            == user["workspace_id"]
+            db.execute("SELECT data_owner FROM files WHERE id=%s", (file["id"],)).fetchone()["data_owner"]
+            == user["data_owner"]
         )
         assert db.execute("SELECT parent_id FROM file_folders WHERE id=%s", (folder["id"],)).fetchone()[
             "parent_id"
@@ -119,17 +160,17 @@ def test_pending_real_rls_late_begin_multipart_and_replay(isolated_database, mon
     assert view["uploads"][0]["state"] == "not_started"
     result = ok(apply(client, body, view))
     item = result["uploads"][0]
-    # A delayed original begin AFTER apply must not reserve the old body.
-    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code == 409
+    # Retired original routing never reserves a stage, even after explicit migration.
+    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code == 410
     with connection() as db:
         assert not db.execute("SELECT 1 FROM drive_uploads WHERE id=%s", (item["id"],)).fetchone()
     assert (
         client.post(
             "/bridge/drive/upload",
-            data=dict(workspace=str(user["workspace_id"]), request_id=request, sha256=original["sha256"]),
+            data=dict(workspace=str(user["legacy_target"]), request_id=request, sha256=original["sha256"]),
             files={"file": ("queued.txt", b"queued", "text/plain")},
         ).status_code
-        == 409
+        == 410
     )
     session = ok(client.post("/bridge/drive/uploads/" + request, json=item["next_body"]))
     assert session["id"] == item["id"]
@@ -143,12 +184,14 @@ def test_pending_upload_completion_and_lost_original_reply(isolated_database, mo
     owner, user, client, device, file = setup(monkeypatch, tmp_path)
     request = str(uuid4())
     original = upload_body(user)
-    session = ok(client.post("/bridge/drive/uploads/" + request, json=original))
+    session = historical_stage(user, device, request, original)
     body = plan(user, file)
     body["uploads"] = [dict(request_id=request, body=original)]
     view = preview(client, body)
     assert not view["ready"]
     assert apply(client, body, view).status_code == 409
+    assert client.post('/bridge/drive/uploads/'+request,json=original).status_code==410
+    resume(client,body,view,session['id'])
     ok(client.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
     saved = ok(client.post("/bridge/drive/uploads/" + session["id"] + "/finish"))
     completed = preview(client, body)
@@ -156,8 +199,9 @@ def test_pending_upload_completion_and_lost_original_reply(isolated_database, mo
     assert apply(client, body, view).status_code == 409
     result = ok(apply(client, body, completed))
     assert {r["id"] for r in result["files"]} == {saved["id"], file["id"]}
-    # Original immutable body still replays its original receipt after the move.
-    assert ok(client.post("/bridge/drive/uploads/" + request, json=original))["completed"]
+    # The explicit original transfer retains its receipt; the retired begin stays closed.
+    assert client.post("/bridge/drive/uploads/" + request, json=original).status_code==410
+    assert ok(client.get('/bridge/drive/uploads/'+session['id']))['completed']
     assert ok(client.post("/bridge/drive/uploads/" + session["id"] + "/finish"))["id"] == saved["id"]
 
 
@@ -180,6 +224,9 @@ def test_destination_trash_after_preview_and_at_lock(isolated_database, monkeypa
         def __init__(self, db):
             self.db = db
 
+        def __getattr__(self,name):
+            return getattr(self.db,name)
+
         def execute(self, sql, params=None):
             if "pg_advisory_xact_lock(hashtextextended(%s,0))" in sql:
                 waiting.set()
@@ -194,7 +241,7 @@ def test_destination_trash_after_preview_and_at_lock(isolated_database, monkeypa
     with ThreadPoolExecutor() as pool:
         with connection() as concurrent:
             concurrent.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(user["workspace_id"]),)
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(body["legacy_target"]),)
             )
             future = pool.submit(apply, client, body, view)
             assert waiting.wait(3)
@@ -244,11 +291,11 @@ def test_stale_preview_and_wrong_acl_empty_target(isolated_database, monkeypatch
     assert apply(client, body, view).status_code == 409
     other, person = account()
     folder = ok(other.post("/api/file-folders", json=dict(id=str(uuid4()), name="Other")))
+    project=uuid4()
     with connection() as db:
-        db.execute(
-            "INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')",
-            (person["workspace_id"], user["id"]),
-        )
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Other concrete project')",(project,person['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(project,user['id']))
+        db.execute('UPDATE file_folders SET data_owner=%s WHERE id=%s',(DataOwner(person['id'],project),folder['id']))
     body.update(folder=folder["id"], new_name=None)
     assert client.post(BASE + "/preview", json=body).status_code == 409
 
@@ -257,11 +304,11 @@ def test_shared_acl_and_all_versions_keep_original_identity(isolated_database, m
     owner, user, a, device, file = setup(monkeypatch, tmp_path)
     member, person = account()
     b, _ = paired(member, ["drive"])
+    project=uuid4();user['data_owner']=DataOwner(user['id'],project)
     with connection() as db:
-        db.execute(
-            "INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')",
-            (user["workspace_id"], person["id"]),
-        )
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Shared project materials')",(project,user['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')",(project,person['id']))
+        db.execute('UPDATE files SET data_owner=%s WHERE id=%s',(user['data_owner'],file['id']))
     body = plan(user, file)
     assert b.post(BASE + "/preview", json=body).status_code == 403
     newer = ok(
@@ -279,28 +326,28 @@ def test_shared_acl_and_all_versions_keep_original_identity(isolated_database, m
     body["files"] = [newer["id"]]
     with connection() as db:
         db.execute(
-            "UPDATE memberships SET role='editor' WHERE workspace_id=%s AND user_id=%s",
-            (user["workspace_id"], person["id"]),
+            "UPDATE project_collection_members SET role='editor' WHERE project_id=%s AND user_id=%s",
+            (project, person["id"]),
         )
         versions = db.execute(
-            "SELECT id,sha256,workspace_id,family FROM files WHERE family=%s ORDER BY id", (file["family"],)
+            "SELECT id,sha256,data_owner,family FROM files WHERE family=%s ORDER BY id", (file["family"],)
         ).fetchall()
     view = preview(b, body)
     with connection() as db:
         db.execute(
-            "UPDATE memberships SET role='reader' WHERE workspace_id=%s AND user_id=%s",
-            (user["workspace_id"], person["id"]),
+            "UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s",
+            (project, person["id"]),
         )
     assert apply(b, body, view).status_code == 403
     with connection() as db:
         db.execute(
-            "UPDATE memberships SET role='editor' WHERE workspace_id=%s AND user_id=%s",
-            (user["workspace_id"], person["id"]),
+            "UPDATE project_collection_members SET role='editor' WHERE project_id=%s AND user_id=%s",
+            (project, person["id"]),
         )
     ok(apply(b, body, preview(b, body)))
     with connection() as db:
         after = db.execute(
-            "SELECT id,sha256,workspace_id,family FROM files WHERE family=%s ORDER BY id", (file["family"],)
+            "SELECT id,sha256,data_owner,family FROM files WHERE family=%s ORDER BY id", (file["family"],)
         ).fetchall()
         assert after == versions
         assert {
@@ -308,10 +355,10 @@ def test_shared_acl_and_all_versions_keep_original_identity(isolated_database, m
             for r in db.execute("SELECT folder_id FROM files WHERE family=%s", (file["family"],)).fetchall()
         } == {UUID(body["folder"])}
         assert (
-            db.execute("SELECT workspace_id FROM file_folders WHERE id=%s", (body["folder"],)).fetchone()[
-                "workspace_id"
+            db.execute("SELECT data_owner FROM file_folders WHERE id=%s", (body["folder"],)).fetchone()[
+                "data_owner"
             ]
-            == user["workspace_id"]
+            == user["data_owner"]
         )
     assert a.get("/bridge/drive/files/" + file["id"] + "/content").content == b"original"
     assert b.get("/bridge/drive/files/" + newer["id"] + "/content").content == b"newer"
@@ -321,24 +368,27 @@ def test_started_other_device_upload_blocks_move_and_original_finishes(
     isolated_database, monkeypatch, tmp_path
 ):
     owner, user, a, device, file = setup(monkeypatch, tmp_path)
-    b, _ = paired(owner, ["drive"])
+    b, second_device = paired(owner, ["drive"])
     body = plan(user, file)
     view = preview(a, body)
     original = upload_body(user, replaces=file["id"], revision=file["revision"])
     original["name"] = file["name"]
     request = str(uuid4())
-    session = ok(b.post("/bridge/drive/uploads/" + request, json=original))
+    session = historical_stage(user, second_device, request, original)
     assert apply(a, body, view).status_code == 409
     with connection() as db:
         unchanged = db.execute("SELECT folder_id,revision FROM files WHERE id=%s", (file["id"],)).fetchone()
         assert unchanged["folder_id"] is None and unchanged["revision"] == file["revision"]
+    resumed={**body,'uploads':[dict(request_id=request,transfer_id=session['id'],body=original)]}
+    resume(b,resumed,preview(b,resumed),session['id'])
     ok(b.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
     saved = ok(b.post("/bridge/drive/uploads/" + session["id"] + "/finish"))
     assert saved["id"] == session["id"] and saved["family"] == file["family"]
     # A refreshes the current family version and requests fresh consent.
     body["files"] = [saved["id"]]
     ok(apply(a, body, preview(a, body)))
-    assert ok(b.post("/bridge/drive/uploads/" + request, json=original))["completed"]
+    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code==410
+    assert ok(b.get('/bridge/drive/uploads/'+session['id']))['completed']
     assert ok(b.post("/bridge/drive/uploads/" + session["id"] + "/finish"))["id"] == saved["id"]
     adopted = {**body, "new_name": None, "adopt": True, "uploads": [dict(request_id=request, body=original)]}
     assert preview(b, adopted)["uploads"][0]["state"] == "completed"
@@ -382,6 +432,9 @@ def test_begin_waiting_on_move_lock_rejects_stale_original_without_session(
         def __init__(self, db):
             self.db = db
 
+        def __getattr__(self,name):
+            return getattr(self.db,name)
+
         def execute(self, sql, params=None):
             if "pg_advisory_xact_lock(hashtextextended(%s,0))" in sql:
                 begin_waiting.set()
@@ -397,10 +450,10 @@ def test_begin_waiting_on_move_lock_rejects_stale_original_without_session(
         moved = pool.submit(apply, a, body, view)
         assert locked.wait(3)
         begun = pool.submit(b.post, "/bridge/drive/uploads/" + request, json=original)
-        assert begin_waiting.wait(3)
+        assert begun.result(timeout=3).status_code == 410
+        assert not begin_waiting.is_set()
         release.set()
         assert moved.result(timeout=5).status_code == 200
-        assert begun.result(timeout=5).status_code == 409
     with connection() as db:
         assert not db.execute(
             "SELECT 1 FROM drive_uploads WHERE device_id=%s AND metadata->>'request_id'=%s",
@@ -425,28 +478,19 @@ def test_legacy_root_guard_preserves_receipts_and_normal_account_upload(
     owner, user, a, device, file = setup(monkeypatch, tmp_path)
     request = str(uuid4())
     legacy = dict(
-        workspace=str(user["workspace_id"]), request_id=request, sha256=hashlib.sha256(b"old").hexdigest()
+        workspace=str(user["legacy_target"]), request_id=request, sha256=hashlib.sha256(b"old").hexdigest()
     )
-    prior = ok(
-        a.post("/bridge/drive/upload", data=legacy, files={"file": ("receipt.txt", b"old", "text/plain")})
-    )
+    prior = historical_file(user,device,request,'receipt.txt',b'old')
+    with connection() as db:
+        original_receipt=db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(prior['id'],)).fetchone()['upload_fingerprint']
     body = plan(user, file)
     body["files"].append(prior["id"])
     ok(apply(a, body, preview(a, body)))
-    assert (
-        ok(
-            a.post("/bridge/drive/upload", data=legacy, files={"file": ("receipt.txt", b"old", "text/plain")})
-        )["id"]
-        == prior["id"]
-    )
-    assert (
-        a.post(
-            "/bridge/drive/upload",
-            data={**legacy, "request_id": str(uuid4())},
-            files={"file": ("new.txt", b"old", "text/plain")},
-        ).status_code
-        == 409
-    )
+    assert a.post('/bridge/drive/upload',data=legacy,files={'file':('receipt.txt',b'old','text/plain')}).status_code==410
+    assert a.get('/bridge/drive/files/'+prior['id']+'/content').content==b'old'
+    with connection() as db:
+        assert db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(prior['id'],)).fetchone()['upload_fingerprint']==original_receipt
+    assert a.post('/bridge/drive/upload',data={**legacy,'request_id':str(uuid4())},files={'file':('new.txt',b'old','text/plain')}).status_code==410
     normal = ok(
         a.post(
             "/bridge/drive/upload",
@@ -463,7 +507,7 @@ def test_legacy_root_guard_preserves_receipts_and_normal_account_upload(
 
 
 def test_multipart_legacy_root_rechecks_after_object_put(isolated_database, monkeypatch, tmp_path):
-    from server import files
+    from server import files,drive_binding_migration as migration
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
 
@@ -471,32 +515,28 @@ def test_multipart_legacy_root_rechecks_after_object_put(isolated_database, monk
     b, _ = paired(owner, ["drive"])
     body = plan(user, file)
     view = preview(a, body)
-    uploaded = Event()
-    release = Event()
-    real = files.Objects.put
-
-    def paused_put(store, *args, **kwargs):
-        result = real(store, *args, **kwargs)
-        uploaded.set()
+    inspected,release,uploaded = Event(),Event(),Event()
+    real=migration.inspect
+    def paused_inspect(*args):
+        result=real(*args);inspected.set()
         assert release.wait(5)
         return result
-
-    monkeypatch.setattr(files.Objects, "put", paused_put)
+    def forbidden_put(*args,**kwargs):
+        uploaded.set()
+        raise AssertionError('Retired multipart routing must stop before object IO')
+    monkeypatch.setattr(migration,'inspect',paused_inspect)
+    monkeypatch.setattr(files.Objects,'put',forbidden_put)
     with ThreadPoolExecutor() as pool:
-        pending = pool.submit(
-            b.post,
-            "/bridge/drive/upload",
-            data=dict(
-                workspace=str(user["workspace_id"]),
-                request_id=str(uuid4()),
-                sha256=hashlib.sha256(b"late").hexdigest(),
-            ),
-            files={"file": ("late.txt", b"late", "text/plain")},
-        )
-        assert uploaded.wait(3)
+        moving=pool.submit(apply,a,body,view)
+        assert inspected.wait(3)
         try:
-            ok(apply(a, body, view))
-        finally:
-            release.set()
-        assert pending.result(timeout=5).status_code == 409
-    assert len(a.get("/bridge/drive/inventory").json()["items"]) == 1
+            pending=pool.submit(b.post,'/bridge/drive/upload',
+                data=dict(workspace=str(user['legacy_target']),request_id=str(uuid4()),sha256=hashlib.sha256(b'late').hexdigest()),
+                files={'file':('late.txt',b'late','text/plain')})
+            assert pending.result(timeout=3).status_code==410
+            assert not uploaded.is_set()
+        finally:release.set()
+        assert moving.result(timeout=5).status_code==200
+    rows=a.get('/bridge/drive/inventory').json()['items']
+    assert len(rows)==1 and rows[0]['id']==file['id'] and rows[0]['sha256']==file['sha256']
+    assert a.get('/bridge/drive/files/'+file['id']+'/content').content==b'original'

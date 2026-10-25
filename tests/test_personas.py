@@ -54,7 +54,6 @@ def test_personal_profile_permissions_validation_and_conflicts():
 def test_conversation_choice_inherits_resets_and_keeps_replay_stable(preset):
     client, user = account()
     body = {
-        "workspace_id": str(user["workspace_id"]),
         "prompt": "Synthetic",
         "idempotency_key": str(uuid4()),
         "persona_choice": preset,
@@ -82,14 +81,14 @@ def test_conversation_choice_inherits_resets_and_keeps_replay_stable(preset):
         ).status_code
         == 422
     )
-    # Omitted choice preserves the request hash used before personas existed.
+    # An omitted choice does not change the normalized request on the current owner model.
     old = {k: v for k, v in body.items() if k != "persona_choice"}
     old["idempotency_key"] = str(uuid4())
     task = client.post("/api/tasks", json=old).json()
-    legacy_request = {**old, "kind": "assistant", "target": "server", "context_ids": []}
+    normalized_request = {**old, "data_owner": [str(user["id"]), None], "kind": "assistant", "target": "server", "context_ids": []}
     assert (
         task["request_hash"]
-        == hashlib.sha256(json.dumps(legacy_request, sort_keys=True).encode()).hexdigest()
+        == hashlib.sha256(json.dumps(normalized_request, sort_keys=True).encode()).hexdigest()
     )
     client.put("/api/persona", json={"revision": 0, "profile": {"preset": "professional"}})
     assert client.post("/api/tasks", json=old).json()["id"] == task["id"]
@@ -137,6 +136,7 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
     monkeypatch.setattr(engine, "engine", lambda *args: ("http://engine", "test"))
     monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
     client_type = httpx.Client
+    async_client_type = httpx.AsyncClient
     for preset in PRESETS:
 
         def handle(request):
@@ -188,10 +188,12 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
         monkeypatch.setattr(
             engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw)
         )
+        monkeypatch.setattr(
+            engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw)
+        )
         task = client.post(
             "/api/tasks",
             json={
-                "workspace_id": str(user["workspace_id"]),
                 "prompt": "Synthetic style check",
                 "idempotency_key": str(uuid4()),
                 "persona_choice": preset,

@@ -135,8 +135,7 @@ def activity(project_id: UUID, user=Depends(device_user)):
             data[key] = [
                 {k: row[k] for k in ("id", "title", "name", "revision") if k in row} for row in data[key]
             ]
-    with connection(user["id"]) as db:
-        data["members"] = db.execute("SELECT u.id,u.name,u.email,m.role FROM project_collection_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=%s ORDER BY u.name,u.id", (project_id,)).fetchall()
+    data["members"] = collections.members(project_id, user)["items"]
     return data
 
 

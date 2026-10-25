@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Current device areas also govern inherited project metadata and historical sources."""
 from uuid import uuid4
 import pytest
@@ -76,7 +77,7 @@ def test_mobile_historical_sources_require_current_source_area(isolated_database
         source=owner.post('/api/documents',json=dict(title='Project source',body='Source area must remain granted',ai_allowed=True)).json()
         ref=dict(id=source['id'],kind=kind,revision=source['revision'])
     else:
-        source=immutable_file(uuid4(),user['workspace_id'],user,'Project.txt',b'Source area must remain granted','text/plain')
+        source=immutable_file(uuid4(),DataOwner(user['id']),user,'Project.txt',b'Source area must remain granted','text/plain')
         ref=dict(id=str(source['id']),kind=kind,revision=source['version'])
     linked=owner.post('/api/project-collections/'+project['id']+'/links',json=dict(revision=project['revision'],kind=kind,resource_id=ref['id']))
     assert linked.status_code==200,linked.text
@@ -85,7 +86,7 @@ def test_mobile_historical_sources_require_current_source_area(isolated_database
     if receipt:
         value=tools.invoke(raw(first['id']),'lumen_project_source_read',ref,uuid4())
         with connection() as db:
-            db.execute("INSERT INTO assistant_tool_calls(id,task_id,workspace_id,actor_id,name,arguments,state,result,source_revisions) VALUES(%s,%s,%s,%s,'lumen_project_source_read',%s,'completed',%s,%s)",(uuid4(),first['id'],user['workspace_id'],user['id'],Jsonb(ref),Jsonb(value),Jsonb(project_chat.receipts(value))))
+            db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,source_revisions) VALUES(%s,%s,%s,%s,'lumen_project_source_read',%s,'completed',%s,%s)",(uuid4(),first['id'],DataOwner(user['id']),user['id'],Jsonb(ref),Jsonb(value),Jsonb(project_chat.receipts(value))))
     finish(first['id']);source_area='notes' if kind=='note' else 'drive'
     areas(owner,device,['tasks','projects',source_area] if after_queue else ['tasks','projects'])
     with connection() as db:before=db.execute('SELECT count(*) n FROM tasks').fetchone()['n']

@@ -22,6 +22,7 @@ from psycopg.sql import Composable
 from fastapi.responses import JSONResponse
 from starlette.datastructures import UploadFile
 from server import app, drive_uploads, files, note_sync, storage
+from server.data_ownership import DataOwner
 
 
 class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
@@ -46,7 +47,7 @@ class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
                         yield
 
                     request = SimpleNamespace(method=method, url=SimpleNamespace(path=path),
-                                              headers={'content-type': media, 'Origin': 'https://fixture'})
+                                              headers={'content-type': media, 'Origin': 'https://fixture'}, query_params={})
 
                     async def next_request(_):
                         return JSONResponse({})
@@ -74,10 +75,20 @@ class UploadBoundaries(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.001)
             released.set()
 
+        owner = DataOwner(uuid4())
+        checksum = hashlib.sha256(b'attachment').hexdigest()
+        @contextmanager
+        def connection(actor):
+            self.assertEqual(actor, owner.user_id)
+            def execute(sql, args):
+                self.assertEqual(args, (owner, checksum))
+                self.assertIn("purpose='note_asset' AND data_owner=", sql)
+                return SimpleNamespace(fetchone=lambda: None)
+            yield SimpleNamespace(execute=execute)
         task = asyncio.create_task(release())
         try:
-            with patch.object(files, 'immutable_file', save), patch.object(note_sync, 'authorized', return_value=uuid4()), patch('server.sync_migration.legacy_query_scope', return_value=None):
-                result = await note_sync.upload_asset(hashlib.sha256(b'attachment').hexdigest(), Request(), None, {})
+            with patch.object(files, 'immutable_file', save), patch.object(note_sync, 'authorized', return_value=owner), patch.object(note_sync, 'connection', connection), patch('server.sync_migration.legacy_query_scope', return_value=None):
+                result = await note_sync.upload_asset(checksum, Request(), None, {'id': owner.user_id})
             self.assertTrue(result['saved'])
         finally:
             task.cancel()
@@ -153,7 +164,8 @@ class StageCapacity(unittest.TestCase):
                 return SimpleNamespace(fetchone=lambda: value)
 
         @contextmanager
-        def session(*args):
+        def session(*args, **kwargs):
+            self.assertEqual(kwargs, {'hold_mobile_authority': True})
             yield DB(), row
 
         class Request:
@@ -185,6 +197,7 @@ class StageCapacity(unittest.TestCase):
 class UploadJournal(unittest.IsolatedAsyncioTestCase):
     async def upload(self, *, fail_write=False, fail_metadata=False, cancel_write=False):
         state = {'marker': False, 'file': None, 'reserved': False, 'journaled_at_put': False}
+        owner = DataOwner(uuid4())
         entered, released, finished = threading.Event(), threading.Event(), threading.Event()
 
         class DB:
@@ -214,7 +227,10 @@ class UploadJournal(unittest.IsolatedAsyncioTestCase):
                     sql = sql.as_string()
                 self.info.transaction_status = TransactionStatus.INTRANS
                 value = None
-                if sql == 'SELECT current_role AS role':
+                if sql.startswith('SELECT lumen_drive_folder_write('):
+                    assert args == (owner, None) and self.actor == str(owner.user_id) and self.role == 'lumen_app'
+                    value = {'yes': True}
+                elif sql == 'SELECT current_role AS role':
                     value = {'role': self.role}
                 elif sql == 'RESET ROLE':
                     self.role = self.owner_role
@@ -273,7 +289,7 @@ class UploadJournal(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory(prefix='lumen-journal-regression-') as root, patch.dict(os.environ, {'HOME': root}), patch.object(files, 'connection', connection), patch.object(files, 'access'), patch.object(files, 'storage_target', return_value={'id': 'synthetic'}), patch.object(files, 'Objects', return_value=Store()), patch.object(files, 'check_quota'), patch.object(files, 'check_folder'), patch.object(files, 'event'), patch('server.mobile_devices.lock'), patch('server.drive_binding_migration.validate_upload'):
             upload = UploadFile(io.BytesIO(b'new content'), filename='new.txt')
             try:
-                task = asyncio.create_task(files._accept_upload(upload, uuid4(), None, {'id': uuid4()}))
+                task = asyncio.create_task(files._accept_upload(upload, owner, None, {'id': owner.user_id}))
                 if cancel_write:
                     self.assertTrue(await asyncio.to_thread(entered.wait, .5))
                     task.cancel()

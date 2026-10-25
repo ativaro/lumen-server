@@ -1,4 +1,5 @@
 """Versions keep authored metadata but never inherit old image-derived results."""
+from photo_fixtures import private_owner
 
 from copy import deepcopy
 from test_auth import account
@@ -13,8 +14,8 @@ def test_replacement_trash_restore_and_album_removal_keep_the_right_data(monkeyp
     monkeypatch.setattr(photo_analysis, "ready", lambda: True)
     monkeypatch.setattr(photo_analysis, "process", lambda *args: deepcopy(result()))
     owner, user = account()
-    params = {"workspace": str(user["workspace_id"])}
-    old = upload(owner, user["workspace_id"], "Lifecycle.png")
+    params = {}
+    old = upload(owner, private_owner(user), "Lifecycle.png")
     run(owner, old)
     owner.put(
         f"/api/photos/{old['id']}/labels", json={"caption": "User caption", "rating": 4, "revision": 0}
@@ -27,7 +28,7 @@ def test_replacement_trash_restore_and_album_removal_keep_the_right_data(monkeyp
 
     new = upload(
         owner,
-        user["workspace_id"],
+        private_owner(user),
         "Lifecycle.png",
         data=png(32),
         replaces=old["id"],

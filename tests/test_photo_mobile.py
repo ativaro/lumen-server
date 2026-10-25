@@ -1,4 +1,5 @@
 """Native mobile Photos jobs retain both area grants and their eligible source."""
+from photo_fixtures import private_owner
 from uuid import uuid4
 import pytest
 from test_mobile_scopes import paired_mobile
@@ -19,9 +20,9 @@ def test_native_mobile_edits_and_ocr_use_only_photos_and_tasks(monkeypatch, tmp_
     owner, user, mobile, device = paired_mobile()
     grants(owner, device, ["photos", "tasks"])
     if extension == "png":
-        source = upload(owner, user["workspace_id"])
+        source = upload(owner, private_owner(user))
     else:
-        folder = configure(owner, user["workspace_id"])
+        folder = configure(owner, private_owner(user))
         fixture = tmp_path / "phone.heic"
         make_still(fixture, "HEIF")
         response = owner.post("/api/files", data={"folder": folder, "photos": "true"},
@@ -60,7 +61,7 @@ def test_native_photo_jobs_reject_remote_targets_mixed_context_and_nonphoto_sour
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user, mobile, device = paired_mobile()
     grants(owner, device, ["photos", "tasks"])
-    source = upload(owner, user["workspace_id"])
+    source = upload(owner, private_owner(user))
     base = {"kind": "photo_edit", "prompt": "Edit photo", "media_file": source["id"], "photo_recipe": {}}
     for extra in ({"target": str(uuid4())}, {"context_ids": [str(uuid4())]},
                   {"attachments": [{"id": source["id"], "kind": "file", "mode": "reference", "revision": source["version"]}]},

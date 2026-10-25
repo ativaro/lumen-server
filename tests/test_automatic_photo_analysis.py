@@ -1,4 +1,6 @@
 """Local synthetic images; real durable tasks/previews, stubbed offline inference."""
+from photo_fixtures import private_owner
+from photo_fixtures import shared_library
 from uuid import uuid4
 
 import pytest
@@ -35,14 +37,14 @@ def step():
 
 
 def prepare(client, user, name='Photo.png'):
-    photo = upload(client, user['workspace_id'], name)
+    photo = upload(client, private_owner(user), name)
     assert step()[0]['kind']=='photo_process'
     return photo
 
 
 def test_closed_browser_backfills_more_than_ten_and_refills_after_completion(monkeypatch):
     client, user = account()
-    photos = [upload(client, user['workspace_id'], f'Synthetic {n}.png') for n in range(12)]
+    photos = [upload(client, private_owner(user), f'Synthetic {n}.png') for n in range(12)]
     learned = []
     monkeypatch.setattr('server.memory_learner.learn', lambda task: learned.append(task['id']))
     monkeypatch.setattr('server.proposals.finish', lambda task: learned.append(task['id']))
@@ -52,7 +54,7 @@ def test_closed_browser_backfills_more_than_ten_and_refills_after_completion(mon
     assert [t['kind'] for t in completed]==['photo_process']*12+['photo_analyze']*12
     assert all(t['state']=='completed' and t['dismissed'] and not t['tools_enabled'] and t['artifact_id'] is None for t in completed)
     assert not learned and not step()
-    later = upload(client, user['workspace_id'], 'Later.png')
+    later = upload(client, private_owner(user), 'Later.png')
     assert step()[0]['kind']=='photo_process'
     assert step()[0]['kind']=='photo_analyze'
     assert len(tasks(later))==2
@@ -64,8 +66,8 @@ def test_closed_browser_backfills_more_than_ten_and_refills_after_completion(mon
 
 def test_failure_backs_off_stops_after_three_and_manual_retry_is_real(monkeypatch):
     client, user = account()
-    bad = upload(client, user['workspace_id'], 'Retry.png')
-    good = upload(client, user['workspace_id'], 'Good.png')
+    bad = upload(client, private_owner(user), 'Retry.png')
+    good = upload(client, private_owner(user), 'Good.png')
     assert step() and step()
     def inference(task, *_):
         if str(task['media_file'])==bad['id']:
@@ -99,7 +101,11 @@ def test_failure_backs_off_stops_after_three_and_manual_retry_is_real(monkeypatc
 @pytest.mark.parametrize('gate', ['hold', 'models', 'opt_out', 'disabled', 'reader', 'locked'])
 def test_analysis_respects_gates_after_preview(gate, monkeypatch):
     client, user = account()
-    photo = prepare(client, user)
+    if gate=='reader':
+        reader,person=account();target=shared_library(client,person)
+        photo=upload(client,target)
+        assert step()[0]['kind']=='photo_process'
+    else:photo=prepare(client,user)
     if gate=='hold':
         monkeypatch.setenv('LUMEN_PHOTO_PREVIEWS', 'false')
     elif gate=='models':
@@ -111,9 +117,12 @@ def test_analysis_respects_gates_after_preview(gate, monkeypatch):
             elif gate=='disabled':
                 db.execute('UPDATE photo_libraries SET enabled=false')
             elif gate=='reader':
-                db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user['id'],))
+                db.execute('UPDATE users SET active=false WHERE id=%s',(user['id'],))
             else:
                 db.execute("UPDATE files SET purpose='photo_locked' WHERE id=%s", (photo['id'],))
+    if gate=='reader':
+        assert reader.get('/api/photos/'+photo['id']).status_code==200
+        assert reader.post('/api/photos/discover/analyze/'+photo['id'],json={'request_id':str(uuid4())}).status_code==403
     assert not step() and len(tasks(photo))==1
 
 

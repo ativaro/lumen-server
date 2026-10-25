@@ -5,6 +5,7 @@ from test_mobile_context_picker import file, note, grants
 from test_project_collections import create
 from test_photos import configure
 from server.db import connection
+from server.data_ownership import DataOwner
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -16,7 +17,7 @@ def test_project_material_and_picker_hide_ungranted_photo_and_note_names(monkeyp
     ordinary=file(owner,'Ordinary.txt')
     photo=file(owner,'Photo-private-name.txt')
     note_ref=note(owner)
-    folder=configure(owner,user['workspace_id'])
+    folder=configure(owner,DataOwner(user['id']))
     with connection() as db:db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(folder,photo['id']))
     revision=project['revision']
     for kind,identity in [('file',ordinary['id']),('file',photo['id']),('folder',folder),('note',note_ref['id'])]:
@@ -56,7 +57,7 @@ def test_project_catalog_checks_current_area_after_metadata_lookup(monkeypatch,t
     owner,user,mobile,device=paired_mobile()
     project=create(owner)
     source=file(owner,'Area-changes.txt')
-    folder=configure(owner,user['workspace_id'])
+    folder=configure(owner,DataOwner(user['id']))
     response=owner.post(f"/api/project-collections/{project['id']}/links",json=dict(revision=1,kind='file',resource_id=source['id']))
     assert response.status_code==200,response.text
     grants(owner,device,['projects','drive'])

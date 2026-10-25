@@ -1,5 +1,7 @@
 """Automatic local analysis settings, each case in its own disposable database."""
+from photo_fixtures import private_owner
 import pytest
+from photo_fixtures import shared_library,project_folder
 
 from server.db import connection
 from test_auth import account
@@ -10,11 +12,14 @@ def private_database(isolated_database):
     yield
 
 
-def library(client, **values):
-    folder = client.post('/api/file-folders', json={'name': 'Photos'})
-    assert folder.status_code == 200, folder.text
+def library(client,target=None,**values):
+    if target is None:
+        folder=client.post('/api/file-folders',json={'name':'Photos'})
+        assert folder.status_code==200,folder.text
+        folder=folder.json()
+    else:folder=project_folder(client,target)
     response = client.put('/api/photos/settings', json={
-        'enabled': True, 'folder_id': folder.json()['id'], 'revision': 0, **values,
+        'enabled':True,'folder_id':folder['id'],'revision':0,**values,
     })
     assert response.status_code == 200, response.text
     return response.json()
@@ -73,9 +78,8 @@ def test_explicit_toggle_is_revision_bound_and_stale_request_cannot_restore_opt_
 def test_only_library_manager_can_change_auto_analysis(role):
     owner, user = account()
     guest, person = account()
-    created = library(owner, auto_analysis=False)
-    with connection() as db:
-        db.execute('INSERT INTO memberships VALUES(%s,%s,%s)', (user['workspace_id'], person['id'], role))
+    target=shared_library(owner,person,role=role)
+    created=library(owner,target,auto_analysis=False)
     visible = guest.get('/api/photos/settings', params={'library_id': created['id']})
     assert visible.status_code == 200, visible.text
     assert visible.json()['auto_analysis'] is False

@@ -11,7 +11,6 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     a, user = account()
     b, other = account()
-    workspace = str(user["workspace_id"])
     doc = a.post(
         "/api/documents",
         json=dict( title="Source", body="Original 日本語", ai_allowed=True),
@@ -93,7 +92,6 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
     owner, user = account()
     device = owner.post("/api/devices", json={"name": "Context desktop"}).json()
     native = TestClient(app, headers={"Authorization": "Bearer " + device["token"]})
-    workspace = str(user["workspace_id"])
     content = "Explicit context 日本語 — 120 CHF"
     file = owner.post(
         "/api/files",
@@ -175,7 +173,7 @@ def task_publication_snapshot(user):
                 (user["id"],),
             ).fetchall(),
             "events": db.execute(
-                "SELECT * FROM events WHERE workspace_id=%s ORDER BY id", (user["workspace_id"],)
+                "SELECT * FROM events WHERE data_owner=%s ORDER BY id", (user["data_owner"],)
             ).fetchall(),
         }
 
@@ -195,7 +193,7 @@ def test_prepare_retains_submit_advisories_before_parent_lock(
         with connection() as probe:
             record_property("probe_backend_pid", probe.info.backend_pid)
             assert probe.info.backend_pid != db.info.backend_pid
-            for name, identity in (("task-user", user["id"]), ("task-space", user["workspace_id"])):
+            for name, identity in (("task-user", user["id"]), ("task-owner", user["data_owner"])):
                 acquired = probe.execute(
                     "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS acquired",
                     (name + ":" + str(identity),),

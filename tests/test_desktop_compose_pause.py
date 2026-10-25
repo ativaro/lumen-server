@@ -16,6 +16,7 @@ from server.translate import TextRequest, transform
 from test_auth import account
 from test_desktop_app_tasks import environment, queued
 from test_desktop_app_scopes import app_client
+from test_account_sync import share
 
 
 def principal(client):
@@ -23,6 +24,16 @@ def principal(client):
                        'headers':[(b'cookie', ('lumen_session=' + client.cookies.get('lumen_session')).encode())],
                        'route':SimpleNamespace(path='/api/me')})
     return current_user(request)
+
+
+def expose_corrupt_bound_row(task, owner, reader, role='editor'):
+    """An actual project row is visible to the member but loses its private execution proof."""
+    scope = share(owner, reader, role)
+    with connection() as db:
+        db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s', (scope, task['id']))
+    with connection(reader['id']) as db:
+        assert db.execute('SELECT id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+    return scope
 
 
 @pytest.fixture
@@ -90,10 +101,10 @@ def test_foreign_account_pause_preserves_existing_rls(paused_task):
 
 
 def test_readable_foreign_editor_has_no_originating_app_authority(paused_task):
-    _, task, _ = paused_task
+    environment, task, _ = paused_task
     stranger, person = account()
-    with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'editor')", (task['workspace_id'], person['id']))
+    assert environment[0].get('/api/tasks/' + str(task['id'])).status_code == 200
+    expose_corrupt_bound_row(task, environment[1], person)
     assert stranger.get('/api/tasks/' + str(task['id'])).status_code == 403
     before = snapshot(task['id'])
     response = stranger.post('/api/tasks/' + str(task['id']) + '/pause')
@@ -145,7 +156,7 @@ def test_pause_rechecks_real_expiry_after_event_publication_wait(paused_task):
         db.execute("UPDATE sessions SET expires=clock_timestamp()+interval '1 second' WHERE csrf=%s", (actor['csrf'],))
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['workspace_id']),))
+            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['data_owner']),))
             attempt = pool.submit(pause, task['id'], actor)
             wait_blocked(blocker.info.backend_pid, attempt)
             assert snapshot(task['id']) == before
@@ -160,7 +171,7 @@ def test_pause_holds_revocation_until_authorized_commit(paused_task):
     before = snapshot(task['id'])
     with ThreadPoolExecutor(max_workers=2) as pool:
         with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['workspace_id']),))
+            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (str(task['data_owner']),))
             attempt = pool.submit(pause, task['id'], actor)
             wait_blocked(blocker.info.backend_pid, attempt)
             with connection() as db:

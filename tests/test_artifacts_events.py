@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -115,7 +116,7 @@ def test_event_cursor_replay_access_and_concurrent_contexts(isolated_database):
 
     def write(_):
         with connection(user["id"]) as db:
-            event(db, user["workspace_id"], "test.changed", {"id": str(uuid4())})
+            event(db, DataOwner(user['id']), "test.changed", {"id": str(uuid4())})
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(write, range(12)))
@@ -128,7 +129,7 @@ def test_event_cursor_replay_access_and_concurrent_contexts(isolated_database):
     assert foreign.status_code == 200 and foreign.json() == []
     assert asyncio.run(first_frame(b)) == ": keepalive\n\n"
     with connection(other["id"]) as db:
-        event(db, other["workspace_id"], "test.foreign", {"id": str(uuid4())})
+        event(db, DataOwner(other['id']), "test.foreign", {"id": str(uuid4())})
     other_rows = b.get("/api/events").json()
     assert len(other_rows) == 1 and other_rows[0]["kind"] == "test.foreign"
     assert not set(r["id"] for r in rows) & set(r["id"] for r in other_rows)
@@ -143,8 +144,8 @@ def test_event_cursor_replay_access_and_concurrent_contexts(isolated_database):
 
     def read(person):
         with connection(person["id"]) as db:
-            visible = db.execute("SELECT id FROM workspaces").fetchall()
-            assert visible == [{"id": person["workspace_id"]}]
+            visible = db.execute('SELECT lumen_data_destinations() data_owner').fetchall()
+            assert visible == [{'data_owner': DataOwner(person['id'])}]
             events = db.execute("SELECT id FROM events ORDER BY id").fetchall()
             expected = rows if person["id"] == user["id"] else other_rows
             assert [r["id"] for r in events] == [r["id"] for r in expected]
@@ -156,7 +157,7 @@ def test_event_cursor_replay_access_and_concurrent_contexts(isolated_database):
 def test_live_events_stop_when_session_is_revoked(isolated_database):
     a, user = account()
     with connection(user["id"]) as db:
-        event(db, user["workspace_id"], "test.ready", {})
+        event(db, DataOwner(user['id']), "test.ready", {})
 
     async def check():
         response = response_for(a, after=0)

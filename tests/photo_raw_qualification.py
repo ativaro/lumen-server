@@ -3,6 +3,7 @@
 Run with pytest tests/photo_raw_qualification.py after fetching the manifest's
 files to LUMEN_PHOTO_RAW_FIXTURES (or ../raw-fixtures). No private photos used.
 """
+from server.data_ownership import DataOwner
 import hashlib
 import json
 import os
@@ -53,7 +54,7 @@ def test_all_format_families_through_folder_import(monkeypatch, tmp_path):
             expected[name] = hashlib.sha256(data).hexdigest()
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path/'data'))
     monkeypatch.setenv('LUMEN_SOURCE_ROOTS', json.dumps({'format-qa':{'path':str(inputs)}}))
-    client, user = account();folder = configure(client, user['workspace_id'])
+    client, user = account();folder = configure(client, DataOwner(user['id']))
     with connection() as db:
         db.execute('UPDATE users SET admin=true WHERE id=%s', (user['id'],))
     attached = client.post('/api/sources',json={'root_key':'format-qa'});attached.raise_for_status()

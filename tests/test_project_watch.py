@@ -9,9 +9,12 @@ from server.worker import execute
 from server.worker import recover_expired
 
 
-def setup_watch():
+def setup_watch(owner=None):
     client, user = account()
-    space = collection(client)["id"]
+    space = collection(owner or client)["id"]
+    if owner is not None:
+        with connection() as db:
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(space,user["id"]))
     project = client.get(f"/api/projects/{space}").json()["project"]
     project = save(client, space, project, goal="Einbau vor dem Liefertermin vermeiden.").json()
     note = client.post(
@@ -115,7 +118,7 @@ def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, t
     assert len(due(routine)) == 2
     # An unrelated note is not a project event.
     client.post(
-        "/api/documents", json=dict(workspace_id=space, title="Other", body="unrelated", ai_allowed=True)
+        "/api/documents", json=dict(title="Other", body="unrelated", ai_allowed=True)
     )
     assert len(due(routine)) == 2
     note = client.patch(
@@ -208,7 +211,8 @@ def test_watch_rechecks_versions_revocation_and_model_evidence(isolated_database
     state = client.get(f"/api/projects/{space}/watch").json()["routine"]
     assert not state["enabled"] and state["project_error"]
     with connection(user["id"]) as db:
-        assert not db.execute("SELECT 1 FROM notifications WHERE user_id=%s", (user["id"],)).fetchone()
+        notices=db.execute("SELECT kind FROM notifications WHERE user_id=%s", (user["id"],)).fetchall()
+        assert len(notices)==3 and all(n["kind"]=="problem" for n in notices)
 
 
 def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, monkeypatch, tmp_path):
@@ -256,7 +260,7 @@ def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, m
 
 def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
-    client, user, space, project, note, routine = setup_watch()
+    client, user, space, project, note, routine = setup_watch(owner=account()[0])
     hour = datetime.now(timezone.utc).hour
     with connection() as db:
         db.execute(
@@ -268,14 +272,14 @@ def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_datab
         db.execute("UPDATE routines SET quiet_start=0,quiet_end=0 WHERE id=%s", (routine["id"],))
     task = due(routine)[0]
     with connection() as db:
-        db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user["id"],))
+        db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (space,user["id"]),)
     called = []
     monkeypatch.setattr("server.worker.respond", lambda *args: called.append(True) or output(note))
     execute(task["id"])
     assert not called
     assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "failed"
     with connection() as db:
-        db.execute("UPDATE memberships SET role='manager' WHERE user_id=%s", (user["id"],))
+        db.execute("UPDATE project_collection_members SET role='manager' WHERE project_id=%s AND user_id=%s", (space,user["id"]),)
     response = client.patch(
         f"/api/projects/{space}/items/{space}/archive",
         json=dict(revision=project["revision"], archived=True),
@@ -283,3 +287,20 @@ def test_watch_respects_quiet_hours_role_revocation_and_archiving(isolated_datab
     assert response.status_code == 200, response.text
     assert len(due(routine)) == 1
     assert not client.get(f"/api/projects/{space}/watch").json()["routine"]["enabled"]
+
+
+def test_watch_rechecks_editor_rights_before_publishing_model_result(isolated_database,monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    client,user,space,project,note,routine=setup_watch(owner=account()[0])
+    task=due(routine)[0]
+    def downgrade(*args):
+        with connection() as db:
+            assert db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s",(space,user['id'])).rowcount==1
+        return output(note)
+    monkeypatch.setattr('server.worker.respond',downgrade)
+    execute(task['id'])
+    saved=client.get('/api/tasks/'+str(task['id'])).json()
+    assert saved['state']=='failed' and saved['result']=='' and saved['artifact_id'] is None
+    assert client.get(f'/api/projects/{space}/suggestions').json()==[]
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM routine_findings WHERE routine_id=%s',(routine['id'],)).fetchone()

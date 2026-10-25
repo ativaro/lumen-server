@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Explicit source selection never grants access through project membership."""
 from io import BytesIO
 import hashlib
@@ -23,7 +24,7 @@ def office(parts):
 def test_office_capability_preview_and_post_read_revision_guard(isolated_database, monkeypatch, tmp_path):
     client,user=account();monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     data=office({'word/document.xml':'<document><p><t>VCF source decision</t></p></document>'})
-    file=immutable_file(uuid4(),user['workspace_id'],user,'Decision.docx',data)
+    file=immutable_file(uuid4(),DataOwner(user['id']),user,'Decision.docx',data)
     ref=dict(id=str(file['id']),kind='file',revision=file['version'],mode='reference')
     meta=client.post('/api/context/capability',json=ref)
     assert meta.status_code==200,meta.text
@@ -119,6 +120,7 @@ def test_legacy_question_hash_and_idempotent_receipt_survive_new_source_kinds(is
     normalized=resolve_task(request,user).model_dump(mode='json',exclude_none=True)
     normalized.pop('speech_language')
     normalized.pop('service_ids')
+    normalized.pop('photo_background')
     result=client.post('/api/project-collections/'+project['id']+'/questions',json=body)
     assert result.status_code==200,result.text
     task=result.json()['task']

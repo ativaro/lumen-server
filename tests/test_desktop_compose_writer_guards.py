@@ -53,8 +53,8 @@ def old_proposal(writer, task, *, applied=False):
     before = dict(title=note['title'], body=note['body'], kind='note', revision=note['revision'], source_task=None)
     identity = uuid4()
     with connection() as db:
-        db.execute("INSERT INTO proposals(id,task_id,workspace_id,author_id,document_id,document_revision,title,body,before,state) VALUES(%s,%s,%s,%s,%s,%s,'Changed note','Must not replace',%s,%s)",
-                   (identity, task['id'], task['workspace_id'], user['id'], note['id'], note['revision'],
+        db.execute("INSERT INTO proposals(id,task_id,data_owner,author_id,document_id,document_revision,title,body,before,state) VALUES(%s,%s,%s,%s,%s,%s,'Changed note','Must not replace',%s,%s)",
+                   (identity, task['id'], task['data_owner'], user['id'], note['id'], note['revision'],
                     Jsonb(before), 'applied' if applied else 'pending'))
         if applied:
             db.execute("UPDATE documents SET title='Previously applied',body='Previously applied body',revision=revision+1 WHERE id=%s", (note['id'],))
@@ -193,11 +193,20 @@ def test_expiry_after_control_wait_rolls_back_every_task_mutation(writer, operat
     assert error.value.status_code == 403 and snapshot() == before
 
 
-def test_revocation_before_entry_guard_prevents_mutation(writer):
+def test_revocation_before_entry_guard_prevents_mutation(writer, monkeypatch):
     task = seeded(writer)
+    original = jobs.get_task
+    gate = 'test-before-compose-entry:' + str(task['id'])
+
+    def before_entry(identity, user, *, transaction):
+        # Delay before reader authority is held; the real reader fence prevents later revocation.
+        transaction.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (gate,))
+        return original(identity, user, transaction=transaction)
+
+    monkeypatch.setattr(jobs, 'get_task', before_entry)
     with ThreadPoolExecutor(max_workers=1) as pool:
         with connection() as blocker:
-            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('desktop-task:' + str(task['id']),))
+            blocker.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', (gate,))
             action = pool.submit(control, task, 'cancel', writer[-1])
             wait_blocked(blocker.info.backend_pid, action)
             owner, user, device, *_ = writer

@@ -96,13 +96,13 @@ def test_revision_change_during_remote_mail_read_discards_the_result(monkeypatch
 def test_revision_change_after_request_authentication_cannot_add_an_account(monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     device, client = connect(owner, user)
-    personal = inbox.personal_storage
+    personal = inbox.personal_owner
     def stale(user):
         result = personal(user)
         with connection() as db:
             db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (device['id'],))
         return result
-    monkeypatch.setattr(inbox, 'personal_storage', stale)
+    monkeypatch.setattr(inbox, 'personal_owner', stale)
     body = {**cfg, 'id': str(uuid4()), 'title': 'Must not be inserted'}
     assert client.post('/api/inbox/accounts', json=body).status_code == 403
     assert all(row['id'] != body['id'] for row in owner.get('/api/inbox/accounts').json())

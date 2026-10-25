@@ -5,20 +5,20 @@ from server.db import connection
 from test_auth import account
 from test_photos import upload
 from test_projects import collection, create, save
-from legacy_photo_fixtures import shared_library, revoke
+from photo_fixtures import shared_library,revoke,private_owner
 
 
 def test_photo_material_is_scoped_versioned_and_never_model_context(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     stranger, other = account()
-    storage = str(user["workspace_id"])
+    storage=private_owner(user)
     space = collection(owner, "Photo material")["id"]
     photo = upload(owner, storage, "DO_NOT_SEND_TO_MODEL.png")
     original = owner.get("/api/files/" + photo["id"] + "/content")
     assert original.status_code == 200
     original_hash = hashlib.sha256(original.content).hexdigest()
-    hidden = upload(stranger, other["workspace_id"])
+    hidden=upload(stranger,private_owner(other))
     parent = create(owner, space, space, "Material")
     item = create(owner, space, parent["id"], "Analysis", "analysis")
     ref = dict(id=photo["id"], kind="photo", revision=photo["version"], mode="reference")
@@ -59,7 +59,7 @@ def test_photo_material_preserves_reader_boundary_and_bridge_roundtrip(monkeypat
     members = f"/api/project-collections/{space}/members"
     added = owner.put(members, json={"revision": 1, "email": user["email"], "role": "reader"})
     assert added.status_code == 200, added.text
-    # Historical original-photo ACLs are independent of project membership.
+    # The concrete original belongs to another real project with independent membership.
     photo_storage = shared_library(owner, user)
     photo = upload(owner, photo_storage)
     assert reader.get("/api/photos/" + photo["id"]).status_code == 200

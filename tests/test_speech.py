@@ -27,7 +27,7 @@ def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):
     assert a.get("/api/speech/status").json()["ready"] is False
     uploaded = a.post(
         "/api/files",
-        data={"workspace": str(u["workspace_id"])},
+        data={},
         files={"file": ("sample.wav", wav(), "audio/wav")},
     ).json()
     body = dict(
@@ -80,7 +80,7 @@ def test_real_offline_transcription_worker(monkeypatch, tmp_path):
     assert a.get("/api/files").json() == []
     uploaded = a.post(
         "/api/files",
-        data={"workspace": str(u["workspace_id"])},
+        data={},
         files={"file": ("synthetic-public-speech.wav", (fixture / "jfk.wav").read_bytes(), "audio/wav")},
     ).json()
     response = a.post(
@@ -158,7 +158,7 @@ def test_recognizer_dies_with_worker_and_stale_recording_is_removed(monkeypatch,
     a, u = account()
     file = a.post(
         "/api/files",
-        data={"workspace": str(u["workspace_id"])},
+        data={},
         files={"file": ("test.wav", wav(), "audio/wav")},
     ).json()
     task = a.post(
@@ -239,7 +239,7 @@ def test_media_file_context_uses_existing_artifact_permission(monkeypatch, tmp_p
     a, u = account()
     file = a.post(
         "/api/files",
-        data={"workspace": str(u["workspace_id"])},
+        data={},
         files={"file": ("chosen.txt", b"Chosen source only", "text/plain")},
     ).json()
     device = a.post("/api/devices", json={"name": "Task-only", "capabilities": ["tasks"]}).json()

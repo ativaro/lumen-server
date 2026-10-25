@@ -1,4 +1,5 @@
 """Native selections feed real flows; a displayed approval remains a write boundary."""
+from server.data_ownership import DataOwner
 import json
 from uuid import uuid4
 
@@ -41,7 +42,7 @@ def test_photos_only_context_can_be_sent_and_reclassified_source_cannot(isolated
     from test_photos import configure
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user,phone,device=paired_mobile()
-    photo=file(owner,'Library text.txt');folder=configure(owner,user['workspace_id'])
+    photo=file(owner,'Library text.txt');folder=configure(owner,DataOwner(user['id']))
     with connection() as db:db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(folder,photo['id']))
     grants(owner,device,['tasks','photos'])
     body=dict(prompt='Lies die ausdrücklich ausgewählte Quelle',attachments=[photo],idempotency_key=str(uuid4()))

@@ -146,8 +146,8 @@ def test_two_desktops_retry_conflict_forget_and_account_switch(isolated_database
             db.execute('UPDATE documents SET title=%s,body=%s,revision=%s WHERE id=%s',(backup['title'],backup['body'],backup['revision'],durable['id']))
             db.execute('DELETE FROM documents WHERE id=%s',(missing['id'],))
             db.execute('DELETE FROM memory_operations WHERE user_id=%s',(user['id'],))
-            db.execute("DELETE FROM events WHERE workspace_id=%s AND payload->>'kind'='memory' AND id NOT IN (SELECT min(id) FROM events WHERE workspace_id=%s AND payload->>'kind'='memory' GROUP BY payload->>'id')",(user['workspace_id'],user['workspace_id']))
-            db.execute("DELETE FROM events WHERE workspace_id=%s AND payload->>'id'=%s",(user['workspace_id'],missing['id']))
+            db.execute("DELETE FROM events WHERE data_owner=%s AND payload->>'kind'='memory' AND id NOT IN (SELECT min(id) FROM events WHERE data_owner=%s AND payload->>'kind'='memory' GROUP BY payload->>'id')",(user['data_owner'],user['data_owner']))
+            db.execute("DELETE FROM events WHERE data_owner=%s AND payload->>'id'=%s",(user['data_owner'],missing['id']))
     with pytest.raises(ValueError,match='zurückgesetzt|reset'):sync.synchronize(stores[1])
     sync.rescan(stores[1]);assert sync.synchronize(stores[1])['conflicts']==1
     assert request(active[0],'/bridge/memories/'+original['id'])['deleted']

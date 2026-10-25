@@ -11,7 +11,7 @@ from test_desktop_app_scopes import app_client
 from test_mobile_scopes import paired_mobile
 from test_project_chat import raw, start
 from test_project_chat_device_grants import areas
-from test_project_collections import create, legacy_storage
+from test_project_collections import create, shared_project
 from test_project_sync import paired
 from test_project_file_links import file_project, upload, detail, change_link, source_page
 
@@ -27,9 +27,9 @@ def completed_source_turn(owner, user, project, source, *, selected=True):
     value = tools.invoke(raw(task['id']), 'lumen_project_source_read', ref(source), uuid4())
     citation = f"Historical source [v{source['version']}](/?app=reader&file={source['id']})"
     with connection() as db:
-        db.execute("INSERT INTO assistant_tool_calls(id,task_id,workspace_id,actor_id,name,arguments,state,result,source_revisions) "
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result,source_revisions) "
                    "VALUES(%s,%s,%s,%s,'lumen_project_source_read',%s,'completed',%s,%s)",
-                   (uuid4(), task['id'], user['workspace_id'], user['id'], Jsonb(ref(source)), Jsonb(value), Jsonb(project_chat.receipts(value))))
+                   (uuid4(), task['id'], user['data_owner'], user['id'], Jsonb(ref(source)), Jsonb(value), Jsonb(project_chat.receipts(value))))
         db.execute("UPDATE tasks SET state='completed',result=%s WHERE id=%s", (citation, task['id']))
     return task, citation
 
@@ -151,15 +151,15 @@ def test_source_acl_revocation_blocks_selected_followup_without_rewriting_saved_
     from server.files import CreateFolder
     owner, user, project = file_project
     _, person = account()
-    storage = legacy_storage(user, person)
-    folder = create_folder(CreateFolder(name='Explicit shared destination'), storage['id'], user)
-    first = upload(owner, user, b'Historical shared v1', workspace=storage['id'], folder=str(folder['id']))
+    storage = shared_project(person, user, 'editor')
+    folder = create_folder(CreateFolder(name='Explicit shared destination'), storage['data_owner'], user)
+    first = upload(owner, user, b'Historical shared v1', folder=str(folder['id']))
     change_link(owner, project, first['id'])
     task, citation = completed_source_turn(owner, user, project, first)
     before = saved_scope(task['id'])
-    upload(owner, user, b'Current shared v2', first['id'], workspace=storage['id'], folder=str(folder['id']))
+    upload(owner, user, b'Current shared v2', first['id'], folder=str(folder['id']))
     with connection() as db:
-        db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (storage['id'], user['id']))
+        db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (storage['id'], user['id']))
         count = db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']
     response = owner.post('/api/tasks', json={'prompt': 'Must not reuse revoked evidence', 'parent_id': task['id'],
                                             'idempotency_key': str(uuid4())})

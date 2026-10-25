@@ -11,6 +11,7 @@ import pytest
 from fastapi import HTTPException
 from server import files, storage
 from server.db import connection
+from server.data_ownership import DataOwner, register_owner
 from test_auth import account
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from types import SimpleNamespace
@@ -21,9 +22,13 @@ def result_env(isolated_database, tmp_path, monkeypatch):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     _, user = account()
     _, other = account()
+    project=uuid4()
+    other['data_owner']=DataOwner(other['id'],project)
     with connection() as db:
+        db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Collision fixture')",(project,other['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')",(project,user['id']))
         db.execute("UPDATE storage_targets SET reserve_bytes=0,reserve_percent=0 WHERE kind='local'")
-    task = dict(id=uuid4(), workspace_id=user["workspace_id"], actor_id=user["id"], generation=1)
+    task = dict(id=uuid4(), data_owner=user["data_owner"], actor_id=user["id"], generation=1)
     identity = uuid5(NAMESPACE_URL, "lumen-result:" + str(task["id"]))
     return SimpleNamespace(
         user=user,
@@ -191,6 +196,7 @@ def test_result_refuses_idle_autocommit_publication_without_changing_role_or_act
 
     env = result_env
     with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], autocommit=True, row_factory=dict_row) as db:
+        register_owner(db)
         db.execute("SET ROLE lumen_app")
         db.execute("SELECT set_config('lumen.user_id',%s,false)", (str(env.user["id"]),))
         before = actor_state(db)
@@ -202,23 +208,20 @@ def test_result_refuses_idle_autocommit_publication_without_changing_role_or_act
         assert not db.execute("SELECT 1 FROM files WHERE id=%s", (env.identity,)).fetchone()
 
 
-@pytest.mark.parametrize("field", ["purpose", "workspace_id", "author_id", "family"])
+@pytest.mark.parametrize("field", ["purpose", "data_owner", "author_id", "family"])
 def test_result_replay_rejects_wrong_provenance_before_object_io(result_env, monkeypatch, field):
     env = result_env
     with connection(env.user["id"]) as db:
         files.result_artifact(db, env.task, env.raw.decode())
     value = {
         "purpose": "user",
-        "workspace_id": env.other["workspace_id"],
+        "data_owner": env.other["data_owner"],
         "author_id": env.other["id"],
         "family": uuid4(),
     }[field]
     from psycopg import sql
 
     with connection() as db:
-        db.execute(
-            "INSERT INTO memberships VALUES(%s,%s,'editor')", (env.other["workspace_id"], env.user["id"])
-        )
         db.execute(
             sql.SQL("UPDATE files SET {}=%s WHERE id=%s").format(sql.Identifier(field)), (value, env.identity)
         )
@@ -302,11 +305,11 @@ def test_result_id_collision_preserves_foreign_row_and_journal(result_env, monke
         with connection() as writer:
             snapshots.append(
                 writer.execute(
-                    """INSERT INTO files(id,workspace_id,author_id,name,mime,size,sha256,family,storage_target,storage_key,purpose)
+                    """INSERT INTO files(id,data_owner,author_id,name,mime,size,sha256,family,storage_target,storage_key,purpose)
                 VALUES(%s,%s,%s,'foreign.bin','application/octet-stream',%s,%s,%s,%s,%s,'user') RETURNING *""",
                     (
                         env.identity,
-                        env.other["workspace_id"],
+                        env.other["data_owner"],
                         env.other["id"],
                         len(foreign),
                         hashlib.sha256(foreign).hexdigest(),
@@ -464,7 +467,8 @@ def test_result_sigkill_leaves_collectable_journal(result_env, encrypted, point)
     script = """import json,os,signal,sys
 from server import files,storage
 from server.db import connection
-task=json.loads(sys.argv[1]);point=sys.argv[2]
+from server.data_ownership import parse_owner
+task=json.loads(sys.argv[1]);task['data_owner']=parse_owner(task['data_owner']);point=sys.argv[2]
 original=storage.RawObjects.put if point=='reserved' else storage.Objects.put
 def stop(*args,**kwargs):
  if point=='verified':original(*args,**kwargs)

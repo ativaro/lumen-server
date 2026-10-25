@@ -31,7 +31,7 @@ def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_pa
     monkeypatch.setattr(voice, "ready", lambda: True)
     monkeypatch.setattr(voice, "resources", lambda: True)
     # Historical scope fields are ignored; they cannot select another account.
-    foreign = b.post("/api/media/speak", json={**body, "workspace_id": str(u["workspace_id"])})
+    foreign = b.post("/api/media/speak", json={**body, "workspace_id": str(u['id'])})
     assert foreign.status_code == 200
     assert a.get("/api/tasks/" + foreign.json()["id"]).status_code == 404
     assert a.post("/api/media/speak", json={**body, "language": "auto"}).status_code == 422
@@ -68,11 +68,11 @@ def test_voice_task_ownership_replay_artifact_and_boundaries(monkeypatch, tmp_pa
     artifact = task["artifact_id"]
     assert a.get("/api/files/" + artifact + "/content").content == sample()
     assert b.get("/api/files/" + artifact + "/content").status_code == 404
-    assert a.get("/api/files?workspace=" + str(u["workspace_id"])).json() == []
-    files = a.get("/api/media/library?workspace=" + str(u["workspace_id"])).json()
+    assert a.get("/api/files").json() == []
+    files = a.get("/api/media/library").json()
     assert len(files) == 1 and files[0]["mime"] == "audio/wav" and files[0]["name"].endswith(".wav")
     worker.execute(identity)
-    assert len(a.get("/api/media/library?workspace=" + str(u["workspace_id"])).json()) == 1
+    assert len(a.get("/api/media/library").json()) == 1
     assert a.get("/api/files/" + artifact).json()["purpose"] == "task_result"
     for text in ["日" * 225, "Hello " * 50, "Ein längerer Text. Noch ein Satz."]:
         pieces = voice.chunks(text)

@@ -14,6 +14,7 @@ import pytest
 from server import files, task_control
 from server import storage
 from server.db import connection
+from server.data_ownership import DataOwner
 from test_auth import account
 from test_desktop_app_tasks import environment as environment, queued
 from test_desktop_app_scopes import app_client
@@ -228,7 +229,7 @@ def test_original_rerun_source_task_precedes_save_quota(source, monkeypatch):
             wait_blocked(controller[0], saving)
             with connection() as probe:
                 free = probe.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) ok',
-                                     (str(source.user['workspace_id']),)).fetchone()['ok']
+                                     (str(DataOwner(source.user['id'])),)).fetchone()['ok']
                 if not free:
                     # End a rejected quota-first implementation before releasing the real controller.
                     probe.execute('SELECT pg_cancel_backend(pid) FROM pg_stat_activity '
@@ -257,7 +258,7 @@ def test_actual_rerun_event_owner_makes_save_busy_and_rollback_releases_source(s
             controller.append(db.info.backend_pid)
         if (controller and db.info.backend_pid == controller[0] and isinstance(query, str)
                 and query.startswith('SELECT pg_advisory_xact_lock(hashtextextended(')
-                and args[0] == (str(source.user['workspace_id']),)):
+                and args[0] == (str(DataOwner(source.user['id'])),)):
             held.set()
             assert release.wait(10)
         return result
@@ -460,7 +461,7 @@ def test_bound_save_never_spools_and_borrows_exact_actor_tx(source, monkeypatch)
 
     def executing(db, query, *args, **kwargs):
         if (isinstance(query, str) and query.startswith('SELECT pg_try_advisory_xact_lock(')
-                and args[0] == (str(source.user['workspace_id']),)):
+                and args[0] == (str(DataOwner(source.user['id'])),)):
             attempts.append(state(db))
         return original_execute(db, query, *args, **kwargs)
 
@@ -529,7 +530,7 @@ def test_saved_copy_get_is_independent_but_source_post_remains_source_first(sour
 
 def test_only_actual_name_constraint_uses_saved_suffix_and_rewinds(source, monkeypatch):
     actor = principal(source.owner)
-    files.immutable_file(uuid4(), source.user['workspace_id'], actor, source.row['name'], b'Keep existing user file')
+    files.immutable_file(uuid4(), DataOwner(source.user['id']), actor, source.row['name'], b'Keep existing user file')
     original = files.immutable_file
     attempts = []
 
@@ -547,7 +548,7 @@ def test_only_actual_name_constraint_uses_saved_suffix_and_rewinds(source, monke
 
 def test_non_name_unique_violation_is_409_without_suffix_attempt(source, monkeypatch):
     actor = principal(source.owner)
-    blocker = files.immutable_file(uuid4(), source.user['workspace_id'], actor, 'Other family record', b'Keep record')
+    blocker = files.immutable_file(uuid4(), DataOwner(source.user['id']), actor, 'Other family record', b'Keep record')
     with connection() as db:
         db.execute('UPDATE files SET family=%s WHERE id=%s', (source.copy, blocker['id']))
     original = files.immutable_file
@@ -578,7 +579,7 @@ def test_large_unbound_app_files_keep_previous_save_without_new_size_limit(sourc
     assert len(data) > 2 * 1024**2
     actor = principal(source.owner)
     if kind == 'context':
-        identity = files.immutable_file(uuid4(), source.user['workspace_id'], actor, 'Large app context', data,
+        identity = files.immutable_file(uuid4(), DataOwner(source.user['id']), actor, 'Large app context', data,
                                         purpose='context')['id']
     else:
         from server.jobs import submit, TaskRequest
@@ -598,8 +599,8 @@ def test_large_unbound_app_files_keep_previous_save_without_new_size_limit(sourc
 @pytest.mark.parametrize('check', ['existing', 'new_size'])
 def test_successful_trylock_keeps_both_real_quota_checks(source, monkeypatch, check):
     with connection() as db:
-        current = db.execute('SELECT sum(size) n FROM files WHERE workspace_id=%s',
-                             (source.user['workspace_id'],)).fetchone()['n']
+        current = db.execute('SELECT sum(size) n FROM files WHERE data_owner=%s',
+                             (DataOwner(source.user['id']),)).fetchone()['n']
     monkeypatch.setenv('LUMEN_USER_QUOTA_BYTES', str(0 if check == 'existing' else current))
     monkeypatch.setattr(files.Objects, 'put', lambda *a, **kw: pytest.fail('Quota denial precedes any target put'))
     response = source.owner.post(source.path, json={})

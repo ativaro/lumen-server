@@ -8,13 +8,14 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from server import db, photo_analysis
+from server.data_ownership import DataOwner
 
 
 def test_parent_passes_mime_and_cleans_temporary_bytes(tmp_path, monkeypatch):
     data = b'Synthetic source bytes'
     row = {'id': uuid4(), 'mime': 'image/x-adobe-dng', 'size': len(data),
            'sha256': hashlib.sha256(data).hexdigest()}
-    task = {'id': uuid4(), 'actor_id': uuid4(), 'workspace_id': uuid4(), 'media_file': row['id']}
+    task={'id':uuid4(),'actor_id':uuid4(),'data_owner':DataOwner(uuid4()),'media_file':row['id']}
     monkeypatch.setattr(photo_analysis, 'original', lambda *_: row)
     monkeypatch.setattr(db, 'connection', lambda *_: nullcontext(SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: None))))
     monkeypatch.setattr(photo_analysis, 'open_content', lambda identity: io.BytesIO(data))

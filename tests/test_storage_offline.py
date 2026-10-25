@@ -34,7 +34,7 @@ def test_offline_storage_keeps_chat_and_settings_available(
             json={"budget_bytes": 1073741824, "reserve_bytes": 0, "reserve_percent": 0},
         ).raise_for_status()
         upload = client.post(
-            "/api/files", data={"workspace": str(user["workspace_id"])},
+            "/api/files",
             files={"file": ("blocked.txt", b"must not land locally", "text/plain")},
         )
         assert upload.status_code == 503

@@ -1,11 +1,12 @@
 """Paired Files selects existing Drive versions; capability never reads content."""
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from server.app import app
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.files import immutable_file
 from test_auth import account
 
@@ -19,7 +20,7 @@ def source(isolated_database, monkeypatch, tmp_path):
     owner, user = account()
     device = owner.post('/api/devices', json=dict(name='Synthetic Files source', capabilities=GRANTS)).json()
     native = TestClient(app, headers={'Authorization':'Bearer ' + device['token']})
-    row = immutable_file(uuid4(), user['workspace_id'], user, 'Selected.pdf', b'not read for metadata', 'application/pdf')
+    row = immutable_file(uuid4(), DataOwner(user['id']), user, 'Selected.pdf', b'not read for metadata', 'application/pdf')
     ref = dict(id=str(row['id']), kind='file', revision=row['version'], mode='reference')
     return owner, user, device, native, row, ref
 
@@ -45,7 +46,7 @@ def test_existing_pdf_and_office_use_central_metadata_without_parsing(source, mo
 def test_missing_old_foreign_and_deleted_versions_fail_closed(source):
     owner, user, _, native, row, ref = source
     _, stranger = account()
-    foreign = immutable_file(uuid4(), stranger['workspace_id'], stranger, 'Foreign.pdf', b'private', 'application/pdf')
+    foreign = immutable_file(uuid4(), DataOwner(stranger['id']), stranger, 'Foreign.pdf', b'private', 'application/pdf')
     for identity in (str(uuid4()), str(foreign['id'])):
         assert native.post(PATH, json=dict(ref, id=identity)).status_code == 404
     assert native.post(PATH, json=dict(ref, revision=ref['revision']+1)).status_code == 409
@@ -100,10 +101,13 @@ def test_type_support_is_shared_and_large_sources_remain_eligible(source):
 
 
 def test_read_only_member_can_query_capability_without_write_rights(source):
-    _, user, _, _, _, ref = source
+    from test_projects import collection
+    owner, user, _, _, _, ref = source
     reader, person = account()
+    project = collection(owner)
     with connection() as db:
-        db.execute("INSERT INTO memberships(workspace_id,user_id,role) VALUES(%s,%s,'reader')", (user['workspace_id'],person['id']))
+        db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'],person['id']))
+        db.execute('UPDATE files SET data_owner=%s WHERE id=%s', (DataOwner(user['id'],UUID(project['id'])),ref['id']))
     device = reader.post('/api/devices', json=dict(name='Read only Files',capabilities=GRANTS)).json()
     native = TestClient(app, headers={'Authorization':'Bearer ' + device['token']})
     assert native.post(PATH, json=ref).status_code == 200

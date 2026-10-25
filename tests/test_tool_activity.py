@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Real lifecycle metadata only: no model thoughts, arguments, output or credentials."""
 from uuid import uuid4
 from unittest.mock import MagicMock
@@ -48,7 +49,7 @@ def test_only_changed_current_generation_tool_lifecycle_emits_existing_event(mon
     db=MagicMock();db.execute.return_value.rowcount=1
     manager=MagicMock();manager.__enter__.return_value=db
     monkeypatch.setattr(engine,'connection',lambda *_:manager)
-    task=dict(id=uuid4(),actor_id=uuid4(),workspace_id=uuid4(),generation=1)
+    task=dict(id=uuid4(),actor_id=uuid4(),data_owner=DataOwner(uuid4()),generation=1)
     engine.record_native_trace(task,messages(),'test/model');engine.record_native_trace(task,messages(),'test/model')
     assert event.call_count==1
     engine.record_native_trace(task,messages('completed'),'test/model');assert event.call_count==2
@@ -69,7 +70,7 @@ def test_activity_route_merges_real_receipts_and_safe_remote_metadata_under_curr
     rows=engine.native_activity(messages())
     with connection() as db:
         db.execute('UPDATE tasks SET engine_trace=%s WHERE id=%s',(Jsonb(dict(activity=rows,learning=dict(activity=rows),reasoning='Private')),task['id']))
-        db.execute("INSERT INTO assistant_tool_calls(id,task_id,workspace_id,actor_id,name,arguments) VALUES(%s,%s,%s,%s,'lumen_system_status','{}')",(uuid4(),task['id'],user['workspace_id'],user['id']))
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,'lumen_system_status','{}')",(uuid4(),task['id'],DataOwner(user['id']),user['id']))
     result=owner.get('/api/tasks/'+task['id']+'/tools');assert result.status_code==200
     public=result.json();assert len(public)==2 and public[0]['name']=='lumen_system_status' and public[1]==rows[0]
     assert 'Private' not in result.text and 'arguments' not in result.text

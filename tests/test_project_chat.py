@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """Project conversations are bound by stored scope, never by source/model instructions."""
 from uuid import uuid4
 import pytest
@@ -169,7 +170,7 @@ def test_live_source_portions_remain_readable_after_prior_reads(isolated_databas
     from psycopg.types.json import Jsonb
     client,user,p,note=setup();first=start(client,p).json()['task'];task=raw(first['id'])
     with connection() as db:
-        db.execute("INSERT INTO assistant_tool_calls(id,task_id,workspace_id,actor_id,name,arguments,state,result) VALUES(%s,%s,%s,%s,'lumen_project_source_read','{}','completed',%s)",(uuid4(),first['id'],user['workspace_id'],user['id'],Jsonb(dict(text='x'*60000))))
+        db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments,state,result) VALUES(%s,%s,%s,%s,'lumen_project_source_read','{}','completed',%s)",(uuid4(),first['id'],DataOwner(user['id']),user['id'],Jsonb(dict(text='x'*60000))))
     result=tools.invoke(task,'lumen_project_source_read',dict(id=note['id'],kind='note',revision=1),uuid4())
     assert result['text'] and result['source']['id']==note['id']
 

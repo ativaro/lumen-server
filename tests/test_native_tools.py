@@ -2,7 +2,7 @@
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from test_auth import account
 from server import assistant_tools, native_tools
 from server.db import connection
+from server.data_ownership import DataOwner
 
 
 def running(client, user):
@@ -155,7 +156,7 @@ def test_native_binding_retries_scope_approval_and_new_read(isolated_database):
     task = running(client, user)
     expected_names = {row["name"] for row in assistant_tools.catalogue(task)}
     with native_tools.binding(task, lambda: None) as native:
-        task["workspace_id"] = stranger["workspace_id"]  # Binding owns an immutable task snapshot.
+        task["data_owner"] = DataOwner(stranger['id'])  # Binding owns an immutable task snapshot.
         assert rpc(native, "tools/list", token="wrong").status_code == 401
         listing = rpc(native, "tools/list").json()["result"]["tools"]
         assert {r["name"] for r in listing} == expected_names
@@ -167,7 +168,7 @@ def test_native_binding_retries_scope_approval_and_new_read(isolated_database):
         injected = rpc(
             native,
             "tools/call",
-            dict(name="lumen_memory_list", arguments={"workspace_id": str(stranger["workspace_id"])}),
+            dict(name="lumen_memory_list", arguments={"workspace_id": str(stranger['id'])}),
             20,
         ).json()["result"]
         assert injected["isError"]
@@ -293,6 +294,15 @@ def test_native_revocation_stops_before_write(isolated_database, change):
     client, user = account()
     task = running(client, user)
     old = memory(client, user)
+    project = None
+    if change == 'role':
+        from test_projects import collection
+        manager, person = account(); project = collection(manager)
+        with connection() as db:
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'editor')", (project['id'],user['id']))
+            scope = DataOwner(person['id'],UUID(project['id']))
+            task = db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s RETURNING *', (scope,task['id'])).fetchone()
+            db.execute('UPDATE documents SET data_owner=%s WHERE id=%s', (scope,old['id']))
     device = client.post(
         "/api/devices", json=dict(name="Native test", capabilities=["tasks", "memory"])
     ).json()
@@ -317,7 +327,7 @@ def test_native_revocation_stops_before_write(isolated_database, change):
             elif change == "generation":
                 db.execute("UPDATE tasks SET generation=generation+1 WHERE id=%s", (task["id"],))
             elif change == "role":
-                db.execute("UPDATE memberships SET role='reader' WHERE user_id=%s", (user["id"],))
+                db.execute("UPDATE project_collection_members SET role='reader' WHERE project_id=%s AND user_id=%s", (project['id'],user['id']))
             elif change == "device":
                 db.execute("UPDATE devices SET revoked=true WHERE id=%s", (device["id"],))
             else:

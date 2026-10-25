@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege
 from server.db import connection
+from server.data_ownership import DataOwner
 from server.jobs import TaskRequest, submit, public_task
 from test_auth import account
 from test_desktop_app_session import paired
@@ -68,9 +69,9 @@ def test_one_real_queued_task_keeps_an_immutable_private_binding_on_replay(envir
     assert created['user_id'] == original['user_id'] and created['device_id'] == original['device_id']
     assert created['app'] == 'compose' and created['origin'] == 'http://testserver'
     with connection(user['id']) as db:
-        private = db.execute('SELECT w.private FROM tasks t JOIN workspaces w ON w.id=t.workspace_id WHERE t.id=%s AND t.actor_id=%s',
+        private = db.execute('SELECT data_owner FROM tasks WHERE id=%s AND actor_id=%s',
                              (response.json()['id'], user['id'])).fetchone()
-        assert private is not None and private['private'] is True
+        assert private is not None and private['data_owner'] == DataOwner(user['id'])
         assert db.execute('SELECT count(*) n FROM tasks').fetchone()['n'] == 2
         assert db.execute('SELECT count(*) n FROM outbox').fetchone()['n'] == 2
     assert binding(task['id']) == original
@@ -82,6 +83,7 @@ def test_lost_authority_never_erases_origin_or_becomes_unbound_legacy(environmen
     task, body = queued(environment)
     from server import desktop_app_tasks as bound
     original = binding(task['id'])
+    foreign = account()[1] if mode == 'storage_acl' else None
     if mode == 'logout':
         client.post('/api/auth/logout').raise_for_status()
     else:
@@ -93,8 +95,11 @@ def test_lost_authority_never_erases_origin_or_becomes_unbound_legacy(environmen
             elif mode == 'grant':db.execute("UPDATE devices SET capabilities='{}',permissions_revision=permissions_revision+1 WHERE id=%s", (device['id'],))
             elif mode == 'revision':db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s', (device['id'],))
             elif mode == 'inactive':db.execute('UPDATE users SET active=false WHERE id=%s', (user['id'],))
-            elif mode == 'storage_acl':db.execute('DELETE FROM memberships WHERE workspace_id=%s AND user_id=%s', (task['workspace_id'], user['id']))
-            else:db.execute('UPDATE workspaces SET private=false WHERE id=%s', (task['workspace_id'],))
+            elif mode == 'storage_acl':db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s', (DataOwner(foreign['id']), task['id']))
+            else:
+                project = uuid4()
+                db.execute("INSERT INTO project_collections(id,owner_id,title) VALUES(%s,%s,'Changed task ownership')", (project,user['id']))
+                db.execute('UPDATE tasks SET data_owner=%s WHERE id=%s', (DataOwner(user['id'],project),task['id']))
     if mode in ('inactive', 'storage_acl'):
         with connection(user['id']) as db:
             assert not db.execute('SELECT id FROM tasks WHERE id=%s', (task['id'],)).fetchone()
@@ -209,7 +214,7 @@ def test_mutable_created_cannot_forge_original_insert_provenance(environment, mu
             if mutation == 'update':
                 db.execute('UPDATE tasks SET created=transaction_timestamp() WHERE id=%s', (task['id'],))
             else:
-                columns = ('id', 'workspace_id', 'actor_id', 'title', 'prompt', 'kind', 'target',
+                columns = ('id', 'data_owner', 'actor_id', 'title', 'prompt', 'kind', 'target',
                            'tool_device_id', 'idempotency_key', 'request_hash', 'conversation_id', 'tools_enabled')
                 db.execute('INSERT INTO tasks(' + ','.join(columns) + ') VALUES(' + ','.join(['%s'] * len(columns)) +
                            ') ON CONFLICT(id) DO UPDATE SET created=transaction_timestamp()', tuple(task[key] for key in columns))

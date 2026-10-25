@@ -1,10 +1,8 @@
 """Durable, bounded Drive chunks; Files remains responsible for the final version."""
 
 import errno
-import hashlib
-import json
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import shutil
 from uuid import UUID, uuid5
@@ -29,7 +27,10 @@ def upload_user(request: Request):
         user = device_user(request)
         require(user, "drive")
         return user
-    return current_user(request)
+    user=current_user(request)
+    if user.get('device_kind')=='mobile':
+        user={**user,'upload_approval':request.headers.get('X-Lumen-Upload-Approval')}
+    return user
 
 
 def check_device(user):
@@ -148,22 +149,23 @@ def legacy_session(row, user):
 def assert_destination(row,user,db=None):
     if legacy_session(row, user):
         from .drive_binding_migration import authorize_resume
+        if user.get('device_kind')=='mobile':
+            from .mobile_upload_migration import authorize_resume
         if db is None:
             with connection(user["id"]) as visible:
                 authorize_resume(visible, row, user)
         else:
             authorize_resume(db, row, user)
         return
-    metadata=row["metadata"]
-    destination=files.upload_destination(user, UUID(metadata["folder"]) if metadata.get("folder") else None, UUID(metadata["replaces"]) if metadata.get("replaces") else None)
-    if destination!=row["data_owner"]:
-        raise HTTPException(409,"Die Freigabe des Uploadziels wurde geändert.")
+    with (connection(user['id']) if db is None else nullcontext(db)) as visible:
+        files.staged_upload_access(visible,row,user)
 
 
 @contextmanager
-def session(key, user, *, destination_write=True):
+def session(key, user, *, destination_write=True, hold_mobile_authority=False):
     check_device(user)
-    with connection() as db:
+    # A chunk fsync cannot roll back; keep its current Mobile approval locked through commit.
+    with (connection(user['id']) if hold_mobile_authority and user.get('device_kind')=='mobile' else nullcontext()) as visible, connection() as db:
         if not db.execute(
             "SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)
         ).fetchone()["locked"]:
@@ -175,8 +177,10 @@ def session(key, user, *, destination_write=True):
         if not row:
             raise HTTPException(404, "Übertragung nicht gefunden.")
         if destination_write:
-            assert_destination(row,user)
+            assert_destination(row,user,visible)
         yield db, row
+        if visible is not None and legacy_session(row,user):
+            assert_destination(row,user,visible)
 
 
 @router.post("/{request_id}")
@@ -204,7 +208,7 @@ def begin(request_id: UUID, body: Upload, user=Depends(upload_user)):
         destination = files.upload_destination(user, body.folder, body.replaces)
         key = identity(user, destination, request_id)
         from .drive_binding_migration import validate_upload
-        fingerprint = hashlib.sha256(json.dumps([str(destination),body.name,str(body.folder),str(body.replaces),body.revision,body.sha256]).encode()).hexdigest()
+        fingerprint = files.upload_fingerprint(destination,body.name,body.folder,body.replaces,body.revision,body.sha256)
         validate_upload(db,user,key,fingerprint)
         if not db.execute("SELECT pg_try_advisory_xact_lock(hashtextextended(%s,1)) locked", (str(key),)).fetchone()["locked"]:
             raise HTTPException(409, "Übertragung wird gerade verarbeitet. Bitte kurz warten.")
@@ -252,7 +256,7 @@ async def append(key: UUID, request: Request, offset: int, user=Depends(upload_u
         if len(data) + len(chunk) > CHUNK:
             raise HTTPException(413, "Übertragungsabschnitt zu groß.")
         data.extend(chunk)
-    with session(key, user) as (db, row):
+    with session(key, user, hold_mobile_authority=True) as (db, row):
         if row["completed"] or offset != row["received"] or not data or offset + len(data) > row["size"]:
             raise HTTPException(409, "Übertragungsstand neu abfragen.")
         check_staging(db)
@@ -291,8 +295,16 @@ async def finish(key: UUID, user=Depends(upload_user)):
             return files.metadata(key, user)
         if row["received"] != row["size"]:
             raise HTTPException(409, "Übertragung noch unvollständig.")
-        from .drive_binding_migration import completed_upload
-        if completed_upload(db, row) is not None:
+        if legacy_session(row,user):
+            from .drive_binding_migration import completed_upload
+            if user.get('device_kind')=='mobile':
+                from .mobile_upload_migration import completed_upload
+            with connection(user['id']) as visible:
+                saved=completed_upload(visible,row)
+        else:
+            with connection(user['id']) as visible:
+                saved=files.staged_upload_access(visible,row,user)
+        if saved is not None:
             db.execute("UPDATE drive_uploads SET completed=true,updated=now() WHERE id=%s", (key,))
             discard(key)
             return files.metadata(key, user)
@@ -339,3 +351,8 @@ def cancel(key: UUID, request: Request, user=Depends(upload_user)):
         discard(key)
         db.execute("DELETE FROM drive_uploads WHERE id=%s", (key,))
     return {"cancelled": True, "completed": row["completed"]}
+
+
+from .mobile_upload_migration import review as review_mobile_upload,adopt as adopt_mobile_upload
+router.add_api_route('/{request_id}/review',review_mobile_upload,methods=['POST'])
+router.add_api_route('/{request_id}/adopt',adopt_mobile_upload,methods=['POST'])
