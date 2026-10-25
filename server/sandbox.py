@@ -50,6 +50,7 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
         raise ValueError("Invalid project ports")
     if platform.machine() not in ("x86_64", "aarch64"):
         raise RuntimeError("Unsupported sandbox architecture")
+    seccomp_library = ctypes.util.find_library('seccomp') or 'libseccomp.so.2'
     libc = C.CDLL(None, use_errno=True)
 
     def call(number, *args):
@@ -119,7 +120,7 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
         os.close(fd)
     # Landlock does not mediate file metadata mutations. Deny those globally,
     # including cross-process and SysV IPC operations unnecessary for inference.
-    seccomp = C.CDLL(ctypes.util.find_library("seccomp") or "libseccomp.so.2")
+    seccomp = C.CDLL(seccomp_library)
     seccomp.seccomp_init.argtypes = [C.c_uint32]
     seccomp.seccomp_init.restype = C.c_void_p
     seccomp.seccomp_syscall_resolve_name.argtypes = [C.c_char_p]
@@ -215,7 +216,8 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
     finally:
         seccomp.seccomp_release(context)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
+    if not project_metadata:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (1024, 1024))
 
 
 if __name__ == "__main__":

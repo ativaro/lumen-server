@@ -1,6 +1,7 @@
 """Whole applications are served exclusively to the separately authenticated native preview."""
 import asyncio
 import os
+from urllib.parse import quote
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect
@@ -16,7 +17,7 @@ router = APIRouter(prefix='/bridge/code-library')
 async def preview(identity: UUID, path: str, request: Request, user=Depends(device_user)):
     if 'lumen_session' in request.cookies:
         raise HTTPException(403, 'Die Vorschau benötigt einen eigenen Browserbereich.')
-    return await project_proxy(identity, 'preview/' + path, request, user)
+    return await project_proxy(identity, 'preview/' + quote(path, safe='/'), request, user)
 
 
 @router.websocket('/{identity}/preview/{path:path}')
@@ -29,13 +30,13 @@ async def live_preview(socket: WebSocket, identity: UUID, path: str):
 
     def check():
         user = token_user(token)
-        with authorized(identity, user):
+        with authorized(identity, user, kinds=('code','app')):
             pass
         return user
 
     try:
         user = check()
-        target = 'ws://127.0.0.1:8033' + endpoint(user['id'], identity, 'preview/' + path)
+        target = 'ws://127.0.0.1:8033' + endpoint(user['id'], identity, 'preview/' + quote(path, safe='/'))
         if socket.url.query:
             target += '?' + socket.url.query
         headers = {'Authorization': 'Bearer ' + os.environ['LUMEN_CODE_RUNTIME_TOKEN'],

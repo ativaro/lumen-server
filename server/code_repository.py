@@ -110,8 +110,10 @@ class Repository:
             directories = []
             for member in archive:
                 name = member.name.rstrip('/')
-                if not name:
+                if name in ('', '.'):
                     continue
+                if name.startswith('./'):
+                    name = name[2:]
                 with self.parent(name, create=True) as (parent, leaf):
                     if member.isdir():
                         try:

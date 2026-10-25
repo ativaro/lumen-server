@@ -15,16 +15,23 @@ class RawResponse(http.client.HTTPResponse):
 
 
 def serve(handler, repo, url):
-    engine = handler.server.projects.engine(repo)
+    engine = handler.server.projects.scope(repo)
     port = engine['preview_port']
     path = '/' + '/'.join(url.path.split('/')[5:])
+    if path.startswith('/_lumen/services/'):
+        pieces = path.split('/', 4)
+        if len(pieces) < 4 or pieces[3] not in engine['ports']:
+            from fastapi import HTTPException
+            raise HTTPException(404, 'Dieser Dienst gehört nicht zur App.')
+        port = engine['ports'][pieces[3]]
+        path = '/' + (pieces[4] if len(pieces)>4 else '')
     if url.query:
         path += '?' + url.query
     websocket = handler.headers.get('Upgrade', '').lower() == 'websocket'
     headers = {key: value for key, value in handler.headers.items()
                if key.lower() not in HOP | {'authorization', 'host', 'content-length'}
                and not key.lower().startswith('x-lumen-')}
-    headers['Host'] = handler.headers.get('X-Lumen-Preview-Host', '127.0.0.1:' + str(port))
+    headers['Host'] = handler.headers.get('X-Lumen-Preview-Host') or '127.0.0.1:' + str(port)
     if value := handler.headers.get('X-Lumen-App-Authorization'):
         headers['Authorization'] = value
     if websocket:

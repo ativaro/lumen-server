@@ -79,13 +79,15 @@ def current_reader(db, user, *, result=False):
 
 
 
-def entry(db, identity, user=None, *, lock=True):
+def entry(db, identity, user=None, *, lock=True, kinds=('code',)):
     item = record(db, identity, lock)
-    if (item['kind'] != 'code' or item['archived']
+    if (item['kind'] not in kinds or item['archived']
             or user is not None and str(item['owner_id']) != str(user['id'])):
         raise HTTPException(409, 'Das Code-Projekt ist nicht zur Bearbeitung verfügbar.')
     if item['project_id']:
         project_access(db, item['project_id'])
+    if item['kind'] == 'app' and not db.execute('SELECT 1 FROM code_native_apps WHERE entry_id=%s', (identity,)).fetchone():
+        raise HTTPException(409, 'Diese App verwendet keine native Projektlaufzeit.')
     return item
 
 
@@ -108,10 +110,10 @@ def project_access(db, identity):
 
 
 @contextmanager
-def authorized(identity, user, *, revision=None):
+def authorized(identity, user, *, revision=None, kinds=('code',)):
     with connection(user['id']) as db:
         current_reader(db, user, result=True)
-        item = entry(db, identity, user)
+        item = entry(db, identity, user, kinds=kinds)
         if revision is not None and item['revision'] != revision:
             raise HTTPException(409, 'Code-Projekt inzwischen geändert. Bitte neu laden.')
         yield db, item

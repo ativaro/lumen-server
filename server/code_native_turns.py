@@ -29,9 +29,11 @@ class CodeTask(NewTask):
 
 
 def start(identity, body, user):
-    from .code_app_access import request, REVISION, source_access
+    from .code_app_access import request, REVISION, source_access, device
     from .content import personal_owner
     with authorized(identity, user, revision=body.entry_revision) as (db, _), request(db, user) as principal:
+        if principal.get('device_id') and REVISION not in principal:
+            principal = device(db, principal)
         runtime(user['id'], identity, 'GET', 'engine/session/' + body.session_id)
         session_materials(db, identity, user, session=body.session_id)
         if user.get('device_id'):
@@ -111,8 +113,11 @@ def process(task, check, progress):
                 'Use the project PORT environment variable for a development server. '
                 'Read explicitly selected Lumen materials with lumen_code_material_read and follow every next_offset. '
                 'Use lumen_code_process_start for development servers that must survive conversation turns. '
-                'Offer real output files/folders with lumen_code_result. A Lumen note, task or app is only saved '
-                'after the human reviews and confirms it in the Lumen UI. Never claim a review offer was saved.'}}}
+                'Offer real output files/folders with lumen_code_result. '
+                'Running apps in Lumen Desktop can offer user-generated text with window.lumen.proposeNote({title,body}) '
+                'or window.lumen.proposeTask({title,body}). Listen for lumen-ready before enabling these actions. '
+                'These offers appear for review in the Lumen Code window; they never save automatically. '
+                'A Lumen note, task or app is only saved after the human reviews and confirms it in the Lumen UI. Never claim a review offer was saved.'}}}
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',

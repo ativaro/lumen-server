@@ -7,7 +7,7 @@ from uuid import UUID
 KINDS = ('app', 'tool', 'automation', 'code')
 LIMITS = {'prompt': 20000, 'html': 262144, 'directory': 4096, 'workflow_id': 80,
           'routine_id': 80, 'source_task': 80, 'session_id':512, 'draft_prompt':20000, 'flow':30000, 'tool_spec':20000, 'editor':20, 'verification':12,
-          'code_entry':36, 'code_revision':10, 'code_sha256':64}
+          'code_entry':36, 'code_revision':10, 'code_sha256':64, 'runtime':6}
 TEMPLATE_FORMAT = 'lumen-tool/1'
 APP_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 
@@ -23,11 +23,14 @@ def definition(kind, title, description='', value=None):
     if not isinstance(value, dict) or not set(value) <= LIMITS.keys():
         raise ValueError('Ungültige Werkzeugdefinition.')
     for key, text in value.items():
-        if not isinstance(text, str) or len(text) > LIMITS[key] or '\x00' in text:
+        unbounded = kind == 'code' and key in ('prompt', 'draft_prompt')
+        if not isinstance(text, str) or not unbounded and len(text) > LIMITS[key] or '\x00' in text:
             raise ValueError('Ungültiges Definitionsfeld: ' + key)
     if 'verification' in value and (kind != 'code' or value['verification'] not in ('text', 'python')):
         raise ValueError('Diese Code-Prüfung ist nicht verfügbar.')
     origin = {'code_entry', 'code_revision', 'code_sha256'} & value.keys()
+    if 'runtime' in value and (value['runtime'] != 'native' or kind != 'app' or not origin):
+        raise ValueError('Eine native App benötigt ihre vollständige Projektquelle.')
     if origin:
         if kind != 'app' or origin != {'code_entry', 'code_revision', 'code_sha256'}:
             raise ValueError('Eine App-Quellenangabe muss vollständig sein.')

@@ -20,6 +20,6 @@ def test_plan_reads_selected_material_but_cannot_start_or_stop_commands():
     plan = {'_code_project': True, '_code_mode': 'plan'}
     scope(plan, 'lumen_code_material_read')
     scope(plan, 'lumen_code_process_status')
-    for name in ('lumen_code_process_start', 'lumen_code_process_stop', 'lumen_code_result'):
+    for name in ('lumen_code_ports', 'lumen_code_process_start', 'lumen_code_process_stop', 'lumen_code_result'):
         with pytest.raises(HTTPException):
             scope(plan, name)

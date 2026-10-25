@@ -1,5 +1,7 @@
 """Only trusted API/worker callers receive the private runtime capability."""
 import os
+import logging
+import psycopg
 from contextlib import contextmanager
 from urllib.parse import quote
 import httpx
@@ -37,3 +39,19 @@ def request(owner, identity, method, path, value=None):
             return response.json() if response.content else None
     except httpx.HTTPError:
         raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist nicht erreichbar.') from None
+
+
+def reconcile():
+    if len(os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')) < 32:
+        return
+    from .db import connection
+    try:
+        with connection() as db:
+            rows = db.execute('''SELECT p.owner_id,p.entry_id FROM code_native_projects p
+                JOIN code_library e ON e.id=p.entry_id JOIN users u ON u.id=p.owner_id
+                WHERE e.archived OR NOT u.active FOR SHARE OF e,u''').fetchall()
+            if rows:
+                with client() as http:
+                    http.post('/reconcile', json={'stop': [[str(row['owner_id']),str(row['entry_id'])] for row in rows]}, timeout=10).raise_for_status()
+    except (httpx.HTTPError, psycopg.Error) as error:
+        logging.getLogger('lumen.code.runtime').warning('Runtime cleanup unavailable: %s', type(error).__name__)

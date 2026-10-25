@@ -1267,6 +1267,13 @@ def lumen_code_material_read(task, user, call_id, id: UUID, kind: Literal['note'
 
 
 @tool('code', private=True, writes=True)
+def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]]):
+    """Allocate named ports for this project's additional services, e.g. API_PORT or DATABASE_PORT. Allocate before starting servers. New project processes receive all ports as environment variables. In the preview use /_lumen/services/API_PORT/ for this service; never hardcode server-local port numbers into browser JavaScript."""
+    from .code_native_tools import runtime
+    return runtime(task, 'POST', 'ports', dict(names=names))
+
+
+@tool('code', private=True, writes=True)
 def lumen_code_process_start(task, user, call_id, command: Annotated[str, Field(min_length=1)]):
     """Start a normal build, test or long-running development server in this private project. Use $PORT for the preview server. The process survives model turns. Returns its real ID; inspect output/status before claiming success or retrying."""
     from .code_native_tools import runtime
@@ -1294,7 +1301,8 @@ def lumen_code_result(task, user, call_id, kind: Literal['note','task','app'], t
                        path: Annotated[str, Field(min_length=1)]):
     """Offer a real project file or app folder for human review in Lumen. Write the actual content first. A note/task uses a text file; an app uses its complete output folder. This only offers a result; Lumen saves nothing until the user reviews and confirms it."""
     from .code_repository import relative
-    relative(path)
+    if kind != 'app' or path != '.':
+        relative(path)
     return dict(status='review_required', kind=kind, title=title, path=path, result_id=str(call_id))
 
 

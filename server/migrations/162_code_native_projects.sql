@@ -10,15 +10,33 @@ ALTER TABLE code_native_projects ENABLE ROW LEVEL SECURITY;
 CREATE POLICY code_native_project_owner ON code_native_projects FOR ALL
  USING(owner_id=lumen_uid() AND lumen_code_account_active())
  WITH CHECK(owner_id=lumen_uid() AND lumen_code_account_active() AND EXISTS(
-  SELECT 1 FROM code_library e WHERE e.id=entry_id AND e.kind='code' AND NOT e.archived));
+  SELECT 1 FROM code_library e WHERE e.id=entry_id AND e.kind IN ('code','app') AND NOT e.archived));
 GRANT SELECT,INSERT ON code_native_projects TO lumen_app;
 GRANT UPDATE(head,applied_through) ON code_native_projects TO lumen_app;
+
+CREATE TABLE code_native_apps (
+ entry_id uuid PRIMARY KEY,
+ owner_id uuid NOT NULL,
+ source_entry_id uuid NOT NULL,
+ source_path text NOT NULL,
+ sha256 text NOT NULL CHECK(sha256 ~ '^[a-f0-9]{64}$'),
+ command text NOT NULL,
+ ports jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(ports)='array'),
+ FOREIGN KEY(entry_id,owner_id) REFERENCES code_library(id,owner_id),
+ FOREIGN KEY(source_entry_id,owner_id) REFERENCES code_library(id,owner_id)
+);
+ALTER TABLE code_native_apps ENABLE ROW LEVEL SECURITY;
+CREATE POLICY code_native_app_owner ON code_native_apps FOR ALL
+ USING(owner_id=lumen_uid() AND lumen_code_account_active())
+ WITH CHECK(owner_id=lumen_uid() AND lumen_code_account_active());
+GRANT SELECT,INSERT ON code_native_apps TO lumen_app;
 
 CREATE TABLE code_native_turns (
  task_id uuid PRIMARY KEY REFERENCES tasks(id),
  entry_id uuid NOT NULL,
  owner_id uuid NOT NULL REFERENCES users(id),
  entry_revision integer NOT NULL CHECK(entry_revision>0),
+ entry_project_id uuid,
  mode text NOT NULL CHECK(mode IN ('plan','build')),
  session_id text NOT NULL CHECK(session_id ~ '^ses_[a-zA-Z0-9]+$'),
  device_id uuid,
@@ -78,7 +96,7 @@ BEGIN
   RAISE EXCEPTION 'code turn not owned' USING ERRCODE='42501'; END IF;
  PERFORM 1 FROM users WHERE id=proof.owner_id AND active FOR SHARE;
  IF NOT FOUND THEN RAISE EXCEPTION 'code account unavailable' USING ERRCODE='42501'; END IF;
- IF proof.device_id IS NOT NULL THEN
+ IF executing AND proof.device_id IS NOT NULL THEN
   PERFORM lumen_lock_code_workflow_device(proof.device_id,proof.permissions_revision);
   PERFORM lumen_lock_code_area(proof.device_id,'artifacts');
  END IF;
@@ -87,6 +105,7 @@ BEGIN
  IF item.id IS NULL OR job.id IS NULL OR executing AND item.revision<>proof.entry_revision THEN
   RAISE EXCEPTION 'code entry changed' USING ERRCODE='42501'; END IF;
  item.revision:=proof.entry_revision;
+ IF NOT executing THEN item.project_id:=proof.entry_project_id; END IF;
  IF job.tool_device_id IS DISTINCT FROM proof.device_id
  OR lumen_code_native_contract(job,item,proof.mode,proof.session_id) IS DISTINCT FROM proof.contract_hash THEN
   RAISE EXCEPTION 'code turn contract changed' USING ERRCODE='42501'; END IF;
@@ -121,9 +140,9 @@ BEGIN
  OR job.state<>'queued' OR job.generation<>1 OR NOT EXISTS(
   SELECT 1 FROM code_native_task_inserts WHERE task_id=identity AND created_xact=pg_current_xact_id()) THEN
   RAISE EXCEPTION 'code turn must be created atomically' USING ERRCODE='42501'; END IF;
- INSERT INTO code_native_turns(task_id,entry_id,owner_id,entry_revision,mode,session_id,
+ INSERT INTO code_native_turns(task_id,entry_id,owner_id,entry_revision,entry_project_id,mode,session_id,
   device_id,permissions_revision,contract_hash)
- VALUES(identity,entry_value,lumen_uid(),item.revision,mode_value,session_value,
+ VALUES(identity,entry_value,lumen_uid(),item.revision,item.project_id,mode_value,session_value,
   device_value,revision_value,proof);
  RETURN lumen_lock_code_native_turn(identity);
 END $$;

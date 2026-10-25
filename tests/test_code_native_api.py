@@ -93,6 +93,11 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
         archive.addfile(item)
     response = native.post(base + '/runtime/import?revision=1', content=stream.getvalue(), headers={'Content-Type': 'application/x-tar'})
     assert response.status_code == 200, response.text
+    exported = native.get(base + '/runtime/export')
+    assert exported.status_code == 200, exported.text
+    with tarfile.open(fileobj=io.BytesIO(exported.content)) as archive:
+        assert archive.extractfile('./.git/config').read().startswith(b'[core]')
+        assert archive.extractfile('./src/main.js').read() == b'document.body.textContent="Whole app"'
     assert native.post(base + '/runtime/open', json={'mode': 'build'}).status_code == 200
     response = native.post(base + '/runtime/jobs', json={'command': 'python -m http.server "$PORT" --bind 127.0.0.1'})
     assert response.status_code == 200, response.text
@@ -196,3 +201,100 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         assert client.get(base + '/status').json()['head'] == client.get(base + '/diff').json()['head']
     finally:
         provider.shutdown(); provider.server_close(); thread.join(timeout=5)
+
+
+def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_database):
+    import time
+    client, _ = account()
+    _, native = device(client)
+    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Complete published app'}).json()
+    base = '/api/code-library/' + entry['id'] + '/runtime'
+    assert client.post(base + '/create', json={'entry_revision': 1}).status_code == 200
+    assert client.put(base + '/file?path=dist/index.html', content=b'<script src="/main.js"></script>').status_code == 200
+    assert client.put(base + '/file?path=dist/main.js', content=b'window.published="reviewed"').status_code == 200
+    snapshot = client.post(base + '/app-snapshot', json={'path': 'dist'})
+    assert snapshot.status_code == 200, snapshot.text
+    request = {'operation_id': str(uuid4()), 'title': 'Saved complete app', 'path': 'dist', 'sha256': snapshot.json()['sha256']}
+    response = client.post(base + '/publish', json=request)
+    assert response.status_code == 200, response.text
+    app_id = response.json()['id']
+    assert response.json()['definition']['runtime'] == 'native'
+    assert client.post(base + '/publish', json=request).json()['id'] == app_id
+    listed = client.get('/api/code-library?include_legacy=false').json()['items']
+    assert next(item for item in listed if item['id'] == app_id)['has_content']
+    source = client.get(base + '/file?path=dist/main.js')
+    assert client.put(base + '/file?path=dist/main.js', content=b'window.published="private-change"', headers={'If-Match': source.headers['etag']}).status_code == 200
+    assert client.post(base + '/publish', json={**request, 'operation_id': str(uuid4())}).status_code == 409
+    app_base = '/bridge/code-library/' + app_id
+    response = native.post(app_base + '/runtime/launch', json={})
+    assert response.status_code == 200, response.text
+    deadline = time.monotonic() + 10
+    while True:
+        response = native.get(app_base + '/preview/main.js')
+        if response.status_code == 200 or time.monotonic() >= deadline: break
+        time.sleep(.1)
+    assert response.status_code == 200, response.text
+    assert response.content == b'window.published="reviewed"'
+    application_result = {'operation_id': str(uuid4()), 'kind': 'note', 'title': 'Result from the running app',
+                          'body': 'A complete result waiting for explicit confirmation.'}
+    with connection() as db:
+        before = db.execute('SELECT count(*) n FROM documents').fetchone()['n']
+    assert native.post(app_base + '/runtime/app-result', json=application_result).status_code == 403
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM documents').fetchone()['n'] == before
+    confirmed = client.post('/api/code-library/' + app_id + '/runtime/app-result', json=application_result)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()['item']['body'] == application_result['body']
+    assert client.put('/api/code-library/' + app_id + '/runtime/file?path=main.js', content=b'overwrite').status_code == 409
+
+
+def test_history_survives_grant_revision_but_execution_and_current_read_stay_fenced(isolated_database):
+    from server.desktop_app_tasks import worker_lock, Denied
+    client, user = account()
+    paired, native = device(client)
+    entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Durable history'}).json()
+    base = '/bridge/code-library/' + entry['id'] + '/runtime'
+    assert native.post(base + '/create', json={'entry_revision': 1}).status_code == 200
+    assert native.post(base + '/open', json={}).status_code == 200
+    session = native.post(base + '/engine/session', json={}).json()['id']
+    response = native.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Explain',
+        'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'plan'})
+    assert response.status_code == 200, response.text
+    task = response.json()
+    grant = '/api/devices/' + paired['id'] + '/data-access'
+    assert client.put(grant, json={'areas': ['code','tasks','artifacts','notes'],
+        'revision': client.get(grant).json()['revision']}).status_code == 200
+    assert native.get(base + '/engine/session/' + session + '/message').status_code == 200
+    with connection(user['id']) as db:
+        with pytest.raises(Denied):
+            with db.transaction():worker_lock(db, task['id'])
+    assert client.put(grant, json={'areas': ['tasks','artifacts'],
+        'revision': client.get(grant).json()['revision']}).status_code == 200
+    assert native.get(base + '/engine/session/' + session + '/message').status_code == 403
+
+
+def test_different_code_projects_dispatch_in_parallel_with_normal_chat(isolated_database):
+    import ast
+    from pathlib import Path
+    client, _ = account()
+    tasks = []
+    for title in ('First code project', 'Second code project'):
+        entry = client.post('/api/code-library', json={'kind':'code','title':title}).json()
+        base = '/api/code-library/' + entry['id'] + '/runtime'
+        assert client.post(base + '/create', json={'entry_revision':1}).status_code == 200
+        assert client.post(base + '/open', json={}).status_code == 200
+        session = client.post(base + '/engine/session', json={}).json()['id']
+        response = client.post(base + '/turns', json={'entry_revision':1,'prompt':'Explain',
+            'session_id':session,'idempotency_key':str(uuid4())})
+        assert response.status_code == 200, response.text
+        tasks.append(response.json()['id'])
+    response = client.post('/api/tasks', json={'prompt':'Ordinary chat','idempotency_key':str(uuid4())})
+    assert response.status_code == 200, response.text
+    tasks.append(response.json()['id'])
+    tree = ast.parse((Path(__file__).parents[1]/'server/worker.py').read_text())
+    statement = ast.literal_eval(next(n.value for n in tree.body if isinstance(n,ast.Assign)
+        and any(isinstance(t,ast.Name) and t.id=='PENDING_TASKS' for t in n.targets)))
+    with connection() as db:
+        assert {str(row['task_id']) for row in db.execute(statement).fetchall()} == set(tasks)
+        db.execute('UPDATE outbox SET queued=true WHERE task_id=%s',(tasks[0],))
+        assert {str(row['task_id']) for row in db.execute(statement).fetchall()} == set(tasks[1:])

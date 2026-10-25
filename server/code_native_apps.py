@@ -1,0 +1,65 @@
+"""A reviewed complete app receives its own private files and runtime."""
+from uuid import UUID, uuid5
+from typing import Annotated
+from psycopg.types.json import Jsonb
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from .code_runtime_api import principal
+from .code_project_access import authorized
+from .code_runtime_client import request as runtime
+from .code_library import Entry, insert_entry, public, record
+
+router = APIRouter(prefix='/api/code-library')
+bridge = APIRouter(prefix='/bridge/code-library')
+STATIC_SERVER = 'python -m http.server "$PORT" --bind 127.0.0.1'
+
+
+class Snapshot(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    path: str = Field(min_length=1)
+
+
+class Publish(Snapshot):
+    operation_id: UUID
+    sha256: str = Field(pattern='^[a-f0-9]{64}$')
+    title: str = Field(min_length=1, max_length=160)
+    command: str = Field(default=STATIC_SERVER, min_length=1)
+    ports: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]] = Field(default_factory=list)
+
+
+@router.post('/{identity}/runtime/app-snapshot')
+def snapshot(identity: UUID, body: Snapshot, user=Depends(principal)):
+    with authorized(identity, user):
+        return runtime(user['id'], identity, 'POST', 'snapshot', body.model_dump())
+
+
+@router.post('/{identity}/runtime/publish')
+def publish(identity: UUID, body: Publish, user=Depends(principal)):
+    app_id = uuid5(identity, 'native-app:' + str(body.operation_id))
+    with authorized(identity, user) as (db, source):
+        previous = db.execute('SELECT * FROM code_native_apps WHERE entry_id=%s', (app_id,)).fetchone()
+        if previous:
+            item = record(db, app_id)
+            if (previous['sha256'], previous['source_path'], previous['command'], previous['ports'], item['title']) != (body.sha256, body.path, body.command, body.ports, body.title):
+                raise HTTPException(409, 'Dieser App-Speichervorgang wurde bereits anders verwendet.')
+            return public(item)
+        result = runtime(user['id'], identity, 'POST', 'publish',
+                         {'app_id': str(app_id), 'path': body.path, 'sha256': body.sha256})
+        item = insert_entry(db, Entry(kind='app', title=body.title, project_id=source['project_id'],
+            definition={'runtime': 'native', 'code_entry': str(identity), 'code_revision': str(source['revision']),
+                        'code_sha256': body.sha256}), user, app_id, allow_app=True)
+        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',
+                   (app_id, user['id'], result['head']))
+        db.execute('''INSERT INTO code_native_apps(entry_id,owner_id,source_entry_id,source_path,sha256,command,ports)
+            VALUES(%s,%s,%s,%s,%s,%s,%s)''', (app_id, user['id'], identity, body.path, body.sha256, body.command, Jsonb(body.ports)))
+        return public(item)
+
+
+@router.post('/{identity}/runtime/launch')
+@bridge.post('/{identity}/runtime/launch')
+def launch(identity: UUID, user=Depends(principal)):
+    with authorized(identity, user, kinds=('code','app')) as (db, item):
+        app = db.execute('SELECT command,ports FROM code_native_apps WHERE entry_id=%s', (identity,)).fetchone()
+        if app:
+            runtime(user['id'], identity, 'POST', 'ports', {'names': app['ports']})
+        return runtime(user['id'], identity, 'POST', 'launch', {'command': app['command'] if app else None})

@@ -527,8 +527,26 @@ def _enqueue(db, row):
         _app_denied(db, task_id, generation)
 
 
+PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
+                LEFT JOIN code_native_turns code ON code.task_id=t.id
+                WHERE NOT o.queued AND t.state='queued'
+                AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
+                  LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
+                  WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
+                  AND sent.queued AND active.state IN ('queued','running')
+                  AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
+                AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
+                  LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
+                  WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
+                  AND NOT waiting.queued AND earlier.state='queued'
+                  AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL ELSE earlier_code.entry_id=code.entry_id END
+                  AND (earlier.created,earlier.id)<(t.created,t.id))
+                ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
+
+
 async def dispatch():
     storage_tick = 0
+    runtime_cleanup = None
     while True:
         with connection() as db:
             db.execute(
@@ -540,16 +558,7 @@ async def dispatch():
                 "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
             )
             pending = db.execute(
-                """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t.id=o.task_id
-                WHERE NOT o.queued AND t.state='queued'
-                AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
-                  WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
-                  AND sent.queued AND active.state IN ('queued','running'))
-                AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
-                  WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
-                  AND NOT waiting.queued AND earlier.state='queued'
-                  AND (earlier.created,earlier.id)<(t.created,t.id))
-                ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
+                PENDING_TASKS
             ).fetchall()
             for row in pending:
                 _enqueue(db, row)
@@ -573,6 +582,9 @@ async def dispatch():
         except ImportError:
             pass
         storage_tick += 1
+        if storage_tick % 5 == 0 and (runtime_cleanup is None or runtime_cleanup.done()):
+            from .code_runtime_client import reconcile
+            runtime_cleanup = asyncio.create_task(asyncio.to_thread(reconcile))
         if storage_tick % 30 == 0:
             from .storage import collect_deleted
 

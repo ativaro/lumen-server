@@ -7,11 +7,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
 import socket
 import subprocess
+import shlex
+import tempfile
 import threading
 import time
 import urllib.error
@@ -37,6 +40,9 @@ class Projects:
         self.root = Path(root)
         self.engines = {}
         self.jobs = {}
+        self.scopes = {}
+        self.allocated_ports = set()
+        self.publications = {}
         self.lock = threading.RLock()
         # Linux parent-death signals follow the spawning thread, not just its process.
         self.spawner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='project-parent')
@@ -44,6 +50,108 @@ class Projects:
     def spawn(self, command, log):
         return self.spawner.submit(subprocess.Popen, command, stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=log).result()
+
+    def scope(self, repo):
+        with self.lock:
+            if str(repo.root) not in self.scopes:
+                port = self.allocate_port()
+                self.scopes[str(repo.root)] = dict(preview_port=port, mode='build', ports={'PORT': port})
+                saved = repo.root / '.ports.json'
+                if saved.exists():
+                    self.ports(repo, json.loads(saved.read_text()))
+            return self.scopes[str(repo.root)]
+
+    def allocate_port(self):
+        with self.lock:
+            while (port := free_port()) in self.allocated_ports:
+                pass
+            self.allocated_ports.add(port)
+            return port
+
+    def ports(self, repo, names):
+        if not isinstance(names, list) or any(not isinstance(name, str) or not re.fullmatch(r'PORT|[A-Z][A-Z0-9_]*_PORT', name) for name in names):
+            raise HTTPException(422, 'Portnamen wie API_PORT oder DATABASE_PORT verwenden.')
+        with self.lock:
+            ports = self.scope(repo)['ports']
+            changed = False
+            for name in names:
+                if name not in ports:
+                    ports[name] = self.allocate_port()
+                    changed = True
+            if changed:
+                temporary = repo.root / ('.ports-' + secrets.token_hex(16))
+                temporary.write_text(json.dumps(sorted(ports)))
+                temporary.replace(repo.root / '.ports.json')
+            return dict(ports)
+
+    def reconcile(self, stop):
+        stopped = {str(self.project(actor, identity).root) for actor,identity in stop}
+        with self.lock:
+            for root in set(self.engines) | set(self.jobs) | set(self.scopes):
+                if root not in stopped:
+                    continue
+                if engine := self.engines.pop(root, None):
+                    self.stop(engine['process'])
+                    self.allocated_ports.discard(engine['port'])
+                for job in self.jobs.get(root, {}).values():
+                    self.stop(job['process'])
+                if scope := self.scopes.pop(root, None):
+                    self.allocated_ports.difference_update(scope['ports'].values())
+
+    def archive(self, repo, path, *, include_git=False):
+        if path != '.':
+            with repo.parent(path) as (parent, leaf):
+                descriptor = os.open(leaf, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                os.close(descriptor)
+        command = ['tar', '--sort=name', '--format=posix', '--numeric-owner', '--owner=0', '--group=0',
+                   '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime',
+                   *([] if include_git else ['--exclude=.git']),
+                   '-C', str(repo.working if path == '.' else repo.working / path), '-cf', '-', '.']
+        with tempfile.TemporaryFile() as errors:
+            process = subprocess.Popen(self.command(repo.root, repo.working,
+                ['/usr/local/bin/python', '/runner/code_shell.py', '-c', shlex.join(command)], mode='plan',
+                env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'plan',
+                     'PORT': str(self.scope(repo)['preview_port'])}),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
+            try:
+                while chunk := process.stdout.read(65536):
+                    yield chunk
+                if process.wait() != 0:
+                    errors.seek(0)
+                    raise HTTPException(409, 'App-Ordner konnte nicht vollständig geprüft werden: ' + errors.read().decode(errors='replace'))
+            finally:
+                process.stdout.close()
+                if process.poll() is None:
+                    self.stop(process)
+
+    def publish(self, repo, target, payload):
+        with self.lock:
+            lock = self.publications.setdefault(str(target.root), threading.Lock())
+        with lock:
+            receipt = target.root / '.published.json'
+            signature = dict(source=repo.root.name, path=payload['path'], sha256=payload['sha256'])
+            if receipt.exists():
+                if json.loads(receipt.read_text()) != signature:
+                    raise HTTPException(409, 'Dieser Speichervorgang wurde bereits anders verwendet.')
+                return dict(head=target.head())
+            if (target.root / '.ready').exists():
+                raise HTTPException(409, 'Dieser App-Speichervorgang wurde nicht bestätigt. Bitte die App erneut prüfen.')
+            created = not target.root.exists()
+            digest = hashlib.sha256()
+            def archive():
+                for chunk in self.archive(repo, payload['path']):
+                    digest.update(chunk)
+                    yield chunk
+            try:
+                head = target.create(archive=archive())
+                if digest.hexdigest() != payload['sha256']:
+                    raise HTTPException(409, 'Der App-Ordner wurde seit der Prüfung geändert. Bitte erneut prüfen.')
+                receipt.write_text(json.dumps(signature))
+                return dict(head=head)
+            except BaseException:
+                if created and target.root.exists():
+                    shutil.rmtree(target.root)
+                raise
 
     def project(self, actor, identity, *, saved_head=None):
         actor, identity = str(UUID(actor)), str(UUID(identity))
@@ -98,7 +206,8 @@ class Projects:
             raise HTTPException(422, 'Unbekannter Projektmodus.')
         with self.lock:
             previous = self.engines.get(str(repo.root))
-            fingerprint = hashlib.sha256(json.dumps([configuration, mode], sort_keys=True).encode()).hexdigest()
+            scope = self.scope(repo)
+            fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports']], sort_keys=True).encode()).hexdigest()
             if previous and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
                 return previous
             if previous and previous['process'].poll() is None:
@@ -108,8 +217,11 @@ class Projects:
                 except subprocess.TimeoutExpired:
                     previous['process'].kill()
                     previous['process'].wait()
-            port = free_port()
-            preview_port = previous['preview_port'] if previous else free_port()
+            if previous:
+                self.allocated_ports.discard(previous['port'])
+            port = self.allocate_port()
+            scope['mode'] = mode
+            preview_port = scope['preview_port']
             password = secrets.token_urlsafe(32)
             configuration = {**configuration, 'permission': {**configuration.get('permission', {}),
                 'external_directory': 'deny'}}
@@ -119,6 +231,7 @@ class Projects:
                 'OPENCODE_DISABLE_PROJECT_CONFIG': 'true', 'OPENCODE_DISABLE_AUTOUPDATE': 'true',
                 'OPENCODE_SERVER_PASSWORD': password, 'PORT': str(preview_port),
                 'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': mode,
+                'LUMEN_CODE_PORTS': json.dumps(scope['ports']),
                 'SHELL': '/runner/code_shell.py',
                 'XDG_CONFIG_HOME': str(repo.root / 'home/config'),
                 'XDG_DATA_HOME': str(repo.root / 'home/data'),
@@ -159,7 +272,7 @@ class Projects:
         return urllib.request.urlopen(request, timeout=timeout)
 
     def run(self, repo, command):
-        engine = self.engine(repo)
+        engine = self.scope(repo)
         if engine['mode'] != 'build':
             raise HTTPException(403, 'Zum Ausführen von Projektbefehlen bitte Bauen wählen.')
         for current in self.jobs.get(str(repo.root), {}).values():
@@ -173,6 +286,7 @@ class Projects:
             process = self.spawn(self.command(repo.root, repo.working,
                 ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command],
                 env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'build',
+                     'LUMEN_CODE_PORTS': json.dumps(engine['ports']),
                      'PORT': str(engine['preview_port'])}), log)
         value = dict(id=identity, command=command, process=process, path=path)
         self.jobs.setdefault(str(repo.root), {})[identity] = value
@@ -235,6 +349,7 @@ class Handler(BaseHTTPRequestHandler):
                 yield chunk
 
     def stream(self, source, *, content_type='application/octet-stream', size=None, etag=None):
+        self.streaming = True
         self.send_response(200)
         self.send_header('Content-Type', content_type)
         if size is not None:
@@ -254,6 +369,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
+        if parts == ['reconcile'] and self.command == 'POST':
+            self.server.projects.reconcile(json.loads(b''.join(self.chunks()))['stop'])
+            return self.json(200, dict(ready=True))
         if parts == ['health']:
             return self.json(200, dict(ready=True, isolated_projects=True))
         if len(parts) < 4 or parts[0] != 'projects':
@@ -261,6 +379,45 @@ class Handler(BaseHTTPRequestHandler):
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
         query = urllib.parse.parse_qs(url.query)
+        if action == 'export' and self.command == 'GET':
+            self.streaming = True
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/x-tar')
+            self.send_header('Content-Disposition', 'attachment; filename="lumen-project.tar"')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            for chunk in self.server.projects.archive(repo, '.', include_git=True):
+                self.wfile.write(format(len(chunk), 'x').encode() + b'\r\n' + chunk + b'\r\n')
+                self.wfile.flush()
+            self.wfile.write(b'0\r\n\r\n')
+            return
+        if action == 'ports' and self.command in ('GET', 'POST'):
+            names = json.loads(b''.join(self.chunks())).get('names', []) if self.command == 'POST' else []
+            return self.json(200, dict(ports=self.server.projects.ports(repo, names)))
+        if action == 'launch' and self.command == 'POST':
+            payload = json.loads(b''.join(self.chunks()))
+            if payload.get('command'):
+                return self.json(200, dict(id=self.server.projects.run(repo, payload['command'])))
+            scope = self.server.projects.scope(repo)
+            with socket.socket() as handle:
+                if handle.connect_ex(('127.0.0.1', scope['preview_port'])) == 0:
+                    return self.json(200, dict(ready=True))
+            if (repo.working / 'index.html').is_file() and not (repo.working / 'package.json').exists():
+                return self.json(200, dict(id=self.server.projects.run(repo, 'python -m http.server "$PORT" --bind 127.0.0.1')))
+            raise HTTPException(409, 'Bitte zuerst den Entwicklungsserver über Prozesse auf $PORT starten.')
+        if action == 'snapshot' and self.command == 'POST':
+            payload = json.loads(b''.join(self.chunks()))
+            digest, size = hashlib.sha256(), 0
+            for chunk in self.server.projects.archive(repo, payload['path']):
+                digest.update(chunk)
+                size += len(chunk)
+            return self.json(200, dict(sha256=digest.hexdigest(), size=size,
+                                      ports=list(self.server.projects.scope(repo)['ports'])))
+        if action == 'publish' and self.command == 'POST':
+            payload = json.loads(b''.join(self.chunks()))
+            target = self.server.projects.project(parts[1], payload['app_id'])
+            return self.json(200, self.server.projects.publish(repo, target, payload))
         if action == 'preview':
             try:
                 from .code_preview_runtime import serve
@@ -303,9 +460,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(200, dict(items=repo.list(query.get('path', [''])[0])))
         if action == 'status' and self.command == 'GET':
             engine = self.server.projects.engines.get(str(repo.root))
+            scope = self.server.projects.scope(repo)
             return self.json(200, dict(head=repo.head(), changes=repo.changes(),
-                                      mode=engine['mode'] if engine else None,
-                                      preview_port=engine['preview_port'] if engine else None))
+                                      mode=scope['mode'], ports=scope['ports'], preview_port=scope['preview_port']))
         if action == 'diff' and self.command == 'GET':
             tree = repo.tree()
             return self.json(200, dict(output=repo.diff(tree), tree=tree, head=repo.head()))
@@ -359,7 +516,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.route()
         except HTTPException as error:
-            self.json(error.status_code, dict(detail=error.detail))
+            if not getattr(self, 'streaming', False):
+                self.json(error.status_code, dict(detail=error.detail))
         except FileNotFoundError:
             self.json(404, dict(detail='Projektdatei noch nicht vorhanden.'))
         except urllib.error.HTTPError as error:
@@ -367,7 +525,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
-            self.json(500, dict(detail='Der Projektvorgang wurde nicht abgeschlossen.'))
+            if not getattr(self, 'streaming', False):
+                self.json(500, dict(detail='Der Projektvorgang wurde nicht abgeschlossen.'))
 
     do_GET = do_HEAD = do_OPTIONS = do_POST = do_PUT = do_PATCH = do_DELETE = handle_route
 

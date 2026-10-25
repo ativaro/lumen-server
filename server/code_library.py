@@ -61,7 +61,9 @@ SELECT = f'''SELECT e.*,CASE WHEN {ROUTINE} THEN 'routine' ELSE NULL END AS edit
  CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN
    CASE WHEN ((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb ? 'trigger'
    THEN bt.enabled ELSE NULL END ELSE NULL END AS block_trigger_enabled,
- (length(coalesce(e.definition->>'html',''))+length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0 AS has_content
+ (coalesce(e.definition->>'runtime'='native',false) OR
+  (e.kind='code' AND EXISTS(SELECT 1 FROM code_native_projects np WHERE np.entry_id=e.id)) OR
+  (length(coalesce(e.definition->>'html',''))+length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0) AS has_content
  FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task
  LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id
  LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id'''
@@ -168,7 +170,7 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
     if editor:
         if kind not in ('', 'automation'):raise HTTPException(422, 'Dieser Editor gehört zu Abläufen.')
         conditions.append('('+ROUTINE+')' if editor=='routine' else "(e.kind='automation' AND NOT ("+ROUTINE+'))')
-    if not include_legacy:conditions.append("e.kind<>'app'")
+    if not include_legacy:conditions.append("(e.kind<>'app' OR e.definition->>'runtime'='native')")
     if project_id == '': conditions.append('e.project_id IS NULL')
     elif project_id is not None:
         try: identity = UUID(project_id)

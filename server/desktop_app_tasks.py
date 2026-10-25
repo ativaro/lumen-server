@@ -17,11 +17,16 @@ def _proof(user):
     return None, None
 
 
-def _guard(db, identity, request_access, device=None, csrf=None, *, user=None):
+def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, executing=True):
     from .desktop_app_session import origin
     try:
         from .code_project_access import task_origin
-        if task_origin(db, identity):
+        try:
+            native = task_origin(db, identity, executing=executing)
+        except HTTPException as error:
+            if error.status_code in (403,404,409):raise Denied() from None
+            raise
+        if native:
             if request_access:
                 check_reader(db, user)
             return True
@@ -61,7 +66,7 @@ def access(db, identity, user):
     if user.get('desktop_app')=='code':
         from .code_app_access import read_task
         read_task(db,identity,user)
-        return _guard(db,identity,False)
+        return _guard(db,identity,False,executing=False)
     if user.get('desktop_app') == 'audio':
         from .audio_app_access import read_task, task_guard
         read_task(db, identity, user)
@@ -70,7 +75,7 @@ def access(db, identity, user):
             raise Denied()
         return task is not None
     device, csrf = _proof(user)
-    return _guard(db, identity, True, device, csrf, user=user)
+    return _guard(db, identity, True, device, csrf, user=user, executing=False)
 
 
 def lock(db, identity):

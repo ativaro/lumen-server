@@ -49,7 +49,8 @@ from .code_library import router as code_library_router
 from .code_project_api import router as code_project_router, bridge as code_project_bridge
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_preview_api import router as code_preview_router
-from .code_native_results import router as code_native_results_router
+from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
+from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .code_web_apps import router as code_web_apps_router
 from .code_app_drafts import router as code_app_drafts_router
 from .code_app_assets import router as code_app_assets_router
@@ -218,6 +219,9 @@ app.include_router(code_event_router)
 app.include_router(code_library_router)
 app.include_router(code_project_router)
 app.include_router(code_native_results_router)
+app.include_router(code_native_results_bridge)
+app.include_router(code_native_apps_router)
+app.include_router(code_native_apps_bridge)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.include_router(code_preview_router)

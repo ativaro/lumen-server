@@ -26,9 +26,13 @@ class RuntimeTests(unittest.TestCase):
         self.port = free_port()
 
     def tearDown(self):
+        for jobs in self.projects.jobs.values():
+            for job in jobs.values():
+                self.projects.stop(job['process'])
         for value in self.projects.engines.values():
             value['process'].terminate()
             value['process'].wait(timeout=10)
+        self.projects.spawner.shutdown()
         self.temporary.cleanup()
 
     def shell(self, command, mode='build'):
@@ -44,6 +48,21 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.repo.head(), head)
         self.assertNotEqual(self.repo.apply(head), head)
 
+    def test_full_app_snapshot_is_deterministic_and_independent_from_private_edits(self):
+        import hashlib, io, tarfile
+        self.repo.write('.gitignore', [b'dist\n'], expected=None)
+        self.repo.write('dist/index.html', [b'<script src="/main.js"></script>'], expected=None)
+        self.repo.write('dist/main.js', [b'console.log("full app")'], expected=None)
+        first = b''.join(self.projects.archive(self.repo, 'dist'))
+        second = b''.join(self.projects.archive(self.repo, 'dist'))
+        self.assertEqual(hashlib.sha256(first).digest(), hashlib.sha256(second).digest())
+        with tarfile.open(fileobj=io.BytesIO(first)) as archive:
+            self.assertIn('./main.js', archive.getnames())
+        saved = self.projects.project(self.repo.root.parent.name, str(uuid4()))
+        saved.create(archive=self.projects.archive(self.repo, 'dist'))
+        self.repo.write('dist/main.js', [b'private change'], expected=hashlib.sha256(b'console.log("full app")').hexdigest())
+        self.assertEqual(saved.read('main.js'), b'console.log("full app")')
+
     def test_shell_has_no_engine_profile_or_server_access(self):
         (self.repo.root / 'home/secret').write_text('private')
         result = self.shell("python - <<'PY'\nimport os,socket\nfrom pathlib import Path\nassert 'OPENCODE_CONFIG_CONTENT' not in os.environ\ntry: Path('../home/secret').read_text()\nexcept PermissionError: pass\nelse: raise AssertionError('engine profile visible')\ns=socket.socket()\ntry: s.connect(('127.0.0.1',8033))\nexcept PermissionError: pass\nelse: raise AssertionError('runtime API reachable')\nprint('isolated')\nPY")
@@ -52,6 +71,9 @@ class RuntimeTests(unittest.TestCase):
 
     def test_plan_cannot_change_files(self):
         self.repo.write('example.txt', [b'original'], expected=None)
+        read = self.shell('cat example.txt', mode='plan')
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(read.stdout, 'original')
         result = self.shell('echo overwritten > example.txt', mode='plan')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.repo.read('example.txt'), b'original')
@@ -62,6 +84,45 @@ class RuntimeTests(unittest.TestCase):
         result = self.shell('npm install --ignore-scripts --no-audit --no-fund is-number@7.0.0 && npm test')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.repo.working / 'package-lock.json').is_file())
+
+    def test_full_stack_services_get_private_ports_and_preview_routes(self):
+        import time
+        from code_runner import Handler
+        ports = self.projects.ports(self.repo, ['API_PORT', 'EVENTS_PORT'])
+        self.assertEqual(len(set(ports.values())), 3)
+        foreign = self.projects.project(self.repo.root.parent.name, str(uuid4()))
+        foreign.create()
+        other_port = self.projects.scope(foreign)['preview_port']
+        self.assertNotIn(other_port, ports.values())
+        self.repo.write('index.html', [b'Complete API fixture'], expected=None)
+        self.projects.run(self.repo, 'python -m http.server "$API_PORT" --bind 127.0.0.1')
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server.projects, server.token = self.projects, 'synthetic-private-service-test-token'
+        thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
+        url = 'http://127.0.0.1:' + str(server.server_port) + '/projects/' + self.repo.root.parent.name + '/' + self.repo.root.name + '/preview/_lumen/services/API_PORT/index.html'
+        try:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + server.token}), timeout=2) as response:
+                        self.assertEqual(response.read(), b'Complete API fixture')
+                    break
+                except urllib.error.HTTPError:
+                    if time.monotonic() > deadline: raise
+                    time.sleep(.1)
+            command = '''python - <<'PY'
+import socket,urllib.request,os
+assert urllib.request.urlopen('http://127.0.0.1:'+os.environ['API_PORT']+'/index.html').read()==b'Complete API fixture'
+try: socket.create_connection(('127.0.0.1',FOREIGN_PORT),timeout=1)
+except PermissionError: print('separate services, isolated project')
+else: raise AssertionError('foreign port reachable')
+PY'''.replace('FOREIGN_PORT', str(other_port))
+            identity = self.projects.run(self.repo, command)
+            job = self.projects.job(self.repo, identity)
+            self.assertEqual(job['process'].wait(timeout=15), 0, job['path'].read_text())
+            self.assertIn('separate services, isolated project', job['path'].read_text())
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=5)
 
     def test_native_engine_session_persists(self):
         engine = self.projects.start(self.repo, {'permission': {'*': 'allow'}})

@@ -34,8 +34,8 @@ class Open(BaseModel):
 
 @router.get('/{identity}/runtime/info')
 def info(identity: UUID, user=Depends(principal)):
-    with authorized(identity, user) as (_, entry):
-        return {key: entry[key] for key in ('id', 'revision', 'title')}
+    with authorized(identity, user, kinds=('code','app')) as (_, entry):
+        return {key: entry[key] for key in ('id', 'revision', 'title', 'kind')}
 
 
 @router.post('/{identity}/runtime/create')
@@ -111,7 +111,7 @@ def apply(identity: UUID, body: Apply, user=Depends(principal)):
 async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(principal)):
     root = path.split('/')[0]
     preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
-    if root not in ('tree', 'file', 'status', 'diff', 'engine', 'jobs') and not preview:
+    if root not in ('tree', 'file', 'status', 'diff', 'engine', 'jobs', 'ports', 'export') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
     # A model turn always comes from the durable producer and worker, never this proxy.
     if root == 'engine' and request.method != 'GET':
@@ -139,7 +139,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
     lineage = None
 
     def check():
-        with authorized(identity, user) as (db, _):
+        with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
             if lineage is not None:
                 materials(db, identity, user, lineage=lineage)
 
@@ -154,10 +154,10 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             yield chunk
         # Retain authority only across the atomic replacement, not the whole transfer.
         if request.method != 'GET':
-            authority.enter_context(authorized(identity, user))
+            authority.enter_context(authorized(identity, user, kinds=('code','app') if preview else ('code',)))
 
     try:
-        with authorized(identity, user) as (db, _):
+        with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
             pieces = path.split('/')
             if len(pieces) >= 4 and pieces[:2] == ['engine','session'] and pieces[3] == 'message':
                 lineage = materials(db, identity, user, session=pieces[2])
@@ -170,7 +170,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             headers=headers, content=incoming() if request.method not in ('GET', 'HEAD') else None), stream=True)
         authority.close()
         check()
-        allowed = ('content-type', 'content-length', 'etag', 'link')
+        allowed = ('content-type', 'content-length', 'etag', 'link', 'content-disposition')
         if preview:
             allowed += ('location', 'set-cookie', 'content-security-policy', 'content-range', 'accept-ranges')
         response_headers = {key: upstream.headers[key] for key in allowed if key in upstream.headers}
@@ -195,7 +195,11 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             await upstream.aclose()
             await http.aclose()
             authority.close()
-    return StreamingResponse(output(), status_code=upstream.status_code, headers=response_headers)
+    response = StreamingResponse(output(), status_code=upstream.status_code, headers=response_headers)
+    if preview:
+        response.raw_headers = [(key,value) for key,value in response.raw_headers if key != b'set-cookie']
+        response.raw_headers.extend((b'set-cookie', value.encode('latin-1')) for value in upstream.headers.get_list('set-cookie'))
+    return response
 
 
 bridge = APIRouter()
