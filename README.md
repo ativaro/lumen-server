@@ -121,6 +121,8 @@ Verbinde eigene IMAP-/SMTP-Konten, wähle Postfächer und lies Nachrichten. Anh�
 
 Speichere wiederverwendbare Anweisungen als Werkzeuge, erstelle kleine Apps oder stelle Abläufe aus vorhandenen Bausteinen zusammen. Ein Ablauf kann beispielsweise einen ausgewählten Inhalt lesen, mit KI verarbeiten, dich um Prüfung bitten und das Ergebnis als Notiz oder Datei speichern.
 
+Im Code-Projekt entwickelst du eine App im Gespräch mit OpenCode. Plane zunächst schreibgeschützt oder baue eine private Prüffassung. Vorschau, tatsächliche Dateiänderungen und Prüfstatus stehen nebeneinander; du übernimmst Änderungen ausdrücklich und stellst die App anschließend privat bereit. Ausgewählte Lumen-Materialien helfen beim Bauen. Die fertige App kann über die Host-Oberfläche gewählte Quellen verwenden sowie geprüfte Notizen und Projektaufgaben mit Erinnerung anlegen. Die erste Vorschau unterstützt eigenständige HTML-Apps mit eingebettetem CSS und JavaScript.
+
 Manuelle Starts, Zeitpläne und unterstützte Datei-/Projektereignisse verwenden dieselben Quellen- und Aktionsrechte. Testläufe, einzelne Schritte, Pausieren, Fortsetzen, Bestätigen und Abbrechen machen den Ablauf nachvollziehbar. Eine geänderte Automation wird nicht still wieder aktiviert; automatische Starts benötigen einen erfolgreichen Test des aktuellen Plans.
 
 Kleine generierte Apps laufen abgeschirmt. Sie bekommen nicht automatisch Netzwerkzugriff, Zugangsdaten oder Zugriff auf andere Apps. Code & Automation ist keine Freigabe für beliebige Shellbefehle auf deinem Server. [Code-Sammlung](docs/code-automation.md) · [Aktuelle Bausteinabläufe](docs/code-automation-v3.md).

@@ -19,6 +19,48 @@ Current Desktop Code opens the shared server app; this is not a second native
 collection with automatic synchronization. Mobile has its own bounded catalogue
 and preview, with device-grant restrictions documented in [mobile access](mobile-access.md).
 
+## Code studio: build an app with OpenCode
+
+Open a **Code** entry to develop an app in a conversation beside its private
+preview. Existing tools, automations and routines remain in the collection;
+previous small-app entries retain their compatible editor.
+
+1. Begin with an empty app or import up to 256 UTF-8 text files (512 KiB each,
+   8 MiB total). The configured server Code storage and model connection are
+   required; this does not clone a Git repository or install packages.
+2. Choose **Planen** for read-only advice or **Bauen** for a private candidate.
+   The paperclip selects Notes, Drive or conversation material through the
+   ordinary source readers. Selection is building context, not an app grant.
+3. Try the preview, select an element for the next request, inspect files and
+   the actual cumulative diff. A follow-up uses the visible unadopted candidate
+   as its seed. Until that candidate has loaded, sending stays disabled.
+4. Review the actual check status and explicitly adopt the candidate. When
+   automatic tests were not run, adoption requires acknowledgement. A preview
+   or a saved text expectation does not establish full app correctness.
+5. Publish the adopted head privately under **Meine Apps**. Adoption and app
+   publication are separate operations. Previous app versions can be loaded
+   as a new private candidate, reviewed, adopted and published again; loading
+   a version never silently replaces the current app.
+
+The supported preview is a self-contained `index.html` with inline CSS and
+JavaScript. Both direct and embedded previews use the existing opaque nested
+sandbox: no external network, parent access, ambient storage, arbitrary shell,
+package installation or backend hosting. The app keeps its own HTML styling.
+
+The **Lumen** host panel copies only a chosen source into a chosen text field.
+Review the result before creating a new Notes note; the note starts with AI
+access disabled. Alternatively review a task title, target project and future
+time to create a project task with a personal reminder. These writes use the
+current app revision and explicit operation identities; a retry does not
+duplicate a result. Task and reminder are committed together. The sandbox
+receives neither credentials nor general Lumen API access. Original device,
+source and project permissions continue to apply.
+
+Unsent text, selected material, mode and selected element remain per project
+during navigation in the current open collection. They are not a server-side
+autosave. After a failed candidate read, explicitly reload it or choose to
+continue from the saved head; neither action adopts unread changes.
+
 ## API
 
 Session and CSRF requirements match existing APIs. The table uses account RLS; a project association is checked separately. `GET /api/code-library` accepts query, kind, project_id, favorite, archived, attention, sort and offset. Pages contain at most 100 metadata records and a next offset; app HTML is fetched only in details.
@@ -29,6 +71,16 @@ Session and CSRF requirements match existing APIs. The table uses account RLS; a
 - `POST /api/code-library/{id}/runs`: instruction plus new input/sources, an existing target and a stable idempotency_key; retries reuse the same task, changed payloads conflict.
 - `POST /api/code-library/{id}/app-result`: adopt a completed HTML result with the current entry revision.
 - `GET /api/code-library/{id}/preview`: authorized document URL; `/{id}/document` serves only the isolated app document with no-store and sandbox headers.
+- Code entries: `/{id}/sources`, `/{id}/coding-runs`, `/{id}/coding-runs/{run}/apply`, `/{id}/source-drafts` retain the existing file/run authority. New runs pin `mode`, optional `seed_run_id` and selected `attachments`; plan runs cannot prepare or apply changes.
+- `GET /api/code-library/{id}/code-document`: exact entry/head/hash or candidate pin, an isolated document only.
+- `GET /api/code-library/{id}/published-app`, `POST /api/code-library/{id}/publish-app`: private app mapping and explicit publication of the adopted head with app revision CAS.
+- App entries: `/{id}/app-source`, `/{id}/app-note`, `/{id}/app-reminder`, `/{id}/app-tests`, `/{id}/app-versions` mediate the reviewed host operations. Scoped Desktop/Mobile route allowlists apply separately; these routes do not grant general Notes or Projects access.
+
+Migration `160_code_project_run_mode.sql` adds immutable mode/seed fields and
+extends source proof binding while retaining the byte fingerprint of previous
+empty build requests. Earlier ownership migrations remain prerequisites. An
+image rollback does not delete Code files, apps or version history; follow the
+release's database backup and compatible image rollback record.
 
 Additive migration `109_code_library.sql` retains existing data. Rolling back application files/images leaves the collection table and definitions intact. Deployment must update the mounted Caddy policy as well as the web image; the Talos release includes separate scoped overlay patches and rollback records.
 
