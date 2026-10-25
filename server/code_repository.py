@@ -2,9 +2,11 @@
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import stat
+import shutil
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -20,37 +22,65 @@ def relative(value):
 
 
 class Repository:
-    def __init__(self, root, *, execute):
+    def __init__(self, root, *, execute, saved_head=None):
         self.root = Path(root)
         self.saved = self.root / 'saved'
         self.working = self.root / 'working'
         self.execute = execute
+        self.saved_head = saved_head
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, initializing=False):
         if self.root.is_symlink() or not self.root.is_dir():
             raise HTTPException(409, 'Das Projekt ist noch nicht geöffnet.')
         descriptor = os.open(self.root / '.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
+            if not initializing and not (self.root / '.ready').is_file():
+                raise HTTPException(409, 'Das Projekt wird noch importiert.')
             yield
         finally:
             os.close(descriptor)
 
-    def git(self, folder, *args, adopt=False):
+    def git(self, folder, *args, adopt=False, index=None):
         return self.execute(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
                              '-c', 'user.name=Lumen', '-c', 'user.email=code@lumen.invalid',
-                             *args], folder, adopt=adopt)
+                             '--git-dir=' + str(self.saved), '--work-tree=' + str(self.working),
+                             *args], folder, adopt=True, **({'env': {'GIT_INDEX_FILE': str(index)}} if index else {}))
 
-    def create(self):
-        try:
-            self.root.mkdir(parents=True, mode=0o700)
-        except FileExistsError:
-            raise HTTPException(409, 'Das Projektverzeichnis existiert bereits.') from None
-        self.saved.mkdir(mode=0o700)
-        self.git(self.saved, 'init', '--initial-branch=lumen', adopt=True)
-        self.git(self.saved, 'commit', '--allow-empty', '-m', 'Projekt erstellt', adopt=True)
-        self.git(self.root, 'clone', '--no-hardlinks', '--', str(self.saved), str(self.working), adopt=True)
+    def create(self, remote=None):
+        if remote:
+            from urllib.parse import urlsplit
+            url = urlsplit(remote)
+            if url.scheme != 'https' or not url.hostname or url.username or url.password or url.fragment:
+                raise HTTPException(422, 'Bitte eine HTTPS-Git-Adresse ohne eingebettete Zugangsdaten angeben.')
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with self.locked(initializing=True):
+            intent = self.root / '.create.json'
+            if intent.exists() and json.loads(intent.read_text()) != dict(remote=remote):
+                raise HTTPException(409, 'Dieser Import wurde bereits anders begonnen.')
+            ready = self.root / '.ready'
+            if ready.is_file():
+                return ready.read_text().strip()
+            if not intent.exists() and any(p.name != '.lock' for p in self.root.iterdir()):
+                raise HTTPException(409, 'Vorhandene Projektdateien ohne Importbeleg werden nicht ersetzt.')
+            intent.write_text(json.dumps(dict(remote=remote)))
+            # Only an unfinished, identical import can reach this reset; file writes require .ready.
+            for folder in (self.saved, self.working):
+                if folder.exists():
+                    shutil.rmtree(folder)
+                folder.mkdir(mode=0o700)
+            if remote:
+                self.execute(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--', remote, str(self.working)],
+                             self.root, adopt=True)
+            self.execute(['git', 'init', '--bare', '--initial-branch=lumen', str(self.saved)], self.root, adopt=True)
+            self.git(self.working, 'read-tree', '--empty')
+            self.git(self.working, 'add', '--all')
+            tree = self.git(self.working, 'write-tree').decode().strip()
+            commit = self.git(self.saved, 'commit-tree', tree, '-m', 'Projekt erstellt').decode().strip()
+            self.git(self.saved, 'update-ref', 'refs/heads/lumen', commit)
+            ready.write_text(commit)
+            return commit
 
     @contextmanager
     def parent(self, value, *, create=False):
@@ -82,15 +112,20 @@ class Repository:
         except OSError as error:
             raise HTTPException(409, 'Die Projektdatei wurde inzwischen ersetzt.') from error
 
-    def read(self, name):
+    @contextmanager
+    def source(self, name):
         with self.parent(name) as (parent, leaf):
             descriptor = self.open_file(parent, leaf)
             with os.fdopen(descriptor, 'rb') as source:
                 if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                     raise HTTPException(422, 'Dieser Projektpfad ist keine reguläre Datei.')
-                return source.read()
+                yield source
 
-    def write(self, name, chunks, *, expected):
+    def read(self, name):
+        with self.source(name) as source:
+            return source.read()
+
+    def write(self, name, chunks, *, expected, executable=None):
         with self.locked(), self.parent(name, create=True) as (parent, leaf):
             def current():
                 try:
@@ -108,14 +143,22 @@ class Repository:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
             try:
                 with os.fdopen(descriptor, 'wb') as output:
+                    try:
+                        mode = os.stat(leaf, dir_fd=parent, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        mode = 0o600
+                    os.fchmod(output.fileno(), 0o700 if executable else 0o600 if executable is False else stat.S_IMODE(mode))
+                    digest = hashlib.sha256()
                     for chunk in chunks:
                         output.write(chunk)
+                        digest.update(chunk)
                     output.flush()
                     os.fsync(output.fileno())
                 if current() != expected:
                     raise HTTPException(409, 'Die Datei wurde während des Speicherns geändert.')
                 os.replace(temporary, leaf, src_dir_fd=parent, dst_dir_fd=parent)
                 os.fsync(parent)
+                return digest.hexdigest()
             finally:
                 try:
                     os.unlink(temporary, dir_fd=parent)
@@ -123,30 +166,44 @@ class Repository:
                     pass
 
     def list(self, name=''):
-        folder = self.working if not name else self.working.joinpath(*relative(name))
-        if folder.is_symlink() or not folder.resolve().is_relative_to(self.working.resolve()):
-            raise HTTPException(422, 'Der Ordner liegt außerhalb des Projekts.')
-        with os.scandir(folder) as entries:
+        with self.parent((name + '/' if name else '') + '.lumen-directory') as (folder, _), os.scandir(folder) as entries:
             return sorted((dict(name=e.name, directory=e.is_dir(follow_symlinks=False),
-                                size=e.stat(follow_symlinks=False).st_size)
+                                symlink=e.is_symlink(), size=e.stat(follow_symlinks=False).st_size)
                            for e in entries if e.name != '.git'), key=lambda e: (not e['directory'], e['name']))
 
     def head(self):
+        if self.saved_head is not None:
+            return self.saved_head
         return self.git(self.saved, 'rev-parse', 'HEAD').decode().strip()
 
-    def changes(self):
-        tracked = self.git(self.working, 'diff', '--name-status', self.head(), '--').decode()
-        untracked = self.git(self.working, 'ls-files', '--others', '--exclude-standard').decode()
-        return dict(tracked=tracked, untracked=untracked) if tracked or untracked else None
+    def tree(self):
+        temporary = self.root / 'tmp' / ('review-index-' + uuid4().hex)
+        temporary.parent.mkdir(exist_ok=True, mode=0o700)
+        try:
+            self.git(self.working, 'read-tree', self.head(), index=temporary)
+            self.git(self.working, 'add', '--all', index=temporary)
+            return self.git(self.working, 'write-tree', index=temporary).decode().strip()
+        finally:
+            temporary.unlink(missing_ok=True)
 
-    def apply(self, expected_head):
+    def changes(self):
+        return self.git(self.working, 'diff', '--name-status', self.head(), self.tree(), '--').decode()
+
+    def diff(self, tree):
+        if not isinstance(tree, str) or not __import__('re').fullmatch('[0-9a-f]{40,64}', tree):
+            raise HTTPException(422, 'Ungültige Prüffassung.')
+        return self.git(self.working, 'diff', '--no-ext-diff', '--no-textconv', self.head(), tree, '--').decode(errors='replace')
+
+    def apply(self, expected_head, expected_tree=None):
         with self.locked():
             if self.head() != expected_head:
                 raise HTTPException(409, 'Die gespeicherte Fassung wurde inzwischen geändert.')
-            self.git(self.working, 'add', '--all')
-            if self.git(self.working, 'status', '--porcelain'):
-                self.git(self.working, 'commit', '-m', 'Geprüfte Änderungen')
-            following = self.git(self.working, 'rev-parse', 'HEAD').decode().strip()
-            self.git(self.saved, 'fetch', '--no-tags', str(self.working), following, adopt=True)
-            self.git(self.saved, 'reset', '--hard', following, adopt=True)
+            tree = self.tree()
+            if expected_tree is not None and tree != expected_tree:
+                raise HTTPException(409, 'Die Prüffassung wurde inzwischen geändert. Bitte erneut prüfen.')
+            following = self.git(self.working, 'commit-tree', tree, '-p', expected_head,
+                                 '-m', 'Geprüfte Änderungen').decode().strip()
+            self.git(self.saved, 'update-ref', 'refs/lumen-history/' + following, following)
+            if self.saved_head is None:
+                self.git(self.saved, 'update-ref', 'refs/heads/lumen', following, expected_head)
             return following

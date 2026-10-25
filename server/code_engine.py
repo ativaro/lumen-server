@@ -1,0 +1,18 @@
+"""Apply the project boundary before starting the unmodified OpenCode engine."""
+import os
+from pathlib import Path
+import sys
+
+from sandbox import restrict
+
+if __name__ == '__main__':
+    try:
+        root, port, broker_port, *model_ports = sys.argv[1:]
+        restrict(root, '/usr/local/bin/opencode', int(port), read_only=('/runner',),
+                 tool_port=int(broker_port) if broker_port else None,
+                 remote_ports=[int(value) for value in model_ports if value],
+                 project_ports=(int(os.environ['PORT']),), project_metadata=True)
+        os.execve('/usr/local/bin/opencode', ['opencode', 'serve', '--hostname', '127.0.0.1',
+                                           '--port', port], os.environ)
+    except Exception:
+        sys.exit(126)

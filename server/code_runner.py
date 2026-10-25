@@ -1,0 +1,371 @@
+"""Project runtime service. No database, account configuration or service keys are mounted."""
+import base64
+from contextlib import contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from uuid import UUID
+
+from fastapi import HTTPException
+try:
+    from .code_repository import Repository
+except ImportError:
+    from code_repository import Repository
+
+
+def free_port():
+    with socket.socket() as handle:
+        handle.bind(('127.0.0.1', 0))
+        return handle.getsockname()[1]
+
+
+class Projects:
+    def __init__(self, root):
+        self.root = Path(root)
+        self.engines = {}
+        self.jobs = {}
+        self.lock = threading.RLock()
+
+    def project(self, actor, identity, *, saved_head=None):
+        actor, identity = str(UUID(actor)), str(UUID(identity))
+        folder = self.root / actor / identity
+        if folder.is_symlink() or folder.parent.is_symlink():
+            raise HTTPException(409, 'Das Projektverzeichnis wurde ersetzt.')
+        if saved_head is not None and not __import__('re').fullmatch('[0-9a-f]{40,64}', saved_head):
+            raise HTTPException(422, 'Ungültige gespeicherte Fassung.')
+        return Repository(folder, execute=self.execute, saved_head=saved_head)
+
+    def command(self, root, cwd, args, *, adopt=False, env=None, mode='build'):
+        root, cwd = Path(root), Path(cwd)
+        if not cwd.is_relative_to(root) or not root.resolve().is_relative_to(self.root.resolve()):
+            raise HTTPException(403, 'Das Kommando gehört nicht zu diesem Projekt.')
+        binary = shutil.which('bwrap')
+        if not binary:
+            raise HTTPException(503, 'Die isolierte Projektlaufzeit fehlt.')
+        environment = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
+                       'HOME': str(root / 'home'), 'TMPDIR': str(root / 'tmp'),
+                       'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+                       'GIT_TERMINAL_PROMPT': '0', **(env or {})}
+        for name in ('home', 'tmp', 'shell-home', 'shell-tmp'):
+            (root / name).mkdir(mode=0o700, exist_ok=True)
+        command = [binary, '--unshare-all', '--share-net', '--die-with-parent', '--new-session',
+                   '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib',
+                   '--ro-bind-try', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
+                   '--ro-bind', '/etc/ssl', '/etc/ssl', '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf',
+                   '--ro-bind', '/etc/hosts', '/etc/hosts', '--ro-bind', '/proc', '/proc', '--dev', '/dev',
+                   '--ro-bind', str(Path(__file__).parent), '/runner',
+                   '--bind' if adopt else '--ro-bind', str(root), str(root)]
+        if not adopt:
+            writable = ['home', 'tmp', 'shell-home', 'shell-tmp'] + (['working'] if mode == 'build' else [])
+            for path in (root / name for name in writable):
+                command += ['--bind', str(path), str(path)]
+        command += ['--chdir', str(cwd), '--clearenv']
+        for key, value in environment.items():
+            command += ['--setenv', key, value]
+        return command + ['--', *args]
+
+    def execute(self, args, cwd, *, adopt=False, env=None):
+        cwd = Path(cwd)
+        root = cwd if cwd.parent.parent == self.root else cwd.parent
+        process = subprocess.run(self.command(root, cwd,
+                                 ['/usr/local/bin/python', '/runner/code_exec.py', str(root), *args[1:]], adopt=adopt, env=env),
+                                 stdin=subprocess.DEVNULL, capture_output=True)
+        if process.returncode:
+            raise HTTPException(409, 'Der Git-Vorgang wurde nicht abgeschlossen.')
+        return process.stdout
+
+    def start(self, repo, configuration, *, mode='build', broker_port=0, model_port=0, passive=False):
+        if mode not in ('plan', 'build'):
+            raise HTTPException(422, 'Unbekannter Projektmodus.')
+        with self.lock:
+            previous = self.engines.get(str(repo.root))
+            fingerprint = hashlib.sha256(json.dumps([configuration, mode], sort_keys=True).encode()).hexdigest()
+            if previous and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
+                return previous
+            if previous and previous['process'].poll() is None:
+                previous['process'].terminate()
+                try:
+                    previous['process'].wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    previous['process'].kill()
+                    previous['process'].wait()
+            port = free_port()
+            preview_port = previous['preview_port'] if previous else free_port()
+            password = secrets.token_urlsafe(32)
+            configuration = {**configuration, 'permission': {**configuration.get('permission', {}),
+                'external_directory': 'deny'}}
+            configuration['shell'] = '/runner/code_shell.py'
+            configuration['plugin'] = []
+            environment = {'OPENCODE_CONFIG_CONTENT': json.dumps(configuration),
+                'OPENCODE_DISABLE_PROJECT_CONFIG': 'true', 'OPENCODE_DISABLE_AUTOUPDATE': 'true',
+                'OPENCODE_SERVER_PASSWORD': password, 'PORT': str(preview_port),
+                'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': mode,
+                'SHELL': '/runner/code_shell.py',
+                'XDG_CONFIG_HOME': str(repo.root / 'home/config'),
+                'XDG_DATA_HOME': str(repo.root / 'home/data'),
+                'XDG_STATE_HOME': str(repo.root / 'home/state'),
+                'XDG_CACHE_HOME': str(repo.root / 'home/cache')}
+            command = self.command(repo.root, repo.working,
+                ['/usr/local/bin/python', '/runner/code_engine.py', str(repo.root), str(port),
+                 str(broker_port) if broker_port else '', str(model_port) if model_port else ''], env=environment, mode=mode)
+            with (repo.root / 'engine.log').open('ab', buffering=0) as log:
+                process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            value = dict(process=process, port=port, preview_port=preview_port, password=password,
+                         fingerprint=fingerprint, mode=mode)
+            self.engines[str(repo.root)] = value
+        deadline = time.monotonic() + 60
+        while process.poll() is None and time.monotonic() < deadline:
+            try:
+                self.engine_request(value, 'GET', '/global/health', timeout=1).close()
+                return value
+            except (OSError, urllib.error.URLError):
+                time.sleep(.1)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        raise HTTPException(503, 'OpenCode konnte in der Projektlaufzeit nicht starten.')
+
+    def engine(self, repo):
+        value = self.engines.get(str(repo.root))
+        if value is None or value['process'].poll() is not None:
+            raise HTTPException(409, 'Bitte das Projekt erneut öffnen.')
+        return value
+
+    def engine_request(self, engine, method, path, body=None, headers=None, timeout=None):
+        # No caller-selected origin, directory header or upstream authentication reaches OpenCode.
+        auth = base64.b64encode(('opencode:' + engine['password']).encode()).decode()
+        request = urllib.request.Request('http://127.0.0.1:' + str(engine['port']) + path,
+            data=body, method=method, headers={'Authorization': 'Basic ' + auth,
+                'Content-Type': 'application/json', **(headers or {})})
+        return urllib.request.urlopen(request, timeout=timeout)
+
+    def run(self, repo, command):
+        engine = self.engine(repo)
+        if engine['mode'] != 'build':
+            raise HTTPException(403, 'Zum Ausführen von Projektbefehlen bitte Bauen wählen.')
+        for current in self.jobs.get(str(repo.root), {}).values():
+            if current['command'] == command and current['process'].poll() is None:
+                return current['id']
+        identity = secrets.token_hex(16)
+        logs = repo.root / 'jobs'
+        logs.mkdir(mode=0o700, exist_ok=True)
+        path = logs / (identity + '.log')
+        with path.open('wb', buffering=0) as log:
+            process = subprocess.Popen(self.command(repo.root, repo.working,
+                ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command],
+                env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'build',
+                     'PORT': str(engine['preview_port'])}),
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        value = dict(id=identity, command=command, process=process, path=path)
+        self.jobs.setdefault(str(repo.root), {})[identity] = value
+        return identity
+
+    def job(self, repo, identity):
+        value = self.jobs.get(str(repo.root), {}).get(identity)
+        if not value:
+            raise HTTPException(404, 'Projektprozess nicht gefunden.')
+        return value
+
+    def stop(self, process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def log_message(self, *_):
+        pass
+
+    def json(self, status, value):
+        raw = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def chunks(self):
+        if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
+            while True:
+                size = int(self.rfile.readline().split(b';', 1)[0], 16)
+                if not size:
+                    while self.rfile.readline() not in (b'\r\n', b''):
+                        pass
+                    return
+                while size:
+                    chunk = self.rfile.read(min(size, 65536))
+                    if not chunk:
+                        raise HTTPException(400, 'Die Dateiübertragung wurde unterbrochen.')
+                    size -= len(chunk)
+                    yield chunk
+                if self.rfile.read(2) != b'\r\n':
+                    raise HTTPException(400, 'Ungültige Dateiübertragung.')
+        else:
+            size = int(self.headers.get('Content-Length', '0'))
+            while size:
+                chunk = self.rfile.read(min(size, 65536))
+                if not chunk:
+                    raise HTTPException(400, 'Die Dateiübertragung wurde unterbrochen.')
+                size -= len(chunk)
+                yield chunk
+
+    def stream(self, source, *, content_type='application/octet-stream', size=None, etag=None):
+        self.send_response(200)
+        self.send_header('Content-Type', content_type)
+        if size is not None:
+            self.send_header('Content-Length', str(size))
+        else:
+            self.send_header('Connection', 'close')
+            self.close_connection = True
+        if etag:
+            self.send_header('ETag', etag)
+        self.end_headers()
+        while chunk := source.read(65536):
+            self.wfile.write(chunk)
+
+    def route(self):
+        if not secrets.compare_digest(self.headers.get('Authorization', ''), 'Bearer ' + self.server.token):
+            return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
+        url = urllib.parse.urlsplit(self.path)
+        parts = url.path.strip('/').split('/')
+        if parts == ['health']:
+            return self.json(200, dict(ready=True, isolated_projects=True))
+        if len(parts) < 4 or parts[0] != 'projects':
+            return self.json(404, dict(detail='Projekt nicht gefunden.'))
+        repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
+        action = parts[3]
+        query = urllib.parse.parse_qs(url.query)
+        if action == 'file':
+            path = query.get('path', [''])[0]
+            if self.command == 'PUT':
+                digest = repo.write(path, self.chunks(), expected=self.headers.get('If-Match'),
+                                    executable={'true': True, 'false': False}.get(self.headers.get('X-Executable')))
+                return self.json(200, dict(sha256=digest))
+            if self.command == 'GET':
+                with repo.source(path) as source:
+                    digest = hashlib.file_digest(source, 'sha256').hexdigest()
+                    source.seek(0)
+                    return self.stream(source, size=os.fstat(source.fileno()).st_size, etag=digest)
+        body = b''.join(self.chunks())
+        if action == 'create' and self.command == 'POST':
+            head = repo.create(json.loads(body or b'{}').get('remote'))
+            return self.json(200, dict(head=head))
+        if action == 'open' and self.command == 'POST':
+            value = self.server.projects.start(repo, **json.loads(body))
+            return self.json(200, dict(head=repo.head(), preview_port=value['preview_port']))
+        if action == 'model-info' and self.command == 'POST':
+            payload = json.loads(body)
+            configuration = {'model': payload['model'], 'provider': {payload['provider']: {
+                'options': {'apiKey': 'lumen-metadata-only'}}}}
+            value = self.server.projects.start(repo, configuration, mode=payload['mode'])
+            with self.server.projects.engine_request(value, 'GET', '/config/providers', timeout=30) as response:
+                catalogue = json.load(response)
+            provider = next((item for item in catalogue['providers'] if item['id'] == payload['provider']), None)
+            model = provider and provider['models'].get(payload['model'].removeprefix(payload['provider'] + '/'))
+            if not model:
+                raise HTTPException(422, 'Dieses Modell ist für die Anbieteranbindung nicht bekannt.')
+            return self.json(200, model['api'])
+        if action == 'tree' and self.command == 'GET':
+            return self.json(200, dict(items=repo.list(query.get('path', [''])[0])))
+        if action == 'status' and self.command == 'GET':
+            engine = self.server.projects.engines.get(str(repo.root))
+            return self.json(200, dict(head=repo.head(), changes=repo.changes(),
+                                      preview_port=engine['preview_port'] if engine else None))
+        if action == 'diff' and self.command == 'GET':
+            tree = repo.tree()
+            return self.json(200, dict(output=repo.diff(tree), tree=tree, head=repo.head()))
+        if action == 'jobs':
+            if self.command == 'POST' and len(parts) == 4:
+                return self.json(200, dict(id=self.server.projects.run(repo, json.loads(body)['command'])))
+            if len(parts) == 4:
+                return self.json(200, dict(items=[dict(id=v['id'], command=v['command'], exit_code=v['process'].poll())
+                    for v in self.server.projects.jobs.get(str(repo.root), {}).values()]))
+            job = self.server.projects.job(repo, parts[4])
+            if self.command == 'DELETE':
+                self.server.projects.stop(job['process'])
+            offset = int(query.get('offset', ['0'])[0])
+            if offset < 0:
+                raise HTTPException(422, 'Ungültige Ausgabeposition.')
+            with job['path'].open('rb') as log:
+                log.seek(offset)
+                output = log.read(65536)
+                return self.json(200, dict(id=job['id'], output=output.decode(errors='replace'),
+                    offset=log.tell(), exit_code=job['process'].poll(), more=log.tell() < os.fstat(log.fileno()).st_size))
+        if action == 'apply' and self.command == 'POST':
+            payload = json.loads(body)
+            return self.json(200, dict(head=repo.apply(payload['head'], payload['tree'])))
+        if action == 'engine':
+            path = '/' + '/'.join(parts[4:]) + ('?' + url.query if url.query else '')
+            if any(k in query for k in ('directory', 'workspace', 'workspaceID')) or not parts[4:]:
+                raise HTTPException(422, 'OpenCode verwendet nur dieses Projektverzeichnis.')
+            if parts[4] not in ('session', 'permission', 'question', 'event'):
+                raise HTTPException(404, 'Diese OpenCode-Funktion gehört nicht zum Projekt.')
+            if self.command != 'GET':
+                value = json.loads(body or b'{}')
+                if parts[4] == 'session' and any(key in value for key in ('permission', 'directory', 'tools', 'system', 'command')):
+                    raise HTTPException(422, 'Diese Projekteinstellung wird von Lumen verwaltet.')
+                if parts[-1] in ('share', 'init'):
+                    raise HTTPException(403, 'Dieses Projekt bleibt privat.')
+            value = self.server.projects.engine(repo)
+            upstream = self.server.projects.engine_request(value, self.command, path, body or None)
+            self.send_response(upstream.status)
+            self.send_header('Content-Type', upstream.headers.get('Content-Type', 'application/json'))
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            self.close_connection = True
+            with upstream:
+                while chunk := upstream.read1(65536):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            return
+        self.json(404, dict(detail='Projektfunktion nicht gefunden.'))
+
+    def handle_route(self):
+        try:
+            self.route()
+        except HTTPException as error:
+            self.json(error.status_code, dict(detail=error.detail))
+        except FileNotFoundError:
+            self.json(404, dict(detail='Projektdatei noch nicht vorhanden.'))
+        except urllib.error.HTTPError as error:
+            self.json(error.code, dict(detail='OpenCode hat die Anfrage abgewiesen.'))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            self.json(500, dict(detail='Der Projektvorgang wurde nicht abgeschlossen.'))
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_route
+
+
+def main():
+    os.umask(0o077)
+    root = Path(os.environ['LUMEN_CODE_ROOT'])
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    token = os.environ['LUMEN_CODE_RUNTIME_TOKEN']
+    if len(token) < 32:
+        raise RuntimeError('A private runtime token is required')
+    server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('LUMEN_CODE_RUNTIME_PORT', '8033'))), Handler)
+    server.token, server.projects = token, Projects(root)
+    server.serve_forever()
+
+
+if __name__ == '__main__':
+    main()

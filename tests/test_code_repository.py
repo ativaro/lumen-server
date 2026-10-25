@@ -11,10 +11,10 @@ from server.code_repository import Repository
 @pytest.fixture
 def repository(tmp_path):
     # Only synthetic Git trees run locally; production must provide the isolated runner.
-    def execute(args, cwd, *, adopt=False):
-        env = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG')}
-        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0')
-        return subprocess.run(args, cwd=cwd, env=env, check=True, capture_output=True).stdout
+    def execute(args, cwd, *, adopt=False, env=None):
+        environment = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG')}
+        environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0')
+        return subprocess.run(args, cwd=cwd, env={**environment, **(env or {})}, check=True, capture_output=True).stdout
     return Repository(tmp_path / 'project', execute=execute)
 
 
@@ -90,3 +90,63 @@ def test_external_symlink_cannot_be_read_or_overwritten(tmp_path, repository):
     with pytest.raises(HTTPException):
         repo.write('outside', [b'overwrite'], expected=None)
     assert outside.read_text() == 'private'
+
+
+def test_review_contains_untracked_files_and_rejects_a_changed_tree(repository):
+    repo = repository
+    repo.create()
+    head = repo.head()
+    repo.write('new.txt', [b'reviewed\n'], expected=None)
+    reviewed = repo.tree()
+    assert '+reviewed' in repo.diff(reviewed)
+    repo.write('later.txt', [b'not reviewed\n'], expected=None)
+    with pytest.raises(HTTPException) as error:
+        repo.apply(head, reviewed)
+    assert error.value.status_code == 409
+    assert repo.head() == head
+
+
+def test_project_git_history_and_staged_changes_are_not_modified(repository):
+    repo = repository
+    repo.create()
+    repo.execute(['git', 'init', '--initial-branch=my-branch'], repo.working)
+    repo.write('.gitmodules', [b'[submodule "lib"]\npath = lib\nurl = https://example.invalid/lib\n'], expected=None)
+    repo.write('staged.txt', [b'keep staged\n'], expected=None)
+    repo.execute(['git', 'add', 'staged.txt'], repo.working)
+    before_index = repo.read('.git/index')
+    before_head = repo.read('.git/HEAD')
+    repo.apply(repo.head(), repo.tree())
+    assert repo.read('.git/index') == before_index
+    assert repo.read('.git/HEAD') == before_head
+
+
+def test_whole_project_has_no_eight_mebibyte_limit(repository):
+    repo = repository
+    repo.create()
+    digest = repo.write('assets/large.bin', (b'x' * 65536 for _ in range(160)), expected=None)
+    assert digest == hashlib.sha256(b'x' * (10 * 1024 * 1024)).hexdigest()
+    repo.apply(repo.head(), repo.tree())
+
+
+def test_identical_initialization_retry_does_not_replace_existing_files(repository):
+    repo = repository
+    initial = repo.create()
+    repo.write('keep.txt', [b'my new work'], expected=None)
+    assert repo.create() == initial
+    assert repo.read('keep.txt') == b'my new work'
+    with pytest.raises(HTTPException):
+        repo.create('https://example.invalid/different.git')
+    assert repo.read('keep.txt') == b'my new work'
+
+
+def test_database_owned_head_can_fail_without_publishing_a_git_object(repository):
+    repo = repository
+    initial = repo.create()
+    repo.write('reviewed.txt', [b'new source'], expected=None)
+    request = Repository(repo.root, execute=repo.execute, saved_head=initial)
+    result = request.apply(initial, request.tree())
+    assert result != initial
+    assert repo.head() == initial
+    assert request.head() == initial
+    published = Repository(repo.root, execute=repo.execute, saved_head=result)
+    assert not published.changes()

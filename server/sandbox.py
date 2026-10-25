@@ -43,8 +43,11 @@ def checked_remote_ports(values, *, native):
     return tuple(sorted(set(values)))
 
 
-def restrict(root, binary, port, read_only=(), network=True, tool_port=None, remote_ports=()):
+def restrict(root, binary, port, read_only=(), network=True, tool_port=None, remote_ports=(),
+             *, project_paths=(), project_ports=(), project_metadata=False):
     remote_ports = checked_remote_ports(remote_ports, native=network and tool_port is not None)
+    if any(type(p) is not int or not 1 <= p <= 65535 for p in project_ports):
+        raise ValueError("Invalid project ports")
     if platform.machine() not in ("x86_64", "aarch64"):
         raise RuntimeError("Unsupported sandbox architecture")
     libc = C.CDLL(None, use_errno=True)
@@ -58,7 +61,7 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
     abi = call(444, 0, 0, 1)
     if abi < 6:
         raise RuntimeError("Engine requires Landlock ABI 6 or newer")
-    native_ipc = network and tool_port is not None
+    native_ipc = network and (tool_port is not None or project_metadata)
     fs = (1 << (17 if abi >= 9 else 16)) - 1
     rules = Rules(fs, 15 if abi >= 10 else 3, 3)
     fd = call(444, C.byref(rules), C.sizeof(rules), 0)
@@ -93,15 +96,19 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
         ):
             allow(path, 4)
         for path in read_only:
-            allow(path, 4)
+            allow(path, 1 | 4 | 8 if Path(path).is_dir() else 4)
         allow(binary, 1 | 4)
         allow("/dev/null", 2 | 4)
         allow(root, fs & ~((1 << 6) | (1 << 11) | (1 << 15)))
+        for path in project_paths:
+            allow(path, fs & ~((1 << 6) | (1 << 11) | (1 << 15)))
         # HTTPS providers + DNS only. Other Engine/API/DB TCP ports are unreachable.
         ports = ([(1, port), (2, 443), (2, 53)] + ([(4, 0), (8, 53)] if abi >= 10 else [])) if network else []
         if network and tool_port is not None:
             ports.append((2, tool_port))
             ports.extend((2, value) for value in remote_ports)
+        if network:
+            ports.extend((3, value) for value in project_ports)
         for rights, value in ports:
             attr = PortRule(rights, value)
             call(445, fd, 2, C.byref(attr), 0)
@@ -165,10 +172,9 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
                     raise RuntimeError("Cannot restrict subprocess pipe type")
         denied_network = () if network else ("socket", "connect", "bind", "listen", "accept", "accept4")
         denied_pairs = () if native_ipc else ("socketpair",)
-        for name in (
-            denied_network
-            + denied_pairs
-            + (
+        # Project jobs run inside a mount namespace with only their own writable
+        # tree. Package managers need metadata operations there; inference does not.
+        metadata = (
                 "chmod",
                 "fchmod",
                 "fchmodat",
@@ -187,6 +193,9 @@ def restrict(root, binary, port, read_only=(), network=True, tool_port=None, rem
                 "utimes",
                 "futimesat",
                 "utimensat",
+        )
+        for name in (
+            denied_network + denied_pairs + (() if project_metadata else metadata) + (
                 "ptrace",
                 "process_vm_readv",
                 "process_vm_writev",

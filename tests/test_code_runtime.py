@@ -1,0 +1,121 @@
+"""Run in Dockerfile.code-runtime, with only seccomp=unconfined for rootless bwrap."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from http.server import ThreadingHTTPServer
+import threading
+import urllib.request
+import urllib.error
+from uuid import uuid4
+import sys
+
+sys.path.insert(0, '/runner')
+
+
+@unittest.skipUnless(os.getenv('LUMEN_CODE_RUNTIME_TEST') == '1', 'requires isolated runtime image')
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        from code_runner import Projects, free_port
+        self.temporary = tempfile.TemporaryDirectory()
+        self.projects = Projects(Path(self.temporary.name))
+        self.repo = self.projects.project(str(uuid4()), str(uuid4()))
+        self.repo.create()
+        self.port = free_port()
+
+    def tearDown(self):
+        for value in self.projects.engines.values():
+            value['process'].terminate()
+            value['process'].wait(timeout=10)
+        self.temporary.cleanup()
+
+    def shell(self, command, mode='build'):
+        return subprocess.run(self.projects.command(self.repo.root, self.repo.working,
+            ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command], mode=mode,
+            env={'LUMEN_CODE_DIRECTORY': str(self.repo.working), 'LUMEN_CODE_MODE': mode,
+                 'PORT': str(self.port), 'OPENCODE_CONFIG_CONTENT': 'private-model-capability'}),
+            capture_output=True, text=True, timeout=90)
+
+    def test_git_binary_assets_and_apply(self):
+        head = self.repo.head()
+        self.repo.write('assets/test.bin', [bytes(range(256)) * 4096], expected=None)
+        self.assertEqual(self.repo.head(), head)
+        self.assertNotEqual(self.repo.apply(head), head)
+
+    def test_shell_has_no_engine_profile_or_server_access(self):
+        (self.repo.root / 'home/secret').write_text('private')
+        result = self.shell("python - <<'PY'\nimport os,socket\nfrom pathlib import Path\nassert 'OPENCODE_CONFIG_CONTENT' not in os.environ\ntry: Path('../home/secret').read_text()\nexcept PermissionError: pass\nelse: raise AssertionError('engine profile visible')\ns=socket.socket()\ntry: s.connect(('127.0.0.1',8033))\nexcept PermissionError: pass\nelse: raise AssertionError('runtime API reachable')\nprint('isolated')\nPY")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('isolated', result.stdout)
+
+    def test_plan_cannot_change_files(self):
+        self.repo.write('example.txt', [b'original'], expected=None)
+        result = self.shell('echo overwritten > example.txt', mode='plan')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.repo.read('example.txt'), b'original')
+
+    def test_real_npm_install_and_test(self):
+        self.repo.write('package.json', [json.dumps({'private': True, 'scripts': {
+            'test': "node -e \"if (!require('is-number')(42)) process.exit(1)\""}}).encode()], expected=None)
+        result = self.shell('npm install --ignore-scripts --no-audit --no-fund is-number@7.0.0 && npm test')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.repo.working / 'package-lock.json').is_file())
+
+    def test_native_engine_session_persists(self):
+        engine = self.projects.start(self.repo, {'permission': {'*': 'allow'}})
+        with self.projects.engine_request(engine, 'POST', '/session', b'{"title":"Runtime test"}', timeout=20) as response:
+            session = json.load(response)
+        with self.projects.engine_request(engine, 'GET', '/session/' + session['id'], timeout=20) as response:
+            self.assertEqual(json.load(response)['title'], 'Runtime test')
+        engine['process'].terminate()
+        engine['process'].wait()
+        restarted = self.projects.start(self.repo, {'permission': {'*': 'allow'}})
+        with self.projects.engine_request(restarted, 'GET', '/session/' + session['id'], timeout=20) as response:
+            self.assertEqual(json.load(response)['id'], session['id'])
+
+    def test_native_opencode_shell_uses_the_project_boundary(self):
+        (self.repo.root / 'home').mkdir(exist_ok=True)
+        (self.repo.root / 'home/secret').write_text('engine-private')
+        engine = self.projects.start(self.repo, {'permission': {'*': 'allow'}})
+        with self.projects.engine_request(engine, 'POST', '/session', b'{}', timeout=20) as response:
+            session = json.load(response)
+        command = "node -e \"if(process.env.OPENCODE_CONFIG_CONTENT)process.exit(1);try{require('fs').readFileSync('../home/secret');process.exit(2)}catch{};console.log('native-shell-isolated')\""
+        payload = json.dumps(dict(agent='build', command=command,
+                                  model=dict(providerID='opencode', modelID='mimo-v2.6-flash-free'))).encode()
+        with self.projects.engine_request(engine, 'POST', '/session/' + session['id'] + '/shell', payload, timeout=30) as response:
+            result = json.load(response)
+        outputs = [part['state'].get('output', '') for part in result['parts'] if part['type'] == 'tool']
+        self.assertIn('native-shell-isolated', '\n'.join(outputs))
+
+    def test_streamed_http_files_keep_binary_data_and_authentication(self):
+        from code_runner import Handler
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        server.projects = self.projects
+        server.token = 'synthetic-runtime-token-32-characters'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = 'http://127.0.0.1:' + str(server.server_port)
+        path = '/projects/' + self.repo.root.parent.name + '/' + self.repo.root.name + '/file?path=assets/data.bin'
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(origin + '/health')
+            self.assertEqual(error.exception.code, 403)
+            error.exception.close()
+            headers = {'Authorization': 'Bearer ' + server.token}
+            payload = bytes(range(256)) * 4096
+            chunks = (payload[i:i+8192] for i in range(0, len(payload), 8192))
+            with urllib.request.urlopen(urllib.request.Request(origin + path, data=chunks, method='PUT', headers=headers)) as result:
+                self.assertIn('sha256', json.load(result))
+            with urllib.request.urlopen(urllib.request.Request(origin + path, headers=headers)) as result:
+                self.assertEqual(result.read(), payload)
+                self.assertEqual(len(result.headers['ETag']), 64)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+
+if __name__ == '__main__':
+    unittest.main()

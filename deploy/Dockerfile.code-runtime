@@ -1,0 +1,12 @@
+FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS node
+FROM git.example.com/lumen/server-api@sha256:29b3e6dbac25bd188214aa178c8a545137ef6c780fbba5d59f93cf1bc0726d06
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends git bubblewrap build-essential curl && rm -rf /var/lib/apt/lists/*
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+COPY server/code_runner.py server/code_repository.py server/code_engine.py server/code_shell.py server/code_exec.py server/sandbox.py /runner/
+RUN chmod 755 /runner/code_shell.py
+USER 10001:10001
+ENV LUMEN_CODE_ROOT=/code-projects
+ENTRYPOINT ["python", "/runner/code_runner.py"]
