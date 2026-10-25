@@ -163,8 +163,8 @@ def test_capabilities_describe_real_connectors_and_optional_subfolders():
 
 @pytest.mark.usefixtures('isolated_database')
 def test_native_goal_creation_uses_exact_code_and_tasks_grants():
-    from test_code_project_readers import credential
-    from test_code_project_runs import grant_native
+    from code_fixtures import credential
+    from code_fixtures import grant_native
     client,user=account()
     phone,profile,_=credential((client,user),'mobile',['code','tasks'])
     response=phone.post('/api/code-library/creation-plan',json=dict(goal='Prüfe gewählten Inhalt',idempotency_key=uuid4().hex))

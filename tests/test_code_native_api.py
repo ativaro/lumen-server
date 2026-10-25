@@ -220,7 +220,7 @@ def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_datab
     app_id = response.json()['id']
     assert response.json()['definition']['runtime'] == 'native'
     assert client.post(base + '/publish', json=request).json()['id'] == app_id
-    listed = client.get('/api/code-library?include_legacy=false').json()['items']
+    listed = client.get('/api/code-library').json()['items']
     assert next(item for item in listed if item['id'] == app_id)['has_content']
     source = client.get(base + '/file?path=dist/main.js')
     assert client.put(base + '/file?path=dist/main.js', content=b'window.published="private-change"', headers={'If-Match': source.headers['etag']}).status_code == 200

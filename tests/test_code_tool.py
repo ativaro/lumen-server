@@ -31,8 +31,8 @@ def test_structured_rules_and_unsaved_test_are_actual_and_tool_free():
 @pytest.mark.parametrize('channel', ['browser', 'mobile', 'code'])
 def test_selected_adoption_updates_frozen_steps_and_pauses_only_selected_routine(channel):
     from test_code_creation import plan as flow
-    from test_code_project_readers import credential
-    from test_code_project_runs import grant_native
+    from code_fixtures import credential
+    from code_fixtures import grant_native
     a,user=account();tool=make(a);p=flow();p['steps'][0].update(tool_id=tool['id'],tool_revision=tool['revision'])
     first=make(a,'automation',definition={'flow':json.dumps(p)});second=make(a,'automation',definition={'flow':json.dumps(p)})
     client,principal,_=credential((a,user),channel,['code','tasks'])
@@ -55,8 +55,8 @@ def test_selected_adoption_updates_frozen_steps_and_pauses_only_selected_routine
 def test_tool_usages_rechecks_device_after_actual_response_serialization(monkeypatch,channel):
     from contextlib import contextmanager
     from fastapi.responses import JSONResponse
-    from server import code_app_drafts
-    from test_code_project_readers import credential
+    from server import code_authoring
+    from code_fixtures import credential
     owner,user=account();tool=make(owner)
     client,principal,_=credential((owner,user),channel,['code','tasks'])
     active=[];rendered=[]
@@ -74,7 +74,7 @@ def test_tool_usages_rechecks_device_after_actual_response_serialization(monkeyp
             active[-1].execute('SET LOCAL ROLE lumen_app')
         rendered.append(response)
         return response
-    monkeypatch.setattr(code_app_drafts,'connection',observed)
-    monkeypatch.setattr(code_app_drafts,'JSONResponse',serialize,raising=False)
+    monkeypatch.setattr(code_authoring,'connection',observed)
+    monkeypatch.setattr(code_authoring,'JSONResponse',serialize,raising=False)
     response=client.get('/api/code-library/'+tool['id']+'/tool-usages')
     assert rendered and response.status_code==403

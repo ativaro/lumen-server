@@ -87,14 +87,14 @@ def test_routine_marker_does_not_accept_other_editors_or_non_linear_and_legacy_p
     assert client.post('/api/code-library', json=value).status_code == 422
 
 
-def test_editor_filter_and_legacy_catalogue_are_applied_before_server_pagination():
+def test_editor_filter_is_applied_before_server_pagination():
     client, user = account()
     linear = routine()['definition']
     automated = {'flow': json.dumps(plan({'kind': 'text', 'text': 'Automation'}, node('notify')))}
     old = {'flow': json.dumps({'version': 1, 'steps': []})}
     with connection(user['id']) as db:
         for title, count, value, kind in [('Routine', 108, linear, 'automation'), ('Automation', 109, automated, 'automation'),
-                                          ('Legacy app', 3, {'html': '<p>Saved</p>'}, 'app')]:
+                                          ('Saved app', 3, {'runtime':'native','code_entry':str(uuid4()),'code_revision':'1','code_sha256':'a'*64}, 'app')]:
             db.execute("INSERT INTO code_library(owner_id,kind,title,definition,favorite) SELECT %s,%s,%s||n,%s,n%%2=0 FROM generate_series(1,%s) n",
                        (user['id'], kind, title, Jsonb(value), count))
         db.execute("INSERT INTO code_library(owner_id,kind,title,definition) VALUES(%s,'automation','Old routine',%s)",
@@ -115,7 +115,7 @@ def test_editor_filter_and_legacy_catalogue_are_applied_before_server_pagination
     assert len(rows) == 109 and all(row['editor'] == 'routine' and not row['definition'] for row in rows)
     assert len({row['id'] for row in rows}) == 109
     assert len(pages('kind=automation&editor=automation')) == 109
-    assert len(pages('include_legacy=false')) == 218
+    assert len(pages('')) == 221
     assert len(pages('kind=app')) == 3
     assert len(pages('kind=automation&editor=routine&favorite=true')) == 54
     assert client.get('/api/code-library?editor=unknown').status_code == 422
@@ -124,24 +124,13 @@ def test_editor_filter_and_legacy_catalogue_are_applied_before_server_pagination
     assert other.get('/api/code-library?editor=routine').json()['items'] == []
 
 
-def test_normal_app_creation_is_closed_but_explicit_legacy_import_and_existing_crud_survive():
-    client, user = account()
-    value = dict(kind='app', title='Existing app', description='', definition={'html': '<p>Saved</p>'})
-    assert client.post('/api/code-library', json=value).status_code == 422
-    with connection(user['id']) as db:
-        assert db.execute('SELECT count(*) AS n FROM code_library').fetchone()['n'] == 0
-    result = client.post('/api/code-library/import', json={'format': 'lumen-tool/1', **value})
-    assert result.status_code == 200, result.text
-    entry = result.json()
-    url = '/api/code-library/' + entry['id']
-    for archived in (True, False):
-        result = client.put(url, json=edit_body(entry, archived=archived))
-        assert result.status_code == 200, result.text
-        entry = result.json()
-        assert entry['definition'] == value['definition'] and entry['id'] == url.rsplit('/', 1)[1]
-    assert client.get(url + '/template').json()['definition'] == value['definition']
-    other, _ = account()
-    assert other.get(url).status_code == 404
+def test_apps_require_reviewed_native_project_publication():
+    client,_=account()
+    for definition in ({'html':'<p>Old app</p>'},{'runtime':'native','code_entry':str(uuid4()),'code_revision':'1','code_sha256':'a'*64}):
+        value=dict(kind='app',title='Unreviewed app',description='',definition=definition)
+        assert client.post('/api/code-library',json=value).status_code==422
+        assert client.post('/api/code-library/import',json={'format':'lumen-tool/1',**value}).status_code==422
+    assert client.get('/api/code-library').json()['items']==[]
 
 
 def test_goal_catalogue_recommends_routines_and_rejects_new_apps():

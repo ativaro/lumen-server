@@ -18,7 +18,7 @@ REST = "restic/rest-server:0.14.0@sha256:d2aff06f47eb38637dff580c3e6bce4af98f386
 def pack(destination, images, revision):
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("A fixed source revision is required")
-    if set(images) != {"api", "web", "db", "rest"} or any(
+    if set(images) != {"api", "web", "db", "rest", "code_runtime"} or any(
         not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[a-f0-9]{64}", v) for v in images.values()
     ):
         raise ValueError("All images must use immutable SHA-256 digests")
@@ -58,11 +58,12 @@ def main():
     p.add_argument("--output", required=True)
     p.add_argument("--api-image", required=True)
     p.add_argument("--web-image", required=True)
+    p.add_argument("--code-runtime-image", required=True)
     a = p.parse_args()
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
         p.error("Commit the scoped source before packaging")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    print(json.dumps(pack(a.output, dict(api=a.api_image, web=a.web_image, db=DB, rest=REST), revision)))
+    print(json.dumps(pack(a.output, dict(api=a.api_image, web=a.web_image, code_runtime=a.code_runtime_image, db=DB, rest=REST), revision)))
 
 
 if __name__ == "__main__":

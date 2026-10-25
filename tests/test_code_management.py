@@ -13,8 +13,8 @@ def payload(entry,**changes):
     return {**{k:entry[k] for k in ('kind','title','description','definition','project_id','revision')},**changes}
 
 
-@pytest.mark.parametrize('kind',['app','tool','code'])
-def test_archive_checks_all_entry_tasks_before_any_write(kind):
+def test_archive_checks_all_entry_tasks_before_any_write():
+    kind='tool'
     client,user=account();entry=make(client,kind);base='/api/code-library/'+entry['id']
     first=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
     last=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
@@ -25,10 +25,6 @@ def test_archive_checks_all_entry_tasks_before_any_write(kind):
     assert result.status_code==409,result.text
     assert 'zuerst beenden' in result.text
     assert client.get(base).json()==before
-    if kind=='app':
-        result=client.put(base,json=payload(before,archived=True,definition={**before['definition'],'html':'<html>Do not remember</html>'}))
-        assert result.status_code==409,result.text
-        with connection() as db:assert db.execute('SELECT count(*) AS n FROM code_app_assets WHERE entry_id=%s',(entry['id'],)).fetchone()['n']==0
     with connection() as db:assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==outbox
     assert client.get('/api/tasks/'+first['id']).json()['state']=='queued'
     other,_=account()
@@ -72,7 +68,7 @@ def test_archive_checks_running_blocks_and_tasks_of_paused_blocks():
     assert client.get(runs).json()[0]['state']=='paused'
 
 
-@pytest.mark.parametrize('prefix',['code','app-change','block-proposal','tool-test'])
+@pytest.mark.parametrize('prefix',['code','block-proposal','tool-test'])
 @pytest.mark.parametrize('state',['device_running','pause_requested','waiting_device','waiting_approval'])
 def test_archive_covers_auxiliary_tasks_and_device_states(prefix,state):
     client,user=account();entry=make(client);base='/api/code-library/'+entry['id']
@@ -142,22 +138,3 @@ def test_tool_source_is_provenance_and_does_not_own_original_reruns():
     client.post('/api/tasks/'+rerun.json()['id']+'/cancel').raise_for_status()
     replay=client.post('/api/tasks/'+task['id']+'/rerun',json={'revision':task['revision'],'request_id':str(uuid4())})
     assert replay.status_code==200,replay.text
-
-
-def test_handoff_cannot_restart_archived_code_but_generic_chat_still_works():
-    client,user=account();entry=make(client,'code');base='/api/code-library/'+entry['id']
-    task=client.post(base+'/runs',json={'idempotency_key':uuid4().hex}).json()
-    with connection() as db:db.execute("UPDATE tasks SET state='completed',target='test-desktop' WHERE id=%s",(task['id'],))
-    archived=client.put(base,json=payload(entry,archived=True));assert archived.status_code==200
-    task=client.get('/api/tasks/'+task['id']).json()
-    with connection() as db:before=db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']
-    result=client.post('/api/tasks/'+task['id']+'/handoff',json={'revision':task['revision'],'target':'server','checkpoint':'Synthetic continuation','idempotency_key':uuid4().hex})
-    assert result.status_code==409,result.text
-    with connection() as db:
-        assert db.execute('SELECT count(*) AS n FROM handoffs WHERE task_id=%s',(task['id'],)).fetchone()['n']==0
-        assert db.execute('SELECT count(*) AS n FROM outbox').fetchone()['n']==before
-    assert client.get('/api/tasks/'+task['id']).json()==task
-    generic=client.post('/api/tasks',json={'prompt':'Generic synthetic conversation','idempotency_key':uuid4().hex}).json()
-    with connection() as db:db.execute("UPDATE tasks SET state='completed',target='test-desktop' WHERE id=%s",(generic['id'],))
-    response=client.post('/api/tasks/'+generic['id']+'/handoff',json={'revision':generic['revision'],'target':'server','checkpoint':'Continue','idempotency_key':uuid4().hex})
-    assert response.status_code==200,response.text

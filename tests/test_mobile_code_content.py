@@ -4,8 +4,8 @@ import json
 from uuid import uuid4
 
 from server.db import connection
-from test_code_project_runs import case
-from test_code_project_readers import credential
+from code_fixtures import case
+from code_fixtures import credential
 from test_code_content_api import project_tasks
 from test_code_block_v3 import node, plan
 from test_code_runtime_v3 import entry, start, advance

@@ -3,8 +3,8 @@ import pytest
 from psycopg.errors import InsufficientPrivilege
 
 from server.db import connection
-from test_code_project_runs import case, grant_native
-from test_code_project_readers import credential
+from code_fixtures import case, grant_native
+from code_fixtures import credential
 
 
 def editable(value, **changes):

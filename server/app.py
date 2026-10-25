@@ -46,14 +46,11 @@ from .vault_catalogue import router as vault_catalogue_router
 from .vault_remote_unlock import router as vault_remote_unlock_router
 from .routines import router as routines_router
 from .code_library import router as code_library_router
-from .code_project_api import router as code_project_router, bridge as code_project_bridge
+from .code_authoring import router as code_authoring_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_preview_api import router as code_preview_router
 from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
-from .code_web_apps import router as code_web_apps_router
-from .code_app_drafts import router as code_app_drafts_router
-from .code_app_assets import router as code_app_assets_router
 from .code_block_runs import router as code_block_runs_router
 from .code_block_triggers import router as code_block_triggers_router
 from .code_event_api import router as code_event_router
@@ -109,6 +106,8 @@ from .memory_sources import router as memory_sources_router
 @asynccontextmanager
 async def lifespan(app):
     migrate()
+    from .code_runtime_auth import prepare
+    prepare()
     from .drive_uploads import reconcile
     await asyncio.to_thread(reconcile)
     from .memory_retrieval import home
@@ -216,8 +215,8 @@ app.include_router(vault_remote_unlock_router)
 app.include_router(vault_shared_router)
 app.include_router(routines_router)
 app.include_router(code_event_router)
+app.include_router(code_authoring_router)
 app.include_router(code_library_router)
-app.include_router(code_project_router)
 app.include_router(code_native_results_router)
 app.include_router(code_native_results_bridge)
 app.include_router(code_native_apps_router)
@@ -225,10 +224,6 @@ app.include_router(code_native_apps_bridge)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.include_router(code_preview_router)
-app.include_router(code_web_apps_router)
-app.include_router(code_project_bridge)
-app.include_router(code_app_drafts_router)
-app.include_router(code_app_assets_router)
 app.include_router(code_schedule_router)
 app.include_router(code_block_runs_router)
 app.include_router(code_block_triggers_router)

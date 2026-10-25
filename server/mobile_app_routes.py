@@ -36,30 +36,14 @@ permit('drive', 'PATCH', '/api/file-folders/{identity}')
 permit('drive', 'PUT', '/api/drive/uploads/{key}')
 permit('drive', 'DELETE', '/api/drive/uploads/{key}')
 permit('drive', 'DELETE', '/api/drive/shares/{kind}/{identity}/{share}', extra=('drive_sharing',))
-permit('code', 'POST', '/api/code-library', '/api/code-library/{identity}/runs',
-       '/api/code-library/{identity}/block-preview', '/api/code-library/{identity}/block-runs',
-       '/api/code-library/{identity}/block-runs/{run_id}', '/api/code-library/{identity}/sources',
-       '/api/code-library/{identity}/source-drafts', '/api/code-library/{identity}/coding-runs',
-       '/api/code-library/{identity}/coding-runs/{run_id}/apply',
-       '/api/code-library/{identity}/tool-test', extra=('tasks',))
+permit('code', 'POST', '/api/code-library', '/api/code-library/{identity}/runs', '/api/code-library/{identity}/block-preview', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/block-runs/{run_id}', '/api/code-library/{identity}/tool-test', extra=('tasks',))
 permit('code', 'PUT', '/api/code-library/{identity}')
 permit('code', 'GET', '/api/code-library/content/catalog')
-permit('code', 'GET', '/api/code-library/app-drafts/{operation_id}')
-permit('code', 'POST', '/api/code-library/content/preview', extra=('tasks',))
-permit('code', 'GET', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/sources',
-       '/api/code-library/{identity}/coding-runs', '/api/code-library/{identity}/coding-runs/{run_id}',
-       '/api/code-library/{identity}/block-trigger', '/api/code-library/{identity}/tool-usages')
+permit('code', 'GET', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/block-trigger', '/api/code-library/{identity}/tool-usages')
 permit('code', 'PATCH', '/api/code-library/{identity}/block-trigger')
 permit('code', 'GET', '/api/code-library/event-catalog', '/api/code-library/event-sources')
 permit('code', 'POST', '/api/code-library/{identity}/event-test', extra=('tasks',))
 permit('code', 'GET', '/api/code-library/capabilities')
-permit('code', 'GET', '/api/code-library/{identity}/code-document', '/api/code-library/{identity}/published-app')
-permit('code', 'GET', '/api/code-library/{identity}/app-tests')
-permit('code', 'PUT', '/api/code-library/{identity}/app-tests', extra=('tasks',))
-permit('code', 'POST', '/api/code-library/{identity}/publish-app', '/api/code-library/{identity}/source-drafts',
-       '/api/code-library/{identity}/app-source', extra=('tasks',))
-permit('code', 'POST', '/api/code-library/{identity}/app-note', extra=('tasks', 'notes'))
-permit('code', 'POST', '/api/code-library/{identity}/app-reminder', extra=('tasks', 'projects', 'notifications'))
 permit('code', 'GET', '/api/code-library/creation-plan/{identity}', extra=('tasks',))
 permit('code', 'POST', '/api/code-library/creation-plan', '/api/code-library/block-proposal', extra=('tasks',))
 permit('code', 'GET', '/api/code-library/block-proposal/{task_id}', extra=('tasks',))
@@ -67,7 +51,6 @@ permit('code', 'POST', '/api/code-library/service-inputs/{identity}', extra=('ta
 permit('code', 'DELETE', '/api/code-library/service-inputs/{identity}/events', extra=('tasks', 'services'))
 permit('code', 'GET POST', '/api/routines')
 permit('code', 'PUT PATCH DELETE', '/api/routines/{identity}')
-permit('code', 'POST', '/api/routines/preview', extra=('tasks',))
 permit('code', 'POST', '/api/routines/{identity}/runs', extra=('tasks',))
 permit('code', 'GET', '/api/routines/{identity}/history', '/api/routines/{identity}/findings')
 permit('tasks', 'GET', '/api/context/sources')
@@ -126,6 +109,3 @@ def areas(method, path):
     return ROUTES.get((method, path))
 
 permit('code', 'GET', '/api/code-library/{identity}/versions', '/api/code-library/{identity}/versions/{version}')
-permit('code', 'POST', '/api/code-library/app-drafts', '/api/code-library/{identity}/app-commit')
-permit('code', 'GET PUT DELETE', '/api/code-library/{identity}/app-draft')
-permit('code', 'POST', '/api/code-library/{identity}/app-change', extra=('tasks',))

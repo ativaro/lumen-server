@@ -15,7 +15,7 @@ from fastapi import HTTPException
 
 
 def relative(value):
-    if not isinstance(value, str) or not value or '\\' in value or '\x00' in value:
+    if not isinstance(value, str) or not value or '\x00' in value:
         raise HTTPException(422, 'Bitte einen relativen Projektpfad angeben.')
     parts = PurePosixPath(value).parts
     if value.startswith('/') or '/'.join(parts) != value or any(p in ('.', '..') for p in parts):

@@ -2,10 +2,16 @@
 
 Dieses Paket startet eine vollständige Lumen-Installation aus festen geprüften
 Container-Images. Es enthält keinen Quellcode-Build. Benötigt werden ein lokaler
-Linux-x86_64-Docker-Host mit Docker Compose und eine POSIX-Shell. Dieses erste
+Linux-x86_64-Docker-Host mit Docker Compose (Volume-Subpfade und gemeinsame Container-Netzwerkumgebung) und eine POSIX-Shell. Dieses erste
 Paket unterstützt reguläre UID-Zuordnungen; Rootless Docker und ARM sind nicht
 qualifiziert. Die KI-Sandbox benötigt einen passenden Linux-Kernel (Landlock ABI6+),
-die gebündelte Bedeutungssuche AVX2. Fehlende Fähigkeiten nicht durch privilegierte
+die gebündelte Bedeutungssuche AVX2. Die Projektlaufzeit prüft beim Start echte
+Git-/Node-Ausführung sowie schreibgeschützten Plan-Modus. Nur dieser Container
+verwendet seccomp=unconfined für unprivilegierte Bubblewrap-Namensräume; die
+Projektprozesse erhalten weiterhin Landlock und die eigene Seccomp-Sperre.
+Sie erhält weder Datenbankzugang noch Server-, Anbieter- oder Diensteschlüssel.
+Private Dateien liegen unter app/code-projects, der getrennte interne Schlüssel
+unter app/code-runtime. Beide gehören zur vorhandenen App-Datensicherung. Fehlende Fähigkeiten nicht durch privilegierte
 Container umgehen. Docker-Socket und Hoststeuerung sind nicht in der Web-App.
 
 Das vollständige API-Image belegt entpackt rund 5,7 GiB, einschließlich der

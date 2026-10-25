@@ -9,7 +9,7 @@ pytestmark = pytest.mark.usefixtures('isolated_database')
 
 def test_media_filter_precedes_task_limit():
     from test_mobile_scopes import paired_mobile
-    from test_code_project_runs import grant_native
+    from code_fixtures import grant_native
     owner, user, mobile, device_id = paired_mobile()
     grant_native(owner,device_id,['tasks'])
     text = uuid4()

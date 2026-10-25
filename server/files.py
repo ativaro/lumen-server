@@ -660,9 +660,15 @@ def _artifact_tasks(db, identity):
         return list({row["id"]: row for row in tasks}.values())
 
 
-def _coding_access(db, identity, user, expected=None):
-    from .code_project_results import file_access
-    return file_access(db, identity, user, expected=expected)
+def _artifact_binding(db, identity, user, expected=None):
+    actor=db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone()
+    if actor['role']!='lumen_app' or actor['actor']!=str(user['id']):
+        raise HTTPException(403,'Die Dateitransaktion gehört nicht zu diesem Benutzer.')
+    tasks=tuple(sorted((row['id'] for row in _artifact_tasks(db,identity)),key=str))
+    if len(tasks)>1:raise HTTPException(404,'Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.')
+    if expected is not None and tasks!=expected:
+        raise HTTPException(409,'Die Dateizuordnung wurde während des Lesens geändert.')
+    return tasks
 
 
 def _read_file(db, identity, user, *, expected=None):
@@ -676,8 +682,8 @@ def _read_file(db, identity, user, *, expected=None):
             row = None
     if not row:
         raise HTTPException(404, "Datei nicht gefunden.")
-    coding = _coding_access(db, identity, user, expected)
-    tasks = [{'id': task} for task in coding[0]]
+    binding = _artifact_binding(db, identity, user, expected)
+    tasks = [{'id': task} for task in binding]
     if len(tasks) > 1 or (not tasks and row["purpose"] == "task_result"):
         raise HTTPException(404, "Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.")
     bound = False
@@ -687,13 +693,13 @@ def _read_file(db, identity, user, *, expected=None):
             with db.transaction():
                 bound = read_result(db, task_id, user, area="artifacts")
         except HTTPException:
-            _coding_access(db, identity, user, coding)
+            _artifact_binding(db, identity, user, binding)
             raise
         # Reader authority precedes file locks; expiry is checked again after a row wait.
         row = db.execute(query + " FOR SHARE", (identity,)).fetchone()
         if not row:
             raise HTTPException(404, "Datei nicht gefunden.")
-        _coding_access(db, identity, user, coding)
+        _artifact_binding(db, identity, user, binding)
         linked = db.execute("""SELECT 1 FROM tasks t WHERE t.id=%s AND
             (t.artifact_id=%s OR EXISTS(SELECT 1 FROM handoffs h WHERE h.task_id=t.id AND h.artifact_id=%s)
              OR EXISTS(SELECT 1 FROM files f WHERE f.id=%s AND lumen_compose_pdf_file_task(f.id)=t.id))""",
@@ -707,7 +713,7 @@ def _read_file(db, identity, user, *, expected=None):
                 if file_access(db, identity, user) is None:
                     raise HTTPException(409, 'Die PDF-Datei ist nicht mehr diesem Auftrag zugeordnet.')
                 read_result(db, task_id, user, area='artifacts')
-                _coding_access(db, identity, user, coding)
+                _artifact_binding(db, identity, user, binding)
                 return row, True
             suffix = ":" + str(task["generation"]) if task["generation"] > 1 else ""
             expected = uuid5(NAMESPACE_URL, "lumen-result:" + str(task_id) + suffix)
@@ -722,7 +728,7 @@ def _read_file(db, identity, user, *, expected=None):
                 raise HTTPException(409, "Die Ergebnisdatei stimmt nicht mit dem Auftrag überein.")
         read_result(db, task_id, user, area="artifacts")
     if tasks:
-        _coding_access(db, identity, user, coding)
+        _artifact_binding(db, identity, user, binding)
     return row, bound
 
 
@@ -738,9 +744,9 @@ def _consumer_file(db, identity, user, *, expected=None):
     actor = db.execute("SELECT current_role role,lumen_uid()::text actor").fetchone()
     if actor["role"] != "lumen_app" or actor["actor"] != str(user["id"]):
         raise HTTPException(403, "Die Dateitransaktion gehört nicht zu diesem Benutzer.")
-    coding = _coding_access(db, identity, user, expected)
+    binding = _artifact_binding(db, identity, user, expected)
     check_reader(db, user, area="artifacts")
-    row, _ = _read_file(db, identity, user, expected=coding)
+    row, _ = _read_file(db, identity, user, expected=binding)
     scope = row["data_owner"]
     # Hold the actual account/project permission, or the individual Drive grant.
     direct = db.execute("SELECT lumen_data_role(%s) AS role", (scope,)).fetchone()['role'] is not None
@@ -755,28 +761,28 @@ def _consumer_file(db, identity, user, *, expected=None):
     query = "SELECT id FROM files WHERE id=%s" + (" FOR SHARE" if direct else "")
     if not db.execute(query, (identity,)).fetchone():
         raise HTTPException(404, "Datei nicht gefunden.")
-    row, _ = _read_file(db, identity, user, expected=coding)
+    row, _ = _read_file(db, identity, user, expected=binding)
     if row["data_owner"] != scope:
         raise HTTPException(409, "Der Dateibereich wurde während des Lesens geändert.")
     check_reader(db, user, area="artifacts")
-    _coding_access(db, identity, user, coding)
+    _artifact_binding(db, identity, user, binding)
     return row
 
 
 @router.get("/files/{identity}")
 def metadata(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        result = public_file(_read_file(db, identity, user, expected=coding)[0])
-        _coding_access(db, identity, user, coding)
+        binding = _artifact_binding(db, identity, user)
+        result = public_file(_read_file(db, identity, user, expected=binding)[0])
+        _artifact_binding(db, identity, user, binding)
         return result
 
 
 @router.get("/files/{identity}/access")
 def file_access(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        row, _ = _read_file(db, identity, user, expected=coding)
+        binding = _artifact_binding(db, identity, user)
+        row, _ = _read_file(db, identity, user, expected=binding)
         members = {member["user_id"]: member["role"] for member in db.execute(
             "SELECT user_id,role FROM lumen_data_members(%s)", (row["data_owner"],)).fetchall()}
         result = []
@@ -799,7 +805,7 @@ def file_access(identity: UUID, user=Depends(current_user)):
                 if not old or (old["role"]=="reader" and grant["role"]=="editor"):
                     people[person["id"]]=dict(id=person["id"],name=person["name"],role=grant["role"])
             result=list(people.values())
-        _coding_access(db, identity, user, coding)
+        _artifact_binding(db, identity, user, binding)
         return result
 
 
@@ -811,9 +817,9 @@ def download(identity: UUID, preview: bool = False, user=Depends(current_user), 
 def _download(identity, preview, user, request, *, authorize=None):
     """Share the stream; an action reader returns only an authorized ordinary file."""
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        row, bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=coding)
-        _coding_access(db, identity, user, coding)
+        binding = _artifact_binding(db, identity, user)
+        row, bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=binding)
+        _artifact_binding(db, identity, user, binding)
         shared_access = not db.execute("SELECT coalesce(lumen_data_role(%s) IN ('manager','editor'),false) AS yes",(row["data_owner"],)).fetchone()["yes"]
     safe = {
         "image/png",
@@ -833,14 +839,8 @@ def _download(identity, preview, user, request, *, authorize=None):
         "video/ogg",
     }
     inline = preview and row["mime"] in safe
-    coded = bool(coding[1])
     limit = (64 if row['mime'] == 'application/pdf' and bound else 2) * 1024**2
-    if coded:
-        from .code_project_results import MAX_MANIFEST
-        limit = MAX_MANIFEST
-        if not 0 <= row['size'] <= MAX_MANIFEST:
-            raise HTTPException(413, 'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
-    if bound or coded:
+    if bound:
         if bound and row['mime'] == 'application/pdf':
             from .compose_pdf_jobs import verified_snapshot
             source = verified_snapshot(row)
@@ -865,15 +865,15 @@ def _download(identity, preview, user, request, *, authorize=None):
                 from .devices import require
                 require(user,"drive")
         with connection(user["id"]) as db:
-            _coding_access(db, identity, user, coding)
-            current, current_bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=coding)
+            _artifact_binding(db, identity, user, binding)
+            current, current_bound = (authorize(db), False) if authorize else _read_file(db, identity, user, expected=binding)
             if current_bound != bound or any(current[key] != row[key] for key in fields):
                 raise HTTPException(409, "Die Ergebnisdatei wurde während des Lesens geändert oder entzogen.")
-            _coding_access(db, identity, user, coding)
+            _artifact_binding(db, identity, user, binding)
     from .file_ranges import response
     result = response(
         source, row["size"], row["sha256"], request,
-        validate=validate if authorize or bound or coded or row["purpose"] == "task_result" or shared_access else None,
+        validate=validate if authorize or bound or row["purpose"] == "task_result" or shared_access else None,
         lifetime=180 if bound and row['mime'] == 'application/pdf' else None,
         media_type=row["mime"] if inline else "application/octet-stream",
         headers={
@@ -883,12 +883,6 @@ def _download(identity, preview, user, request, *, authorize=None):
             + quote(row["name"]),
         },
     )
-    if coded:
-        try:
-            validate()
-        except BaseException:
-            source.close()
-            raise
     return result
 
 
@@ -959,8 +953,8 @@ def result_artifact(db, task, result, audio=None):
 @router.get("/files/{identity}/activity")
 def activity(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=coding)
+        binding = _artifact_binding(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=binding)
         result = db.execute(
             """SELECT kind,created FROM events WHERE data_owner=%s
             AND kind LIKE 'file.%%' AND (payload->>'family'=%s OR payload->>'id' IN
@@ -968,18 +962,18 @@ def activity(identity: UUID, user=Depends(current_user)):
             ORDER BY id DESC LIMIT 50""",
             (row["data_owner"], str(row["family"]), row["family"], row["data_owner"]),
         ).fetchall()
-        if bound or coding[1]:
-            _read_file(db, identity, user, expected=coding)
-        _coding_access(db, identity, user, coding)
+        if bound:
+            _read_file(db, identity, user, expected=binding)
+        _artifact_binding(db, identity, user, binding)
         return result
 
 
 @router.get("/files/{identity}/versions")
 def versions(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=coding)
-        if bound or coding[1]:
+        binding = _artifact_binding(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=binding)
+        if bound:
             result = [public_file(row)]
         else:
             rows = db.execute(
@@ -987,7 +981,7 @@ def versions(identity: UUID, user=Depends(current_user)):
                 (row["family"], row["data_owner"]),
             ).fetchall()
             result = [public_file(row) for row in rows]
-        _coding_access(db, identity, user, coding)
+        _artifact_binding(db, identity, user, binding)
         return result
 
 @router.post("/files/{identity}/restore")
@@ -1112,23 +1106,17 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
     from uuid import uuid5, NAMESPACE_URL
 
     with connection(user["id"]) as db:
-        coding = _coding_access(db, identity, user)
-        row, bound = _read_file(db, identity, user, expected=coding)
-        coded = bool(coding[1])
+        binding = _artifact_binding(db, identity, user)
+        row, bound = _read_file(db, identity, user, expected=binding)
         limit = (64 if row['mime'] == 'application/pdf' and bound else 2) * 1024**2
-        if coded:
-            from .code_project_results import MAX_MANIFEST
-            limit = MAX_MANIFEST
-            if not 0 <= row['size'] <= limit:
-                raise HTTPException(413, 'Der Coding-Prüfbericht überschreitet die Speichergrenze.')
-        if bound or coded:
+        if bound:
             copy_id = uuid5(NAMESPACE_URL, "lumen-file-copy:" + str(user["id"]) + ":" + str(identity))
             fields = ("id", "family", "version", "revision", "purpose", "author_id", "data_owner", "name",
                       "mime", "current", "trashed", "size", "sha256", "storage_target", "storage_key")
 
             def validate(db):
-                current = _consumer_file(db, identity, user, expected=coding)
-                _, current_bound = _read_file(db, identity, user, expected=coding)
+                current = _consumer_file(db, identity, user, expected=binding)
+                _, current_bound = _read_file(db, identity, user, expected=binding)
                 if current_bound != bound or any(current[key] != row[key] for key in fields):
                     raise HTTPException(409, "Die Ergebnisdatei wurde während des Speicherns geändert.")
 
@@ -1147,7 +1135,7 @@ def save_in_files(identity: UUID, user=Depends(current_user)):
                 result = public_file(previous)
                 validate(db)
                 return result
-    if bound or coded:
+    if bound:
         destination = personal_owner(user)
         if bound and row['mime'] == 'application/pdf':
             from .compose_pdf_jobs import verified_snapshot

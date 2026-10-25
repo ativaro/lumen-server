@@ -148,3 +148,23 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION lumen_bind_code_native_turn(uuid,uuid,text,text,uuid,integer,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lumen_bind_code_native_turn(uuid,uuid,text,text,uuid,integer,text) TO lumen_app;
+
+-- A release must explicitly settle existing legacy data before this cut.
+-- Never rewrite or discard it implicitly during normal application startup.
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM code_project_repos) OR EXISTS(SELECT 1 FROM code_project_runs)
+ OR EXISTS(SELECT 1 FROM code_project_origins) OR EXISTS(SELECT 1 FROM code_project_run_inserts)
+ OR EXISTS(SELECT 1 FROM code_library WHERE kind='code' AND definition ?| ARRAY['verification','directory','session_id'])
+ OR EXISTS(SELECT 1 FROM code_app_drafts) OR EXISTS(SELECT 1 FROM code_app_assets)
+ OR EXISTS(SELECT 1 FROM code_library WHERE kind='app' AND definition->>'runtime' IS DISTINCT FROM 'native') THEN
+  RAISE EXCEPTION 'native Code cut requires approved legacy data retirement or import and verified backup';
+ END IF;
+END $$;
+DROP FUNCTION lumen_bind_code_project_origin(uuid,uuid,integer,text);
+DROP FUNCTION lumen_lock_code_project_task_origin(uuid);
+DROP FUNCTION lumen_lock_code_project_origin(uuid);
+DROP FUNCTION lumen_code_project_contract(code_project_runs,tasks,code_library);
+DROP TRIGGER code_project_insert_origin ON code_project_runs;
+DROP FUNCTION lumen_record_code_project_insert();
+DROP TABLE code_project_origins,code_project_run_inserts,code_project_runs,code_project_repos;
+DROP TABLE code_app_drafts,code_app_assets;

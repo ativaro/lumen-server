@@ -15,9 +15,9 @@
   },
   {
     "key": "app",
-    "title": "Meine kleine App",
-    "subtitle": "Eine eigene Anwendung für deinen Alltag erstellen.",
-    "body": "Du beschreibst, was du brauchst. Daraus entsteht eine kleine Anwendung mit passenden Eingabefeldern, Bedienelementen und Ergebnissen, die du immer wieder öffnen kannst.",
+    "title": "Meine Apps",
+    "subtitle": "Eine vollständige Anwendung aus deinem Code-Projekt speichern.",
+    "body": "Du entwickelst deine App mit OpenCode, prüfst sie in der Vorschau und speicherst den ganzen Ausgabeordner als eigene Anwendung. Deine gespeicherte App hat getrennte Dateien und behält ihre eigenen Eingaben.",
     "example": "Ein Angebotsvergleich, in dem du Preise und Lieferzeiten einträgst und selbst festlegst, welche Kriterien stärker zählen."
   },
   {

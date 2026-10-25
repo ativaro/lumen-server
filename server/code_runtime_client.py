@@ -1,7 +1,7 @@
 """Only trusted API/worker callers receive the private runtime capability."""
-import os
 import logging
 import psycopg
+from .code_runtime_auth import token as runtime_token
 from contextlib import contextmanager
 from urllib.parse import quote
 import httpx
@@ -14,7 +14,7 @@ def endpoint(owner, identity, path):
 
 @contextmanager
 def client():
-    token = os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')
+    token = runtime_token()
     if len(token) < 32:
         raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.')
     with httpx.Client(base_url='http://127.0.0.1:8033', headers={'Authorization': 'Bearer ' + token}, timeout=None) as value:
@@ -42,7 +42,7 @@ def request(owner, identity, method, path, value=None):
 
 
 def reconcile():
-    if len(os.environ.get('LUMEN_CODE_RUNTIME_TOKEN', '')) < 32:
+    if len(runtime_token()) < 32:
         return
     from .db import connection
     try:

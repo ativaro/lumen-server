@@ -1,0 +1,58 @@
+async page => {
+ const assert=(v,message)=>{if(!v)throw Error(message);};
+ const origin=new URL(page.url()).origin;
+ if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private fixture required');
+ page.removeAllListeners('dialog');page.on('dialog',dialog=>dialog.accept());
+ await page.unrouteAll({behavior:'wait'});await page.setViewportSize({width:1440,height:1000});
+ const errors=[],calls=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);
+ const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
+ const entry=(id,title)=>({id,kind:'code',title,description:'Synthetische Ansicht',definition:{},revision:1,archived:false,favorite:false,last_task:null,project_id:null});
+ const entries=[entry(id,'Meine Projektverwaltung'),entry(other,'Kleine Inventar-App')];
+ let content='export const greeting = "Hallo Lumen";\n',questions=true;
+ await page.addInitScript(()=>{localStorage.setItem('lumen-language','de');localStorage.setItem('lumen-appearance','graphite');});
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
+  const body=request.postData();calls.push({path,method,body});const send=json=>route.fulfill({json});
+  if(path==='/api/me')return send({user:{id:'33333333-3333-4333-8333-333333333333',name:'Lumen Prüfung',desktop_app:'code',csrf:'synthetic'},can_create:true});
+  if(path==='/api/sync-preferences')return send({enabled:false});
+  if(path==='/api/code-library')return send({items:entries,next:null});
+  const item=entries.find(e=>path==='/api/code-library/'+e.id);if(item)return send(item);
+  if(path.endsWith('/runtime/status'))return send({head:'a'.repeat(40),changes:' M src/main.ts',preview_port:39101,mode:'build',ports:{PORT:39101}});
+  if(path.endsWith('/runtime/open'))return send({ready:true});
+  if(path.endsWith('/runtime/turns'))return send({items:[]});
+  if(path.endsWith('/engine/session'))return send([{id:'ses_fixture',title:'Projektverwaltung entwickeln',time:{created:1,updated:1}}]);
+  if(path.endsWith('/message'))return send([{info:{id:'msg_fixture',role:'assistant',time:{created:1}},parts:[{id:'part_fixture',type:'text',text:'Die Projektstruktur ist bereit. Du kannst Dateien bearbeiten, den Entwicklungsserver starten und die vollständige App in Lumen Desktop ausprobieren.'}]}]);
+  if(path.endsWith('/engine/permission'))return send([]);
+  if(path.endsWith('/engine/question'))return send(questions?[{id:'que_fixture',sessionID:'ses_fixture',questions:[{question:'Wie möchtest du die Projekte darstellen?',header:'Darstellung',options:[{label:'Liste',description:'Kompakte Zeilen'},{label:'Karten',description:'Mehr Platz für Details'}]}]}]:[]);
+  if(path.endsWith('/question/que_fixture/reply')){assert(JSON.parse(body).answers[0][0]==='Eine sortierbare Tabelle','Custom answer lost');questions=false;return send(true);}
+  if(path.endsWith('/runtime/tree'))return send({items:url.searchParams.get('path')==='src'?[{name:'main.ts',directory:false,size:content.length}]:[{name:'src',directory:true,size:0},{name:'package.json',directory:false,size:42}]});
+  if(path.endsWith('/runtime/file')){if(method==='PUT'){assert(request.headers()['if-match']==='b'.repeat(64),'Missing file CAS');content=body;return send({sha256:'c'.repeat(64)});}return route.fulfill({body:content,headers:{'Content-Type':'application/octet-stream',ETag:'b'.repeat(64)}});}
+  if(path.endsWith('/runtime/diff'))return send({head:'a'.repeat(40),tree:'d'.repeat(40),output:'diff --git a/src/main.ts b/src/main.ts\n+export const greeting = "Hallo Lumen";'});
+  if(path.endsWith('/runtime/jobs'))return send({items:[]});
+  return route.fulfill({status:404,json:{detail:'Unexpected fixture route: '+path}});
+ });
+ await page.goto(origin+'/?app=code&presentation=desktop&entry='+id);
+ await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
+ await page.getByLabel('Eigene Antwort').fill('Eine sortierbare Tabelle');
+ await page.getByRole('button',{name:'Antwort senden',exact:true}).click();
+ await page.getByLabel('Eigene Antwort').waitFor({state:'hidden'});
+ const prompt=page.getByLabel('Auftrag für OpenCode');await prompt.fill('Meine nächste Idee bleibt beim Projektwechsel erhalten.');
+ await page.getByRole('button',{name:'Kleine Inventar-App',exact:true}).click();
+ await page.getByRole('heading',{name:'Kleine Inventar-App',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Meine Projektverwaltung',exact:true}).click();
+ await page.getByRole('heading',{name:'Meine Projektverwaltung',exact:true}).waitFor();
+ assert(await prompt.inputValue()==='Meine nächste Idee bleibt beim Projektwechsel erhalten.','Project draft lost');
+ await page.getByRole('button',{name:'src',exact:true}).click();await page.getByRole('button',{name:'main.ts',exact:true}).click();
+ await page.getByLabel('Datei bearbeiten: src/main.ts').fill('export const greeting = "Vollständiges Projekt";');
+ await page.getByRole('button',{name:'Speichern',exact:true}).click();
+ await page.getByText('Datei in der privaten Projektkopie gespeichert.',{exact:true}).waitFor();
+ assert(content.includes('Vollständiges Projekt'),'Editor save missing: '+JSON.stringify({content,calls:calls.filter(v=>v.path.includes('/runtime/file'))}));
+ const images=[];
+ for(const [theme,width] of [['graphite',1440],['glass',1440],['atelier',1440],['midnight',1440],['graphite',900]]){
+  await page.setViewportSize({width,height:1000});await page.evaluate(theme=>{document.documentElement.dataset.theme=theme;},theme);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Horizontal clipping');
+  const path='/home/user/Documents/work/output/playwright/code-native-'+theme+'-'+width+'.png';await page.screenshot({path,fullPage:true,animations:"disabled"});images.push(path);
+ }
+ assert(!errors.length,errors.join('\n'));
+ return {passed:true,apiMocked:true,customQuestion:true,projectDraftPreserved:true,fileCAS:true,images,requests:calls.length};
+}

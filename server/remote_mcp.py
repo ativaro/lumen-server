@@ -157,7 +157,7 @@ def save(body: RemoteConnection, user=Depends(current_user)):
 
 def eligible(task):
     return not (task.get("_memory_learning") or (task.get("_native") or {}).get("learning")
-                or task.get("project_run") or task.get("_coding_scope") or task.get("_project_chat"))
+                or task.get("project_run") or task.get("_code_project") or task.get("_project_chat"))
 
 
 def authority(db, task):
@@ -172,7 +172,7 @@ def authority(db, task):
             or current["data_owner"] != personal_owner(user)
             or db.execute("""SELECT 1 FROM project_chat_contexts WHERE task_id=%s UNION ALL
                 SELECT 1 FROM project_runs WHERE task_id=%s UNION ALL
-                SELECT 1 FROM code_project_runs WHERE task_id=%s LIMIT 1""", (current["id"],) * 3).fetchone()):
+                SELECT 1 FROM code_native_turns WHERE task_id=%s LIMIT 1""", (current["id"],) * 3).fetchone()):
         raise HTTPException(403, "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.")
     db.execute('SELECT lumen_lock_data_owner(%s,true)', (current['data_owner'],))
     if current.get("tool_device_id"):

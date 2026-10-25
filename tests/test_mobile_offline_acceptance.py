@@ -14,8 +14,8 @@ from server.db import connection
 from test_auth import account
 from test_code_block_v3 import node, plan
 from test_code_content_api import project_tasks
-from test_code_project_readers import credential
-from test_code_project_runs import case, native_device
+from code_fixtures import credential
+from code_fixtures import case, native_device
 from test_code_runtime_v3 import advance, entry, start
 from test_drive_sharing import create, endpoint, grant
 from test_mobile_login import phone
@@ -126,8 +126,7 @@ def test_projects_and_another_desktop_grant_cannot_start_mobile_code(case):
     bodies = [
         (tool['id'], '/runs', dict(revision=tool['revision'], input='Blocked', idempotency_key=uuid4().hex)),
         (automation['id'], '/block-runs', dict(revision=automation['revision'], idempotency_key=uuid4().hex)),
-        (coding['id'], '/coding-runs', dict(entry_revision=coding['revision'], repo_revision=repo['revision'],
-                                         prompt='Blocked', idempotency_key=uuid4().hex)),
+        (coding['id'], '/runtime/create', dict(entry_revision=coding['revision'])),
     ]
     for identity, suffix, body in bodies:
         response = mobile.post('/api/code-library/' + identity + suffix, json=body)
@@ -135,7 +134,7 @@ def test_projects_and_another_desktop_grant_cannot_start_mobile_code(case):
     with connection() as db:
         assert not db.execute('SELECT 1 FROM tasks').fetchone()
         assert not db.execute('SELECT 1 FROM code_block_runs').fetchone()
-        assert not db.execute('SELECT 1 FROM code_project_runs').fetchone()
+        assert not db.execute('SELECT 1 FROM code_native_turns').fetchone()
 
 
 @pytest.mark.parametrize('loss', ['code', 'projects', 'membership', 'source'])

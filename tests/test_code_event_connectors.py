@@ -14,7 +14,7 @@ from server.code_event_sources import calendar as observe_calendar
 from test_auth import account
 from test_code_block_v3 import node,plan
 from test_code_runtime_v3 import entry,start,advance
-from test_code_project_readers import credential
+from code_fixtures import credential
 
 pytestmark=pytest.mark.usefixtures('isolated_database')
 
@@ -219,7 +219,7 @@ def test_later_condition_is_unknown_without_running_its_ai():
 def test_catalog_and_folder_picker_never_reveal_photos_without_current_source_grant(monkeypatch,tmp_path):
     from test_photos import upload
     from test_code_folder_triggers import folder
-    from test_code_project_runs import grant_native
+    from code_fixtures import grant_native
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     owner,user=account()
     visible=owner.post('/api/files',files={'file':('Visible drive.txt',b'Drive','text/plain')}).json()

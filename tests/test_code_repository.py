@@ -181,3 +181,9 @@ def test_database_owned_head_can_fail_without_publishing_a_git_object(repository
     assert request.head() == initial
     published = Repository(repo.root, execute=repo.execute, saved_head=result)
     assert not published.changes()
+
+
+def test_linux_filename_with_backslash_is_an_ordinary_project_file(repository):
+    repository.create()
+    repository.write(r'src/example\name.txt',[b'actual file'],expected=None)
+    assert (repository.working/r'src/example\name.txt').read_bytes()==b'actual file'

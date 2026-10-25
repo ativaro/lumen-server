@@ -13,7 +13,7 @@ spec.loader.exec_module(m)
 
 def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_path):
     images = {
-        name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest")
+        name: "registry.test/lumen/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")
     }
     result = m.pack(tmp_path / "out", images, "b" * 40)
     with tarfile.open(result["archive"]) as archive:
@@ -47,7 +47,7 @@ def test_package_contains_only_fixed_images_launcher_and_public_metadata(tmp_pat
     ],
 )
 def test_mutable_or_injected_images_are_rejected_without_output(tmp_path, value):
-    images = {name: "registry.test/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest")}
+    images = {name: "registry.test/" + name + "@sha256:" + "a" * 64 for name in ("api", "web", "db", "rest", "code_runtime")}
     images["api"] = value
     with pytest.raises(ValueError):
         m.pack(tmp_path / "out", images, "b" * 40)

@@ -1,3 +1,4 @@
+from .code_runtime_auth import token as runtime_token
 """Whole applications are served exclusively to the separately authenticated native preview."""
 import asyncio
 import os
@@ -39,7 +40,7 @@ async def live_preview(socket: WebSocket, identity: UUID, path: str):
         target = 'ws://127.0.0.1:8033' + endpoint(user['id'], identity, 'preview/' + quote(path, safe='/'))
         if socket.url.query:
             target += '?' + socket.url.query
-        headers = {'Authorization': 'Bearer ' + os.environ['LUMEN_CODE_RUNTIME_TOKEN'],
+        headers = {'Authorization': 'Bearer ' + runtime_token(),
                    'X-Lumen-Preview-Host': socket.headers.get('x-lumen-preview-host', '')}
         if socket.headers.get('x-lumen-app-cookie'):
             headers['Cookie'] = socket.headers['x-lumen-app-cookie']

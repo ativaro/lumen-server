@@ -27,7 +27,6 @@ x-app: &app
   volumes:
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app', target: /data, bind: {create_host_path: false}}
     - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/keys', target: /service-keys, bind: {create_host_path: false}}
-  networks: [private, outside]
   depends_on:
     db: {condition: service_healthy}
   read_only: true
@@ -68,8 +67,38 @@ services:
       interval: 15s
       timeout: 6s
       retries: 5
+  code-runtime:
+    image: ${LUMEN_CODE_RUNTIME_IMAGE:?}
+    restart: unless-stopped
+    logging: *logs
+    init: true
+    user: '10001:10001'
+    network_mode: service:api
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      LUMEN_CODE_ROOT: /code-projects
+      LUMEN_CODE_RUNTIME_TOKEN_FILE: /runtime-key/token
+    volumes:
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app/code-projects', target: /code-projects, bind: {create_host_path: false}}
+      - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app/code-runtime', target: /runtime-key, read_only: true, bind: {create_host_path: false}}
+    read_only: true
+    tmpfs: ['/tmp:mode=1777,size=1g']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true, seccomp=unconfined]
+    pids_limit: ${LUMEN_CODE_PIDS:-4096}
+    mem_limit: ${LUMEN_CODE_MEMORY:-4g}
+    cpus: ${LUMEN_CODE_CPUS:-4}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; from code_runtime_auth import token; r=urllib.request.Request('http://127.0.0.1:8033/health',headers={'Authorization':'Bearer '+token()}); urllib.request.urlopen(r,timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
   worker:
     <<: *app
+    network_mode: service:api
+    depends_on:
+      code-runtime: {condition: service_healthy}
     environment:
       <<: *env
       LUMEN_VAULT_CONNECTOR_URL: http://api:8000

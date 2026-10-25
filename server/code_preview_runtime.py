@@ -1,6 +1,7 @@
 """Proxy only the dev server assigned by this project's isolated runtime."""
 import http.client
 import select
+import socket
 from urllib.parse import urlsplit, parse_qs
 
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
@@ -43,6 +44,7 @@ def serve(handler, repo, url):
         body = handler.chunks() if handler.command not in ('GET', 'HEAD') else None
         upstream.request(handler.command, path, body=body, headers=headers, encode_chunked=body is not None)
         response = upstream.getresponse()
+        handler.streaming=True
         handler.send_response(response.status)
         for key, value in response.getheaders():
             if key.lower() not in HOP:
@@ -68,5 +70,20 @@ def serve(handler, repo, url):
             while chunk := response.read1(65536):
                 handler.wfile.write(chunk)
                 handler.wfile.flush()
+    except (ConnectionError,socket.timeout):
+        if getattr(handler,'streaming',False):return
+        running=any(job['process'].poll() is None for job in handler.server.projects.jobs.get(str(repo.root),{}).values())
+        message='Deine App startet …' if running else 'Der App-Server läuft nicht.'
+        detail='Diese Ansicht öffnet sich automatisch, sobald der Server bereit ist.' if running else 'Die Ausgabe findest du im Code-Fenster unter Prozesse.'
+        raw=('<!doctype html><html lang="de"><head><meta charset="utf-8">'
+             +('<meta http-equiv="refresh" content="1">' if running else '')
+             +'<title>Lumen App</title><style>body{font:16px system-ui;background:#20313b;color:#edf5f6;display:grid;place-items:center;min-height:95vh}main{max-width:36em;padding:32px}a{color:#9cddd3}</style></head>'
+             +'<body><main><h1>'+message+'</h1><p>'+detail+'</p><a href="">Erneut prüfen</a></main></body></html>').encode()
+        handler.send_response(503)
+        handler.send_header('Content-Type','text/html; charset=utf-8')
+        handler.send_header('Content-Length',str(len(raw)))
+        handler.send_header('Cache-Control','no-store')
+        handler.end_headers()
+        if handler.command!='HEAD':handler.wfile.write(raw)
     finally:
         upstream.close()

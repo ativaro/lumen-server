@@ -25,10 +25,8 @@ x-app: &app
     LUMEN_DRIVE_STAGE_RESERVE_BYTES: ${LUMEN_DRIVE_STAGE_RESERVE_BYTES:-10737418240}
     LUMEN_DRIVE_STAGE_RESERVE_PERCENT: ${LUMEN_DRIVE_STAGE_RESERVE_PERCENT:-10}
     LUMEN_REST_URL: http://rest:8000
-    LUMEN_BACKUP_QUOTA_BYTES: ${LUMEN_BACKUP_QUOTA_BYTES:-107374182400}
     LUMEN_PROVIDER_ORIGINS: ${LUMEN_PROVIDER_ORIGINS:-https://ollama.com}
   volumes: [app-data:/data, service-keys:/service-keys]
-  networks: [private, outside]
   depends_on:
     db: {condition: service_healthy}
   read_only: true
@@ -68,8 +66,48 @@ services:
       interval: 15s
       timeout: 6s
       retries: 5
+  code-runtime:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.code-runtime
+    image: lumen-code-runtime:development
+    restart: unless-stopped
+    logging: *logs
+    init: true
+    user: '10001:10001'
+    network_mode: service:api
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      LUMEN_CODE_ROOT: /code-projects
+      LUMEN_CODE_RUNTIME_TOKEN_FILE: /runtime-key/token
+    volumes:
+      - type: volume
+        source: app-data
+        target: /code-projects
+        volume: {subpath: code-projects}
+      - type: volume
+        source: app-data
+        target: /runtime-key
+        read_only: true
+        volume: {subpath: code-runtime}
+    read_only: true
+    tmpfs: ['/tmp:mode=1777,size=1g']
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true, seccomp=unconfined]
+    pids_limit: ${LUMEN_CODE_PIDS:-4096}
+    mem_limit: ${LUMEN_CODE_MEMORY:-4g}
+    cpus: ${LUMEN_CODE_CPUS:-4}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; from code_runtime_auth import token; r=urllib.request.Request('http://127.0.0.1:8033/health',headers={'Authorization':'Bearer '+token()}); urllib.request.urlopen(r,timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
   worker:
     <<: *app
+    network_mode: service:api
+    depends_on:
+      code-runtime: {condition: service_healthy}
     environment:
       <<: *env
       LUMEN_VAULT_CONNECTOR_URL: http://api:8000

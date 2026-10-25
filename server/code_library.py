@@ -1,13 +1,12 @@
 """Private reusable definitions; execution stays in the existing task engine."""
 from typing import Literal
 from uuid import UUID,uuid4,uuid5
-from fastapi.responses import HTMLResponse
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
-from .code_library_contract import definition, export_template, import_template, app_document, APP_CSP
+from .code_library_contract import definition, export_template, import_template
 from .context import ContextRef
 from .jobs import TaskRequest, submit, get_task, public_task
 from .project_collections import project
@@ -28,7 +27,7 @@ class Entry(BaseModel):
     def checked(self):
         value = definition(self.kind, self.title, self.description, self.definition)
         self.title = value['title']; self.description = value['description']; self.definition=value['definition']
-        if any(self.definition.get(key) for key in ('directory','workflow_id','session_id')):
+        if any(self.definition.get(key) for key in ('workflow_id',)):
             raise ValueError('Lokale Ordner und Abläufe werden in Lumen Desktop ausgewählt.')
         if self.definition.get('flow') and __import__('json').loads(self.definition['flow']).get('version') in (2,3) and self.definition.get('routine_id'):raise ValueError('Manuelle Bausteine haben keine verknüpfte Routine.')
         for key in ('routine_id', 'source_task'):
@@ -63,7 +62,7 @@ SELECT = f'''SELECT e.*,CASE WHEN {ROUTINE} THEN 'routine' ELSE NULL END AS edit
    THEN bt.enabled ELSE NULL END ELSE NULL END AS block_trigger_enabled,
  (coalesce(e.definition->>'runtime'='native',false) OR
   (e.kind='code' AND EXISTS(SELECT 1 FROM code_native_projects np WHERE np.entry_id=e.id)) OR
-  (length(coalesce(e.definition->>'html',''))+length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0) AS has_content
+  (length(coalesce(e.definition->>'prompt',''))+length(coalesce(e.definition->>'flow','')))>0) AS has_content
  FROM code_library e LEFT JOIN tasks t ON t.id=e.last_task
  LEFT JOIN routines r ON r.id::text=e.definition->>'routine_id' AND r.user_id=e.owner_id
  LEFT JOIN code_block_triggers bt ON bt.entry_id=e.id'''
@@ -128,7 +127,7 @@ def check_archive(db, item, proposed, user):
         UNION SELECT t.id FROM tasks t JOIN referenced r ON t.rerun_of=r.id)
         SELECT 1 FROM tasks t JOIN referenced r ON r.id=t.id
         WHERE t.state IN ('queued','running','waiting_approval','waiting_device','device_running','pause_requested') LIMIT 1""",
-        (item['last_task'],user['id'],[prefix+':'+str(item['id'])+':%' for prefix in ('code','app-change','tool-test','block-proposal')],item['id'],bound,item['id'])).fetchone()
+        (item['last_task'],user['id'],[prefix+':'+str(item['id'])+':%' for prefix in ('code','code-native','tool-test','block-proposal')],item['id'],bound,item['id'])).fetchone()
     active=active or db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state IN ('running','waiting_approval') LIMIT 1",(item['id'],)).fetchone()
     if active:raise HTTPException(409,'Bitte den laufenden Vorgang zuerst beenden. Der Eintrag bleibt in der Sammlung.')
 
@@ -142,7 +141,7 @@ def task_entries(db, identity):
         SELECT e.id,e.definition
         FROM code_library e WHERE EXISTS (SELECT 1 FROM lineage l WHERE
           l.id=e.last_task OR l.routine_id::text=e.definition->>'routine_id' OR
-          (l.actor_id=e.owner_id AND l.idempotency_key LIKE ANY(ARRAY['code:'||e.id||':%%','app-change:'||e.id||':%%','tool-test:'||e.id||':%%','block-proposal:'||e.id||':%%'])) OR
+          (l.actor_id=e.owner_id AND l.idempotency_key LIKE ANY(ARRAY['code:'||e.id||':%%','code-native:'||e.id||':%%','tool-test:'||e.id||':%%','block-proposal:'||e.id||':%%'])) OR
           (l.actor_id=e.owner_id AND EXISTS(SELECT 1 FROM code_block_runs b WHERE b.entry_id=e.id AND l.idempotency_key LIKE 'block:'||b.id||':%%')) OR
           l.id::text IN (SELECT s->>'task_id' FROM code_block_runs b,LATERAL jsonb_array_elements(b.value->'steps') s WHERE b.entry_id=e.id))""",(identity,)).fetchall()
 
@@ -162,7 +161,7 @@ def check_task_entry(db, identity):
 def listing(query: str = Query(default='', max_length=200), kind: str = '', project_id: str | None = None,
             favorite: bool = False, archived: bool = False, attention: bool = False,
             sort: Literal['recent', 'name', 'kind'] = 'recent', offset: int = Query(default=0, ge=0),
-            editor: Literal['', 'routine', 'automation'] = '', include_legacy: bool = True,
+            editor: Literal['', 'routine', 'automation'] = '',
             user=Depends(current_user)):
     if kind and kind not in ('app', 'tool', 'automation', 'code'): raise HTTPException(422, 'Unbekannte Eintragsart.')
     conditions = ['e.archived=%s']; args = [archived]
@@ -170,7 +169,6 @@ def listing(query: str = Query(default='', max_length=200), kind: str = '', proj
     if editor:
         if kind not in ('', 'automation'):raise HTTPException(422, 'Dieser Editor gehört zu Abläufen.')
         conditions.append('('+ROUTINE+')' if editor=='routine' else "(e.kind='automation' AND NOT ("+ROUTINE+'))')
-    if not include_legacy:conditions.append("(e.kind<>'app' OR e.definition->>'runtime'='native')")
     if project_id == '': conditions.append('e.project_id IS NULL')
     elif project_id is not None:
         try: identity = UUID(project_id)
@@ -206,7 +204,7 @@ def insert_entry(db,body,user,identity=None,*,allow_app=False):
             if any(old[key]!=value for key,value in body.model_dump().items()):raise HTTPException(409,'Entwurf-ID wurde bereits anders verwendet.')
             return old
     if body.kind=='app' and not allow_app:
-        raise HTTPException(422,'Neue kleine Apps werden nicht mehr angelegt. Bestehende Apps bleiben verfügbar.')
+        raise HTTPException(422,'Apps werden aus einer geprüften vollständigen Code-Projektfassung gespeichert.')
     bindings(db,body,user)
     if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version') not in (2,3):
         from .code_flow_execution import configure
@@ -223,14 +221,6 @@ def import_entry(body: dict, user=Depends(current_user)):
     try: item = import_template(body)
     except ValueError as error: raise HTTPException(422, str(error))
     entry=Entry(**item)
-    if entry.kind=='app':
-        # Explicit template import preserves legacy data recovery, not normal app creation.
-        with connection(user['id']) as db:
-            lock(db,user,'code')
-            row=insert_entry(db,entry,user,allow_app=True)
-            result=public(row)
-            lock(db,user,'code')
-            return result
     return create(entry, user)
 
 
@@ -287,17 +277,6 @@ def content_preview(body: ContentPreview,user=Depends(current_user)):
         return dict(groups=value['groups'],projects=value['projects'],since=value['since'],until=value['until'],writes=False)
 
 
-@router.get('/example-{name}/document', response_class=HTMLResponse)
-def example(name: str, user=Depends(current_user)):
-    import json
-    from pathlib import Path
-    examples=json.loads(Path(__file__).with_name('code_creation_examples.json').read_text())
-    if name not in examples:raise HTTPException(404,'Beispiel nicht gefunden.')
-    return HTMLResponse(app_document(examples[name]),headers={
-        'Content-Security-Policy':APP_CSP+"; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
-        'X-Frame-Options':'SAMEORIGIN','Permissions-Policy':'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()'})
-
-
 @router.get('/{identity}')
 def details(identity: UUID, user=Depends(current_user)):
     with connection(user['id']) as db: return public(record(db, identity))
@@ -312,6 +291,8 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if old is None:raise HTTPException(404,'Sammlungseintrag nicht gefunden.')
         if old['revision'] != body.revision: raise HTTPException(409, 'Eintrag inzwischen geändert. Bitte neu laden.')
         if old['kind'] != body.kind: raise HTTPException(422, 'Die Eintragsart bleibt erhalten.')
+        if old['kind']=='app' and old['definition']!=body.definition:
+            raise HTTPException(422,'Die ausführbare App-Fassung wird aus ihrem geprüften Code-Projekt veröffentlicht.')
         if old['kind']=='automation' and old['definition'].get('flow') and body.definition.get('flow'):
             from .code_event_sources import guard_legacy_edit
             guard_legacy_edit(old['definition']['flow'],body.definition['flow'],body.event_settings_version)
@@ -344,9 +325,6 @@ def edit(identity: UUID, body: Edit, user=Depends(current_user)):
         if body.archived or old['archived']:
             for bound in {old['definition'].get('routine_id'), body.definition.get('routine_id')} - {None, ''}:
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s AND user_id=%s AND project_item_id IS NULL AND NOT watch_project AND enabled', (UUID(bound), user['id']))
-        if old['kind']=='app' and old['definition'].get('html')!=body.definition.get('html'):
-            from .code_app_assets import remember
-            remember(db,old,user)
         db.execute('''UPDATE code_library SET title=%s,description=%s,definition=%s,project_id=%s,favorite=%s,archived=%s,revision=revision+1,updated=now() WHERE id=%s''',
                    (body.title, body.description, Jsonb(body.definition), body.project_id, body.favorite, body.archived, identity))
         if body.definition.get('flow') and __import__('json').loads(body.definition['flow']).get('version')==3:
@@ -385,6 +363,7 @@ def run_entry(db, identity, body, user):
     from .code_app_access import request as app_request, REVISION, source_access, bind_tool
     item = record(db, identity, True)
     if item['archived']: raise HTTPException(409, 'Archivierte Einträge können nicht ausgeführt werden.')
+    if item['kind'] in ('code','app'):raise HTTPException(422,'Code-Projekte und Apps verwenden die native Projektlaufzeit.')
     if REVISION in user:
         if item['kind']!='tool':
             raise HTTPException(403,'Diese Code-Ausführung ist noch nicht für die Desktop-App freigegeben.')
@@ -395,9 +374,8 @@ def run_entry(db, identity, body, user):
         source_access(db,user,body.context_ids,[ref.model_dump(mode='json') for ref in body.attachments])
     if item['project_id']: project(db, item['project_id'])
     replay=db.execute('SELECT id FROM tasks WHERE actor_id=%s AND idempotency_key=%s',(user['id'],'code:'+str(identity)+':'+body.idempotency_key)).fetchone()
-    if not replay and body.parent_id and (item['kind']!='code' or item['last_task']!=body.parent_id or body.target!='server'):raise HTTPException(409,'Bitte den letzten Beitrag dieses Code-Projekts fortsetzen.')
-    if not replay and item['kind']=='code' and body.revision is not None and body.revision!=item['revision']:raise HTTPException(409,'Code-Projekt inzwischen geändert. Bitte neu laden.')
-    prompt = '' if body.parent_id else item['definition'].get('prompt', '')
+    if body.parent_id:raise HTTPException(422,'Werkzeuge und Automationen beginnen einen eigenen Auftrag.')
+    prompt = item['definition'].get('prompt', '')
     kind = 'assistant'; services = body.service_ids; sources = body.context_ids
     if item['kind'] == 'automation':
         if item['definition'].get('flow') and __import__('json').loads(item['definition']['flow']).get('version') in (2,3):raise HTTPException(422,'Bausteine im Ablaufeditor starten.')
@@ -406,88 +384,19 @@ def run_entry(db, identity, body, user):
         if body.service_ids or body.context_ids or body.attachments or body.target != 'server':
             raise HTTPException(422, 'Quellen einer Automation werden in ihrer Routine verwaltet.')
         services = [UUID(ref['id']) for ref in r['service_refs']]; sources = [UUID(value) for value in r['source_ids']]
-    if not prompt.strip() and not (item['kind']=='code' and body.input.strip()): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
-    if item['kind'] == 'app':
-        prompt += '\nErstelle eine eigenständige HTML-App ohne Netzwerk oder externe Ressourcen. Antworte ausschließlich mit dem vollständigen HTML-Quelltext, ohne Markdown.'
+    if not prompt.strip(): raise HTTPException(422, 'Bitte zuerst einen Auftrag hinterlegen.')
     if body.input.strip(): prompt += '\n\nEingabe für diesen Durchlauf:\n' + body.input
     if len(prompt)>20000: raise HTTPException(422, 'Auftrag und Eingabe dürfen zusammen höchstens 20.000 Zeichen enthalten.')
     task = submit(TaskRequest(prompt=prompt, kind=kind, parent_id=body.parent_id,target=body.target, service_ids=services, context_ids=sources, attachments=body.attachments,
                               idempotency_key='code:'+str(identity)+':'+body.idempotency_key), user, transaction=db)
     if REVISION in user:
         task=bind_tool(db,task,user,item)
-    if replay and item['kind']=='code':return public_task(task)
     if item['kind'] == 'automation' and task['routine_id'] is not None and (task['routine_id'] != r['id'] or task['routine_revision'] != r['revision']):
         raise HTTPException(409, 'Routine inzwischen geändert. Starte einen neuen Durchlauf.')
     if item['kind'] == 'automation' and task['routine_id'] is None:
         task = db.execute('UPDATE tasks SET routine_id=%s,routine_revision=%s,manual_run=true,tools_enabled=false WHERE id=%s RETURNING *', (r['id'], r['revision'], task['id'])).fetchone()
     db.execute('UPDATE code_library SET last_used=now(),last_task=%s WHERE id=%s', (task['id'], identity))
-    if item['kind']=='code' and body.revision is not None:db.execute("UPDATE code_library SET definition=definition-'draft_prompt',revision=revision+1,updated=now() WHERE id=%s",(identity,))
     return public_task(task)
-
-
-class Revision(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    revision: int = Field(ge=1)
-
-
-@router.post('/{identity}/app-result')
-def adopt(identity: UUID, body: Revision, user=Depends(current_user)):
-    with connection(user['id']) as db:
-        item = record(db, identity, True)
-        if item['archived'] or item['kind'] != 'app' or not item['last_task']: raise HTTPException(409, 'Kein verfügbarer App-Auftrag vorhanden.')
-        if item['revision'] != body.revision: raise HTTPException(409, 'Eintrag inzwischen geändert. Bitte neu laden.')
-        task = get_task(item['last_task'], user)
-        source = (task['result'] or '').strip()
-        if task['state'] != 'completed': raise HTTPException(409, 'Die App-Erstellung ist noch nicht erfolgreich abgeschlossen.')
-        if source.startswith('```') and source.endswith('```'): source = source.split('\n', 1)[1].rsplit('```', 1)[0].strip()
-        if not source.lower().startswith(('<!doctype html', '<html')): raise HTTPException(422, 'Das Ergebnis enthält keine vollständige HTML-App.')
-        value = {**item['definition'], 'html': source}
-        try: definition('app', item['title'], item['description'], value)
-        except ValueError as error: raise HTTPException(422, str(error))
-        db.execute('UPDATE code_library SET definition=%s,revision=revision+1,updated=now() WHERE id=%s', (Jsonb(value), identity))
-        return public(record(db, identity))
-
-
-@router.get('/{identity}/preview')
-def preview(identity: UUID, user=Depends(current_user)):
-    with connection(user['id']) as db:
-        item = record(db, identity)
-        source = item['definition'].get('html', '')
-        if item['archived'] or item['kind'] != 'app' or not source.strip(): raise HTTPException(409, 'Diese App hat noch keinen verfügbaren Inhalt.')
-        db.execute('UPDATE code_library SET last_used=now() WHERE id=%s', (identity,))
-    # A network document has its own restrictive policy; srcdoc inherits the host CSP.
-    return {'url': '/api/code-library/'+str(identity)+'/document?revision='+str(item['revision'])}
-
-
-@router.get('/{identity}/document', response_class=HTMLResponse)
-def app_html(identity: UUID, channel: str = '', draft: bool = False, revision: int | None = Query(None,ge=1), user=Depends(current_user)):
-    from .code_project_results import current_reader
-    with connection(user['id']) as db:
-        current_reader(db,user)
-        lock(db,user,'code')
-        item = record(db, identity)
-        source = item['definition'].get('html', '')
-        if draft:
-            row=db.execute('SELECT value,revision FROM code_app_drafts WHERE entry_id=%s',(identity,)).fetchone()
-            if not row:raise HTTPException(404,'Kein App-Entwurf vorhanden.')
-            source=row['value']['html']
-        if revision is not None and revision != (row['revision'] if draft else item['revision']):
-            raise HTTPException(409,'Die gewählte App-Fassung wurde geändert. Bitte neu laden.')
-        if item['archived'] or item['kind'] != 'app' or not source.strip():
-            raise HTTPException(409, 'Diese App hat noch keinen verfügbaren Inhalt.')
-        lock(db,user,'code')
-        if channel:
-            from .code_app_preview import document
-            try:html=document(source,channel)
-            except ValueError as error:raise HTTPException(422,str(error))
-        else:html=app_document(source)
-        response=HTMLResponse(html, headers={
-            'Content-Security-Policy': APP_CSP + "; frame-src about:; sandbox allow-scripts allow-forms; frame-ancestors 'self'",
-            'X-Frame-Options': 'SAMEORIGIN',
-            'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), display-capture=(), payment=()',
-        })
-        current_reader(db,user)
-        return response
 
 
 @router.get('/{identity}/versions')

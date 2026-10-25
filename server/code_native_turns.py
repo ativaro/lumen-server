@@ -1,3 +1,4 @@
+from .code_runtime_auth import token as runtime_token
 """Durable Lumen jobs drive unmodified, persistent OpenCode sessions."""
 import asyncio
 import json
@@ -133,7 +134,7 @@ def process(task, check, progress):
         response = asyncio.run(engine.session_response(url, None, turn['session_id'],
             {'agent': 'lumen-code', 'model': {'providerID': provider_id, 'modelID': model_id},
              'parts': [{'type': 'text', 'text': prompt}]}, native['check'], configuration, deadline=False,
-            headers={'Authorization': 'Bearer ' + os.environ['LUMEN_CODE_RUNTIME_TOKEN']}))
+            headers={'Authorization': 'Bearer ' + runtime_token()}))
         if not response.is_success:
             raise RuntimeError('OpenCode hat den Auftrag mit HTTP ' + str(response.status_code) + ' beendet.')
         reply = response.json()

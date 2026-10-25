@@ -20,13 +20,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from uuid import UUID
+from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
     from .code_repository import Repository
+    from .code_runtime_auth import token as runtime_token
 except ImportError:
     from code_repository import Repository
+    from code_runtime_auth import token as runtime_token
 
 
 def free_port():
@@ -369,6 +371,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
+        if parts == ['health'] and self.command == 'GET':
+            return self.json(200, dict(ready=True))
         if parts == ['reconcile'] and self.command == 'POST':
             self.server.projects.reconcile(json.loads(b''.join(self.chunks()))['stop'])
             return self.json(200, dict(ready=True))
@@ -519,9 +523,9 @@ class Handler(BaseHTTPRequestHandler):
             if not getattr(self, 'streaming', False):
                 self.json(error.status_code, dict(detail=error.detail))
         except FileNotFoundError:
-            self.json(404, dict(detail='Projektdatei noch nicht vorhanden.'))
+            if not getattr(self,'streaming',False):self.json(404, dict(detail='Projektdatei noch nicht vorhanden.'))
         except urllib.error.HTTPError as error:
-            self.json(error.code, dict(detail='OpenCode hat die Anfrage abgewiesen.'))
+            if not getattr(self,'streaming',False):self.json(error.code, dict(detail='OpenCode hat die Anfrage abgewiesen.'))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
@@ -535,9 +539,23 @@ def main():
     os.umask(0o077)
     root = Path(os.environ['LUMEN_CODE_ROOT'])
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    token = os.environ['LUMEN_CODE_RUNTIME_TOKEN']
+    token = runtime_token()
     if len(token) < 32:
         raise RuntimeError('A private runtime token is required')
+    with tempfile.TemporaryDirectory(prefix='.runtime-check-',dir=root) as directory:
+        probe=Projects(directory)
+        try:
+            repo=probe.project(str(uuid4()),str(uuid4()))
+            repo.create()
+            for mode,command,success in [('build','printf ready > check.txt && node -e ""',True),
+                    ('plan','test "$(cat check.txt)" = ready',True),('plan','echo forbidden > check.txt',False)]:
+                result=subprocess.run(probe.command(repo.root,repo.working,
+                    ['/usr/local/bin/python','/runner/code_shell.py','-c',command],mode=mode,
+                    env={'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
+                         'PORT':str(probe.scope(repo)['preview_port'])}),capture_output=True,timeout=30)
+                if (result.returncode==0)!=success:raise RuntimeError('Project isolation preflight failed')
+            if (repo.working/'check.txt').read_text()!='ready':raise RuntimeError('Read-only isolation failed')
+        finally:probe.spawner.shutdown()
     server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('LUMEN_CODE_RUNTIME_PORT', '8033'))), Handler)
     server.token, server.projects = token, Projects(root)
     server.serve_forever()
