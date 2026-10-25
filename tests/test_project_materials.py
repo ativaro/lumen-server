@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 """New materials preserve original permissions and old native sync writes."""
 from uuid import uuid4
 
@@ -46,7 +47,7 @@ def test_linked_drive_folder_resolves_current_explicit_file_versions_without_exp
     owner,user=account();reader,person=account();project=create(owner)
     folder=owner.post('/api/file-folders',json={'name':'Project sources'}).json()
     child=owner.post('/api/file-folders',json={'name':'Nested','parent_id':folder['id']}).json()
-    first=immutable_file(uuid4(),user['workspace_id'],user,'One.txt',b'First source','text/plain')
+    first=immutable_file(uuid4(),DataOwner(user['id']),user,'One.txt',b'First source','text/plain')
     with connection() as db:db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(child['id'],first['id']))
     root='/api/project-collections/'+project['id']
     assert owner.post(root+'/links',json=dict(revision=1,kind='folder',resource_id=folder['id'])).status_code==200
@@ -60,7 +61,7 @@ def test_linked_drive_folder_resolves_current_explicit_file_versions_without_exp
     selected=owner.get(root+'/question-sources').json()
     assert selected['items'][0]['id']==str(first['id']) and selected['items'][0]['eligible']
     body=dict(request_id=str(uuid4()),revision=selected['project']['revision'],question='Use the selected file',sources=[dict(id=str(first['id']),kind='file',revision=first['version'])])
-    second=immutable_file(uuid4(),user['workspace_id'],user,'Two.txt',b'New file not silently attached','text/plain')
+    second=immutable_file(uuid4(),DataOwner(user['id']),user,'Two.txt',b'New file not silently attached','text/plain')
     with connection() as db:db.execute('UPDATE files SET folder_id=%s WHERE id=%s',(folder['id'],second['id']))
     result=owner.post(root+'/questions',json=body)
     assert result.status_code==200,result.text

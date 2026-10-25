@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from uuid import uuid4
 
 from test_auth import account
@@ -11,8 +12,8 @@ def test_plan_is_independent_of_storage_and_preserves_collection_metadata():
     stranger, _ = account()
     project = collection(owner, "Independent plan")
     identity = project["id"]
-    assert identity != str(user["workspace_id"])
-    assert owner.get(f"/api/projects/{user['workspace_id']}").status_code == 404
+    assert identity != str(user['id'])
+    assert owner.get(f"/api/projects/{user['id']}").status_code == 404
     info = owner.get(f"/api/projects/{identity}").json()
     assert info["project_id"] == identity and "workspace_id" not in info
     assert stranger.get(f"/api/projects/{identity}").status_code == 404
@@ -29,7 +30,7 @@ def test_plan_is_independent_of_storage_and_preserves_collection_metadata():
     updated = owner.get(f"/api/projects/{identity}").json()["project"]
     assert (updated["title"], updated["notes"], updated["goal"]) == ("Changed", "Journal notes", "Preserve goal")
     with connection(user["id"]) as db:
-        assert not db.execute("SELECT id FROM workspaces WHERE id=%s", (identity,)).fetchone()
+        assert db.execute("SELECT to_regclass('public.workspaces') name").fetchone()['name'] is None
         assert db.execute("SELECT count(*) AS n FROM events WHERE project_id=%s", (identity,)).fetchone()["n"] >= 3
 
 
@@ -46,7 +47,7 @@ def test_project_permissions_do_not_depend_on_storage_membership():
     assert save(reader, identity, task, done=True).status_code in (403, 404)
     with connection(person["id"]) as db:
         assert db.execute("UPDATE project_items SET done=true WHERE id=%s RETURNING id", (task["id"],)).fetchone() is None
-        assert not db.execute("SELECT id FROM workspaces WHERE id=%s", (user["workspace_id"],)).fetchone()
+        assert db.execute('SELECT lumen_data_role(%s) role',(DataOwner(user['id']),)).fetchone()['role'] is None
     with connection() as db:
         db.execute("DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s", (identity, person["id"]))
     assert reader.get(f"/api/projects/{identity}").status_code == 404
@@ -67,9 +68,9 @@ def test_run_uses_personal_destination_and_collection_identity():
     run = response.json()
     assert owner.post(url, json=request).json()["id"] == run["id"]
     with connection() as db:
-        result = db.execute("SELECT t.workspace_id,r.project_id FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE t.id=%s", (run["id"],)).fetchone()
+        result = db.execute("SELECT t.data_owner,r.project_id FROM project_runs r JOIN tasks t ON t.id=r.task_id WHERE t.id=%s", (run["id"],)).fetchone()
         assert str(result["project_id"]) == identity
-        assert result["workspace_id"] == user["workspace_id"]
+        assert result["data_owner"] == DataOwner(user['id'])
         assert db.execute("SELECT count(*) AS n FROM outbox WHERE task_id=%s", (run["id"],)).fetchone()["n"] == 1
     assert save(owner, identity, task, goal="Cannot replace live goal").status_code == 409
 
@@ -85,7 +86,7 @@ def test_project_automation_has_independent_project_reference():
     assert response.status_code == 200, response.text
     with connection() as db:
         routine = db.execute("SELECT * FROM routines WHERE project_item_id=%s", (task["id"],)).fetchone()
-        assert str(routine["project_id"]) == identity and routine["workspace_id"] == user["workspace_id"]
+        assert str(routine["project_id"]) == identity and routine["data_owner"] == DataOwner(user['id'])
     assert save(owner, identity, task, goal="New question").status_code == 200
     with connection() as db:
         assert not db.execute("SELECT enabled FROM routines WHERE id=%s", (routine["id"],)).fetchone()["enabled"]

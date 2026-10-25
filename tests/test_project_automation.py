@@ -1,3 +1,4 @@
+from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import pytest
@@ -219,7 +220,7 @@ def test_busy_collection_keeps_original_due_actor_and_later_runs_once(isolated_d
         assert len(tasks) == 1
         task = tasks[0]
         expected = uuid5(original['id'], original['next_run'].isoformat())
-        assert task['actor_id'] == actor['id'] and task['workspace_id'] == actor['workspace_id']
+        assert task['actor_id'] == actor['id'] and task['data_owner'] == DataOwner(actor['id'])
         assert task['routine_revision'] == original['revision']
         assert task['idempotency_key'] == 'project:' + str(expected)
         run = db.execute('SELECT * FROM project_runs WHERE task_id=%s', (task['id'],)).fetchone()
