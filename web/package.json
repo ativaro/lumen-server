@@ -7,7 +7,7 @@
     "dev": "node scripts/vault-library.mjs && node scripts/pdf-assets.mjs && vite --host 127.0.0.1 --port 18670",
     "build": "node scripts/vault-library.mjs && node scripts/pdf-assets.mjs && tsc -b && vite build",
     "test:vault": "node scripts/vault-library.mjs && node --experimental-strip-types tests/vault-crypto.test.ts && node --experimental-strip-types tests/vault-passkey.test.ts && node --experimental-strip-types tests/vault-device-unlock.test.ts && node --experimental-strip-types tests/vault-remote-crypto.test.ts",
-    "test:photos": "node --experimental-strip-types tests/photo-crypto.test.ts"
+    "test:photos": "node --experimental-strip-types tests/photo-crypto.test.ts && node --experimental-strip-types tests/photo-thumbnail-cache.test.ts"
   },
   "dependencies": {
     "@fontsource/dm-sans": "5.3.0",

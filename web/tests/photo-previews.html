@@ -1,15 +1,20 @@
-<!doctype html><html lang="de"><head><meta charset="utf-8"><title>Lumen Photos preview regression</title><link rel="icon" href="data:,"></head><body><div id="root"></div><script type="module">
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lumen Photos preview regression</title><link rel="icon" href="data:,"></head><body><div id="root" class="panorama"></div><script type="module">
 import React,{useMemo,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import Photos from '../src/photos.tsx';
 import '../src/style.css';
+import '../src/appearance.css';
+import '../src/panorama.css';
+import '@fontsource/dm-sans/400.css';
 const h=React.createElement, now='2026-10-20T12:00:00Z';
 let mode=new URLSearchParams(location.search).get('mode')||'normal',posts=[],reads=[],held=[],pageHolds={};
 let items=[];
-const reset=()=>{items=Array.from({length:mode==='pagination'?120:12},(_,i)=>({id:String(i+1),mime:'image/png',family:String(i+1),revision:1,name:`Bergreise ${String(i+1).padStart(2,'0')}.png`,favorite:false,folder_id:'pictures',trashed:false,can_write:mode!=='readonly',size:100,created:now,version:1,width:null,height:null,ready:false,processed_at:null,metadata:null,task:mode==='terminal'?{id:'task-'+i,state:'failed',error:'Unsupported image'}:null}));posts=[];reads=[];held=[];pageHolds={};}; reset();
+const reset=()=>{items=Array.from({length:['pagination','scroll'].includes(mode)?120:12},(_,i)=>({id:String(i+1),mime:'image/png',family:String(i+1),revision:1,name:`Bergreise ${String(i+1).padStart(2,'0')}.png`,favorite:false,folder_id:'pictures',trashed:false,can_write:mode!=='readonly',size:100,created:now,version:1,width:mode==='scroll'?96:null,height:mode==='scroll'?72:null,ready:mode==='scroll',processed_at:mode==='scroll'?now:null,metadata:null,task:mode==='terminal'?{id:'task-'+i,state:'failed',error:'Unsupported image'}:null}));posts=[];reads=[];held=[];pageHolds={};}; reset();
 window.__photos={get posts(){return posts;},get reads(){return reads;},get ready(){return items.filter(p=>p.ready).length;},get pending(){return Object.keys(pageHolds);},mode(value){mode=value;reset();},release(kind){if(kind){const resume=pageHolds[kind];delete pageHolds[kind];resume?.();}else held.shift()?.();},insert(){items.unshift({...items[0],id:'0',family:'0',name:'Neuer Upload.png'});},complete(){for(const p of items){p.ready=true;p.width=16;p.height=12;p.processed_at=now;p.task={id:'task-'+p.id,state:'completed',error:null};}}};
+const realFetch=window.fetch.bind(window);
 window.fetch=async(input,options={})=>{
  const u=new URL(input,location.origin),p=u.pathname;reads.push({path:p,account:window.__account,view:u.search});
+ if(/^\/api\/photos\/\d+\/thumbnail$/.test(p))return realFetch(input,options);
  if(options.method&&options.method!=='GET'){posts.push(p);return Response.json({detail:'Unexpected write'},{status:500});}
  if(p==='/api/photos/settings')return Response.json({enabled:true,available:true,libraries:[]});
  if(p==='/api/photos/albums'||p==='/api/photos/places')return Response.json({items:[],next_cursor:null});
