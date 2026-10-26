@@ -1,8 +1,9 @@
 export type ViewFile = {
   purpose?: string; id: string; name: string; mime: string; size: number; version: number; can_write?: boolean };
-export type ViewKind = "pdf" | "image" | "markdown" | "text" | "audio" | "video" | "download";
+export type ViewKind = "pdf" | "image" | "markdown" | "text" | "document" | "audio" | "video" | "download";
 export function viewKind(file: Pick<ViewFile, "name" | "mime">): ViewKind {
   if (file.mime === "application/pdf") return "pdf";
+  if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp)$/i.test(file.name) || /^application\/vnd\.(openxmlformats-officedocument\.|oasis\.opendocument\.|ms-(word|excel|powerpoint)\.)/i.test(file.mime)) return "document";
   if (/^image\/(png|jpeg|webp|gif)$/.test(file.mime)) return "image";
   if (/^audio\/(mpeg|wav|x-wav|ogg|webm|mp4|flac)$/.test(file.mime)) return "audio";
   if (/^video\/(mp4|webm|ogg)$/.test(file.mime)) return "video";

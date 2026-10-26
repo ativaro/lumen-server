@@ -69,7 +69,12 @@ def iter_text(stream, suffix):
         def rid(element):
             return element.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
 
-        if suffix in {".odt", ".odp"}:
+        if suffix == ".odp":
+            for index, page in enumerate(elements("content.xml", "page"), 1):
+                values = ["".join(p.itertext()) for p in page.iter() if tag(p) == "p"]
+                if any(value.strip() for value in values):
+                    yield f"Slide {index}\n" + "\n".join(values) + "\n"
+        elif suffix == ".odt":
             for index, paragraph in enumerate(elements("content.xml", "p"), 1):
                 value = "".join(paragraph.itertext())
                 if value.strip():

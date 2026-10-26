@@ -53,6 +53,8 @@ def capability(row):
     format = (
         "pdf"
         if mime == "application/pdf" or suffix == ".pdf"
+        else (suffix if suffix in OFFICE_SUFFIXES else OFFICE_MIMES[mime]).lstrip(".")
+        if suffix in OFFICE_SUFFIXES or mime in OFFICE_MIMES
         else "text"
         if mime.startswith("text/") or mime in TEXT_MIMES or suffix in {
             ".txt", ".md", ".markdown", ".csv", ".json", ".log", ".py", ".js", ".ts",
@@ -102,14 +104,7 @@ def cached(identity, offset, page, read):
             if previous[:-2] == identity and previous[-1] is None and next_offset == offset:
                 resume = bookmark
                 break
-    if not _parser_slots.acquire(blocking=False):
-        raise HTTPException(
-            503, "Der Dokumentleser ist beschäftigt. Bitte den Leseaufruf gleich erneut versuchen."
-        )
-    try:
-        value = read(resume)
-    finally:
-        _parser_slots.release()
+    value = read(resume)
     raw = json.dumps(value, ensure_ascii=False).encode()
     with _cache_lock:
         old = _cache.pop(key, None)
@@ -124,6 +119,15 @@ def cached(identity, offset, page, read):
 
 
 def read_portion(stream, format, offset=0, *, page=None, resume=None):
+    if not _parser_slots.acquire(blocking=False):
+        raise HTTPException(503, "Der Dokumentleser ist beschäftigt. Bitte den Leseaufruf gleich erneut versuchen.")
+    try:
+        return _read_portion(stream, format, offset, page=page, resume=resume)
+    finally:
+        _parser_slots.release()
+
+
+def _read_portion(stream, format, offset=0, *, page=None, resume=None):
     """Keep originals on disk and return one resumable, bounded text portion."""
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         raise HTTPException(422, "Ungültiger Leseabschnitt.")
@@ -146,7 +150,7 @@ def read_portion(stream, format, offset=0, *, page=None, resume=None):
             while block := stream.read(1024**2):
                 pinned.write(block)
             pinned.flush()
-            return read_portion(pinned, format, offset, page=page, resume=resume)
+            return _read_portion(pinned, format, offset, page=page, resume=resume)
     try:
         with tempfile.TemporaryDirectory(prefix="lumen-reader-") as root, tempfile.TemporaryFile() as output:
             with subprocess.Popen(

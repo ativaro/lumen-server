@@ -13,7 +13,7 @@ from .db import connection
 from .auth import current_user
 from .resource_text import capability
 
-VERSION = 1
+VERSION = 2
 FILE_BUDGET = 2 * 1024**2
 ACCOUNT_BUDGET = 128 * 1024**2
 
@@ -339,6 +339,7 @@ def content(
     user_file(row)
     if not row["current"] or row["trashed"]:
         raise HTTPException(404, "Diese Dateifassung ist nicht mehr verfügbar.")
+    reading = capability(row)
     with connection(user["id"]) as db:
         mobile_lock(db, user)
         ref = dict(kind="file", id=str(identity), revision=revision, mode="reference")
@@ -346,4 +347,7 @@ def content(
         value = read(db, dict(kind="file", id=identity, revision=revision, mode="reference"), offset=offset)
         mobile_source_access(db, user, ref)
         mobile_lock(db, user)
+        if value.get("content_status") == "metadata_only":
+            raise HTTPException(422, reading["reason"])
+        value["reading"] = reading
         return value

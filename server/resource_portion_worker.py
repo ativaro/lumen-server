@@ -47,6 +47,8 @@ def parts(stream, format):
                 if format in ("xlsx", "xlsm", "ods")
                 else {"part": text.split(" · ", 1)[0]}
                 if format in ("docx", "docm")
+                else {"slide": int(text.split("\n", 1)[0].split()[1])}
+                if format in ("pptx", "pptm", "odp")
                 else {}
             )
             yield dict(text=text, location=location, method="office")

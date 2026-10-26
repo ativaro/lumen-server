@@ -182,3 +182,29 @@ async def upload(
         await file.close()
         raise HTTPException(422, "Ausgangsrevision fehlt.")
     return await files.upload(request, file, replaces, user, folder, request_id, revision, sha256, False)
+
+
+@router.post("/documents/read")
+async def read_document(request: Request, format: str = Query(pattern=r"^[a-z0-9]{1,16}$"),
+                        offset: int = Query(0, ge=0), user=Depends(device_user)):
+    """Read an explicitly submitted local original without creating a Drive file."""
+    import tempfile
+    from starlette.concurrency import run_in_threadpool
+    from .resource_text import capability, read_portion
+
+    require(user, "drive")
+    reading = capability(dict(name="document."+format, mime="application/octet-stream"))
+    if not reading["supported"]:
+        raise HTTPException(422, reading["reason"])
+    with tempfile.TemporaryFile() as source:
+        size = 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > reading["limits"]["source_bytes"]:
+                raise HTTPException(413, "Diese Datei überschreitet das Lesebudget des Servers.")
+            await run_in_threadpool(source.write, chunk)
+        source.seek(0)
+        value = await run_in_threadpool(read_portion, source, reading["format"], offset)
+        # A revoked device must not receive an in-flight reading result.
+        require(device_user(request), "drive")
+        return dict(reading=reading, **{k:v for k,v in value.items() if k != "_resume"})

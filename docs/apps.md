@@ -39,6 +39,12 @@ Der Reader verwendet PDF.js und verändert durch das Lesen kein PDF-Layout.
 
 ## Reader
 
+Moderne Word-, Excel-, PowerPoint- und OpenDocument-Dateien (DOCX/DOCM, XLSX/XLSM,
+PPTX/PPTM, ODT/ODS/ODP) erhalten eine lesbare Inhaltsansicht. Tabellenblätter und
+Folien bleiben erkennbar; „Weiterlesen“ öffnet den folgenden Abschnitt. Dieselbe
+Serververarbeitung dient Web, Desktop und Mobile. Originaldateien bleiben erhalten;
+die Inhaltsansicht ist kein Office-Editor und keine originalgetreue Seitenvorschau.
+
 PDF-Auswahl aus Files, Seitenwechsel, Zoom, auslesbarer Seitentext und gespeicherte
 Seiten-/Textmarkierungen. Markierungen liegen getrennt und bleiben an der
 unveränderlichen Datei-ID/Version; das Original wird nicht verändert. Leser dürfen
