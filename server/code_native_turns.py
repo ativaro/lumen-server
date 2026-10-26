@@ -63,6 +63,12 @@ def start(identity, body, user):
         return public_task(job)
 
 
+def completed_answer(reply):
+    if reply['info'].get('finish')=='length':
+        raise RuntimeError('Das Modell hat sein Antwortlimit erreicht. Der Code-Auftrag ist nicht abgeschlossen; bitte im Code-Chat fortsetzen.')
+    return '\n\n'.join(part['text'] for part in reply['parts'] if part['type']=='text')
+
+
 def process(task, check, progress):
     from . import engine, native_tools
     from .content import event
@@ -157,7 +163,7 @@ def process(task, check, progress):
         reply = response.json()
         if error := reply['info'].get('error'):
             raise RuntimeError('OpenCode: ' + str(error.get('data', {}).get('message', error.get('name', 'Modellanfrage fehlgeschlagen.'))))
-        result = '\n\n'.join(part['text'] for part in reply['parts'] if part['type'] == 'text')
+        result = completed_answer(reply)
         check()
         with connection(task['actor_id']) as db:
             task_origin(db, task['id'])

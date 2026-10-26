@@ -265,8 +265,6 @@ class Projects:
             fingerprint = hashlib.sha256(json.dumps([configuration, mode, scope['ports'],scope['connect_ports']], sort_keys=True).encode()).hexdigest()
             if previous and previous['profile'] == profile and previous['process'].poll() is None and (passive or previous['fingerprint'] == fingerprint):
                 return previous
-            if previous and previous['process'].poll() is None:
-                self.remember(repo, previous)
             if previous:
                 self.stop_engine(previous)
                 self.allocated_ports.discard(previous['port'])

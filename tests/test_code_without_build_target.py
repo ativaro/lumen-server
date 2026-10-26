@@ -10,6 +10,14 @@ from fastapi import HTTPException
 from server.code_runner import Projects
 
 
+def test_truncated_native_response_cannot_be_reported_as_completed():
+    from server.code_native_turns import completed_answer
+    reply=dict(info=dict(finish='length'),parts=[dict(type='text',text='Incomplete source'),dict(type='reasoning',text='More planning')])
+    with pytest.raises(RuntimeError,match='nicht abgeschlossen'):completed_answer(reply)
+    reply['info']['finish']='stop'
+    assert completed_answer(reply)=='Incomplete source'
+
+
 @pytest.fixture
 def project(tmp_path):
     projects=Projects(tmp_path)
@@ -91,3 +99,14 @@ def test_slow_engine_metadata_never_blocks_project_operations(project):
             finally:release.set()
             remember.result(timeout=1)
     assert request.call_args.kwargs['timeout']==10
+
+
+def test_replacing_an_engine_does_not_wait_for_its_retired_broker(project):
+    projects,repo=project
+    projects.engines[str(repo.root)]=dict(profile=repo.root/'profiles/old',
+        process=SimpleNamespace(poll=lambda:None),port=12341,session_id='ses_previous')
+    with patch.object(projects,'remember',side_effect=AssertionError('Retired provider contacted')):
+        with patch.object(projects,'stop_engine'):
+            with patch('server.code_runner.subprocess.Popen',return_value=SimpleNamespace(poll=lambda:None)):
+                with patch.object(projects,'engine_request',return_value=io.BytesIO()):
+                    projects.start(repo,{},new_profile=True)
