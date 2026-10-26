@@ -76,9 +76,13 @@ def cancel_git(identity:UUID,user=Depends(principal)):
 @router.post('/{identity}/runtime/open')
 def open_project(identity: UUID, body: Open, user=Depends(principal)):
     with authorized(identity, user):
-        return runtime(user['id'], identity, 'POST', 'open', {'configuration': {
-            'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}},
-            'mode': body.mode if 'mode' in body.model_fields_set else None, 'passive': True})
+        pass
+    # OpenCode startup callbacks need the same entry; retain no writer across the runtime call.
+    result = runtime(user['id'], identity, 'POST', 'open', {'configuration': {
+        'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'ask'}},
+        'mode': body.mode if 'mode' in body.model_fields_set else None, 'passive': True})
+    with authorized(identity, user):
+        return result
 
 
 @router.post('/{identity}/runtime/mode')
@@ -190,12 +194,16 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
 
     def inspect():
         nonlocal lineage
+        sessions = None
+        if path == 'engine/session' and request.method == 'GET':
+            with authorized(identity, user):
+                pass
+            sessions = runtime(user['id'], identity, 'GET', 'engine/session')
         with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
             if path=='engine/session' and request.method=='POST' and db.execute('''SELECT 1 FROM code_native_turns n
                 JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
                 raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
-            if path=='engine/session' and request.method=='GET':
-                sessions = runtime(user['id'],identity,'GET','engine/session')
+            if sessions is not None:
                 visible=[]
                 for info in sessions:
                     try:
