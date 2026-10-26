@@ -1,0 +1,43 @@
+/* Shared Panorama geometry for Inbox and Calendar on web, Desktop and Mobile. */
+.inbox-app,.lcalendar{min-width:0;color:var(--text);font-size:14px;line-height:1.55}
+.inbox-app *,.lcalendar *{box-sizing:border-box;min-width:0}
+.inbox-app h2,.lcalendar h2{font-size:26px;font-weight:500;line-height:1.25;letter-spacing:-.6px;margin:0 0 16px}
+.inbox-app h3,.lcalendar h3{font-size:17px;font-weight:500;margin:0 0 16px}
+.inbox-app label,.lcalendar label{display:grid;gap:8px;font-size:12px;color:var(--muted);margin-bottom:18px}
+.inbox-app input,.inbox-app textarea,.inbox-app select,.lcalendar input,.lcalendar textarea,.lcalendar select{max-width:100%;width:100%;padding:10px 12px;font:inherit;font-size:14px;color:var(--text)}
+.inbox-app .check,.lcalendar .check{display:flex;gap:8px;align-items:center;margin:0;font-size:13px;flex-wrap:wrap}
+.inbox-app input[type=checkbox],.lcalendar input[type=checkbox]{width:17px;height:17px;padding:0;margin:0;accent-color:var(--accent);flex-shrink:0}
+.inbox-app button,.lcalendar button{min-height:38px;gap:8px;white-space:normal;overflow-wrap:anywhere}
+.inbox-app button:focus-visible,.lcalendar button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.li-pagehead{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
+.li-pagehead h2{margin-bottom:8px}.li-pagehead p{margin:0;color:var(--muted);font-size:13px}
+.li-toolbar,.li-inline,.li-calendar-list{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.li-toolbar{margin-bottom:24px}.li-inline>button{padding:6px 8px;font-size:12px}
+.li-calendar-list{gap:12px 24px;padding:0 0 24px;margin-bottom:24px;border-bottom:1px solid var(--line)}
+.li-calendar-list small{display:block;font-size:11px}
+.li-row{display:flex;align-items:center;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:20px 0}
+.li-row>div:first-child{flex:1}.li-row label{margin:0}.li-row strong{font-weight:500;overflow-wrap:anywhere}
+.li-row p{margin:4px 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}.li-row small{color:var(--muted)}
+.li-editor{max-width:760px;padding:0 0 24px}.li-editor>button:first-child{margin-bottom:24px}
+.li-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.li-form-section{border-top:1px solid var(--line);padding-top:24px;margin-top:24px}
+.li-notice{padding:16px;background:var(--window);border-left:2px solid var(--accent);font-size:13px;margin:16px 0}
+.li-notice p{margin:0 0 12px}.li-empty{padding:48px 24px;text-align:center;color:var(--muted)}.li-empty svg{margin-bottom:16px}
+.li-month-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 0 16px}.li-month-heading h3{margin:0}
+.li-calendar-layout{display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:24px}
+.li-month-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));border-top:1px solid var(--line);border-left:1px solid var(--line)}
+.li-weekday{font-size:11px;color:var(--muted);padding:8px;text-align:center;border-bottom:1px solid var(--line);border-right:1px solid var(--line)}
+.lcalendar .li-day{display:block;text-align:left;min-height:88px;padding:8px 6px;border:0;border-radius:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:transparent;font-size:12px;align-content:start}
+.lcalendar .li-day[aria-pressed=true]{background:var(--soft);box-shadow:inset 0 0 0 1px var(--accent);color:var(--text)}
+.lcalendar .li-day.outside{color:var(--muted)}.li-day small{display:block;margin-top:8px;font-size:11px}
+.li-day small time,.li-day small>span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.li-day-count{display:none}
+.li-event{border-left:2px solid var(--accent);padding-left:16px;margin-bottom:24px}
+.li-event time{font-size:12px;display:block;color:var(--muted);margin-bottom:4px}
+.li-event button{padding:0;border:0;min-height:30px;font-size:14px;background:transparent;justify-content:flex-start;text-align:left}
+.li-event p{font-size:12px;color:var(--muted);margin:6px 0 0}.li-next{margin-top:32px!important}
+@media(max-width:1200px){.li-calendar-layout{grid-template-columns:1fr}.li-agenda{padding-top:8px}.li-month-grid .li-day{min-height:72px}}
+@media(max-width:600px){.li-fields{grid-template-columns:minmax(0,1fr)}.li-calendar-list{gap:16px}.li-calendar-list .li-inline{width:100%}.li-calendar-list .check{flex:1}.li-calendar-list small{font-size:11px}.li-month-grid .li-day{min-height:52px;padding:6px}.li-day small{display:none}.li-day-count{display:block;font-size:11px;color:var(--accent)}.li-weekday{padding:8px 0}.inbox-app input,.inbox-app textarea,.inbox-app select,.lcalendar input,.lcalendar textarea,.lcalendar select{font-size:16px}.li-row{align-items:flex-start;gap:12px}.li-row>div:first-child{flex-basis:100%}.inbox-app button,.lcalendar button{min-height:44px}}
+.panorama .lcalendar h2,.panorama .inbox-app h2{font-size:26px;font-weight:500;line-height:1.25;margin:0 0 16px}
+.panorama .lcalendar h3,.panorama .inbox-app h3{font-size:17px;font-weight:500}
+.lcalendar .segmented{display:flex;gap:6px;flex-wrap:wrap;background:transparent;border:0}
+.lcalendar .segmented button{padding:8px 12px;border:1px solid var(--line);border-radius:calc(var(--radius)*.7)}

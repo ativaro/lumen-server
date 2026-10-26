@@ -1,0 +1,10 @@
+import React from "react";
+import "@fontsource/dm-sans/400.css";
+import "@fontsource/dm-sans/500.css";
+import { createRoot } from "react-dom/client";
+import { CalendarView } from "../src/calendar";
+import "../src/style.css";
+import "../src/appearance.css";
+import "../src/panorama.css";
+const unchanged = () => {};
+createRoot(document.getElementById("root")!).render(<div className="shell panorama embedded-app" data-page="inbox"><main className="content"><CalendarView canCreate onDirty={unchanged} /></main></div>);

@@ -1,642 +1,123 @@
-import { useEffect, useState } from "react";
-import { CalendarDays, Plus, RefreshCw, ShieldCheck } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
-import { Empty } from "./ui";
+import { CalDAVCalendar } from "./calendar-dav";
+import { CalendarSharing, type CalendarInfo } from "./calendar-sharing";
+import "./inbox.css";
 
-type Account = { id: string; title: string };
-type Collection = { path: string; name: string };
-type Appointment = {
-  path?: string;
-  etag?: string;
-  title: string;
-  start: string;
-  end: string;
-  description: string;
-  location: string;
-  recurring?: boolean;
-  invited?: boolean;
-};
-type Proposal = {
-  id: string;
-  account_id: string;
-  before: Appointment | null;
-  after: Appointment;
-  state: string;
-  expires: string;
-};
-const states: Record<string, string> = {
-  pending: "Freigabe erforderlich",
-  sending: "Wird gespeichert",
-  accepted: "Im Kalender gespeichert",
-  conflict: "Termin inzwischen geändert – neu laden",
-  uncertain: "Speicherung unklar – im Kalender prüfen",
-  declined: "Abgelehnt",
-};
-function display(value: string) {
-  return value.length === 10
-    ? new Date(value + "T12:00:00").toLocaleDateString(locale())
-    : new Date(value).toLocaleString(locale());
-}
-function localInput(value: string) {
-  if (value.length === 10) return value;
-  const d = new Date(value);
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
-}
+type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number };
+const day = (d: Date) => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+const inputTime = (text: string) => text.length === 10 ? text : new Date(new Date(text).getTime() - new Date(text).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+const eventDay = (e: Appointment) => e.start.length === 10 ? e.start : day(new Date(e.start));
+const displayTime = (text: string) => text.length === 10 ? tr("Ganztägig") : new Date(text).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
-export function CalendarView({
-  canCreate,
-  onDirty,
-}: {
-  canCreate: boolean;
-  onDirty: (value: boolean) => void;
-}) {
-  const [accounts, setAccounts] = useState<Account[]>([]),
-    [account, setAccount] = useState("");
-  const [collections, setCollections] = useState<Collection[]>([]),
-    [collection, setCollection] = useState("");
-  const [targets, setTargets] = useState<
-    { id: string; host: string; port: number; protocol: string }[]
-  >([]);
-  const [events, setEvents] = useState<Appointment[]>([]),
-    [selected, setSelected] = useState<Appointment | null>(null);
-  const [proposals, setProposals] = useState<Proposal[]>([]),
-    [proposal, setProposal] = useState<Proposal | null>(null);
-  const [editing, setEditing] = useState<Appointment | null>(null),
-    [requestId, setRequestId] = useState(crypto.randomUUID());
-  const [allDay, setAllDay] = useState(false);
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const [start, setStart] = useState(new Date().toISOString().slice(0, 10));
-  const [end, setEnd] = useState(
-    new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
-  );
-  useEffect(() => {
-    onDirty(!!editing);
-    const warn = (e: BeforeUnloadEvent) => {
-      if (editing) {
-        e.preventDefault();
-        e.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => {
-      onDirty(false);
-      window.removeEventListener("beforeunload", warn);
-    };
-  }, [editing, onDirty]);
+export function CalendarView({ canCreate, onDirty }: { canCreate: boolean; onDirty: (dirty: boolean) => void }) {
+  const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
+  const [events, setEvents] = useState<Appointment[]>([]);
+  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [selectedDay, setSelectedDay] = useState(day(new Date()));
+  const [view, setView] = useState<"month" | "agenda" | "dav">("month");
+  const [pane, setPane] = useState<"event" | "calendar" | "shares" | null>(null);
+  const [editing, setEditing] = useState<Appointment | null>(null), [calendar, setCalendar] = useState<CalendarInfo | null>(null);
+  const [calendarName, setCalendarName] = useState(""), [allDay, setAllDay] = useState(false);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const generation = useRef(0), initialized = useRef(false), editor = useRef<HTMLDivElement>(null);
+  const dirty = pane === "event" || pane === "calendar";
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  useEffect(() => { if (pane) editor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [pane]);
   async function run(fn: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    if (busy) return; setBusy(true); setError(""); setNotice("");
+    try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function refresh() {
-    const [a, p, t] = await Promise.all([
-      api("/calendar/accounts"),
-      api("/calendar/proposals"),
-      api("/inbox/targets"),
-    ]);
-    setAccounts(a);
-    setTargets(t.filter((v: { protocol: string }) => v.protocol === "caldav"));
-    setProposals(p);
-    setAccount((old) =>
-      a.some((v: Account) => v.id === old) ? old : a[0]?.id || "",
-    );
-    setProposal((old) =>
-      old ? p.find((v: Proposal) => v.id === old.id) || null : null,
-    );
+    const rows: CalendarInfo[] = await api("/calendar/local");
+    setCalendars(rows);
+    const first = !initialized.current; initialized.current = true;
+    setVisible(old => first ? rows.filter(c => c.role !== "invited").map(c => c.id) : old.filter(id => rows.some(c => c.id === id && c.role !== "invited")));
   }
+  useEffect(() => { void run(refresh); }, []);
   useEffect(() => {
-    void run(refresh);
-  }, []);
-  useEffect(() => {
-    setCollections([]);
-    setCollection("");
+    const token = ++generation.current;
+    if (view === "dav") return;
+    const start = day(new Date(month.getFullYear(), month.getMonth(), -1)), end = day(new Date(month.getFullYear(), month.getMonth() + 1, 3));
     setEvents([]);
-    setSelected(null);
-  }, [account]);
-  useEffect(() => {
-    setEvents([]);
-    setSelected(null);
-  }, [collection, start, end]);
-  function edit(value: Appointment) {
-    setAllDay(value.start.length === 10);
-    setRequestId(crypto.randomUUID());
-    setProposal(null);
-    setEditing({
-      ...value,
-      start: localInput(value.start),
-      end: localInput(value.end),
-    });
+    void Promise.all(visible.map(async id => {
+      const rows: Appointment[] = []; let cursor: string | null = null;
+      do {
+        const result: { items: Appointment[]; next: string | null } = await api("/calendar/local/" + id + "/events?start=" + start + "&end=" + end + (cursor ? "&after=" + cursor : ""));
+        rows.push(...result.items); cursor = result.next;
+        if (token !== generation.current) return [];
+      } while (cursor);
+      return rows;
+    })).then(groups => { if (token === generation.current) setEvents(groups.flat().sort((a, b) => a.start.localeCompare(b.start))); })
+      .catch(e => { if (token === generation.current) setError((e as Error).message); });
+    return () => { generation.current++; };
+  }, [visible, month, view]);
+  function close() { setPane(null); setEditing(null); setConfirmDelete(false); }
+  function editEvent(event?: Appointment) {
+    const target = event ? calendars.find(c => c.id === event.calendar_id) : calendars.find(writeable);
+    if (!target) { setNotice(tr("Lege zuerst einen Kalender an oder lass dir Bearbeitungsrechte geben.")); return; }
+    setCalendar(target); setAllDay(event?.start.length === 10); setConfirmDelete(false);
+    setEditing(event ? { ...event, start: inputTime(event.start), end: inputTime(event.end) } : {
+      id: crypto.randomUUID(), calendar_id: target.id, title: "", start: selectedDay + "T09:00", end: selectedDay + "T09:30", description: "", location: "", revision: 0,
+    }); setPane("event");
   }
-  return (
-    <>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      <div className="inbox-toolbar">
-        <label>
-          {tr("Kalenderkonto")}
-          <select
-            value={account}
-            disabled={busy || !!editing}
-            onChange={(e) => setAccount(e.target.value)}
-          >
-            <option value="">{tr("Konto auswählen")}</option>
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          disabled={busy || !account || !!editing}
-          onClick={() =>
-            run(async () => {
-              const c = await api(`/calendar/accounts/${account}/calendars`);
-              setCollections(c);
-              setCollection(c[0]?.path || "");
-            })
-          }
-        >
-          <RefreshCw size={16} />
-          {tr("Kalender finden")}
-        </button>
-        <label>
-          {tr("Kalender")}
-          <select
-            value={collection}
-            disabled={busy || !!editing}
-            onChange={(e) => setCollection(e.target.value)}
-          >
-            <option value="">{tr("Kalender auswählen")}</option>
-            {collections.map((c) => (
-              <option key={c.path} value={c.path}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button
-          className="primary"
-          disabled={busy || !collection || !!editing}
-          onClick={() =>
-            edit({
-              title: "",
-              start: start + "T10:00:00",
-              end: start + "T11:00:00",
-              description: "",
-              location: "",
-            })
-          }
-        >
-          <Plus size={16} />
-          {tr("Neuer Termin")}
-        </button>
-      </div>
-      <div className="inbox-columns">
-        <section className="panel inbox-list">
-          <div className="panel-heading">
-            <h2>{tr("Termine")}</h2>
-            <button
-              disabled={busy || !collection || !!editing}
-              onClick={() =>
-                run(async () => {
-                  setEvents(
-                    await api(
-                      `/calendar/accounts/${account}/events?calendar=${encodeURIComponent(collection)}&start=${start}&end=${end}`,
-                    ),
-                  );
-                  setSelected(null);
-                })
-              }
-            >
-              {tr("Laden")}
-            </button>
-          </div>
-          <div className="inbox-folder-controls">
-            <label>
-              {tr("Von")}
-              <input
-                type="date"
-                value={start}
-                disabled={busy || !!editing}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </label>
-            <label>
-              {tr("Bis")}
-              <input
-                type="date"
-                value={end}
-                disabled={busy || !!editing}
-                onChange={(e) => setEnd(e.target.value)}
-              />
-            </label>
-          </div>
-          {!events.length && (
-            <p className="muted">
-              {tr("Wähle einen Kalender und lade bis zu 90 Tage.")}
-            </p>
-          )}
-          {events.map((e) => (
-            <button
-              key={e.path + e.start}
-              className={"inbox-message " + (selected === e ? "active" : "")}
-              disabled={busy || !!editing}
-              onClick={() => {
-                setSelected(e);
-                setProposal(null);
-              }}
-            >
-              <strong>{e.title || tr("(Ohne Titel)")}</strong>
-              <span>{display(e.start)}</span>
-              <small>{e.location}</small>
-            </button>
-          ))}
-          <div className="panel-heading">
-            <h3>{tr("Änderungen prüfen")}</h3>
-            <button
-              disabled={busy || !!editing}
-              aria-label={tr("Aktualisieren")}
-              onClick={() => run(refresh)}
-            >
-              <RefreshCw size={16} />
-            </button>
-          </div>
-          {proposals.map((p) => (
-            <button
-              className={
-                "inbox-message " + (proposal?.id === p.id ? "active" : "")
-              }
-              key={p.id}
-              disabled={busy || !!editing}
-              onClick={() => {
-                setProposal(p);
-                setSelected(null);
-              }}
-            >
-              <strong>{p.after.title}</strong>
-              <span>{tr(states[p.state])}</span>
-            </button>
-          ))}
-        </section>
-        <section className="panel inbox-reading">
-          {editing ? (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void run(async () => {
-                  const saved = await api("/calendar/proposals", {
-                    ...editing,
-                    id: requestId,
-                    account_id: account,
-                    calendar: collection,
-                    start:
-                      editing.start.length === 10
-                        ? editing.start
-                        : new Date(editing.start).toISOString(),
-                    end:
-                      editing.end.length === 10
-                        ? editing.end
-                        : new Date(editing.end).toISOString(),
-                  });
-                  setEditing(null);
-                  await refresh();
-                  setProposal(saved);
-                });
-              }}
-            >
-              <fieldset disabled={busy} className="calendar-fields">
-                <h2>
-                  {tr(editing.path ? "Termin bearbeiten" : "Neuer Termin")}
-                </h2>
-                <label>
-                  {tr("Titel")}
-                  <input
-                    required
-                    maxLength={500}
-                    value={editing.title}
-                    onChange={(e) =>
-                      setEditing({ ...editing, title: e.target.value })
-                    }
-                  />
-                </label>
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={allDay}
-                    onChange={(e) => {
-                      setAllDay(e.target.checked);
-                      setEditing({
-                        ...editing,
-                        start: e.target.checked
-                          ? editing.start.slice(0, 10) || start
-                          : (editing.start || start) + "T10:00",
-                        end: e.target.checked
-                          ? new Date(
-                              Date.parse(editing.start.slice(0, 10) || start) +
-                                86400000,
-                            )
-                              .toISOString()
-                              .slice(0, 10)
-                          : (editing.end || end) + "T11:00",
-                      });
-                    }}
-                  />
-                  {tr("Ganztägig")}
-                </label>
-                <label>
-                  {tr("Beginn")}
-                  <input
-                    required
-                    type={allDay ? "date" : "datetime-local"}
-                    value={editing.start}
-                    onChange={(e) =>
-                      setEditing({ ...editing, start: e.target.value })
-                    }
-                  />
-                </label>
-                <label>
-                  {tr("Ende · bei ganztägigen Terminen exklusiv")}
-                  <input
-                    required
-                    type={allDay ? "date" : "datetime-local"}
-                    value={editing.end}
-                    onChange={(e) =>
-                      setEditing({ ...editing, end: e.target.value })
-                    }
-                  />
-                </label>
-                <p className="muted">
-                  {tr(
-                    "Uhrzeiten werden in deiner Browser-Zeitzone eingegeben.",
-                  )}
-                </p>
-                <label>
-                  {tr("Ort")}
-                  <input
-                    maxLength={500}
-                    value={editing.location}
-                    onChange={(e) =>
-                      setEditing({ ...editing, location: e.target.value })
-                    }
-                  />
-                </label>
-                <label>
-                  {tr("Beschreibung")}
-                  <textarea
-                    rows={6}
-                    maxLength={12000}
-                    value={editing.description}
-                    onChange={(e) =>
-                      setEditing({ ...editing, description: e.target.value })
-                    }
-                  />
-                </label>
-                <div className="inline-actions">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        confirm(tr("Diesen ungespeicherten Entwurf verwerfen?"))
-                      )
-                        setEditing(null);
-                    }}
-                  >
-                    {tr("Verwerfen")}
-                  </button>
-                  <button disabled={busy} className="primary">
-                    {tr("Änderung zur Prüfung speichern")}
-                  </button>
-                </div>
-              </fieldset>
-            </form>
-          ) : proposal ? (
-            <>
-              <span className="eyebrow">{tr(states[proposal.state])}</span>
-              <h2>{proposal.after.title}</h2>
-              {proposal.before && (
-                <div className="inbox-send-review">
-                  <h3>{tr("Bisher")}</h3>
-                  <p>{proposal.before.title}</p>
-                  <p>
-                    {display(proposal.before.start)} –{" "}
-                    {display(proposal.before.end)}
-                  </p>
-                  <p>{proposal.before.location}</p>
-                  <div className="inbox-body">
-                    {proposal.before.description}
-                  </div>
-                </div>
-              )}
-              <h3>{tr("Vorgeschlagen")}</h3>
-              <p>
-                {display(proposal.after.start)} – {display(proposal.after.end)}
-              </p>
-              <p>{proposal.after.location}</p>
-              <div className="inbox-body">{proposal.after.description}</div>
-              {proposal.state === "pending" && (
-                <div className="inbox-send-review">
-                  <p>
-                    <ShieldCheck size={18} />
-                    {tr("Nur diese geprüfte Terminänderung wird gespeichert.")}
-                  </p>
-                  <div className="inline-actions">
-                    {["decline", "approve"].map((action) => (
-                      <button
-                        key={action}
-                        className={action === "approve" ? "primary" : ""}
-                        disabled={
-                          busy || Date.parse(proposal.expires) <= Date.now()
-                        }
-                        onClick={() =>
-                          run(async () => {
-                            await api(
-                              `/calendar/proposals/${proposal.id}/${action}`,
-                              {},
-                            );
-                            await refresh();
-                            setEvents([]);
-                            setSelected(null);
-                          })
-                        }
-                      >
-                        {tr(
-                          action === "approve"
-                            ? "Im Kalender speichern"
-                            : "Ablehnen",
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </>
-          ) : selected ? (
-            <>
-              <span className="eyebrow">{tr("TERMIN")}</span>
-              <h2>{selected.title}</h2>
-              <p>
-                {display(selected.start)} – {display(selected.end)}
-              </p>
-              <p>{selected.location}</p>
-              <hr />
-              <div className="inbox-body">{selected.description}</div>
-              {selected.recurring || selected.invited ? (
-                <p>
-                  {tr(
-                    "Serien und Einladungen bitte im ursprünglichen Kalender bearbeiten.",
-                  )}
-                </p>
-              ) : (
-                <button
-                  disabled={busy || !selected.etag}
-                  onClick={() => edit(selected)}
-                >
-                  {tr("Bearbeiten")}
-                </button>
-              )}
-            </>
-          ) : (
-            <Empty
-              title={tr("Dein Kalender. Dein Überblick.")}
-              text={tr(
-                "Termine werden nicht automatisch als Lumen-Gedächtnis gespeichert.",
-              )}
-              icon={CalendarDays}
-            />
-          )}
-        </section>
-      </div>
-      <section className="panel inbox-accounts">
-        <details>
-          <summary>{tr("Kalenderkonten verwalten")}</summary>
-          {accounts.map((a) => (
-            <div key={a.id} className="list-row">
-              <strong>{a.title}</strong>
-              <button
-                disabled={busy || !!editing}
-                onClick={() => {
-                  if (
-                    confirm(
-                      tr(
-                        "Kalenderkonto entfernen? Termine beim Anbieter bleiben erhalten.",
-                      ),
-                    )
-                  )
-                    void run(async () => {
-                      await api(
-                        "/calendar/accounts/" + a.id,
-                        undefined,
-                        "DELETE",
-                      );
-                      await refresh();
-                    });
-                }}
-              >
-                {tr("Entfernen")}
-              </button>
-            </div>
-          ))}
-          <p>
-            {tr(
-              "Zugangsdaten werden mit dem separaten Serverschlüssel verschlüsselt gespeichert. Der Serverbetreiber kann sie entschlüsseln.",
-            )}
-          </p>
-          {!targets.length && (
-            <p>
-              {tr(
-                "Erlaube zuerst einen CalDAV-Server unter Konten · Administration (HTTPS, Port 443).",
-              )}
-            </p>
-          )}
-          <form
-            className="inbox-account-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.currentTarget;
-              const values = Object.fromEntries(new FormData(form));
-              void run(async () => {
-                await api("/calendar/accounts", {
-                  ...values,
-                  id: crypto.randomUUID(),
-
-                  store_credentials: true,
-                });
-                form.reset();
-                await refresh();
-              });
-            }}
-          >
-            <label>
-              {tr("Name")}
-              <input name="title" required maxLength={100} />
-            </label>
-            <label>
-              {tr("Freigegebenen Server wählen")}
-              <select name="target_id" required>
-                {targets.map((t) => (
-                  <option value={t.id} key={t.id}>
-                    {t.host}:{t.port}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {tr("Kalenderpfad")}
-              <input name="path" required defaultValue="/" maxLength={2000} />
-            </label>
-            <p className="muted">
-              {tr(
-                "Verwende den direkten CalDAV-Pfad deines Anbieters. Weiterleitungen werden nicht verfolgt.",
-              )}
-            </p>
-            <label>
-              {tr("Benutzername")}
-              <input
-                name="username"
-                required
-                maxLength={300}
-                autoComplete="off"
-              />
-            </label>
-            <label>
-              {tr("Passwort / App-Passwort")}
-              <input
-                name="password"
-                required
-                type="password"
-                maxLength={4000}
-                autoComplete="new-password"
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" required />
-              {tr("Zugang dauerhaft auf diesem Server speichern.")}
-            </label>
-            <button
-              className="primary"
-              disabled={busy || !!editing || !targets.length}
-            >
-              {tr("Konto speichern")}
-            </button>
-          </form>
-        </details>
-      </section>
-    </>
-  );
+  function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
+  function refreshEvents() { setVisible(old => [...old]); }
+  const active = calendars.filter(c => c.role !== "invited"), invitations = calendars.filter(c => c.role === "invited");
+  const back = <button type="button" onClick={close} disabled={busy}><ArrowLeft size={16} />{tr("Zur Kalenderübersicht")}</button>;
+  function eventRow(event: Appointment) {
+    const cal = calendars.find(c => c.id === event.calendar_id);
+    return <div className="li-event" key={event.id}><time>{new Date(eventDay(event) + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })} · {displayTime(event.start)}{event.start.length > 10 ? "–" + displayTime(event.end) : ""}</time><button onClick={() => editEvent(event)}>{event.title}</button><p>{cal?.title}{event.location ? " · " + event.location : ""}</p></div>;
+  }
+  return <div className="lcalendar" ref={editor}>
+    {error && <p className="error" role="alert">{error}</p>}{notice && <p className="li-notice" role="status">{notice}</p>}
+    {pane === "shares" && calendar ? <CalendarSharing calendar={calendar} close={close} />
+    : pane === "calendar" ? <section className="li-editor">{back}<h2>{tr(calendar ? "Kalender bearbeiten" : "Neuer Kalender")}</h2>
+      <form onSubmit={e => { e.preventDefault(); void run(async () => {
+        const saved = calendar ? await api("/calendar/local/" + calendar.id, { title: calendarName, revision: calendar.revision }, "PUT") : await api("/calendar/local", { id: crypto.randomUUID(), title: calendarName });
+        await refresh(); setVisible(old => [...new Set([...old, saved.id])]); close(); setNotice(tr("Kalender gespeichert."));
+      }); }}>
+        <label>{tr("Kalendername")}<input required maxLength={100} value={calendarName} onChange={e => setCalendarName(e.target.value)} /></label>
+        <p className="muted">{tr("Der Kalender ist zunächst privat. Du kannst ihn anschliessend mit anderen Lumen-Nutzern teilen.")}</p>
+        <div className="inline-actions"><button type="button" onClick={close}>{tr("Abbrechen")}</button><button className="primary" disabled={busy || !canCreate}>{tr("Kalender speichern")}</button>
+          {calendar && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Kalender entfernen")}</button>}</div>
+        {confirmDelete && calendar && <div className="li-notice"><p>{tr("Kalender und Freigaben ausblenden? Die gespeicherten Termine bleiben erhalten.")}</p><button type="button" disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + calendar.id, { title: calendar.title, revision: calendar.revision, archived: true }, "PUT"); await refresh(); close(); })}>{tr("Kalender ausblenden")}</button></div>}
+      </form></section>
+    : pane === "event" && editing && calendar ? <section className="li-editor">{back}<h2>{tr(editing.revision ? "Termin bearbeiten" : "Neuer Termin")}</h2>{!writeable(calendar) && <p className="li-notice">{tr("Dieser Kalender ist nur zum Ansehen freigegeben.")}</p>}
+      <form onSubmit={e => { e.preventDefault(); void run(async () => {
+        const body = { id: editing.id, revision: Math.max(editing.revision, 1), title: editing.title, start: allDay ? editing.start : new Date(editing.start).toISOString(), end: allDay ? editing.end : new Date(editing.end).toISOString(), description: editing.description, location: editing.location };
+        await api("/calendar/local/" + calendar.id + "/events" + (editing.revision ? "/" + editing.id : ""), body, editing.revision ? "PUT" : "POST");
+        setSelectedDay(editing.start.slice(0, 10)); setMonth(new Date(editing.start.slice(0, 7) + "-01T12:00")); close(); refreshEvents(); setNotice(tr("Termin gespeichert."));
+      }); }}>
+        <fieldset disabled={busy || !writeable(calendar) || !canCreate}>
+          <label>{tr("Titel")}<input required maxLength={200} value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} /></label>
+          {!editing.revision && <label>{tr("Kalender")}<select value={calendar.id} onChange={e => setCalendar(calendars.find(c => c.id === e.target.value)!)}>{active.filter(writeable).map(c => <option key={c.id} value={c.id}>{c.title}</option>)}</select></label>}
+          <label className="check"><input type="checkbox" checked={allDay} onChange={e => { setAllDay(e.target.checked); setEditing({ ...editing, start: e.target.checked ? editing.start.slice(0, 10) : editing.start + "T09:00", end: e.target.checked ? day(new Date(new Date(editing.start.slice(0, 10) + "T12:00").getTime() + 86400000)) : editing.end + "T09:30" }); }} />{tr("Ganztägig")}</label>
+          <div className="li-fields"><label>{tr("Beginn")}<input required type={allDay ? "date" : "datetime-local"} value={editing.start} onChange={e => setEditing({ ...editing, start: e.target.value })} /></label><label>{tr(allDay ? "Ende · nicht eingeschlossen" : "Ende")}<input required type={allDay ? "date" : "datetime-local"} value={editing.end} onChange={e => setEditing({ ...editing, end: e.target.value })} /></label></div>
+          <label>{tr("Ort oder Besprechungslink")}<input maxLength={500} value={editing.location} onChange={e => setEditing({ ...editing, location: e.target.value })} /></label><label>{tr("Notiz")}<textarea rows={5} maxLength={12000} value={editing.description} onChange={e => setEditing({ ...editing, description: e.target.value })} /></label>
+          <div className="inline-actions"><button className="primary">{tr("Termin speichern")}</button>{editing.revision > 0 && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Termin löschen")}</button>}</div>
+          {confirmDelete && <div className="li-notice"><p>{tr("Diesen Termin aus dem Kalender löschen?")}</p><button type="button" onClick={() => void run(async () => { await api("/calendar/local/" + calendar.id + "/events/" + editing.id + "?revision=" + editing.revision, undefined, "DELETE"); close(); refreshEvents(); setNotice(tr("Termin gelöscht.")); })}>{tr("Löschen bestätigen")}</button></div>}
+        </fieldset>
+      </form></section>
+    : <>
+      <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
+      <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy} onClick={() => setView(v)}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
+      {view === "dav" ? <CalDAVCalendar canCreate={canCreate} onDirty={onDirty} /> : <>
+        {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}
+        <div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => setVisible(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />{c.title}<small>{tr(c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
+          {c.role === "owner" ? <><button aria-label={tr("Kalender teilen") + " · " + c.title} onClick={() => { setCalendar(c); setPane("shares"); }}><Share2 size={16} /></button><button onClick={() => editCalendar(c)}>{tr("Verwalten")}</button></> : <button onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action: "leave" }); await refresh(); })}>{tr("Verlassen")}</button>}</div>)}
+          <button disabled={busy || !canCreate} onClick={() => editCalendar()}><Plus size={16} />{tr("Kalender hinzufügen")}</button></div>
+        {!active.length ? <div className="li-empty"><CalendarDays size={28} /><h3>{tr("Dein erster Kalender")}</h3><p>{tr("Privat beginnen und bei Bedarf einzelne Menschen einladen.")}</p><button className="primary" disabled={!canCreate || busy} onClick={() => editCalendar()}>{tr("Kalender anlegen")}</button></div>
+        : <><div className="li-month-heading"><button aria-label={tr("Vorheriger Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={18} /></button><h3>{month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}</h3><button aria-label={tr("Nächster Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={18} /></button></div>
+          {view === "agenda" ? events.length ? events.map(eventRow) : <p className="li-empty">{tr("Keine Termine in diesem Monat.")}</p> : <div className="li-calendar-layout"><div className="li-month-grid" aria-label={month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}>
+            {["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map(d => <span className="li-weekday" key={d}>{tr(d)}</span>)}
+            {Array.from({ length: 42 }, (_, n) => { const date = new Date(month.getFullYear(), month.getMonth(), 1 - (month.getDay() + 6) % 7 + n), key = day(date), entries = events.filter(e => eventDay(e) === key); return <button key={key} className={"li-day " + (date.getMonth() !== month.getMonth() ? "outside" : "")} aria-label={date.toLocaleDateString(locale()) + " · " + (entries.map(e => e.title).join(", ") || tr("Keine Termine"))} aria-pressed={selectedDay === key} onClick={() => setSelectedDay(key)}><span>{date.getDate()}</span>{entries.slice(0, 2).map(e => <small key={e.id}><time>{displayTime(e.start)}</time><span>{e.title}</span></small>)}{!!entries.length && <span className="li-day-count">{entries.length} ·</span>}</button>; })}
+          </div><aside className="li-agenda"><h3>{new Date(selectedDay + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })}</h3>{events.filter(e => eventDay(e) === selectedDay).map(eventRow)}{!events.some(e => eventDay(e) === selectedDay) && <p className="muted">{tr("Keine Termine an diesem Tag.")}</p>}<button disabled={!canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Termin hinzufügen")}</button><h3 className="li-next">{tr("Als Nächstes")}</h3>{events.filter(e => eventDay(e) > selectedDay).slice(0, 3).map(eventRow)}</aside></div>}</>}
+      </>}
+    </>}
+  </div>;
 }
