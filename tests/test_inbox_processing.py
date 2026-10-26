@@ -33,7 +33,7 @@ def test_ordered_rules_process_oldest_batch_and_stop_after_move(monkeypatch, tmp
         assert [r["baseline_uid"] for r in rows] == [2, 2, 2]
 
 
-def test_scheduled_send_runs_without_browser_once_and_account_edit_requires_review(monkeypatch, tmp_path):
+def test_scheduled_send_runs_without_browser_once_and_account_edit_requires_review(monkeypatch, tmp_path,isolated_database):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     sent = []
     monkeypatch.setattr(mail_transport, "send", lambda *a: sent.append(a))
@@ -77,3 +77,19 @@ def test_inbox_job_is_enqueued_transactionally_once(isolated_database):
         with connection() as db:
             rows=db.execute("SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'").fetchall()
             assert len(rows)==1 and rows[0]["queue_name"]=="inbox"
+
+
+def test_queued_mail_requires_original_device_grant_and_never_sends_after_revoke(monkeypatch,tmp_path,isolated_database):
+    from test_desktop_inbox import connect
+    owner,user,cfg=setup(monkeypatch,tmp_path)
+    device,client=connect(owner,user)
+    draft=client.post("/api/inbox/drafts",json={"id":str(uuid4()),"account_id":cfg["id"],"recipients":["to@example.test"],"subject":"Revoked","body":"Exact"}).json()
+    assert client.post("/api/inbox/drafts/"+draft["id"]+"/approve",json={"revision":1}).json()["state"]=="queued"
+    sent=[]
+    monkeypatch.setattr(mail_transport,"send",lambda*a:sent.append(a))
+    owner.put("/api/devices/"+device["id"]+"/permissions",json={"capabilities":[]})
+    inbox_processing.process()
+    assert not sent
+    with connection(user["id"]) as db:
+        row=db.execute("SELECT state,detail FROM mail_drafts WHERE id=%s",(draft["id"],)).fetchone()
+        assert row["state"]=="pending" and "Gerätefreigabe" in row["detail"]

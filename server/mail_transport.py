@@ -3,8 +3,6 @@
 from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
-from email.message import EmailMessage
-from email.utils import formatdate, formataddr
 from html.parser import HTMLParser
 import imaplib
 import base64
@@ -258,31 +256,31 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
         return {"messages": messages, "validity": version, "before": selected[-1] if len(ids)>30 else None}
 
 
-def send(target, cfg, draft, address):
-    message = EmailMessage()
-    message["From"] = formataddr((draft.get("sender_name", ""), address))
-    message["To"] = ", ".join(draft["recipients"])
-    message["Subject"] = draft["subject"]
-    if draft.get("cc"):
-        message["Cc"] = ", ".join(draft["cc"])
-    for key, header in (("in_reply_to", "In-Reply-To"), ("references", "References")):
-        if draft.get(key):
-            message[header] = draft[key]
-    message["Date"] = formatdate(localtime=False, usegmt=True)
-    message["Message-ID"] = "<" + str(draft["id"]) + "@lumen.invalid>"
-    message.set_content(draft["body"])
-    with mail_client(target, cfg["username"], cfg["password"]) as client:
-        # Validate every recipient before DATA: never partly send a multi-recipient draft.
-        code, _ = client.mail(address)
-        if code != 250:
-            raise ValueError("Sender refused")
-        for recipient in dict.fromkeys(draft["recipients"] + draft.get("cc", []) + draft.get("bcc", [])):
-            code, _ = client.rcpt(recipient)
-            if code not in (250, 251):
-                raise ValueError("Recipient refused")
-        code, _ = client.data(message.as_bytes(policy=policy.SMTP))
-        if code != 250:
-            raise ValueError("Message not accepted")
+
+class DeliveryRefused(ValueError):
+    """Known rejection before message DATA; a new human review is required."""
+
+
+def send(target,cfg,draft,address):
+    from .mail_outbound import prepare
+    size,chunks=prepare(draft,address)
+    with mail_client(target,cfg["username"],cfg["password"],deadline=None if draft.get("_attachments") else DEADLINE) as client:
+        advertised=client.esmtp_features.get("size")
+        if advertised and advertised.isdigit() and int(advertised)>0 and size>int(advertised):
+            raise DeliveryRefused("Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen.")
+        code,_=client.mail(address,options=["SIZE="+str(size)] if "size" in client.esmtp_features else [])
+        if code!=250:raise DeliveryRefused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet.")
+        for recipient in dict.fromkeys(draft["recipients"]+draft.get("cc",[])+draft.get("bcc",[])):
+            code,_=client.rcpt(recipient)
+            if code not in (250,251):raise DeliveryRefused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet.")
+        code,_=client.docmd("DATA")
+        if code!=354:raise DeliveryRefused("Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet.")
+        for chunk in chunks:
+            if draft.get("_progress"):draft["_progress"]()
+            client.send(re.sub(rb"(?m)^\.",b"..",chunk))
+        client.send(b".\r\n")
+        code,_=client.getreply()
+        if code!=250:raise ValueError("Message not accepted")
 
 
 def uid_set(value, maximum=200):

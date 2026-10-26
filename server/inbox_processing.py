@@ -85,7 +85,7 @@ def process():
         if not db.execute("SELECT pg_try_advisory_xact_lock(86341179) ok").fetchone()["ok"]:
             return
         scheduled = db.execute("""SELECT d.id,d.user_id,d.revision FROM mail_drafts d JOIN users u ON u.id=d.user_id
-                                  WHERE d.state='scheduled' AND d.scheduled_at<=now() AND u.active
+                                  WHERE d.state IN ('scheduled','queued') AND d.scheduled_at<=now() AND u.active
                                   ORDER BY d.scheduled_at LIMIT 20""").fetchall()
         accounts = db.execute("""SELECT a.id,a.user_id FROM mail_accounts a JOIN users u ON u.id=a.user_id
             LEFT JOIN inbox_account_processing p ON p.account_id=a.id
@@ -96,7 +96,15 @@ def process():
         process_notices()
         for item in scheduled:
             try:
-                dispatch(item["id"], {"id": item["user_id"]}, item["revision"], scheduled=True)
+                result=dispatch(item["id"], {"id": item["user_id"]}, item["revision"])
+                if result["state"] in ("pending","uncertain"):
+                    from .notifications import publish
+                    from .content import personal_owner
+                    actor={"id":item["user_id"]}
+                    with connection(item["user_id"]) as notice:
+                        publish(notice,item["user_id"],personal_owner(actor),"Mailversand bitte prüfen",
+                            result["detail"]+" Öffne Inbox → Versandverlauf oder Entwürfe.",
+                            kind="problem",key="inbox-send:"+str(item["id"])+":"+str(item["revision"]))
             except HTTPException:
                 pass
         for account in accounts:
@@ -118,7 +126,7 @@ def process():
 def enqueue(db, app):
     if not db.execute("SELECT to_regclass('procrastinate_jobs') found").fetchone()["found"]:
         return
-    due=db.execute("""SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state='scheduled' AND scheduled_at<=now())
+    due=db.execute("""SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state IN ('scheduled','queued') AND scheduled_at<=now())
         OR EXISTS(SELECT 1 FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id
           LEFT JOIN inbox_account_processing p ON p.account_id=a.id WHERE r.enabled AND NOT a.revoked
           AND (p.polled_at IS NULL OR p.polled_at<now()-interval '1 minute'))

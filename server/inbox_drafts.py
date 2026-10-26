@@ -1,5 +1,7 @@
 """Editable private drafts; explicit approval always binds the displayed revision."""
 from datetime import datetime, timezone
+import time
+from psycopg.errors import InsufficientPrivilege
 from email.utils import getaddresses
 from typing import Literal
 from uuid import UUID, uuid4
@@ -61,11 +63,11 @@ class Revision(BaseModel):
     revision: int = Field(ge=1)
 
 
-def public(row):
+def public(row,include_body=True):
     return {k: row[k] for k in ("id", "account_id", "recipients", "subject", "body", "state",
-                               "revision", "created", "expires", "scheduled_at", "detail")} | {
+                               "revision", "created", "expires", "scheduled_at", "detail") if include_body or k!="body"} | {
         "cc": row["details"].get("cc", []), "bcc": row["details"].get("bcc", []),
-        "source_id": row["details"].get("source_id"), "sender_name": row["details"].get("sender_name", "")
+        "source_id": row["details"].get("source_id"), "attachments": row["details"].get("attachments", []), "sender_name": row["details"].get("sender_name", "")
     }
 
 
@@ -111,7 +113,7 @@ def save(body, user, update=False):
                 raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben. Bitte neu laden.")
             if old["account_id"] != body.account_id:
                 raise HTTPException(400, "Für einen anderen Absender einen neuen Entwurf anlegen.")
-        details = dict(cc=body.cc, bcc=body.bcc, sender_name=account["preferences"].get("sender_name", ""),
+        details = dict(attachments=old["details"].get("attachments", []) if old else [], cc=body.cc, bcc=body.bcc, sender_name=account["preferences"].get("sender_name", ""),
                        **source_headers(db, body, user))
         if update:
             row = db.execute(
@@ -146,14 +148,28 @@ def edit(identity: UUID, body: Draft, user=Depends(current_user)):
 
 
 @router.get("/drafts")
-def drafts(user=Depends(current_user)):
+def drafts(before:UUID|None=None,user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         db.execute("""UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.'
                       WHERE state='sending' AND started<now()-interval '2 minutes'""")
-        return [public(r) for r in db.execute(
-            "SELECT * FROM mail_drafts ORDER BY created DESC LIMIT 100"
-        ).fetchall()]
+        cursor=None
+        if before:
+            cursor=db.execute("SELECT created,id FROM mail_drafts WHERE id=%s",(before,)).fetchone()
+            if not cursor:raise HTTPException(404,"Entwurfsseite nicht gefunden.")
+        rows=db.execute("""SELECT * FROM mail_drafts WHERE (%s::uuid IS NULL OR (created,id)<(%s,%s))
+                         ORDER BY created DESC,id DESC LIMIT 100""",
+                        (before,cursor["created"] if cursor else None,before)).fetchall()
+        return [public(r,include_body=False) for r in rows]
+
+
+@router.get("/drafts/{identity}")
+def draft_details(identity:UUID,user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        task_lock(db,user)
+        row=db.execute("SELECT * FROM mail_drafts WHERE id=%s",(identity,)).fetchone()
+        if not row:raise HTTPException(404,"Entwurf nicht gefunden.")
+        return public(row)
 
 
 @router.post("/drafts/{identity}/decline")
@@ -163,8 +179,10 @@ def decline(identity: UUID, body: Revision, user=Depends(current_user)):
         row = record(db, identity)
         if row["revision"] != body.revision or row["state"] != "pending":
             raise HTTPException(409, "Dieser Entwurf ist nicht mehr offen. Bitte neu laden.")
+        from .inbox_attachments import discard
+        discard(db,identity)
         row = db.execute("""UPDATE mail_drafts SET state='declined',revision=revision+1,
-                          approved_revision=NULL WHERE id=%s RETURNING *""", (identity,)).fetchone()
+                          approved_revision=NULL,details=jsonb_set(details,'{attachments}','[]') WHERE id=%s RETURNING *""", (identity,)).fetchone()
         return public(row)
 
 
@@ -173,30 +191,30 @@ def cancel(identity: UUID, body: Revision, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         row = record(db, identity)
-        if row["revision"] != body.revision or row["state"] != "scheduled":
+        if row["revision"] != body.revision or row["state"] not in ("scheduled","queued"):
             raise HTTPException(409, "Dieser Versand wurde inzwischen geändert oder bereits begonnen.")
         row = db.execute("""UPDATE mail_drafts SET state='pending',scheduled_at=NULL,
                           approved_revision=NULL,revision=revision+1 WHERE id=%s RETURNING *""", (identity,)).fetchone()
         return public(row)
 
 
-def dispatch(identity, user, expected, scheduled=False):
+def dispatch(identity, user, expected):
     with connection(user["id"]) as db:
         task_lock(db, user)
         item = record(db, identity)
-        if item["revision"] != expected or item["state"] != ("scheduled" if scheduled else "pending"):
+        if item["revision"] != expected or item["state"] not in ("queued","scheduled"):
             raise HTTPException(409, "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.")
-        if scheduled and (item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc)):
+        if item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc):
             raise HTTPException(409, "Der geplante Versand ist noch nicht fällig.")
         if not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
-        if not scheduled and item["expires"] <= datetime.now(timezone.utc):
-            raise HTTPException(409, "Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
         account = owned(db, item["account_id"], user)
-        if scheduled and item["account_revision"] != account["revision"]:
+        if item["account_revision"] != account["revision"] or not device_valid(db,item):
             db.execute("""UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,
-                          detail='Mailkonto geändert. Versand bitte erneut prüfen.',revision=revision+1 WHERE id=%s""", (identity,))
+                          detail='Mailkonto oder Gerätefreigabe geändert. Versand bitte erneut prüfen.',revision=revision+1 WHERE id=%s""", (identity,))
             return public(record(db, identity))
+        from .inbox_attachments import selected
+        item["_attachments"]=selected(db,item)
         cfg, destination = credentials(account), target(account["smtp_target"], "smtp")
         db.execute("UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1 WHERE id=%s", (identity,))
     state, detail = "uncertain", "Versand unklar. Im Postfach prüfen; kein automatischer erneuter Versand."
@@ -207,37 +225,62 @@ def dispatch(identity, user, expected, scheduled=False):
             if current["revision"] != account["revision"]:
                 raise ValueError("Account changed after confirmation")
             target(account["smtp_target"], "smtp")
-            mail_transport.send(destination, cfg, {**item, **item["details"]}, account["address"])
+            heartbeat=[0.0]
+            def progress():
+                if time.monotonic()-heartbeat[0]<15:return
+                heartbeat[0]=time.monotonic()
+                with connection(user["id"]) as beat:
+                    beat.execute("UPDATE mail_drafts SET started=now() WHERE id=%s AND state='sending'",(identity,))
+            mail_transport.send(destination, cfg, {**item, **item["details"],"_progress":progress}, account["address"])
         state, detail = "accepted", ""
+    except mail_transport.DeliveryRefused as failure:
+        state,detail="pending",str(failure)
     except Exception:
         pass  # SMTP may have accepted DATA before the connection failed; never replay.
     with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET state=%s,detail=%s WHERE id=%s", (state, detail, identity))
+        db.execute("""UPDATE mail_drafts SET state=%s,detail=%s,
+                    approved_revision=CASE WHEN %s='pending' THEN NULL ELSE approved_revision END,
+                    scheduled_at=CASE WHEN %s='pending' THEN NULL ELSE scheduled_at END WHERE id=%s""",
+                   (state,detail,state,state,identity))
         return public(record(db, identity))
+
+
+def device_valid(db,item):
+    if not item["approved_device"]:return True
+    try:
+        with db.transaction():
+            db.execute("SELECT lumen_inbox_analysis_device(%s,%s)",(item["approved_device"],item["approved_device_revision"]))
+        return True
+    except InsufficientPrivilege:return False
 
 
 @router.post("/drafts/{identity}/approve")
 def approve(identity: UUID, body: Approval, user=Depends(current_user)):
     if user.get("task_id"):
-        raise HTTPException(403, "Den Versand selbst in Inbox bestätigen.")
-    if body.send_at is None:
-        return dispatch(identity, user, body.revision)
-    seconds = (body.send_at - datetime.now(timezone.utc)).total_seconds()
-    if not 5 <= seconds <= 366 * 86400:
-        raise HTTPException(422, "Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
+        raise HTTPException(403,"Den Versand selbst in Inbox bestätigen.")
+    now=datetime.now(timezone.utc)
+    when=body.send_at or now
+    if body.send_at and not 5<=(when-now).total_seconds()<=366*86400:
+        raise HTTPException(422,"Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
     with connection(user["id"]) as db:
-        task_lock(db, user)
-        row = record(db, identity)
-        account = owned(db, row["account_id"], user)
-        if row["revision"] != body.revision or row["state"] != "pending":
-            raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
+        task_lock(db,user)
+        row=record(db,identity)
+        account=owned(db,row["account_id"],user)
+        if row["revision"]!=body.revision or row["state"]!="pending":
+            raise HTTPException(409,"Entwurf inzwischen geändert oder bereits freigegeben.")
+        if row["expires"]<=now:
+            raise HTTPException(409,"Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
         if not row["recipients"] or not row["subject"].strip() or not row["body"].strip():
-            raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
-        row = db.execute(
-            """UPDATE mail_drafts SET state='scheduled',scheduled_at=%s,revision=revision+1,
-               approved_revision=revision+1,account_revision=%s WHERE id=%s RETURNING *""",
-            (body.send_at, account["revision"], identity),
-        ).fetchone()
+            raise HTTPException(422,"Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
+        from .inbox_attachments import selected
+        selected(db,row)
+        device_revision=None
+        if user.get("device_id"):
+            device_revision=db.execute("SELECT lumen_inbox_analysis_device(%s,NULL) AS revision",(user["device_id"],)).fetchone()["revision"]
+        row=db.execute("""UPDATE mail_drafts SET state=%s,scheduled_at=%s,revision=revision+1,
+             approved_revision=revision+1,account_revision=%s,approved_device=%s,approved_device_revision=%s
+             WHERE id=%s RETURNING *""",("scheduled" if body.send_at else "queued",when,account["revision"],
+             user.get("device_id"),device_revision,identity)).fetchone()
         return public(row)
 
 

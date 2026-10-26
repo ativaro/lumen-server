@@ -5,7 +5,7 @@ from email.policy import SMTP
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import pytest
-from server import inbox, mail_transport
+from server import inbox, mail_transport, inbox_processing
 from server.db import connection
 from server.devices import token_user
 from server.mcp import caller, lumen_inbox_accounts, lumen_inbox_draft, lumen_inbox_folders
@@ -129,7 +129,9 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     assert other.post(path, json={"revision": 1}).status_code == 404
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(lambda _: owner.post(path, json={"revision": 1}).status_code, range(2)))
-    assert sorted(statuses) == [200, 409] and len(sent) == 1
+    assert sorted(statuses) == [200, 409] and not sent
+    inbox_processing.process()
+    assert len(sent) == 1
     assert sent[0][2]["body"] == "Exact body"
     assert owner.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
 
@@ -139,7 +141,10 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     monkeypatch.setattr(mail_transport, "send", fail)
     second = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1})
-    assert result.json()["state"] == "uncertain" and SECRET not in result.text
+    assert result.json()["state"] == "queued" and SECRET not in result.text
+    inbox_processing.process()
+    latest=owner.get("/api/inbox/drafts").json()
+    assert next(row for row in latest if row["id"]==second["id"])["state"]=="uncertain"
     assert owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1}).status_code == 409
     pending = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     with connection() as db:

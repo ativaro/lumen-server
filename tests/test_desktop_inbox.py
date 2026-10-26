@@ -25,7 +25,7 @@ def connect(owner, user, capabilities=None):
     return device, client
 
 
-def test_mail_account_read_and_exact_approval_without_admin_or_other_users(monkeypatch, tmp_path):
+def test_mail_account_read_and_exact_approval_without_admin_or_other_users(monkeypatch, tmp_path, isolated_database):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     device, client = connect(owner, user)
     foreign, _ = account()
@@ -48,7 +48,10 @@ def test_mail_account_read_and_exact_approval_without_admin_or_other_users(monke
     path = '/api/inbox/drafts/' + body['id'] + '/approve'
     assert client.post(path, headers={'X-Lumen-CSRF': ''}).status_code == 403 and not sent
     assert foreign.post(path, json={"revision": 1}).status_code == 404 and not sent
-    assert client.post(path, json={"revision": 1}).json()['state'] == 'accepted' and len(sent) == 1
+    assert client.post(path, json={"revision": 1}).json()['state'] == 'queued' and not sent
+    from server.inbox_processing import process
+    process()
+    assert len(sent)==1
     assert sent[0][2]['body'] == body['body']
     assert client.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
     assert client.delete('/api/inbox/accounts/' + cfg['id']).status_code == 200
