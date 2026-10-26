@@ -182,7 +182,8 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
                 visible=[]
                 for info in sessions:
                     try:
-                        materials(db,identity,user,session=info['id'])
+                        with db.transaction():
+                            materials(db,identity,user,session=info['id'])
                     except HTTPException as error:
                         if error.status_code not in (403,404,409):raise
                     else:visible.append(info)

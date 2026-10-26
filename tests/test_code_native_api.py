@@ -384,6 +384,28 @@ def test_native_history_questions_and_continuation_keep_material_authority(isola
     assert client.get(base+'/engine/session/'+second+'/message').status_code==200
 
 
+def test_history_filter_rolls_back_denied_source_area_before_next_session(isolated_database):
+    client,_=account();paired,native=device(client)
+    entry=client.post('/api/code-library',json={'kind':'code','title':'Source-area history filter'}).json()
+    base='/api/code-library/'+entry['id']+'/runtime';bridge='/bridge/code-library/'+entry['id']+'/runtime'
+    assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
+    first=client.post(base+'/engine/session',json={'title':'Requires selected Note'}).json()['id']
+    note=client.post('/api/documents',json={'title':'Explicit source','body':'Private reference','ai_allowed':True}).json()
+    job=client.post(base+'/turns',json={'entry_revision':1,'session_id':first,'prompt':'Read Note','idempotency_key':str(uuid4()),
+        'attachments':[{'kind':'note','id':note['id'],'revision':1,'mode':'reference'}]}).json()
+    assert client.post('/api/tasks/'+job['id']+'/cancel',json={}).status_code==200
+    second=client.post(base+'/engine/session',json={'title':'No selected sources'}).json()['id']
+    response=native.get(bridge+'/engine/session?limit=1')
+    assert response.status_code==200,response.text
+    assert [v['id'] for v in response.json()]==[second]
+    assert native.get(bridge+'/engine/session/'+first+'/message').status_code==403
+    assert native.get(bridge+'/engine/session/'+second+'/message').status_code==200
+    path='/api/devices/'+paired['id']+'/data-access'
+    assert client.put(path,json={'areas':['code','tasks','artifacts','memory'],'revision':client.get(path).json()['revision']}).status_code==200
+    assert {v['id'] for v in native.get(bridge+'/engine/session').json()}=={first,second}
+    assert native.get(bridge+'/engine/session/'+first+'/message').status_code==200
+
+
 @pytest.mark.skipif(not os.getenv('LUMEN_CODE_TEST_CONTAINER'),reason='requires own disposable runtime container')
 def test_actual_native_child_cannot_acquire_independent_material_grants(isolated_database):
     import json,subprocess
