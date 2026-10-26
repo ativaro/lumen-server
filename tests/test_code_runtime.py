@@ -115,6 +115,28 @@ class RuntimeTests(unittest.TestCase):
         with self.projects.engine_request(restored,'GET','/session/'+root['id']) as response:self.assertEqual(json.load(response)['title'],'First private conversation')
         with self.projects.engine_request(restored,'GET','/session/'+child['id']) as response:self.assertEqual(json.load(response)['parentID'],root['id'])
 
+    def test_static_preview_never_executes_a_command_and_is_sandboxed(self):
+        from code_runner import Handler
+        self.repo.write('index.html',[b'<script src="app.js"></script><h1>Static app</h1>'],expected=None)
+        self.repo.write('app.js',[b'document.title="Static app"'],expected=None)
+        server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        server.projects=self.projects;server.token='synthetic-private-runtime-token'
+        thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        base='http://127.0.0.1:'+str(server.server_port)+'/projects/'+self.repo.root.parent.name+'/'+self.repo.root.name
+        headers={'Authorization':'Bearer '+server.token}
+        try:
+            for path,content_type in (('/preview/','text/html'),('/preview/app.js','javascript')):
+                with urllib.request.urlopen(urllib.request.Request(base+path,headers=headers)) as response:
+                    self.assertIn(content_type,response.headers['Content-Type'])
+                    self.assertIn('sandbox allow-scripts',response.headers['Content-Security-Policy'])
+                    self.assertIn("connect-src 'none'",response.headers['Content-Security-Policy'])
+                    self.assertTrue(response.read())
+            with urllib.request.urlopen(urllib.request.Request(base+'/launch',data=b'{}',headers=headers)) as response:
+                self.assertTrue(json.load(response)['ready'])
+            self.assertEqual(self.projects.boxes,{})
+        finally:
+            server.shutdown();server.server_close();thread.join()
+
     def test_streamed_http_files_keep_binary_data_and_authentication(self):
         from code_runner import Handler
         server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

@@ -472,7 +472,11 @@ class Handler(BaseHTTPRequestHandler):
             names=payload.get('names',[])
             return self.json(200, dict(ports=self.server.projects.ports(repo,names,payload.get('connect')),connect_ports=self.server.projects.scope(repo)['connect_ports']))
         if action == 'launch' and self.command == 'POST':
-            raise HTTPException(409,'Zum Starten der App ein externes Ausführungsziel einrichten. Eine integrierte Vorschau ist dafür noch nicht verfügbar.')
+            payload=json.loads(b''.join(self.chunks()))
+            if payload.get('command'):
+                return self.json(200,dict(id=self.server.projects.run(repo,payload['command'])))
+            if (repo.working/'index.html').is_file():return self.json(200,dict(ready=True))
+            raise HTTPException(409,'Die App benötigt einen Startbefehl und ein externes Ausführungsziel.')
         if action == 'snapshot' and self.command == 'POST':
             payload = json.loads(b''.join(self.chunks()))
             digest, size = hashlib.sha256(), 0
@@ -486,7 +490,18 @@ class Handler(BaseHTTPRequestHandler):
             target = self.server.projects.project(parts[1], payload['app_id'])
             return self.json(200, self.server.projects.publish(repo, target, payload))
         if action == 'preview':
-            raise HTTPException(409,'Eine integrierte Vorschau für externe Ausführungsziele ist noch nicht verfügbar.')
+            path=urllib.parse.unquote('/'.join(url.path.split('/')[5:])) or 'index.html'
+            with repo.source(path) as source:
+                self.streaming=True
+                self.send_response(200)
+                self.send_header('Content-Type',mimetypes.guess_type(path)[0] or 'application/octet-stream')
+                self.send_header('Content-Length',str(os.fstat(source.fileno()).st_size))
+                self.send_header('Cache-Control','no-store')
+                self.send_header('X-Content-Type-Options','nosniff')
+                self.send_header('Content-Security-Policy',"sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'")
+                self.end_headers()
+                while chunk:=source.read(65536):self.wfile.write(chunk)
+            return
         if action == 'import' and self.command == 'POST':
             return self.json(200, dict(head=repo.create(archive=self.chunks())))
         if action == 'file':

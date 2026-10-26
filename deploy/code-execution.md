@@ -22,6 +22,12 @@ gewähltes lokales Ziel und keinen Ersatzlauf. Alte lokale Zielmarkierungen bede
 nur „nicht eingerichtet“; vorhandene Projektdateien und Gesprächsprofile bleiben
 unverändert. Keine Datenmigration.
 
+Statische HTML-/JavaScript-Apps werden über den vorhandenen isolierten Desktop-
+Vorschaubereich direkt als Dateien gelesen, ohne Startbefehl oder Buildziel. Eine
+CSP-Sandbox sperrt Serverzugriffe, Formulare und fremde Netzverbindungen. Apps mit
+eigenem Server benötigen weiterhin ein externes Ziel; ein entsprechender
+Vorschautunnel ist noch nicht eingerichtet.
+
 Prozessausgaben externer Jobs liegen unter jobs/build bzw. jobs/plan, getrennt von
 Projektdateien und Gesprächsprofilen. LUMEN_CODE_LOG_BYTES (Standard16MiB) und
 LUMEN_CODE_LOG_RETENTION_DAYS (StandardsiebenTage) begrenzen aufbewahrte Ausgaben.
