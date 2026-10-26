@@ -11,6 +11,18 @@ from server.app import app
 pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reason='requires private test runtime')
 
 
+@pytest.fixture(autouse=True)
+def stop_disposable_project_processes(isolated_database):
+    yield
+    from server.code_runtime_client import client
+    with connection() as db:
+        projects=db.execute('SELECT owner_id,entry_id FROM code_native_projects').fetchall()
+    if projects:
+        with client() as http:
+            response=http.post('/reconcile',json={'stop':[[str(row['owner_id']),str(row['entry_id'])] for row in projects]})
+            assert response.status_code==200,response.text
+
+
 def test_complete_project_edit_session_and_explicit_apply(isolated_database):
     client, user = account()
     foreign, _ = account()
@@ -153,20 +165,25 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
     assert client.post(base + '/create', json={'entry_revision': 1}).status_code == 200
     assert client.post(base + '/open', json={'mode': 'build'}).status_code == 200
     session = client.post(base + '/engine/session', json={'title': 'Real native tool loop'}).json()['id']
+    note=client.post('/api/documents',json={'title':'Explicit selected material','body':'selected-container-material-canary','ai_allowed':True}).json()
     requests = []
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append((self.headers.get('Authorization'), body))
-            tool_result = any(message['role'] == 'tool' for message in body['messages'])
-            delta = {'content': 'The full app file has been written.'} if tool_result else {'tool_calls': [{
-                'index': 0, 'id': 'call_native_write', 'type': 'function', 'function': {'name': 'write',
-                'arguments': json.dumps({'filePath': '/code-projects/' + str(user['id']) + '/' + entry['id'] + '/working/index.html',
-                                         'content': '<h1>Actual native tool output</h1>'})}}]}
+            results=[message for message in body['messages'] if message['role']=='tool']
+            material=next((tool['function']['name'] for tool in body.get('tools',[]) if tool['function']['name'].endswith('code_material_read')),None)
+            done=len(results)>=2
+            name=material if not results and material else 'write'
+            arguments={'id':note['id'],'kind':'note','revision':1,'offset':0} if name==material else {
+                'filePath':'/code-projects/'+str(user['id'])+'/'+entry['id']+'/working/index.html',
+                'content':'<h1>Actual native tool output</h1>'}
+            delta={'content':'The full app file has been written.'} if done else {'tool_calls':[{
+                'index':0,'id':'call_native_'+str(len(results)),'type':'function','function':{'name':name,'arguments':json.dumps(arguments)}}]}
             data = {'id': 'chatcmpl-native', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'test',
                     'choices': [{'index': 0, 'delta': delta, 'finish_reason': None}]}
-            finish = {**data, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop' if tool_result else 'tool_calls'}],
+            finish = {**data, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop' if done else 'tool_calls'}],
                       'usage': {'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20}}
             raw = ('data: ' + json.dumps(data) + '\n\ndata: ' + json.dumps(finish) + '\n\ndata: [DONE]\n\n').encode()
             self.send_response(200); self.send_header('Content-Type', 'text/event-stream')
@@ -187,7 +204,8 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         db.execute('INSERT INTO providers(user_id,config_cipher) VALUES(%s,%s)',
                    (user['id'], engine.cipher().encrypt(json.dumps(configuration).encode()).decode()))
     task = client.post(base + '/turns', json={'entry_revision': 1, 'prompt': 'Write the application file.',
-        'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'build'}).json()
+        'session_id': session, 'idempotency_key': str(uuid4()), 'mode': 'build',
+        'attachments':[{'kind':'note','id':note['id'],'revision':1,'mode':'reference'}]}).json()
     try:
         with connection() as db:
             task = db.execute("UPDATE tasks SET state='running',lease_until=clock_timestamp()+interval '5 minutes' WHERE id=%s RETURNING *", (task['id'],)).fetchone()
@@ -196,7 +214,10 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'completed'
         history = client.get(base + '/engine/session/' + session + '/message').json()
         assert any(part['type'] == 'tool' and part['tool'] == 'write' for message in history for part in message['parts'])
-        assert len(requests) >= 2
+        assert any(part['type']=='tool' and part['tool'].endswith('code_material_read') and part['state']['status']=='completed' for message in history for part in message['parts'])
+        assert 'selected-container-material-canary' in json.dumps(history)
+        assert 'synthetic-provider-key-stays-in-api' not in json.dumps(history)
+        assert len(requests) >= 3
         assert all(header == 'Bearer synthetic-provider-key-stays-in-api' for header, _ in requests)
         assert client.get(base + '/status').json()['head'] == client.get(base + '/diff').json()['head']
     finally:
@@ -369,7 +390,9 @@ def test_actual_native_child_cannot_acquire_independent_material_grants(isolated
     entry=client.post('/api/code-library',json={'kind':'code','title':'Actual native child boundary'}).json()
     base='/bridge/code-library/'+entry['id']+'/runtime'
     assert native.post(base+'/create',json={'entry_revision':1}).status_code==200
-    root=native.post(base+'/engine/session',json={'title':'Registered root'}).json()['id']
+    created=native.post(base+'/engine/session',json={'title':'Registered root'})
+    assert created.status_code==200,created.text
+    root=created.json()['id']
     # Test-only administration of our disposable engine, without printing its credentials.
     script='''import base64,hashlib,json,sys,urllib.request
 from pathlib import Path
@@ -377,17 +400,20 @@ working='/code-projects/'+sys.argv[1]+'/'+sys.argv[2]+'/working'
 index=Path(working).parent/'.sessions.json'
 if len(sys.argv)==3:
  print(hashlib.sha256(index.read_bytes()).hexdigest());sys.exit()
-for path in Path('/proc').glob('[0-9]*/environ'):
- try:
-  env=dict(v.split(b'=',1) for v in path.read_bytes().split(b'\\0') if b'=' in v)
-  if env.get(b'LUMEN_CODE_DIRECTORY')!=working.encode() or b'OPENCODE_SERVER_PASSWORD' not in env:continue
-  command=(path.parent/'cmdline').read_bytes().split(b'\\0')
-  port=int(command[command.index(b'--port')+1])
-  auth=base64.b64encode(b'opencode:'+env[b'OPENCODE_SERVER_PASSWORD']).decode()
-  request=urllib.request.Request('http://127.0.0.1:'+str(port)+'/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
-  with urllib.request.urlopen(request) as response:child=json.load(response)
-  print(json.dumps({'id':child['id'],'parentID':child['parentID'],'index':hashlib.sha256(index.read_bytes()).hexdigest()}));break
- except (FileNotFoundError,PermissionError,ProcessLookupError):continue
+from code_containers import Containers
+from urllib.parse import urlencode
+control=Containers('/code-projects')
+labels=control.labels(Path(working).parent)
+query=urlencode({'all':'true','filters':json.dumps({'label':[k+'='+v for k,v in labels.items()]})})
+for item in control.api('GET','/containers/json?'+query):
+ info=control.api('GET','/containers/'+item['Id']+'/json')
+ env=dict(v.split('=',1) for v in info['Config']['Env'])
+ if 'OPENCODE_SERVER_PASSWORD' not in env:continue
+ port=int(info['Config']['Entrypoint'][3]);address=next(iter(info['NetworkSettings']['Networks'].values()))['IPAddress']
+ auth=base64.b64encode(('opencode:'+env['OPENCODE_SERVER_PASSWORD']).encode()).decode()
+ request=urllib.request.Request('http://'+address+':'+str(port)+'/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
+ with urllib.request.urlopen(request) as response:child=json.load(response)
+ print(json.dumps({'id':child['id'],'parentID':child['parentID'],'index':hashlib.sha256(index.read_bytes()).hexdigest()}));break
 else:raise RuntimeError('Own synthetic engine not found')
 '''
     command=['docker','exec',os.environ['LUMEN_CODE_TEST_CONTAINER'],'python','-c',script,str(user['id']),entry['id']]

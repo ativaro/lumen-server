@@ -1,42 +1,37 @@
 #!/usr/local/bin/python
-"""Shell boundary inside the project's mount namespace; never inherits credentials."""
-import os
+"""OpenCode's shell runs in the project workload container, outside its profile."""
+import base64
 import json
-import re
-from pathlib import Path
+import os
+import signal
 import sys
+import time
+import urllib.request
 
-from sandbox import restrict
+
+def request(method,path,value=None):
+    req=urllib.request.Request(os.environ['LUMEN_CODE_WORKLOAD_URL']+path,
+        data=json.dumps(value).encode() if value is not None else None,method=method,
+        headers={'Authorization':'Bearer '+os.environ['LUMEN_CODE_WORKLOAD_TOKEN'],'Content-Type':'application/json'})
+    with urllib.request.urlopen(req) as response:return json.load(response)
 
 
 def main():
-    working = Path(os.environ['LUMEN_CODE_DIRECTORY']).resolve(strict=True)
-    current = Path.cwd().resolve(strict=True)
-    if not current.is_relative_to(working):
-        raise RuntimeError('The command must run inside this project')
-    home, temporary = working.parent / 'shell-home', working.parent / 'shell-tmp'
-    mode = os.environ['LUMEN_CODE_MODE']
-    connect_ports=json.loads(os.environ.get('LUMEN_CODE_CONNECT_PORTS','[]'))
-    port = int(os.environ['PORT'])
-    ports = json.loads(os.environ.get('LUMEN_CODE_PORTS', '{}')) or {'PORT': port}
-    if not isinstance(ports, dict) or any(not re.fullmatch(r'PORT|[A-Z][A-Z0-9_]*_PORT', key) or type(value) is not int for key,value in ports.items()):
-        raise ValueError('Ungültige Projektports.')
-    environment = dict(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
-                       HOME=str(home), TMPDIR=str(temporary), PORT=str(port),
-                       PWD=str(current), TERM=os.environ.get('TERM', 'xterm-256color'),
-                       GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
-                       GIT_TERMINAL_PROMPT='0')
-    environment.update({key: str(value) for key,value in ports.items()})
-    environment['LUMEN_CODE_PORTS'] = json.dumps(ports)
-    restrict(home, '/bin/bash', port, read_only=(working,) if mode == 'plan' else (),
-             project_paths=(temporary,) + ((working,) if mode == 'build' else ()),
-             project_ports=tuple(ports.values()), project_connect_ports=connect_ports, project_metadata=True)
-    os.execve('/bin/bash', ['/bin/bash', '--noprofile', '--norc', *sys.argv[1:]], environment)
-
-
-if __name__ == '__main__':
+    if len(sys.argv)!=3 or sys.argv[1]!='-c':raise ValueError('Expected shell command')
+    def interrupted(*_):raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM,interrupted)
+    value=request('POST','/jobs',dict(command=sys.argv[2],directory=os.getcwd(),
+        ports=json.loads(os.environ['LUMEN_CODE_PORTS']),connect=json.loads(os.environ.get('LUMEN_CODE_CONNECT_PORTS','[]'))))
+    path='/jobs/'+value['id'];offset=0
     try:
-        main()
-    except Exception as error:
-        print('Der Projektbefehl konnte nicht sicher gestartet werden: ' + str(error), file=sys.stderr)
-        sys.exit(126)
+        while True:
+            value=request('GET',path+'?offset='+str(offset));offset=value['offset']
+            sys.stdout.buffer.write(base64.b64decode(value['output']));sys.stdout.buffer.flush()
+            if value['exit_code'] is not None and not value['more']:return value['exit_code']
+            time.sleep(.1)
+    finally:request('DELETE',path)
+
+
+if __name__=='__main__':
+    try:sys.exit(main())
+    except KeyboardInterrupt:sys.exit(130)

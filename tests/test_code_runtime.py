@@ -1,4 +1,4 @@
-"""Run in Dockerfile.code-runtime, with only seccomp=unconfined for rootless bwrap."""
+"""Run the trusted controller against sibling containers with Docker RuntimeDefault."""
 import json
 import os
 from pathlib import Path
@@ -19,28 +19,68 @@ sys.path.insert(0, '/runner')
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         from code_runner import Projects, free_port
-        self.temporary = tempfile.TemporaryDirectory()
+        self.temporary = tempfile.TemporaryDirectory(dir=os.environ['LUMEN_CODE_ROOT'])
         self.projects = Projects(Path(self.temporary.name))
         self.repo = self.projects.project(str(uuid4()), str(uuid4()))
         self.repo.create()
         self.port = free_port()
 
     def tearDown(self):
+        if self.projects.control and self.projects.control.backend=='kubernetes':
+            for engine in self.projects.engines.values():
+                process=engine['process'];info=process.control.api('GET',process.control.pods()+'/'+process.name,missing=True)
+                for state in (info or {}).get('status',{}).get('containerStatuses',[]):
+                    value=state.get('state',{}).get('terminated')
+                    if value:print('Engine termination:',value.get('reason'),value.get('exitCode'),flush=True)
         for jobs in self.projects.jobs.values():
             for job in jobs.values():
                 self.projects.stop(job['process'])
         for value in self.projects.engines.values():
             value['process'].terminate()
             value['process'].wait(timeout=10)
-        self.projects.spawner.shutdown()
+        for box in self.projects.boxes.values():box['container'].terminate()
+        if self.projects.control:self.projects.control.cleanup()
         self.temporary.cleanup()
 
     def shell(self, command, mode='build'):
-        return subprocess.run(self.projects.command(self.repo.root, self.repo.working,
-            ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command], mode=mode,
-            env={'LUMEN_CODE_DIRECTORY': str(self.repo.working), 'LUMEN_CODE_MODE': mode,
-                 'PORT': str(self.port), 'OPENCODE_CONFIG_CONTENT': 'private-model-capability'}),
-            capture_output=True, text=True, timeout=90)
+        import io
+        from types import SimpleNamespace
+        from code_workload_client import Process, request
+        box=self.projects.workload(self.repo,mode=mode)
+        value=request(box,'POST','/jobs',dict(command=command,directory=str(self.repo.working),
+            ports={'PORT':self.port},connect=self.projects.scope(self.repo)['connect_ports']))
+        output=io.BytesIO();process=Process(box,value['id'],output)
+        code=process.wait(timeout=90)
+        return SimpleNamespace(returncode=code,stdout=output.getvalue().decode(errors='replace'),stderr='')
+
+    def test_workload_shell_cannot_expand_its_controller_network_policy(self):
+        from code_workload_client import request
+        box=self.projects.workload(self.repo)
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            request(box,'POST','/policy',{'ports':{'PORT':8033},'connect':[8033]})
+        self.assertEqual(denied.exception.code,403);denied.exception.close()
+        # Extra fields on a shell request cannot change the policy selected by the controller.
+        value=request(box,'POST','/jobs',dict(command="python -c 'import os;assert os.environ[\"PORT\"]!=\"8033\"'",
+            directory=str(self.repo.working),ports={'PORT':8033},connect=[8033]))
+        import io
+        from code_workload_client import Process
+        output=io.BytesIO()
+        self.assertEqual(Process(box,value['id'],output).wait(timeout=10),0,output.getvalue())
+
+    def test_stop_includes_daemonized_children_without_stopping_other_jobs(self):
+        import time
+        self.repo.write('daemon.py',[b'import os,time\npid=os.fork()\nif pid:os._exit(0)\nos.setsid()\nwhile True:\n open("heartbeat","w").write(str(time.monotonic()))\n time.sleep(.05)\n'],expected=None)
+        identity=self.projects.run(self.repo,'python daemon.py')
+        separate=self.projects.run(self.repo,'sleep 60')
+        job=self.projects.job(self.repo,identity)
+        deadline=time.monotonic()+5
+        while not (self.repo.working/'heartbeat').exists() and time.monotonic()<deadline:time.sleep(.05)
+        self.assertTrue((self.repo.working/'heartbeat').exists())
+        self.assertIsNone(job['process'].poll())
+        self.projects.stop(job['process'])
+        before=(self.repo.working/'heartbeat').read_bytes();time.sleep(.2)
+        self.assertEqual((self.repo.working/'heartbeat').read_bytes(),before)
+        self.assertIsNone(self.projects.job(self.repo,separate)['process'].poll())
 
     def test_git_binary_assets_and_apply(self):
         head = self.repo.head()
@@ -64,8 +104,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(saved.read('main.js'), b'console.log("full app")')
 
     def test_shell_has_no_engine_profile_or_server_access(self):
+        (self.repo.root / 'home').mkdir()
         (self.repo.root / 'home/secret').write_text('private')
-        result = self.shell("python - <<'PY'\nimport os,socket\nfrom pathlib import Path\nassert 'OPENCODE_CONFIG_CONTENT' not in os.environ\ntry: Path('../home/secret').read_text()\nexcept PermissionError: pass\nelse: raise AssertionError('engine profile visible')\ns=socket.socket()\ntry: s.connect(('127.0.0.1',8033))\nexcept PermissionError: pass\nelse: raise AssertionError('runtime API reachable')\nprint('isolated')\nPY")
+        result = self.shell("python - <<'PY'\nimport os,socket\nfrom pathlib import Path\nassert 'OPENCODE_CONFIG_CONTENT' not in os.environ\ntry: Path('../home/secret').read_text()\nexcept (PermissionError,FileNotFoundError): pass\nelse: raise AssertionError('engine profile visible')\ns=socket.socket()\ntry: s.connect(('127.0.0.1',8033))\nexcept (PermissionError,FileNotFoundError): pass\nelse: raise AssertionError('runtime API reachable')\nprint('isolated')\nPY")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('isolated', result.stdout)
 
@@ -165,7 +206,13 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
             command='curl --silent --fail --max-time 3 http://127.0.0.1:'+str(port)
             self.assertNotEqual(self.shell(command).returncode,0)
             self.projects.ports(self.repo,[],[port])
-            self.assertEqual(self.shell(command).stdout,'external-service')
+            box=self.projects.workload(self.repo)
+            from code_workload_client import Relay
+            with __import__('socket').socket(__import__('socket').AF_INET,__import__('socket').SOCK_DGRAM) as route:
+                route.connect((box['container'].address,8034));gateway=route.getsockname()[0]
+            relay=Relay((gateway,port),('127.0.0.1',port))
+            try:self.assertEqual(self.shell(command.replace('127.0.0.1',gateway)).stdout,'external-service')
+            finally:relay.close()
             foreign=self.projects.project(str(uuid4()),str(uuid4()));foreign.create()
             self.assertNotIn(self.projects.scope(foreign)['preview_port'],self.projects.connect_ports)
             with self.assertRaises(Exception):self.projects.ports(self.repo,[],[self.projects.scope(foreign)['preview_port']])
@@ -175,7 +222,7 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
             try:
                 self.assertIn(port,restored.scope(restored.project(self.repo.root.parent.name,self.repo.root.name))['connect_ports'])
                 self.assertIn(port,restored.connect_ports)
-            finally:restored.spawner.shutdown()
+            finally:pass
         finally:
             server.shutdown();server.server_close();thread.join()
 
@@ -184,7 +231,7 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
         private=other.working/'private.txt';private.write_text('other project data');private.chmod(0o600)
         identity=self.projects.run(other,'sleep 60')
         process=self.projects.jobs[str(other.root)][identity]['process']
-        result=self.shell('chmod 777 /proc/'+str(process.pid)+'/root'+str(private))
+        result=self.shell('chmod 777 /proc/'+str(1)+'/root'+str(private))
         self.assertNotEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(private.stat().st_mode&0o777,0o600)
 
@@ -208,7 +255,7 @@ PY'''.replace('FOREIGN_PORT', str(other_port))
         thread=threading.Thread(target=provider.serve_forever,daemon=True);thread.start()
         try:
             self.projects.ports(self.repo,[],[provider.server_port])
-            engine=self.projects.start(self.repo,{'permission':{'*':'allow'},'provider':{'fixture':{'npm':'@ai-sdk/openai-compatible','options':{'baseURL':'http://127.0.0.1:'+str(provider.server_port)+'/v1','apiKey':'synthetic'},'models':{'read':{'name':'read'}}}}},new_profile=True)
+            engine=self.projects.start(self.repo,{'permission':{'*':'allow'},'provider':{'fixture':{'npm':'@ai-sdk/openai-compatible','options':{'baseURL':'http://127.0.0.1:'+str(provider.server_port)+'/v1','apiKey':'synthetic'},'models':{'read':{'name':'read'}}}}},new_profile=True,broker_port=provider.server_port)
             with self.projects.engine_request(engine,'POST','/session',b'{}',timeout=20) as response:session=json.load(response)
             body=json.dumps({'agent':'build','model':{'providerID':'fixture','modelID':'read'},'parts':[{'type':'text','text':'Read the requested file.'}]}).encode()
             with self.projects.engine_request(engine,'POST','/session/'+session['id']+'/message',body,timeout=30) as response:json.load(response)

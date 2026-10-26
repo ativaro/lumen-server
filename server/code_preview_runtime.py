@@ -15,10 +15,10 @@ class RawResponse(http.client.HTTPResponse):
         self.fp = socket.makefile('rb', buffering=0)
 
 
-def serve(handler, repo, url):
-    engine = handler.server.projects.scope(repo)
+def serve(handler, repo, url, *, local_port=None):
+    engine = handler.server.projects.scope(repo) if local_port is None else {'preview_port':local_port,'ports':{}}
     port = engine['preview_port']
-    path = '/' + '/'.join(url.path.split('/')[5:])
+    path = '/' + '/'.join(url.path.split('/')[5 if local_port is None else 3:])
     if path.startswith('/_lumen/services/'):
         pieces = path.split('/', 4)
         if len(pieces) < 4 or pieces[3] not in engine['ports']:
@@ -37,7 +37,15 @@ def serve(handler, repo, url):
         headers['Authorization'] = value
     if websocket:
         headers.update(Upgrade='websocket', Connection='Upgrade')
-    upstream = http.client.HTTPConnection('127.0.0.1', port, timeout=30)
+    if local_port is None:
+        box=handler.server.projects.workload(repo)
+        address=box['container'].address
+        path='/preview/'+str(port)+path
+        if value:=headers.pop('Authorization',None):headers['X-Lumen-App-Authorization']=value
+        headers['Authorization']='Bearer '+box['token']
+        port=8034
+    else:address='127.0.0.1'
+    upstream = http.client.HTTPConnection(address, port, timeout=30)
     if websocket:
         upstream.response_class = RawResponse
     try:
@@ -72,7 +80,7 @@ def serve(handler, repo, url):
                 handler.wfile.flush()
     except (ConnectionError,socket.timeout):
         if getattr(handler,'streaming',False):return
-        running=any(job['process'].poll() is None for job in handler.server.projects.jobs.get(str(repo.root),{}).values())
+        running=any(job['process'].poll() is None for job in (handler.server.projects.jobs.get(str(repo.root),{}) if local_port is None else handler.server.jobs.items).values())
         message='Deine App startet …' if running else 'Der App-Server läuft nicht.'
         detail='Diese Ansicht öffnet sich automatisch, sobald der Server bereit ist.' if running else 'Die Ausgabe findest du im Code-Fenster unter Prozesse.'
         raw=('<!doctype html><html lang="de"><head><meta charset="utf-8">'

@@ -1,7 +1,6 @@
 """Project runtime service. No database, account configuration or service keys are mounted."""
 import base64
 from contextlib import contextmanager
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,9 +24,13 @@ from uuid import UUID,uuid4
 from fastapi import HTTPException
 try:
     from .code_repository import Repository
+    from .code_containers import Containers
+    from .code_workload_client import Process, Relay, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
     from code_repository import Repository
+    from code_containers import Containers
+    from code_workload_client import Process, Relay, request as workload_request
     from code_runtime_auth import token as runtime_token
 
 
@@ -49,12 +52,38 @@ class Projects:
             self.connect_ports.update(json.loads(saved.read_text()))
         self.publications = {}
         self.lock = threading.RLock()
-        # Linux parent-death signals follow the spawning thread, not just its process.
-        self.spawner = ThreadPoolExecutor(max_workers=1, thread_name_prefix='project-parent')
+        self.boxes = {}
+        self.control = None
 
-    def spawn(self, command, log):
-        return self.spawner.submit(subprocess.Popen, command, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=log).result()
+    def containers(self):
+        if self.control is None:self.control = Containers(self.root)
+        return self.control
+
+    def workload(self, repo, *, mode='build'):
+        key=(str(repo.root),mode)
+        box=self.boxes.get(key)
+        if box and box['container'].poll() is None:return box
+        token=secrets.token_urlsafe(32)
+        controller_token=secrets.token_urlsafe(32)
+        environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8',
+            'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
+            'LUMEN_CODE_WORKLOAD_TOKEN':token,'LUMEN_CODE_WORKLOAD_CONTROLLER_TOKEN':controller_token,
+            'LUMEN_CODE_CONNECT_PORTS':json.dumps(self.scope(repo)['connect_ports']),
+            'LUMEN_CODE_WORKLOAD_POLICY':json.dumps(dict(ports=self.scope(repo)['ports'],connect=self.scope(repo)['connect_ports']))}
+        container=self.containers().create(repo.root,
+            ['/usr/local/bin/python','/runner/code_workload.py'],environment,mode=mode)
+        box=dict(container=container,token=token,controller_token=controller_token)
+        self.boxes[key]=box
+        deadline=time.monotonic()+30
+        while container.poll() is None and time.monotonic()<deadline:
+            try:
+                workload_request(box,'GET','/health');return box
+            except OSError:time.sleep(.1)
+        container.terminate()
+        raise HTTPException(503,'Der Projektcontainer konnte nicht starten.')
+
+    def address(self, repo):
+        return self.workload(repo)['container'].address
 
     def scope(self, repo):
         with self.lock:
@@ -81,13 +110,14 @@ class Projects:
             if connect is not None:
                 if not isinstance(connect,list) or any(type(port) is not int or not 1<=port<=65535 for port in connect):
                     raise HTTPException(422,'Ungültige Verbindungsports.')
-                if any(port in {8000,8033}|self.allocated_ports for port in connect):
+                if any(port in {8000,8033,8034}|self.allocated_ports for port in connect):
                     raise HTTPException(409,'Dieser Port ist für eine interne Lumen-Verbindung oder ein privates Projekt reserviert.')
                 selected=sorted(set(scope['connect_ports'])|set(connect))
                 temporary=repo.root/('.connect-'+secrets.token_hex(16))
                 temporary.write_text(json.dumps(selected));temporary.replace(repo.root/'.connect-ports.json')
                 scope['connect_ports']=selected
                 self.connect_ports.update(selected)
+                if self.control:self.control.policy(repo.root,selected)
             ports = scope['ports']
             changed = False
             for name in names:
@@ -98,21 +128,27 @@ class Projects:
                 temporary = repo.root / ('.ports-' + secrets.token_hex(16))
                 temporary.write_text(json.dumps(sorted(ports)))
                 temporary.replace(repo.root / '.ports.json')
+            for key,box in self.boxes.items():
+                if key[0]==str(repo.root):
+                    workload_request(box,'POST','/policy',dict(ports=ports,connect=scope['connect_ports']),trusted=True)
             return dict(ports)
 
     def reconcile(self, stop):
         stopped = {str(self.project(actor, identity).root) for actor,identity in stop}
         with self.lock:
-            for root in set(self.engines) | set(self.jobs) | set(self.scopes):
+            for root in set(self.engines) | set(self.jobs) | set(self.scopes) | {key[0] for key in self.boxes}:
                 if root not in stopped:
                     continue
                 if engine := self.engines.pop(root, None):
-                    self.stop(engine['process'])
+                    self.stop_engine(engine)
                     self.allocated_ports.discard(engine['port'])
-                for job in self.jobs.get(root, {}).values():
+                for job in self.jobs.pop(root, {}).values():
                     self.stop(job['process'])
+                for key in list(self.boxes):
+                    if key[0]==root:self.boxes.pop(key)['container'].terminate()
                 if scope := self.scopes.pop(root, None):
                     self.allocated_ports.difference_update(scope['ports'].values())
+                if self.control:self.control.cleanup(Path(root))
 
     def archive(self, repo, path, *, include_git=False):
         if path != '.':
@@ -123,22 +159,20 @@ class Projects:
                    '--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime',
                    *([] if include_git else ['--exclude=.git']),
                    '-C', str(repo.working if path == '.' else repo.working / path), '-cf', '-', '.']
-        with tempfile.TemporaryFile() as errors:
-            process = subprocess.Popen(self.command(repo.root, repo.working,
-                ['/usr/local/bin/python', '/runner/code_shell.py', '-c', shlex.join(command)], mode='plan',
-                env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'plan',
-                     'PORT': str(self.scope(repo)['preview_port'])}),
-                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors)
-            try:
-                while chunk := process.stdout.read(65536):
-                    yield chunk
-                if process.wait() != 0:
-                    errors.seek(0)
-                    raise HTTPException(409, 'App-Ordner konnte nicht vollständig geprüft werden: ' + errors.read().decode(errors='replace'))
-            finally:
-                process.stdout.close()
-                if process.poll() is None:
-                    self.stop(process)
+        box=self.workload(repo,mode='plan')
+        import http.client
+        connection=http.client.HTTPConnection(box['container'].address,8034,timeout=30)
+        connection.request('POST','/stream',json.dumps(dict(command=shlex.join(command),directory=str(repo.working),
+            ports=self.scope(repo)['ports'],connect=[])).encode(),
+            {'Authorization':'Bearer '+box['token'],'Content-Type':'application/json'})
+        try:
+            response=connection.getresponse()
+            if response.status!=200:raise HTTPException(409,'Der App-Ordner konnte nicht gelesen werden.')
+            identity=response.getheader('X-Lumen-Job')
+            while chunk:=response.read1(65536):yield chunk
+            status=workload_request(box,'GET','/jobs/'+identity)
+            if status['exit_code']!=0:raise HTTPException(409,'Der App-Ordner konnte nicht vollständig geprüft werden.')
+        finally:connection.close()
 
     def publish(self, repo, target, payload):
         with self.lock:
@@ -178,50 +212,21 @@ class Projects:
             raise HTTPException(422, 'Ungültige gespeicherte Fassung.')
         return Repository(folder, execute=self.execute, saved_head=saved_head)
 
-    def command(self, root, cwd, args, *, adopt=False, env=None, mode='build', profile=None):
-        root, cwd = Path(root), Path(cwd)
-        if not cwd.is_relative_to(root) or not root.resolve().is_relative_to(self.root.resolve()):
-            raise HTTPException(403, 'Das Kommando gehört nicht zu diesem Projekt.')
-        binary = shutil.which('bwrap')
-        if not binary:
-            raise HTTPException(503, 'Die isolierte Projektlaufzeit fehlt.')
-        environment = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8',
-                       'HOME': str(root / 'home'), 'TMPDIR': str(root / 'tmp'),
-                       'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
-                       'GIT_TERMINAL_PROMPT': '0', **(env or {})}
-        environment['LUMEN_CODE_CONNECT_PORTS']=json.dumps(self.scopes.get(str(root),{}).get('connect_ports',[]))
-        for name in ('home', 'tmp', 'shell-home', 'shell-tmp'):
-            (root / name).mkdir(mode=0o700, exist_ok=True)
-        command = [binary, '--unshare-all', '--share-net', '--die-with-parent', '--new-session',
-                   '--cap-drop', 'ALL', '--ro-bind', '/usr', '/usr', '--ro-bind', '/lib', '/lib',
-                   '--ro-bind-try', '/lib64', '/lib64', '--symlink', 'usr/bin', '/bin',
-                   '--ro-bind', '/etc/ssl', '/etc/ssl', '--ro-bind', '/etc/resolv.conf', '/etc/resolv.conf',
-                   '--ro-bind', '/etc/hosts', '/etc/hosts', '--ro-bind', '/proc', '/proc', '--dev', '/dev',
-                   '--ro-bind', str(Path(__file__).parent), '/runner']
-        if profile is None:
-            command += ['--bind' if adopt else '--ro-bind', str(root), str(root)]
-        else:
-            # Native file tools must never see other conversations or the saved Git store.
-            command += ['--dir', str(root), '--ro-bind', str(root/'working'), str(root/'working'),
-                        '--bind', str(profile), str(profile)]
-        if not adopt:
-            writable = (['shell-home', 'shell-tmp'] if profile else ['home', 'tmp', 'shell-home', 'shell-tmp']) + (['working'] if mode == 'build' else [])
-            for path in (root / name for name in writable):
-                command += ['--bind', str(path), str(path)]
-        command += ['--chdir', str(cwd), '--clearenv']
-        for key, value in environment.items():
-            command += ['--setenv', key, value]
-        return command + ['--', *args]
-
     def execute(self, args, cwd, *, adopt=False, env=None):
-        cwd = Path(cwd)
-        root = cwd if cwd.parent.parent == self.root else cwd.parent
-        process = subprocess.run(self.command(root, cwd,
-                                 ['/usr/local/bin/python', '/runner/code_exec.py', str(root), *args[1:]], adopt=adopt, env=env),
-                                 stdin=subprocess.DEVNULL, capture_output=True)
-        if process.returncode:
-            raise HTTPException(409, 'Der Git-Vorgang wurde nicht abgeschlossen.')
+        # Only controller-authored Git commands use the private bare store. User .git
+        # configuration is never loaded; project commands run in workload containers.
+        environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/nonexistent',
+            'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_TERMINAL_PROMPT':'0',
+            **(env or {})}
+        process=subprocess.run([args[0],'-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',
+            '-c','protocol.allow=never','-c','protocol.https.allow=always',*args[1:]],cwd=cwd,
+            env=environment,stdin=subprocess.DEVNULL,capture_output=True)
+        if process.returncode:raise HTTPException(409,'Der Git-Vorgang wurde nicht abgeschlossen.')
         return process.stdout
+
+    def stop_engine(self, engine):
+        engine['process'].terminate()
+        for relay in engine.get('relays',[]):relay.close()
 
     def sessions(self, repo):
         path = repo.root / '.sessions.json'
@@ -262,13 +267,8 @@ class Projects:
                 return previous
             if previous and previous['process'].poll() is None:
                 self.remember(repo, previous)
-                previous['process'].terminate()
-                try:
-                    previous['process'].wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    previous['process'].kill()
-                    previous['process'].wait()
             if previous:
+                self.stop_engine(previous)
                 self.allocated_ports.discard(previous['port'])
             port = self.allocate_port()
             scope['mode'] = mode
@@ -292,13 +292,39 @@ class Projects:
                 'XDG_STATE_HOME': str(profile / 'state'),
                 'XDG_CACHE_HOME': str(profile / 'cache')}
             (profile/'tmp').mkdir(mode=0o700, exist_ok=True)
-            command = self.command(repo.root, repo.working,
-                ['/usr/local/bin/python', '/runner/code_engine.py', str(repo.root), str(port),
-                 str(broker_port) if broker_port else '', str(model_port) if model_port else ''], env=environment, mode=mode, profile=profile)
-            with (repo.root / 'engine.log').open('ab', buffering=0) as log:
-                process = self.spawn(command, log)
-            value = dict(process=process, port=port, preview_port=preview_port, password=password,
-                         fingerprint=fingerprint, mode=mode, profile=profile, session_id=session_id)
+            box=self.workload(repo,mode=mode)
+            # A loopback broker remains private in the API/worker network namespace.
+            # Only this authenticated task endpoint is relayed onto a project network.
+            relays=[]
+            if broker_port:
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as route:
+                    route.connect((box['container'].address,8034));gateway=route.getsockname()[0]
+                relay=Relay((gateway,broker_port),('127.0.0.1',broker_port));relays.append(relay)
+                configuration=json.loads(json.dumps(configuration))
+                def relocated(url):
+                    parsed=urllib.parse.urlsplit(url)
+                    return urllib.parse.urlunsplit(parsed._replace(netloc=gateway+':'+str(broker_port))) if parsed.hostname=='127.0.0.1' and parsed.port==broker_port else url
+                for provider in configuration.get('provider',{}).values():
+                    options=provider.get('options',{})
+                    if 'baseURL' in options:options['baseURL']=relocated(options['baseURL'])
+                mcp=configuration.get('mcp',{}).get('lumen')
+                if mcp:
+                    mcp['url']=relocated(mcp['url'])
+                    # Preserve the broker's loopback Host check across the private relay.
+                    mcp.setdefault('headers',{})['Host']='127.0.0.1:'+str(broker_port)
+                environment['OPENCODE_CONFIG_CONTENT']=json.dumps(configuration)
+            environment.update(LUMEN_CODE_WORKLOAD_URL='http://'+box['container'].address+':8034',
+                LUMEN_CODE_WORKLOAD_TOKEN=box['token'],LUMEN_CODE_CONNECT_PORTS=json.dumps(scope['connect_ports']))
+            try:
+                process=self.containers().create(repo.root,
+                    ['/usr/local/bin/python','/runner/code_engine.py',str(repo.root),str(port),
+                     str(broker_port) if broker_port else '',str(model_port) if model_port else ''],
+                    environment,mode=mode,profile=profile)
+            except BaseException:
+                for relay in relays:relay.close()
+                raise
+            value=dict(process=process,port=port,preview_port=preview_port,password=password,
+                fingerprint=fingerprint,mode=mode,profile=profile,session_id=session_id,relays=relays)
             self.engines[str(repo.root)] = value
         deadline = time.monotonic() + 60
         while process.poll() is None and time.monotonic() < deadline:
@@ -310,6 +336,7 @@ class Projects:
         if process.poll() is None:
             process.kill()
             process.wait()
+        self.stop_engine(value)
         raise HTTPException(503, 'OpenCode konnte in der Projektlaufzeit nicht starten.')
 
     def engine(self, repo):
@@ -321,7 +348,7 @@ class Projects:
     def engine_request(self, engine, method, path, body=None, headers=None, timeout=None):
         # No caller-selected origin, directory header or upstream authentication reaches OpenCode.
         auth = base64.b64encode(('opencode:' + engine['password']).encode()).decode()
-        request = urllib.request.Request('http://127.0.0.1:' + str(engine['port']) + path,
+        request = urllib.request.Request('http://' + engine['process'].address + ':' + str(engine['port']) + path,
             data=body, method=method, headers={'Authorization': 'Basic ' + auth,
                 'Content-Type': 'application/json', **(headers or {})})
         return urllib.request.urlopen(request, timeout=timeout)
@@ -337,12 +364,13 @@ class Projects:
         logs = repo.root / 'jobs'
         logs.mkdir(mode=0o700, exist_ok=True)
         path = logs / (identity + '.log')
-        with path.open('wb', buffering=0) as log:
-            process = self.spawn(self.command(repo.root, repo.working,
-                ['/usr/local/bin/python', '/runner/code_shell.py', '-c', command],
-                env={'LUMEN_CODE_DIRECTORY': str(repo.working), 'LUMEN_CODE_MODE': 'build',
-                     'LUMEN_CODE_PORTS': json.dumps(engine['ports']),
-                     'PORT': str(engine['preview_port'])}), log)
+        log=path.open('ab',buffering=0)
+        box=self.workload(repo)
+        try:
+            value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working),
+                ports=engine['ports'],connect=engine['connect_ports']))
+            process=Process(box,value['id'],log,close_log=True)
+        except BaseException:log.close();raise
         value = dict(id=identity, command=command, process=process, path=path)
         self.jobs.setdefault(str(repo.root), {})[identity] = value
         return identity
@@ -354,7 +382,7 @@ class Projects:
         return value
 
     def stop(self, process):
-        if process.poll() is None:
+        if isinstance(process,Process) or process.poll() is None:
             process.terminate()
             try:
                 process.wait(timeout=5)
@@ -459,10 +487,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(200, dict(id=self.server.projects.run(repo, payload['command'])))
             scope = self.server.projects.scope(repo)
             with socket.socket() as handle:
-                if handle.connect_ex(('127.0.0.1', scope['preview_port'])) == 0:
+                if handle.connect_ex((self.server.projects.address(repo), scope['preview_port'])) == 0:
                     return self.json(200, dict(ready=True))
             if (repo.working / 'index.html').is_file() and not (repo.working / 'package.json').exists():
-                return self.json(200, dict(id=self.server.projects.run(repo, 'python -m http.server "$PORT" --bind 127.0.0.1')))
+                return self.json(200, dict(id=self.server.projects.run(repo, 'python -m http.server "$PORT" --bind 0.0.0.0')))
             raise HTTPException(409, 'Bitte zuerst den Entwicklungsserver über Prozesse auf $PORT starten.')
         if action == 'snapshot' and self.command == 'POST':
             payload = json.loads(b''.join(self.chunks()))
@@ -537,6 +565,7 @@ class Handler(BaseHTTPRequestHandler):
             offset = int(query.get('offset', ['0'])[0])
             if offset < 0:
                 raise HTTPException(422, 'Ungültige Ausgabeposition.')
+            job['process'].poll()
             with job['path'].open('rb') as log:
                 log.seek(offset)
                 output = log.read(65536)
@@ -633,25 +662,22 @@ def main():
     os.umask(0o077)
     root = Path(os.environ['LUMEN_CODE_ROOT'])
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    import fcntl
+    controller_lock=os.open(root/'.controller.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    fcntl.flock(controller_lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     token = runtime_token()
     if len(token) < 32:
         raise RuntimeError('A private runtime token is required')
-    with tempfile.TemporaryDirectory(prefix='.runtime-check-',dir=root) as directory:
-        probe=Projects(directory)
-        try:
-            repo=probe.project(str(uuid4()),str(uuid4()))
-            repo.create()
-            for mode,command,success in [('build','printf ready > check.txt && node -e ""',True),
-                    ('plan','test "$(cat check.txt)" = ready',True),('plan','echo forbidden > check.txt',False)]:
-                result=subprocess.run(probe.command(repo.root,repo.working,
-                    ['/usr/local/bin/python','/runner/code_shell.py','-c',command],mode=mode,
-                    env={'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
-                         'PORT':str(probe.scope(repo)['preview_port'])}),capture_output=True,timeout=30)
-                if (result.returncode==0)!=success:raise RuntimeError('Project isolation preflight failed')
-            if (repo.working/'check.txt').read_text()!='ready':raise RuntimeError('Read-only isolation failed')
-        finally:probe.spawner.shutdown()
     server = ThreadingHTTPServer(('127.0.0.1', int(os.environ.get('LUMEN_CODE_RUNTIME_PORT', '8033'))), Handler)
     server.token, server.projects = token, Projects(root)
+    server.projects.containers().cleanup()
+    import signal
+    def shutdown(*_):
+        for engine in list(server.projects.engines.values()):server.projects.stop_engine(engine)
+        for box in list(server.projects.boxes.values()):box['container'].terminate()
+        server.projects.containers().cleanup()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM,shutdown)
     server.serve_forever()
 
 

@@ -73,22 +73,30 @@ services:
     logging: *logs
     init: true
     user: '10001:10001'
+    group_add: ['${LUMEN_DOCKER_GID:?Run the Lumen installer first}']
     network_mode: service:api
     depends_on:
       api: {condition: service_healthy}
     environment:
       LUMEN_CODE_ROOT: /code-projects
+      LUMEN_CODE_BACKEND: docker
+      LUMEN_CODE_EXECUTION_IMAGE: ${LUMEN_CODE_RUNTIME_IMAGE:?}
+      LUMEN_CODE_INSTALLATION: ${COMPOSE_PROJECT_NAME:-lumen-server}
+      LUMEN_CODE_MEMORY_BYTES: ${LUMEN_CODE_MEMORY_BYTES:-4294967296}
+      LUMEN_CODE_CPUS: ${LUMEN_CODE_CPUS:-4}
+      LUMEN_CODE_PIDS: ${LUMEN_CODE_PIDS:-4096}
       LUMEN_CODE_RUNTIME_TOKEN_FILE: /runtime-key/token
     volumes:
+      - {type: bind, source: '${LUMEN_DOCKER_SOCKET:-/var/run/docker.sock}', target: /var/run/docker.sock, read_only: true, bind: {create_host_path: false}}
       - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app/code-projects', target: /code-projects, bind: {create_host_path: false}}
       - {type: bind, source: '${LUMEN_INSTALL_ROOT:?}/app/code-runtime', target: /runtime-key, read_only: true, bind: {create_host_path: false}}
     read_only: true
     tmpfs: ['/tmp:mode=1777,size=1g']
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true, seccomp=unconfined]
+    security_opt: [no-new-privileges:true]
     pids_limit: ${LUMEN_CODE_PIDS:-4096}
-    mem_limit: ${LUMEN_CODE_MEMORY:-4g}
-    cpus: ${LUMEN_CODE_CPUS:-4}
+    mem_limit: 512m
+    cpus: 1
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; from code_runtime_auth import token; r=urllib.request.Request('http://127.0.0.1:8033/health',headers={'Authorization':'Bearer '+token()}); urllib.request.urlopen(r,timeout=3)"]
       interval: 10s
