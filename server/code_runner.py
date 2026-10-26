@@ -233,14 +233,14 @@ class Projects:
         return json.loads(path.read_text()) if path.exists() else {}
 
     def remember(self, repo, engine, *, created=None):
+        if created is not None:
+            engine['session_id'] = created['id']
+        identity = engine.get('session_id')
+        if identity is None:
+            return
+        with self.engine_request(engine, 'GET', '/session/'+identity, timeout=10) as response:
+            session = json.load(response)
         with self.lock:
-            if created is not None:
-                engine['session_id'] = created['id']
-            identity = engine.get('session_id')
-            if identity is None:
-                return
-            with self.engine_request(engine, 'GET', '/session/'+identity) as response:
-                session = json.load(response)
             index = self.sessions(repo)
             index[identity] = dict(info=session, profile=engine['profile'].name)
             temporary = repo.root / ('.sessions-' + secrets.token_hex(16))
@@ -592,9 +592,6 @@ class Handler(BaseHTTPRequestHandler):
             projects = self.server.projects
             if parts[4:] == ['session']:
                 if self.command == 'GET':
-                    active = projects.engines.get(str(repo.root))
-                    if active and active['process'].poll() is None:
-                        projects.remember(repo, active)
                     sessions = [v['info'] for v in projects.sessions(repo).values()]
                     sessions.sort(key=lambda v:v['time']['updated'], reverse=True)
                     limit = int(query.get('limit', [str(len(sessions))])[0])
@@ -612,8 +609,6 @@ class Handler(BaseHTTPRequestHandler):
             info = projects.session(repo,session)
             active = projects.engines.get(str(repo.root))
             if parts[4] == 'session' and len(parts)==6 and self.command == 'GET':
-                if active and active['profile'].name == info['profile'] and active['process'].poll() is None:
-                    projects.remember(repo, active)
                 return self.json(200,projects.session(repo,session)['info'])
             if active and active['profile'].name != info['profile'] and active.get('busy'):
                 raise HTTPException(409,'OpenCode arbeitet noch in einem anderen Gespräch.')

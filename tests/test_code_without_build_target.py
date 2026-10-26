@@ -69,3 +69,25 @@ def test_engine_starts_in_existing_service_without_workload_or_inherited_secrets
     assert 'LUMEN_CODE_WORKLOAD_URL' not in kwargs['env']
     assert json.loads(kwargs['env']['OPENCODE_CONFIG_CONTENT'])['permission']['bash']=='deny'
     assert engine['process'].address=='127.0.0.1'
+
+
+def test_slow_engine_metadata_never_blocks_project_operations(project):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+    projects,repo=project
+    entered=threading.Event();release=threading.Event()
+    class Response(io.BytesIO):
+        def read(self,*args):
+            entered.set();assert release.wait(3)
+            return super().read(*args)
+    engine=dict(session_id='ses_saved',profile=repo.root/'profiles'/'own')
+    info=dict(id='ses_saved',time=dict(updated=1))
+    with patch.object(projects,'engine_request',return_value=Response(json.dumps(info).encode())) as request:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            remember=pool.submit(projects.remember,repo,engine)
+            assert entered.wait(1)
+            try:
+                assert pool.submit(projects.scope,repo).result(timeout=.5)['mode']=='build'
+            finally:release.set()
+            remember.result(timeout=1)
+    assert request.call_args.kwargs['timeout']==10
