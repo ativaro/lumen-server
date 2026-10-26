@@ -50,7 +50,7 @@ def owned(db, identity, user):
 
 
 def public(row):
-    return {k: row[k] for k in ("id", "title", "target_id", "path")}
+    return {k: row[k] for k in ("id", "title", "target_id", "path", "revision", "checked_at", "connection_error")}
 
 
 def credentials(row):
@@ -130,6 +130,7 @@ def accounts(user=Depends(current_user)):
 @router.delete("/accounts/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar-account-edit:" + str(identity),))
         owned(db, identity, user)
         db.execute("UPDATE calendar_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
         db.execute(
@@ -217,7 +218,7 @@ class Proposal(BaseModel):
 
 def public_proposal(row):
     return {
-        **{k: row[k] for k in ("id", "account_id", "state", "created", "expires")},
+        **{k: row[k] for k in ("id", "account_id", "state", "created", "expires", "detail")},
         **{k: row["payload"][k] for k in ("before", "after")},
     }
 

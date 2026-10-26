@@ -100,3 +100,4 @@
 .inbox-app .li-mail-search form{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:nowrap;margin:0}
 .inbox-app .li-mail-search .li-search{max-width:none;margin:0;min-width:120px}.li-mail-search form>button{flex-shrink:0}
 @media(max-width:600px){.inbox-app[data-detail=true][data-view=mail] .li-nav,.inbox-app[data-detail=true][data-view=mail] .li-mail-tools,.inbox-app[data-detail=true][data-view=mail] .li-mail-search,.inbox-app[data-detail=true][data-view=mail] .li-selection{display:none}.inbox-app[data-detail=true][data-view=mail] .li-mail-columns{border-top:0}}
+.li-mail-images{margin-top:24px;display:grid;gap:12px}.li-mail-images img{max-width:100%;height:auto;object-fit:contain}

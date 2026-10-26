@@ -277,6 +277,8 @@ app.include_router(services_router)
 
 app.include_router(inbox_router)
 app.include_router(calendar_router)
+from .calendar_accounts import router as calendar_accounts_router
+app.include_router(calendar_accounts_router)
 from .calendar_shared import router as shared_calendar_router
 from .inbox_organization import router as inbox_organization_router
 from .inbox_messages import router as inbox_messages_router

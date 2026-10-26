@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import UUID, uuid4, uuid5
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from urllib.parse import quote
 from pathlib import PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -495,8 +495,29 @@ def attachment(
         raise HTTPException(400, "Ungültige Anhangkennung.")
     value = read_mail(identity, user, uid=uid, validity=validity, attachment=part, folder=folder)
     name = PurePosixPath(value["name"].replace("\\", "/")).name or "attachment"
-    return Response(
-        value["data"],
+    with connection(user["id"]) as db:
+        row=owned(db,identity,user)
+        cfg=credentials(row)
+    def check():
+        with connection(user["id"]) as db:
+            owned(db,identity,user)
+            target(row["imap_target"],"imap")
+    stream=mail_transport.stream_attachment(target(row["imap_target"],"imap"),cfg,uid,validity,folder,value,check)
+    try:
+        first=next(stream,b"")
+    except HTTPException:
+        raise
+    except Exception:
+        stream.close()
+        raise HTTPException(502,"Der Anhang konnte nicht geladen werden.") from None
+    def content():
+        try:
+            yield first
+            yield from stream
+        finally:
+            stream.close()
+    return StreamingResponse(
+        content(),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),

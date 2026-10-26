@@ -14,6 +14,7 @@ import socket
 import ssl
 import threading
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 from fastapi import HTTPException
 from .service_access import resolve
 
@@ -45,7 +46,7 @@ class BoundedIMAP(imaplib.IMAP4):
 
 
 @contextmanager
-def mail_client(target, username, password):
+def mail_client(target, username, password, *, deadline=DEADLINE):
     host, port = target["host"], target["port"]
     ip = resolve(SimpleNamespace(hostname=host, port=port))
     sock = socket.create_connection((ip, port), timeout=10)
@@ -60,9 +61,10 @@ def mail_client(target, username, password):
         except OSError:
             pass
 
-    timer = threading.Timer(DEADLINE, stop)
-    timer.daemon = True
-    timer.start()
+    timer = threading.Timer(deadline, stop) if deadline else None
+    if timer:
+        timer.daemon = True
+        timer.start()
     try:
         context = ssl.create_default_context()
         if target["tls"] == "ssl":
@@ -88,7 +90,8 @@ def mail_client(target, username, password):
         if expired.is_set():
             raise TimeoutError("Mail request deadline")
     finally:
-        timer.cancel()
+        if timer:
+            timer.cancel()
         try:
             if client:
                 if target["protocol"] == "imap":
@@ -106,8 +109,15 @@ class MailText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.hidden = 0
         self.parts = []
+        self.images = []
 
     def handle_starttag(self, tag, attrs):
+        if tag == "img" and not self.hidden and len(self.images)<20:
+            values=dict(attrs)
+            source=values.get("src") or ""
+            parsed=urlsplit(source)
+            if len(source)<=4000 and parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
+                self.images.append({"src":source,"alt":(values.get("alt") or "")[:500]})
         if tag in ("script", "style"):
             self.hidden += 1
         elif tag in ("br", "p", "div", "li"):
@@ -122,46 +132,13 @@ class MailText(HTMLParser):
             self.parts.append(data)
 
 
-def parsed_message(raw, body=False, attachment=None):
-    if len(raw) > MAX_MAIL:
-        raise ValueError("Message limit")
-    message = BytesParser(policy=policy.default).parsebytes(raw)
-    attachments = [
-        part
-        for part in message.walk()
-        if not part.is_multipart() and (part.get_filename() or part.get_content_disposition() == "attachment")
-    ]
-    if attachment is not None:
-        if not 0 <= attachment < len(attachments):
-            raise HTTPException(404, "Dieser Anhang ist nicht mehr vorhanden.")
-        part = attachments[attachment]
-        return {
-            "data": part.get_payload(decode=True) or b"",
-            "name": str(part.get_filename() or "attachment")[:200],
-        }
-    result = {
-        key: str(message.get(header, ""))[:1000]
-        for key, header in (("subject", "Subject"), ("sender", "From"), ("sent", "Date"), ("to", "To"), ("cc", "Cc"), ("reply_to", "Reply-To"),
-                            ("message_id", "Message-ID"), ("in_reply_to", "In-Reply-To"), ("references", "References"))
-    }
-    if body:
-        part = message.get_body(preferencelist=("plain", "html"))
-        value = str(part.get_content()) if part else ""
-        if part and part.get_content_type() == "text/html":
-            parser = MailText()
-            parser.feed(value)
-            value = "".join(parser.parts)
-        result["body"] = value[:120000]
-        result["truncated"] = len(value) > 120000
-        result["attachments"] = [
-            {
-                "id": index,
-                "name": str(part.get_filename() or "attachment")[:200],
-                "size": len(part.get_payload(decode=True) or b""),
-            }
-            for index, part in enumerate(attachments)
-        ]
-    return result
+def parsed_message(raw):
+    if len(raw)>MAX_MAIL:
+        raise ValueError("Header response limit")
+    message=BytesParser(policy=policy.default).parsebytes(raw)
+    return {key:str(message.get(header,""))[:1000] for key,header in (
+        ("subject","Subject"),("sender","From"),("sent","Date"),("to","To"),("cc","Cc"),
+        ("reply_to","Reply-To"),("message_id","Message-ID"),("in_reply_to","In-Reply-To"),("references","References"))}
 
 
 def folder_name(identity):
@@ -232,6 +209,10 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
             raise ValueError("No stable mailbox identity")
         if validity is not None and version != str(validity):
             raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
+        if uid is not None:
+            from .mail_parts import read
+            value = read(client, uid, attachment)
+            return value if attachment is not None else dict(value,uid=uid,validity=version,folder=folder)
         if uid is None:
             criteria = ["ALL" if before is None else "UID 1:" + str(before - 1)]
             if search:
@@ -248,15 +229,9 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
                 raise ValueError("Invalid message identity")
             ids = sorted(set(v for v in ids if before is None or v < before), reverse=True)
             selected = ids[:30]
-        else:
-            selected, ids = [uid], [uid]
         messages = []
         for identity in selected:
-            section = (
-                f"(UID FLAGS RFC822.SIZE BODY.PEEK[]<0.{MAX_MAIL + 1}>)"
-                if uid
-                else "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
-            )
+            section = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
             status, response = client.uid("fetch", str(identity), section)
             literals = [v for v in response if isinstance(v, tuple)]
             if status != "OK" or not literals:
@@ -271,28 +246,16 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
             found = re.search(rb"\bUID (\d+)", meta, re.I)
             if not found or int(found[1]) != identity:
                 raise ValueError("Mismatched message identity")
-            if uid:
-                size = re.search(rb"\bRFC822.SIZE (\d+)", meta, re.I)
-                if not size or int(size[1]) > MAX_MAIL or len(raw) != int(size[1]):
-                    raise HTTPException(413, "Diese Nachricht ist zu groß. Bitte im Mailprogramm öffnen.")
             messages.append(
                 {
                     "uid": identity,
                     "validity": version,
                     "folder": folder,
                     **({"unread": b"\\Seen" not in imaplib.ParseFlags(meta), "favorite": b"\\Flagged" in imaplib.ParseFlags(meta)} if re.search(rb"\bFLAGS\s*\(", meta, re.I) else {}),
-                    **parsed_message(raw, body=uid is not None, attachment=attachment),
+                    **parsed_message(raw),
                 }
             )
-        return (
-            messages[0]
-            if uid
-            else {
-                "messages": messages,
-                "validity": version,
-                "before": selected[-1] if len(ids) > 30 else None,
-            }
-        )
+        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids)>30 else None}
 
 
 def send(target, cfg, draft, address):
@@ -425,3 +388,16 @@ def arrivals(target, cfg, after, validity=None, limit=30):
                                  **parsed_message(literals[0][1])))
         return dict(messages=messages, validity=version, through=ids[min(len(ids), limit)-1] if ids else after,
                     has_more=len(ids) > limit)
+
+
+def stream_attachment(target, cfg, uid, validity, folder, spec, check):
+    from .mail_parts import stream
+    with mail_client(target,cfg["username"],cfg["password"],deadline=None) as client:
+        if client.select(folder_name(folder),readonly=True)[0]!="OK":
+            raise ValueError("Mailbox unavailable")
+        versions=client.response("UIDVALIDITY")[1]
+        if not versions or not versions[0] or versions[0].decode()!=str(validity):
+            raise HTTPException(409,"Das Postfach wurde erneuert. Bitte neu laden.")
+        for chunk in stream(client,uid,spec):
+            check()
+            yield chunk

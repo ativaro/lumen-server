@@ -24,6 +24,7 @@ type Proposal = {
   after: Appointment;
   state: string;
   expires: string;
+  detail: string;
 };
 const states: Record<string, string> = {
   pending: "Freigabe erforderlich",
@@ -57,9 +58,6 @@ export function CalDAVCalendar({
     [account, setAccount] = useState("");
   const [collections, setCollections] = useState<Collection[]>([]),
     [collection, setCollection] = useState("");
-  const [targets, setTargets] = useState<
-    { id: string; host: string; port: number; protocol: string }[]
-  >([]);
   const [events, setEvents] = useState<Appointment[]>([]),
     [selected, setSelected] = useState<Appointment | null>(null);
   const [proposals, setProposals] = useState<Proposal[]>([]),
@@ -100,13 +98,11 @@ export function CalDAVCalendar({
     }
   }
   async function refresh() {
-    const [a, p, t] = await Promise.all([
+    const [a, p] = await Promise.all([
       api("/calendar/accounts"),
       api("/calendar/proposals"),
-      api("/inbox/targets"),
     ]);
     setAccounts(a);
-    setTargets(t.filter((v: { protocol: string }) => v.protocol === "caldav"));
     setProposals(p);
     setAccount((old) =>
       a.some((v: Account) => v.id === old) ? old : a[0]?.id || "",
@@ -522,121 +518,7 @@ export function CalDAVCalendar({
           )}
         </section>
       </div>
-      <section className="panel inbox-accounts">
-        <details>
-          <summary>{tr("Kalenderkonten verwalten")}</summary>
-          {accounts.map((a) => (
-            <div key={a.id} className="list-row">
-              <strong>{a.title}</strong>
-              <button
-                disabled={busy || !!editing}
-                onClick={() => {
-                  if (
-                    confirm(
-                      tr(
-                        "Kalenderkonto entfernen? Termine beim Anbieter bleiben erhalten.",
-                      ),
-                    )
-                  )
-                    void run(async () => {
-                      await api(
-                        "/calendar/accounts/" + a.id,
-                        undefined,
-                        "DELETE",
-                      );
-                      await refresh();
-                    });
-                }}
-              >
-                {tr("Entfernen")}
-              </button>
-            </div>
-          ))}
-          <p>
-            {tr(
-              "Zugangsdaten werden mit dem separaten Serverschlüssel verschlüsselt gespeichert. Der Serverbetreiber kann sie entschlüsseln.",
-            )}
-          </p>
-          {!targets.length && (
-            <p>
-              {tr(
-                "Erlaube zuerst einen CalDAV-Server unter Konten · Administration (HTTPS, Port 443).",
-              )}
-            </p>
-          )}
-          <form
-            className="inbox-account-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.currentTarget;
-              const values = Object.fromEntries(new FormData(form));
-              void run(async () => {
-                await api("/calendar/accounts", {
-                  ...values,
-                  id: crypto.randomUUID(),
 
-                  store_credentials: true,
-                });
-                form.reset();
-                await refresh();
-              });
-            }}
-          >
-            <label>
-              {tr("Name")}
-              <input name="title" required maxLength={100} />
-            </label>
-            <label>
-              {tr("Freigegebenen Server wählen")}
-              <select name="target_id" required>
-                {targets.map((t) => (
-                  <option value={t.id} key={t.id}>
-                    {t.host}:{t.port}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              {tr("Kalenderpfad")}
-              <input name="path" required defaultValue="/" maxLength={2000} />
-            </label>
-            <p className="muted">
-              {tr(
-                "Verwende den direkten CalDAV-Pfad deines Anbieters. Weiterleitungen werden nicht verfolgt.",
-              )}
-            </p>
-            <label>
-              {tr("Benutzername")}
-              <input
-                name="username"
-                required
-                maxLength={300}
-                autoComplete="off"
-              />
-            </label>
-            <label>
-              {tr("Passwort / App-Passwort")}
-              <input
-                name="password"
-                required
-                type="password"
-                maxLength={4000}
-                autoComplete="new-password"
-              />
-            </label>
-            <label className="check">
-              <input type="checkbox" required />
-              {tr("Zugang dauerhaft auf diesem Server speichern.")}
-            </label>
-            <button
-              className="primary"
-              disabled={busy || !!editing || !targets.length}
-            >
-              {tr("Konto speichern")}
-            </button>
-          </form>
-        </details>
-      </section>
     </>
   );
 }

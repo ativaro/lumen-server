@@ -28,8 +28,8 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false }: {
     window.addEventListener("beforeunload", leave); return () => window.removeEventListener("beforeunload", leave);
   }, [dirty]);
   async function refresh() {
-    const a = await api<InboxAccount[]>("/inbox/accounts"); setAccounts(a);
-    setAccount(old => a.some(v => v.id === old) ? old : a[0]?.id || "");
+    const [a,p] = await Promise.all([api<InboxAccount[]>("/inbox/accounts"),api("/inbox/preferences")]); setAccounts(a);
+    setAccount(old => a.some(v => v.id === old) ? old : a.some(v=>v.id===p.default_account)?p.default_account:a[0]?.id || "");
   }
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
   function compose(values: Partial<ComposeIntent> = {}) {
