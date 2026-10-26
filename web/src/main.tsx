@@ -295,8 +295,6 @@ function App() {
   const [taskLimit, setTaskLimit] = useState(100);
   const [routineKind, setRoutineKind] = useState<string | undefined>();
   useLanguage();
-  const [readerOrigin, setReaderOrigin] = useState("conversations");
-  const [readerVisited, setReaderVisited] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
   const [profile, setProfile] = useState<AppProfile | null>(null),
@@ -317,10 +315,6 @@ function App() {
     [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const selectedRef=useRef(selected);selectedRef.current=selected;
-  useEffect(() => {
-    if (page === "reader") setReaderVisited(true);
-    else if (!["conversations", "translate"].includes(page)) setReaderVisited(false);
-  }, [page]);
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
     setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
   }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) || !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
@@ -670,7 +664,7 @@ function App() {
   </section></main>;
   const canCreate = profile.can_create;
   return (
-    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "reader", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
+    <div className={"shell panorama " + (desktop ? "embedded-app " : mobile ? "mobile-app " : "") + (["conversations", "translate"].includes(page) ? "with-context " : "") + (page === "settings" ? "settings-active" : page === "conversations" ? "conversations-active" : "")} data-page={page}>
       {!desktop && !mobile && <VaultRequestPrompt key={profile.user.id} userId={profile.user.id} unlockedScope={unlockedVault} />}
       <a href="#main-content" className="skip-link">
         {tr("Zum Inhalt")}
@@ -689,12 +683,12 @@ function App() {
           <span>Lumen</span>
         </a>
         <AppNavigation items={nav}
-          active={["reader", "translate"].includes(page) ? "conversations" : page === "household" ? "projects" : page === "routines" ? "code" : page}
+          active={page === "reader" ? "files" : page === "translate" ? "conversations" : page === "household" ? "projects" : page === "routines" ? "code" : page}
           select={id => {
             if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); return true; }
             return go(id);
           }} catalog={() => go("apps")}>
-          {["conversations", "reader", "translate"].includes(page) && <RecentConversations key={profile.user.id} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
+          {["conversations", "translate"].includes(page) && <RecentConversations key={profile.user.id} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
             open={task => { if (openConversation(task)) document.querySelector<HTMLElement>(".app-navigation-popover")?.hidePopover(); }}/>}
         </AppNavigation>
         <div className="nav-tools">
@@ -758,7 +752,7 @@ function App() {
       <div className="main">
         {!desktop && <aside className="panorama-rail">
 
-          {["conversations", "reader", "translate"].includes(page) && <div className="panorama-recent">
+          {["conversations", "translate"].includes(page) && <div className="panorama-recent">
             <RecentConversations key={profile.user.id} open={openConversation} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}/>
           </div>}
 
@@ -817,9 +811,8 @@ function App() {
               <AppCatalog go={go} />
             </>
           )}
-          {!desktop && !(mobile && page === "reader") && ["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
+          {!desktop && ["conversations", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
-            <button aria-current={page === "reader" ? "page" : undefined} onClick={() => { setReaderOrigin("conversations"); setPage("reader"); }}>{tr("Reader")}</button>
             <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
           </nav>}
           {!desktop && ["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
@@ -1007,7 +1000,7 @@ function App() {
               initial={jump}
             />
           )}
-          {(page === "files" || page === "reader" && readerOrigin === "files") && <div key={profile.user.id} hidden={page !== "files"}>
+          {(page === "files" || page === "reader") && <div key={profile.user.id} hidden={page !== "files"}>
             <Files
               canCreate={canCreate}
               action={action}
@@ -1021,7 +1014,6 @@ function App() {
                 setPrompt(instruction);
               }}
               openReader={(id) => {
-                setReaderOrigin("files");
                 setJump({ id, kind: "reader" });
                 setPage("reader");
               }}
@@ -1034,7 +1026,7 @@ function App() {
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
               openTask={(task) => { setSelected(task); setPage("tasks"); }} />
           </React.Suspense>}
-          {(page === "reader" || readerVisited && ["conversations", "translate"].includes(page)) && <div hidden={page !== "reader"}>
+          {page === "reader" && <div>
             <React.Suspense
               fallback={<p role="status">{tr("Reader wird geladen …")}</p>}
             >
@@ -1042,10 +1034,10 @@ function App() {
                 key={profile.user.id}
                 canCreate={canCreate}
                 initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
-                backLabel={readerOrigin === "files" ? tr("Zurück zu Drive") : tr("Zurück zum Gespräch")}
+                backLabel={tr("Zurück zu Drive")}
                 back={mobile ? undefined : (id) => {
-                  if (readerOrigin === "files") setJump(id ? { id, kind: "file" } : null);
-                  setPage(readerOrigin);
+                  setJump(id ? { id, kind: "file" } : null);
+                  setPage("files");
                 }}
               />
             </React.Suspense>
