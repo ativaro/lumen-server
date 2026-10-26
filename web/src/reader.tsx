@@ -14,7 +14,7 @@ const PDFReader = lazy(() => import("./pdf-reader"));
 
 export default function Reader({ canCreate, initialId, back, backLabel }: {
   backLabel?: string;
-  canCreate: boolean; initialId?: string; back: (id?: string) => void;
+  canCreate: boolean; initialId?: string; back?: (id?: string) => void;
 }) {
   const [files, setFiles] = useState<ViewFile[]>([]), [selected, setSelected] = useState(initialId ?? "");
   const [chosen, setChosen] = useState<ViewFile | null>(null), [content, setContent] = useState("");
@@ -59,7 +59,7 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
   const sourcePage=position.get("file")===chosen?.id ? Math.max(1,Number(position.get("page"))||1):1;
   const options = chosen && !files.some(f => f.id === chosen.id) ? [chosen, ...files] : files;
   return <section className="lr-shell" aria-label="Lumen Reader">
-    <header className="lr-header"><button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{backLabel || tr("Zurück zum Gespräch")}</button><div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
+    <header className="lr-header">{back && <button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{backLabel || tr("Zurück zum Gespräch")}</button>}<div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
     <div className="lr-toolbar"><label>{tr("Datei")}<select aria-label={tr("Datei im Reader")} value={selected} onChange={e => setSelected(e.target.value)}><option value="">{tr("Datei auswählen")}</option>{options.map(f => <option key={f.id} value={f.id}>{f.name} · {tr("Version")} {f.version}</option>)}</select></label>{kind === "image" && <div className="lr-zoom"><button aria-label={tr("Verkleinern")} disabled={zoom <= 0.5} onClick={() => setZoom(z => z - 0.25)}><ZoomOut size={18}/></button><span>{Math.round(zoom * 100)}%</span><button aria-label={tr("Vergrößern")} disabled={zoom >= 3} onClick={() => setZoom(z => z + 0.25)}><ZoomIn size={18}/></button></div>}</div>
     {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={canCreate}/></div>}
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}

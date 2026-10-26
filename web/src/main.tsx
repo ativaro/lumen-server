@@ -817,7 +817,7 @@ function App() {
               <AppCatalog go={go} />
             </>
           )}
-          {!desktop && ["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
+          {!desktop && !(mobile && page === "reader") && ["conversations", "reader", "translate"].includes(page) && <nav className="inline-actions conversation-tools" aria-label={tr("Gespräche und Werkzeuge")}>
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
             <button aria-current={page === "reader" ? "page" : undefined} onClick={() => { setReaderOrigin("conversations"); setPage("reader"); }}>{tr("Reader")}</button>
             <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
@@ -1043,7 +1043,7 @@ function App() {
                 canCreate={canCreate}
                 initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
                 backLabel={readerOrigin === "files" ? tr("Zurück zu Drive") : tr("Zurück zum Gespräch")}
-                back={(id) => {
+                back={mobile ? undefined : (id) => {
                   if (readerOrigin === "files") setJump(id ? { id, kind: "file" } : null);
                   setPage(readerOrigin);
                 }}
