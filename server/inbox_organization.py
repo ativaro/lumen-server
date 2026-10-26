@@ -1,7 +1,6 @@
 """Private Inbox contacts, preferences and stable message references."""
-from datetime import datetime
 from typing import Literal
-from uuid import UUID, uuid5
+from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,9 +9,9 @@ from psycopg.types.json import Jsonb
 
 from .auth import current_user
 from .db import connection
-from .inbox import task_lock, email_address, owned, read_mail
+from .inbox import task_lock, email_address, owned
 
-router = APIRouter()
+router = APIRouter(prefix="/api/inbox")
 
 
 class Contact(BaseModel):
@@ -81,7 +80,7 @@ def contacts(search: str = Query(default="", max_length=300), after: UUID | None
         task_lock(db, user)
         rows = db.execute(
             """SELECT * FROM inbox_contacts WHERE (%s::uuid IS NULL OR id>%s)
-               AND strpos(lower(payload::text),lower(%s))>0 ORDER BY id LIMIT 201""",
+               AND strpos(lower(concat_ws(' ',payload->>'name',payload->>'email',payload->>'organization',payload->>'phone')),lower(%s))>0 ORDER BY id LIMIT 201""",
             (after, after, search),
         ).fetchall()
         return dict(items=[contact_record(r) for r in rows[:200]],

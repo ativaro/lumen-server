@@ -158,6 +158,7 @@ def authorize(request, user):
     if (request.method, path) == ('GET', '/api/me'):
         return
     if app in ('vault', 'inbox'):
+        from .inbox_routes import ROUTES as inbox_routes
         routes = {
             'vault': {
                 'GET': {'/api/vault/unlock-requests/{identity}',
@@ -176,21 +177,7 @@ def authorize(request, user):
                 'DELETE': {'/api/vault/personal/versions/{identity}', '/api/vault/shared/{identity}/versions/{version}',
                            '/api/vault/assistant/catalogue'},
             },
-            'inbox': {
-                'GET': {'/api/inbox/targets', '/api/inbox/accounts', '/api/inbox/accounts/{identity}/folders',
-                        '/api/inbox/accounts/{identity}/messages', '/api/inbox/accounts/{identity}/messages/{uid}',
-                        '/api/inbox/accounts/{identity}/messages/{uid}/attachments/{part}',
-                        '/api/inbox/drafts', '/api/inbox/tasks', '/api/inbox/tasks/{identity}',
-                        '/api/inbox/tasks/{identity}/content', '/api/calendar/accounts',
-                        '/api/calendar/accounts/{identity}/calendars', '/api/calendar/accounts/{identity}/events',
-                        '/api/calendar/proposals'},
-                'POST': {'/api/inbox/accounts', '/api/inbox/drafts', '/api/inbox/tasks',
-                         '/api/inbox/drafts/{identity}/approve', '/api/inbox/drafts/{identity}/decline',
-                         '/api/calendar/accounts', '/api/calendar/proposals',
-                         '/api/calendar/proposals/{identity}/approve', '/api/calendar/proposals/{identity}/decline'},
-                'PATCH': {'/api/inbox/tasks/{identity}'},
-                'DELETE': {'/api/inbox/accounts/{identity}', '/api/calendar/accounts/{identity}'},
-            },
+            'inbox': inbox_routes,
         }
         if path in routes[app].get(request.method, set()):
             return

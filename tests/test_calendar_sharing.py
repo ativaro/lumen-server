@@ -76,3 +76,25 @@ def test_calendar_validation_and_event_removal():
     assert owner.delete(url + "/events/" + body["id"] + "?revision=2").status_code == 409
     assert owner.delete(url + "/events/" + body["id"] + "?revision=1").status_code == 200
     assert owner.get(url + "/events?start=2026-10-01&end=2026-11-01").json()["items"] == []
+
+
+def test_recurring_calendar_wall_time_multi_day_and_restore():
+    owner, _ = account()
+    cal = owner.post("/api/calendar/local", json=dict(id=str(uuid4()), title="Weekly")).json()
+    path = "/api/calendar/local/" + cal["id"]
+    payload = event_body()
+    payload.update(start="2026-10-20T09:00:00+02:00", end="2026-10-20T10:00:00+02:00",
+                   repeat="weekly", timezone="Europe/Zurich", reminder_minutes=15)
+    assert owner.post(path + "/events", json=payload).status_code == 200
+    response = owner.get(path + "/events?start=2026-10-26&end=2026-11-03")
+    assert response.status_code == 200, response.text
+    events = response.json()["items"]
+    assert len(events) == 1 and events[0]["start"] == "2026-10-27T09:00:00+01:00"
+    assert events[0]["series_start"] == payload["start"]
+    hidden = owner.put(path, json=dict(revision=1, title="Weekly", archived=True))
+    assert hidden.status_code == 200
+    assert owner.get("/api/calendar/local").json() == []
+    assert owner.get("/api/calendar/local?include_archived=true").json()[0]["archived"]
+    restored = owner.put(path, json=dict(revision=2, title="Weekly", archived=False))
+    assert restored.status_code == 200, restored.text
+    assert owner.get(path + "/events?start=2026-10-26&end=2026-11-03").json()["items"]

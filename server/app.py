@@ -277,6 +277,21 @@ app.include_router(services_router)
 
 app.include_router(inbox_router)
 app.include_router(calendar_router)
+from .calendar_shared import router as shared_calendar_router
+from .inbox_organization import router as inbox_organization_router
+from .inbox_messages import router as inbox_messages_router
+from .inbox_actions import router as inbox_actions_router
+from .inbox_rules import router as inbox_rules_router
+from .inbox_accounts import router as inbox_accounts_router
+from .inbox_drafts import router as inbox_drafts_router
+
+app.include_router(shared_calendar_router)
+app.include_router(inbox_organization_router)
+app.include_router(inbox_messages_router)
+app.include_router(inbox_actions_router)
+app.include_router(inbox_rules_router)
+app.include_router(inbox_accounts_router)
+app.include_router(inbox_drafts_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)

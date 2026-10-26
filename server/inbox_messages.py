@@ -11,7 +11,7 @@ from .auth import current_user
 from .db import connection
 from .inbox import owned, read_mail, task_lock
 
-router = APIRouter()
+router = APIRouter(prefix="/api/inbox")
 
 
 def metadata(row):
@@ -25,16 +25,16 @@ def remember_result(db, account, user, result):
     candidates = result.get("messages", []) if "messages" in result else [result] if "uid" in result else []
     for item in candidates:
         identity = uuid5(account["id"], item.get("folder", "INBOX") + ":" + str(item["validity"]) + ":" + str(item["uid"]))
-        headers = {key: item[key] for key in ("subject", "sender", "sent", "to", "message_id", "in_reply_to", "references", "unread") if key in item}
+        headers = {key: item[key] for key in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread") if key in item}
         row = db.execute(
-            """INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata)
-               VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,folder,validity,uid) DO UPDATE
-               SET metadata=excluded.metadata,updated=now(),
-                   revision=inbox_message_states.revision+CASE WHEN inbox_message_states.metadata<>excluded.metadata THEN 1 ELSE 0 END
+            """INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,folder,validity,uid) DO UPDATE
+               SET metadata=excluded.metadata,favorite=CASE WHEN %s THEN excluded.favorite ELSE inbox_message_states.favorite END,updated=now(),
+                   revision=inbox_message_states.revision+CASE WHEN (inbox_message_states.metadata<>excluded.metadata OR (%s AND inbox_message_states.favorite<>excluded.favorite)) THEN 1 ELSE 0 END
                RETURNING *""",
-            (identity, user["id"], account["id"], item.get("folder", "INBOX"), int(item["validity"]), item["uid"], Jsonb(headers)),
+            (identity, user["id"], account["id"], item.get("folder", "INBOX"), int(item["validity"]), item["uid"], Jsonb(headers), item.get("favorite", False), "favorite" in item, "favorite" in item),
         ).fetchone()
-        item.update({k: v for k, v in metadata(row).items() if k not in ("subject", "sender", "sent", "to", "message_id", "in_reply_to", "references", "unread")})
+        item.update({k: v for k, v in metadata(row).items() if k not in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread")})
     return result
 
 

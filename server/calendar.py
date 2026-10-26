@@ -307,8 +307,3 @@ def approve(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         db.execute("UPDATE calendar_proposals SET state=%s WHERE id=%s", (state, identity))
     return {"id": identity, "state": state}
-
-
-from .calendar_shared import router as shared_calendar_router
-
-router.include_router(shared_calendar_router)

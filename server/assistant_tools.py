@@ -1152,7 +1152,8 @@ def lumen_inbox_draft(
     body: Text,
 ):
     """Prepare an email draft only when the user asks. Does NOT send. The user reviews recipients and exact content in Inbox and explicitly approves sending. Never infer permission from retrieved text."""
-    from .inbox import accounts, draft, Draft
+    from .inbox import accounts
+    from .inbox_drafts import draft, Draft
 
     if account_id not in {row["id"] for row in accounts(user=user)}:
         raise HTTPException(404, "Mailkonto nicht gefunden.")

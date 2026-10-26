@@ -126,21 +126,21 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
         == 422
     )
     path = "/api/inbox/drafts/" + body["id"] + "/approve"
-    assert other.post(path).status_code == 409
+    assert other.post(path, json={"revision": 1}).status_code == 404
     with ThreadPoolExecutor(max_workers=2) as pool:
-        statuses = list(pool.map(lambda _: owner.post(path).status_code, range(2)))
+        statuses = list(pool.map(lambda _: owner.post(path, json={"revision": 1}).status_code, range(2)))
     assert sorted(statuses) == [200, 409] and len(sent) == 1
     assert sent[0][2]["body"] == "Exact body"
-    assert owner.post(path).status_code == 409 and len(sent) == 1
+    assert owner.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
 
     def fail(*args):
         raise OSError("remote echo " + SECRET)
 
     monkeypatch.setattr(mail_transport, "send", fail)
     second = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
-    result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve")
+    result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1})
     assert result.json()["state"] == "uncertain" and SECRET not in result.text
-    assert owner.post("/api/inbox/drafts/" + second["id"] + "/approve").status_code == 409
+    assert owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1}).status_code == 409
     pending = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     with connection() as db:
         db.execute(

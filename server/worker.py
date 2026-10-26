@@ -19,6 +19,12 @@ queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.e
 _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
 
+@queue.task(name="lumen.inbox.process")
+def process_inbox():
+    from .inbox_processing import process
+    process()
+
+
 @queue.task(name="lumen.document.prepare")
 def prepare_document(file_id, offset=0):
     from .document_index import prepare
@@ -570,6 +576,8 @@ def _dispatch_pending():
         from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
 
         cleanup_vault_unlocks(db)
+        from .inbox_processing import enqueue as enqueue_inbox
+        enqueue_inbox(db, _dispatch_queue)
         if os.getenv('LUMEN_DOCUMENT_PREPARATION', 'true') == 'true':
             from .document_index import enqueue
             enqueue(db, _dispatch_queue)
@@ -617,6 +625,8 @@ async def main():
             asyncio.create_task(dispatch()),
             asyncio.create_task(queue.run_worker_async(queues=["default"],
                 concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))))),
+            asyncio.create_task(queue.run_worker_async(queues=["inbox"], concurrency=1,
+                install_signal_handlers=False, delete_jobs="always")),
             asyncio.create_task(queue.run_worker_async(queues=["photo-previews"], concurrency=1,
                 install_signal_handlers=False)),
             asyncio.create_task(queue.run_worker_async(queues=["document-previews"], concurrency=1,

@@ -15,7 +15,7 @@ from .inbox import credentials, owned, target, task_lock
 from .inbox_messages import reference, metadata
 from . import mail_transport
 
-router = APIRouter()
+router = APIRouter(prefix="/api/inbox")
 
 
 class Selection(BaseModel):

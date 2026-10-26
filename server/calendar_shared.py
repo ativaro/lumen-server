@@ -1,5 +1,7 @@
 """Lumen calendars: explicit invitations and revocable per-calendar roles."""
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timezone, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from dateutil.rrule import rrule, WEEKLY, MONTHLY
 from typing import Literal
 from uuid import UUID
 
@@ -11,7 +13,7 @@ from .auth import current_user
 from .db import connection
 from .inbox import task_lock, email_address
 
-router = APIRouter(prefix="/local")
+router = APIRouter(prefix="/api/calendar/local")
 
 
 class CalendarBody(BaseModel):
@@ -39,14 +41,6 @@ class CalendarEdit(BaseModel):
         return CalendarBody.title_text(text)
 
 
-class MailSource(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    account_id: UUID
-    uid: int = Field(ge=1, le=4294967295)
-    validity: int = Field(ge=1, le=4294967295)
-    folder: str = Field(default="INBOX", max_length=1400)
-
-
 class EventBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
@@ -56,7 +50,11 @@ class EventBody(BaseModel):
     end: datetime | date
     description: str = Field(default="", max_length=12000)
     location: str = Field(default="", max_length=500)
-    source: MailSource | None = None
+    source_id: UUID | None = None
+    repeat: Literal["none", "weekly", "monthly"] = "none"
+    timezone: str = "UTC"
+    reminder_minutes: Literal[0, 15, 60, 1440] = 0
+    attendees: list[str] = Field(default_factory=list, max_length=100)
 
     @field_validator("start", "end", mode="before")
     @classmethod
@@ -76,6 +74,14 @@ class EventBody(BaseModel):
             raise ValueError("Zeitzone erforderlich.")
         if self.end <= self.start:
             raise ValueError("Das Ende muss nach dem Beginn liegen.")
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Ungültige Zeitzone.") from None
+        for address in self.attendees:
+            email_address(address)
+        if self.repeat != "none" and (self.start.year < 1900 or self.end - self.start > timedelta(days=366)):
+            raise ValueError("Serientermine beginnen ab 1900 und dauern höchstens ein Jahr.")
         return self
 
 
@@ -98,7 +104,7 @@ class Membership(BaseModel):
     action: Literal["accept", "decline", "leave"]
 
 
-def guard(db, identity, user, *, owner=False, write=False, membership=False):
+def guard(db, identity, user, *, owner=False, write=False, membership=False, allow_archived=False):
     task_lock(db, user)
     if (owner or membership) and user.get("task_id"):
         raise HTTPException(403, "Kalenderfreigaben nur persönlich verwalten.")
@@ -108,7 +114,9 @@ def guard(db, identity, user, *, owner=False, write=False, membership=False):
     row = db.execute(
         "SELECT *,lumen_calendar_role(id) AS role FROM inbox_calendars WHERE id=%s", (identity,)
     ).fetchone()
-    if not row or row["archived"]:
+    if row and row["owner_id"] == user["id"]:
+        row["role"] = "owner"
+    if not row or (row["archived"] and not allow_archived):
         raise HTTPException(404, "Kalender nicht verfügbar.")
     if owner and row["role"] != "owner":
         raise HTTPException(403, "Nur der Eigentümer kann diesen Kalender verwalten.")
@@ -120,13 +128,13 @@ def guard(db, identity, user, *, owner=False, write=False, membership=False):
 
 
 def calendar_record(row):
-    return {k: row[k] for k in ("id", "owner_id", "title", "revision", "created", "updated")}
+    return {k: row[k] for k in ("id", "owner_id", "title", "revision", "archived", "created", "updated")}
 
 
 def event_record(row, user):
     payload = dict(row["payload"])
     if row["creator_id"] != user["id"]:
-        payload.pop("source", None)
+        payload.pop("source_id", None)
     return dict(payload, **{k: row[k] for k in ("id", "calendar_id", "revision", "created", "updated")})
 
 
@@ -135,21 +143,21 @@ def timestamp(value):
 
 
 @router.get("")
-def calendars(user=Depends(current_user)):
+def calendars(include_archived: bool = False, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         rows = db.execute(
-            "SELECT *,lumen_calendar_role(id) AS role FROM inbox_calendars WHERE NOT archived ORDER BY created,id"
+            "SELECT *,lumen_calendar_role(id) AS role FROM inbox_calendars WHERE NOT archived OR (%s AND owner_id=lumen_uid()) ORDER BY created,id", (include_archived,)
         ).fetchall()
-        invitations = {r["calendar_id"]: r["id"] for r in db.execute(
-            "SELECT id,calendar_id FROM inbox_calendar_members WHERE recipient_id=%s", (user["id"],)
+        invitations = {r["calendar_id"]: r for r in db.execute(
+            "SELECT id,calendar_id,role FROM inbox_calendar_members WHERE recipient_id=%s", (user["id"],)
         ).fetchall()}
     with connection() as lookup:
         names = {r["id"]: r["name"] for r in lookup.execute(
             "SELECT id,name FROM users WHERE id=ANY(%s::uuid[])", (list({r["owner_id"] for r in rows}),)
         ).fetchall()}
-    return [dict(calendar_record(r), role=r["role"], owner_name=names.get(r["owner_id"], ""),
-                 grant_id=invitations.get(r["id"])) for r in rows]
+    return [dict(calendar_record(r), role="owner" if r["owner_id"] == user["id"] else r["role"], owner_name=names.get(r["owner_id"], ""),
+                 grant_id=invitations.get(r["id"], {}).get("id"), invited_role=invitations.get(r["id"], {}).get("role")) for r in rows]
 
 
 @router.post("")
@@ -173,7 +181,7 @@ def create(body: CalendarBody, user=Depends(current_user)):
 @router.put("/{identity}")
 def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row = guard(db, identity, user, owner=True)
+        row = guard(db, identity, user, owner=True, allow_archived=True)
         if row["revision"] != body.revision:
             raise HTTPException(409, "Kalender inzwischen geändert. Bitte neu laden.")
         result = db.execute(
@@ -183,6 +191,28 @@ def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
         return calendar_record(result)
 
 
+
+def occurrences(row, user, start, end):
+    event = event_record(row, user)
+    if event.get("repeat", "none") == "none":
+        return [event]
+    spec = EventBody.model_validate(dict(row["payload"], id=row["id"], revision=row["revision"]))
+    zone = ZoneInfo(spec.timezone)
+    base = spec.start.astimezone(zone) if isinstance(spec.start, datetime) else datetime.combine(spec.start, time(), zone)
+    finish = spec.end.astimezone(zone) if isinstance(spec.end, datetime) else datetime.combine(spec.end, time(), zone)
+    duration = finish - base
+    lower, upper = datetime.combine(start, time(), zone), datetime.combine(end, time(), zone)
+    result = []
+    for item in rrule(WEEKLY if spec.repeat == "weekly" else MONTHLY, dtstart=base).between(lower-duration, upper, inc=True):
+        if item >= upper or item + duration <= lower:
+            continue
+        all_day = not isinstance(spec.start, datetime)
+        result.append(dict(event, series_start=event["start"], series_end=event["end"],
+                           start=(item.date() if all_day else item).isoformat(),
+                           end=((item+duration).date() if all_day else item+duration).isoformat()))
+    return result
+
+
 @router.get("/{identity}/events")
 def events(identity: UUID, start: date, end: date, after: UUID | None = None, user=Depends(current_user)):
     if not 0 < (end - start).days <= 366:
@@ -190,27 +220,27 @@ def events(identity: UUID, start: date, end: date, after: UUID | None = None, us
     with connection(user["id"]) as db:
         guard(db, identity, user)
         rows = db.execute(
-            """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND ends_at>%s
+            """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('weekly','monthly'))
                AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
             (identity, timestamp(end), timestamp(start), after, after),
         ).fetchall()
-        return dict(items=[event_record(r, user) for r in rows[:200]],
+        return dict(items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
                     next=rows[199]["id"] if len(rows) > 200 else None)
 
 
 def save_event(db, identity, body, user, update):
     guard(db, identity, user, write=True)
-    if body.source:
-        from .inbox import owned
-        owned(db, body.source.account_id, user)
+    if body.source_id:
+        from .inbox_messages import reference
+        reference(db, body.source_id, user)
     values = body.model_dump(mode="json", exclude={"id", "revision"})
     if update:
         previous = db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s",
                               (body.id, identity)).fetchone()
         if previous and previous["creator_id"] != user["id"]:
-            if body.source is not None:
+            if body.source_id is not None:
                 raise HTTPException(403, "Die private Originalquelle bleibt beim Ersteller des Termins.")
-            values["source"] = previous["payload"].get("source")
+            values["source_id"] = previous["payload"].get("source_id")
         row = db.execute(
             """UPDATE inbox_calendar_events SET payload=%s,starts_at=%s,ends_at=%s,revision=revision+1,updated=now()
                WHERE calendar_id=%s AND id=%s AND revision=%s RETURNING *""",

@@ -42,14 +42,15 @@ def test_mail_account_read_and_exact_approval_without_admin_or_other_users(monke
     monkeypatch.setattr(mail_transport, 'send', lambda *args: sent.append(args))
     body = dict(id=str(uuid4()), account_id=cfg['id'], recipients=['reader@example.test'], subject='Exact subject', body='Exact message')
     saved = client.post('/api/inbox/drafts', json=body)
-    assert saved.status_code == 200 and saved.json()['state'] == 'pending' and not sent
+    assert saved.status_code == 200, saved.text
+    assert saved.json()['state'] == 'pending' and not sent
     assert client.post('/api/inbox/drafts', json={**body, 'body': 'Changed'}).status_code == 409
     path = '/api/inbox/drafts/' + body['id'] + '/approve'
     assert client.post(path, headers={'X-Lumen-CSRF': ''}).status_code == 403 and not sent
-    assert foreign.post(path).status_code == 409 and not sent
-    assert client.post(path).json()['state'] == 'accepted' and len(sent) == 1
+    assert foreign.post(path, json={"revision": 1}).status_code == 404 and not sent
+    assert client.post(path, json={"revision": 1}).json()['state'] == 'accepted' and len(sent) == 1
     assert sent[0][2]['body'] == body['body']
-    assert client.post(path).status_code == 409 and len(sent) == 1
+    assert client.post(path, json={"revision": 1}).status_code == 409 and len(sent) == 1
     assert client.delete('/api/inbox/accounts/' + cfg['id']).status_code == 200
     assert owner.get('/api/inbox/accounts').json() == []
 
@@ -134,3 +135,26 @@ def test_calendar_keeps_explicit_immutable_approval_and_owner_isolation(monkeypa
     assert writes[0][2] == 'PUT' and writes[0][-1]['If-None-Match'] == '*'
     assert client.post(path).status_code == 409 and len(writes) == 1
     assert client.delete('/api/calendar/accounts/' + config['id']).status_code == 200
+
+
+def test_all_private_inbox_sections_and_shared_calendar_use_exact_app_routes(monkeypatch, tmp_path):
+    owner, user, _ = setup(monkeypatch, tmp_path)
+    device, client = connect(owner, user)
+    contact = dict(id=str(uuid4()), name="Reader", email="reader@example.test")
+    response = client.post("/api/inbox/contacts", json=contact)
+    assert response.status_code == 200, response.text
+    assert client.get("/api/inbox/contacts").json()["items"][0]["id"] == contact["id"]
+    pref = client.get("/api/inbox/preferences")
+    assert pref.status_code == 200, pref.text
+    assert client.put("/api/inbox/preferences", json={**pref.json(), "week_start": "sunday"}).status_code == 200
+    cal = client.post("/api/calendar/local", json={"id": str(uuid4()), "title": "Desktop Calendar"})
+    assert cal.status_code == 200, cal.text
+    path = "/api/calendar/local/" + cal.json()["id"]
+    assert client.get(path + "/shares").status_code == 200
+    assert client.get(path + "/events?start=2026-10-01&end=2026-11-01").status_code == 200
+    assert client.get("/api/inbox/rules").status_code == 200
+    assert client.post("/api/documents", json={}).status_code == 403
+    assert client.get("/api/files").status_code == 403
+    owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
+    assert client.get("/api/inbox/contacts").status_code == 403
+    assert client.get(path + "/shares").status_code == 403

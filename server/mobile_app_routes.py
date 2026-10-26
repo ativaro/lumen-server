@@ -76,15 +76,10 @@ permit('photos', 'PUT', '/api/photos/albums/{identity}/items', '/api/photos/lock
        '/api/photos/discover/photo/{identity}/categories', '/api/photos/discover/faces/{identity}/visibility',
        '/api/photos/{identity}/labels')
 permit('photos', 'DELETE', '/api/photos/albums/{identity}')
-permit('inbox', 'GET', '/api/inbox/targets', '/api/inbox/accounts', '/api/inbox/drafts',
-       '/api/inbox/tasks', '/api/inbox/tasks/{identity}', '/api/inbox/tasks/{identity}/content',
-       '/api/inbox/accounts/{identity}/messages', '/api/inbox/accounts/{identity}/folders',
-       '/api/inbox/accounts/{identity}/messages/{uid}', '/api/inbox/accounts/{identity}/messages/{uid}/attachments/{part}',
-       '/api/calendar/accounts', '/api/calendar/accounts/{identity}/calendars',
-       '/api/calendar/accounts/{identity}/events', '/api/calendar/proposals')
-permit('inbox', 'POST', '/api/inbox/drafts', '/api/inbox/drafts/{identity}/approve', '/api/inbox/drafts/{identity}/decline',
-       '/api/calendar/proposals', '/api/calendar/proposals/{identity}/approve', '/api/calendar/proposals/{identity}/decline')
-permit('inbox', 'PATCH', '/api/inbox/tasks/{identity}')
+from .inbox_routes import ROUTES as inbox_routes
+
+for inbox_method, inbox_paths in inbox_routes.items():
+    permit('inbox', inbox_method, *sorted(inbox_paths))
 permit('household', 'GET', '/api/household')
 permit('household', 'PUT', '/api/household/{identity}')
 permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',

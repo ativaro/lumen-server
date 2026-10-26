@@ -195,3 +195,19 @@ def test_tasks_empty_body_is_external_and_replay_after_trash_is_metadata_only(in
     moved=root.with_name(root.name+'-offline');root.rename(moved)
     try:assert create(client,body)==trash
     finally:moved.rename(root)
+
+
+def test_edit_task_body_cas_and_replay_preserve_identity(inbox_target):
+    owner, user = account()
+    payload = dict(operation_id=str(uuid4()), title="Original", body="Original body")
+    row = owner.post("/api/inbox/tasks", json=payload).json()
+    path = "/api/inbox/tasks/" + row["id"]
+    changed = dict(operation_id=str(uuid4()), revision=1, title="Edited", body="Edited body", due="2026-11-04")
+    result = owner.put(path, json=changed)
+    assert result.status_code == 200, result.text
+    assert result.json()["id"] == row["id"] and result.json()["revision"] == 2
+    assert owner.get(path + "/content").json()["body"] == "Edited body"
+    assert owner.put(path, json=changed).json()["revision"] == 2
+    assert owner.put(path, json={**changed, "operation_id": str(uuid4())}).status_code == 409
+    other, _ = account()
+    assert other.put(path, json=changed).status_code == 404

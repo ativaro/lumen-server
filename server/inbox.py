@@ -33,6 +33,7 @@ class InboxTaskCreate(BaseModel):
     title: str = Field(min_length=1,max_length=300)
     body: str = Field(default='',max_length=12000)
     due: date | None = None
+    source_id: UUID | None = None
 
     @model_validator(mode='after')
     def valid(self):
@@ -57,7 +58,7 @@ def task_lock(db,user):
 
 
 def task_metadata(row):
-    return {k:row[k] for k in ('id','operation_id','title','due','done','trashed','state','revision','created','updated')}
+    return {k:row[k] for k in ('id','operation_id','title','due','done','trashed','state','revision','source_id','created','updated')}
 
 
 def task_record(db,identity):
@@ -70,10 +71,15 @@ def task_record(db,identity):
 def create_inbox_task(body:InboxTaskCreate,user=Depends(current_user)):
     from . import storage
     content=body.body.encode()
-    signature=hashlib.sha256(json.dumps(body.model_dump(mode='json',exclude={'operation_id'}),sort_keys=True).encode()).hexdigest()
+    submitted=body.model_dump(mode='json',exclude={'operation_id'})
+    if submitted['source_id'] is None:submitted.pop('source_id')
+    signature=hashlib.sha256(json.dumps(submitted,sort_keys=True).encode()).hexdigest()
     identity=uuid5(user['id'],'inbox-task:'+str(body.operation_id))
     with connection(user['id']) as db:
         task_lock(db,user)
+        if body.source_id:
+            from .inbox_messages import reference
+            reference(db,body.source_id,user)
         db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-tasks:'+str(user['id']),))
         row=db.execute('SELECT * FROM inbox_tasks WHERE id=%s FOR UPDATE',(identity,)).fetchone()
         if row:
@@ -83,9 +89,9 @@ def create_inbox_task(body:InboxTaskCreate,user=Depends(current_user)):
             if db.execute('SELECT count(*) n FROM inbox_tasks').fetchone()['n']>=500:
                 raise HTTPException(507,'Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen.')
             with storage.storage_errors():destination=storage.dedicated(storage.target(category='app_data'))
-            row=db.execute('''INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-                (identity,user['id'],body.operation_id,signature,body.title,body.due,destination['id'],'inbox-'+identity.hex,len(content),hashlib.sha256(content).hexdigest())).fetchone()
+            row=db.execute('''INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256,source_id)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+                (identity,user['id'],body.operation_id,signature,body.title,body.due,destination['id'],'inbox-'+identity.hex,len(content),hashlib.sha256(content).hexdigest(),body.source_id)).fetchone()
     # Commit the original target/hash before object I/O, as with existing object reservations.
     with storage.storage_errors():
         destination=storage.dedicated(storage.target(row['body_target']))
@@ -138,6 +144,59 @@ def edit_inbox_task(identity:UUID,body:InboxTaskEdit,user=Depends(current_user))
         if row['state']!='ready' and body.done:raise HTTPException(409,'Die Anlage ist noch nicht abgeschlossen.')
         row=db.execute('UPDATE inbox_tasks SET done=%s,trashed=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(body.done,body.trashed,identity)).fetchone()
         return task_metadata(row)
+
+
+class InboxTaskContentEdit(InboxTaskCreate):
+    revision: int = Field(ge=1)
+
+
+@router.put('/tasks/{identity}')
+def edit_inbox_task_content(identity:UUID,body:InboxTaskContentEdit,user=Depends(current_user)):
+    from . import storage
+    from .inbox_messages import reference
+    content=body.body.encode()
+    signature=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-task-edit:'+str(identity),))
+        task=task_record(db,identity)
+        prior=db.execute('SELECT * FROM inbox_task_edits WHERE id=%s',(body.operation_id,)).fetchone()
+        if prior:
+            if prior['fingerprint']!=signature or prior['task_id']!=identity:
+                raise HTTPException(409,'Diese Bearbeitungskennung wurde bereits anders verwendet.')
+            if prior['state']=='published':return task_metadata(task)
+        if task['revision']!=body.revision or task['state']!='ready':
+            raise HTTPException(409,'Aufgabe inzwischen geändert. Bitte neu laden.')
+        if body.source_id:reference(db,body.source_id,user)
+        if not prior:
+            with storage.storage_errors():destination=storage.dedicated(storage.target(category='app_data'))
+            prior=db.execute("""INSERT INTO inbox_task_edits(id,owner_id,task_id,expected_revision,fingerprint,target_id,object_key,body_size,body_sha256)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
+                (body.operation_id,user['id'],identity,body.revision,signature,destination['id'],
+                 'inbox-edit-'+body.operation_id.hex,len(content),hashlib.sha256(content).hexdigest())).fetchone()
+            if not prior:raise HTTPException(409,'Diese Bearbeitungskennung wurde bereits verwendet.')
+        storage._register_publication(db,prior['target_id'],prior['object_key'])
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-task-edit:'+str(identity),))
+        task=task_record(db,identity)
+        prior=db.execute('SELECT * FROM inbox_task_edits WHERE id=%s FOR UPDATE',(body.operation_id,)).fetchone()
+        if prior['state']=='published':return task_metadata(task)
+        if task['revision']!=body.revision:raise HTTPException(409,'Aufgabe inzwischen geändert. Bitte neu laden.')
+        if body.source_id:reference(db,body.source_id,user)
+        with storage._publication_lock(db,prior['target_id'],prior['object_key']):
+            with storage.storage_errors():
+                destination=storage.dedicated(storage.target(prior['target_id']))
+                storage.Objects(destination).put(prior['object_key'],io.BytesIO(content))
+            row=db.execute("""UPDATE inbox_tasks SET title=%s,due=%s,source_id=%s,
+                body_target=%s,body_key=%s,body_size=%s,body_sha256=%s,revision=revision+1,updated=now()
+                WHERE id=%s RETURNING *""",(body.title,body.due,body.source_id,prior['target_id'],prior['object_key'],
+                    prior['body_size'],prior['body_sha256'],identity)).fetchone()
+            db.execute("UPDATE inbox_task_edits SET state='published' WHERE id=%s",(body.operation_id,))
+            db.execute('RESET ROLE')
+            db.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s',(prior['target_id'],prior['object_key']))
+            storage._register_publication(db,task['body_target'],task['body_key'])
+            return task_metadata(row)
 
 
 class Target(BaseModel):
@@ -364,7 +423,7 @@ def revoke(identity: UUID, user=Depends(current_user)):
 
 
 def read_mail(
-    identity, user, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False
+    identity, user, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False, search=""
 ):
     with connection(user["id"]) as db:
         row = owned(db, identity, user)
@@ -377,7 +436,8 @@ def read_mail(
             ).fetchone()["ok"]:
                 raise HTTPException(429, "Eine Postfachanfrage läuft bereits.")
             result = mail_transport.inbox(
-                target(row["imap_target"], "imap"), cfg, before, uid, validity, attachment, folder, listing
+                target(row["imap_target"], "imap"), cfg, before, uid, validity, attachment, folder, listing,
+                **({"search": search} if search else {})
             )
     except HTTPException:
         raise
@@ -399,8 +459,9 @@ def messages(
     before: int | None = Query(None, ge=2, le=4294967295),
     user=Depends(current_user),
     folder: str = Query("INBOX", max_length=1400),
+    search: str = Query("", max_length=300),
 ):
-    return read_mail(identity, user, before=before, folder=folder)
+    return read_mail(identity, user, before=before, folder=folder, search=search)
 
 
 @router.get("/accounts/{identity}/folders")
@@ -444,137 +505,3 @@ def attachment(
             "Cache-Control": "no-store",
         },
     )
-
-
-class Draft(BaseModel):
-    id: UUID
-    account_id: UUID
-    recipients: list[str] = Field(min_length=1, max_length=10)
-    subject: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=60000)
-
-    @model_validator(mode="after")
-    def valid(self):
-        for value in self.recipients:
-            email_address(value)
-        if any(c in self.subject for c in "\r\n\0") or "\0" in self.body:
-            raise ValueError("Invalid message")
-        return self
-
-
-@router.post("/drafts")
-def draft(body: Draft, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        row = owned(db, body.account_id, user)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
-        existing = db.execute("SELECT * FROM mail_drafts WHERE id=%s", (body.id,)).fetchone()
-        if existing:
-            if any(existing[k] != getattr(body, k) for k in ("account_id", "recipients", "subject", "body")):
-                raise HTTPException(409, "Diese Entwurfs-ID wurde bereits anders verwendet.")
-            return {k: v for k, v in existing.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
-        if (
-            db.execute(
-                "SELECT count(*) AS n FROM mail_drafts WHERE user_id=%s AND created>now()-interval '1 day'",
-                (user["id"],),
-            ).fetchone()["n"]
-            >= 100
-        ):
-            raise HTTPException(429, "Maximal 100 Entwürfe pro Tag.")
-        created = db.execute(
-            "INSERT INTO mail_drafts(id,user_id,data_owner,account_id,recipients,subject,body) VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *",
-            (
-                body.id,
-                user["id"],
-                row["data_owner"],
-                body.account_id,
-                Jsonb(body.recipients),
-                body.subject,
-                body.body,
-            ),
-        ).fetchone()
-        return {k: v for k, v in created.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
-
-
-@router.get("/drafts")
-def drafts(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        scoped(user, db)
-        db.execute(
-            "UPDATE mail_drafts SET state='uncertain' WHERE user_id=%s AND state='sending' AND started<now()-interval '2 minutes'",
-            (user["id"],),
-        )
-        rows = db.execute(
-            "SELECT * FROM mail_drafts WHERE user_id=%s ORDER BY created DESC LIMIT 100",
-            (user["id"],),
-        ).fetchall()
-
-
-    return [{k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
-
-
-@router.post("/drafts/{identity}/decline")
-def decline(identity: UUID, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        scoped(user, db)
-        row = db.execute(
-            "UPDATE mail_drafts SET state='declined' WHERE id=%s AND user_id=%s AND state='pending' RETURNING id",
-            (identity, user["id"]),
-        ).fetchone()
-    if not row:
-        raise HTTPException(409, "Dieser Entwurf ist nicht mehr offen.")
-    return {"ok": True}
-
-
-@router.post("/drafts/{identity}/approve")
-def approve(identity: UUID, user=Depends(current_user)):
-    # No MCP approval route: only the authenticated browser may confirm this immutable message.
-    with connection(user["id"]) as db:
-        scoped(user, db)
-        item = db.execute(
-            "SELECT * FROM mail_drafts WHERE id=%s AND user_id=%s AND state='pending' AND expires>now() FOR UPDATE",
-            (identity, user["id"]),
-        ).fetchone()
-        if not item:
-            raise HTTPException(409, "Dieser Entwurf wurde bereits bestätigt, abgelehnt oder ist abgelaufen.")
-        row = owned(db, item["account_id"], user)
-        cfg = credentials(row)
-        destination = target(row["smtp_target"], "smtp")
-        db.execute("UPDATE mail_drafts SET state='sending',started=now() WHERE id=%s", (identity,))
-    state = "uncertain"
-    try:
-        with connection(user["id"]) as db:
-            owned(db, item["account_id"], user)
-            target(row["smtp_target"], "smtp")
-            mail_transport.send(destination, cfg, item, row["address"])
-        state = "accepted"
-    except Exception:
-        pass  # Never echo server replies/credentials or automatically replay a possibly sent email.
-    with connection(user["id"]) as db:
-        db.execute("UPDATE mail_drafts SET state=%s WHERE id=%s", (state, identity))
-    return {"id": identity, "state": state}
-
-
-from .inbox_organization import router as organization_router
-
-router.include_router(organization_router)
-
-
-from .inbox_messages import router as message_router
-
-router.include_router(message_router)
-
-
-
-from .inbox_actions import router as action_router
-
-router.include_router(action_router)
-
-
-from .inbox_rules import router as rule_router
-
-router.include_router(rule_router)
-
-
-from .inbox_accounts import router as account_settings_router
-
-router.include_router(account_settings_router)

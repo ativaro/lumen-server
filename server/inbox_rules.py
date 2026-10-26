@@ -12,7 +12,7 @@ from .inbox import owned, read_mail, task_lock
 from .inbox_organization import private_lock
 from .mail_transport import folder_name
 
-router = APIRouter()
+router = APIRouter(prefix="/api/inbox")
 
 
 class Rule(BaseModel):
@@ -47,7 +47,7 @@ class Order(BaseModel):
 
 def record(row):
     return dict(row["payload"], id=row["id"], account_id=row["account_id"], enabled=row["enabled"],
-                position=row["position"], revision=row["revision"])
+                position=row["position"], revision=row["revision"], last_error=row["last_error"], checked_at=row["checked_at"])
 
 
 def config(body):
@@ -94,7 +94,7 @@ def save(body, user, update):
         if update and (body.revision < 1 or previous["revision"] != body.revision):
             raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
         if previous and not update:
-            if record(previous) != {**body.model_dump(mode="python"), "revision": previous["revision"]}:
+            if {k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")} != {**body.model_dump(mode="python"), "revision": previous["revision"]}:
                 raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
             return record(previous)
         validity = int(baseline["validity"]) if baseline else previous["baseline_validity"] if previous else None
@@ -104,7 +104,7 @@ def save(body, user, update):
                 raise HTTPException(400, "Für ein anderes Konto eine neue Regel anlegen.")
             row = db.execute(
                 """UPDATE inbox_rules SET payload=%s,enabled=%s,position=%s,baseline_validity=%s,
-                   baseline_uid=%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
+                   baseline_uid=%s,last_error='',revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
                 (Jsonb(config(body)), body.enabled, body.position, validity, uid, body.id),
             ).fetchone()
         else:

@@ -80,3 +80,23 @@
 .li-row>div:first-of-type{flex:1}
 .li-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:600px){.li-shell{min-height:0}.li-row-actions{flex-basis:100%}.li-row>div:first-of-type{flex-basis:calc(100% - 50px)}}
+.li-mail-tools{display:flex;align-items:center;gap:16px;justify-content:space-between;margin-bottom:16px}.li-mail-tools h2{margin:0!important}
+.li-mail-search{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
+.li-mail-search form{display:flex;align-items:center;gap:8px;flex:1}.li-mail-search label{margin:0}.li-mail-search .li-search{flex:1}
+.li-mail-search>label{font-size:11px;max-width:240px}.li-selection{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
+.inbox-app .li-mail-columns{margin:0 -24px -24px;grid-template-columns:minmax(240px,.85fr) minmax(0,1.5fr);min-height:520px;border-top:1px solid var(--line)}
+.li-message-row{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:12px 0}.li-message-row.active{background:var(--soft)}
+.inbox-app .li-message-open{display:grid;gap:4px;text-align:left;justify-content:stretch;flex:1;border:0;background:transparent;padding:0;white-space:normal}
+.li-message-open span,.li-message-open small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.li-message-open strong{font-size:13px;font-weight:400}.li-message-open strong.unread{font-weight:600}
+.inbox-app .li-icon{border:0;background:transparent;padding:4px;min-width:32px}
+.li-mail-meta{display:grid;grid-template-columns:60px minmax(0,1fr);gap:6px 12px;font-size:12px;color:var(--muted);margin:0 0 24px}.li-mail-meta dd{margin:0;overflow-wrap:anywhere}.li-mail-meta dt{font-weight:500}
+.li-message-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:24px}.li-message-actions button{font-size:12px}
+.li-message-actions summary{display:flex;gap:6px;align-items:center;cursor:pointer;padding:8px}.li-message-actions details[open]{flex-basis:100%}
+.li-attachments{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}.li-attachments a{display:flex;align-items:center;gap:8px;margin:8px 0;overflow-wrap:anywhere}.li-attachments small{margin-left:auto;color:var(--muted)}
+.li-draft-row{display:flex;width:100%;align-items:center;text-align:left;gap:16px!important;border:0!important;border-radius:0!important;background:transparent!important;border-bottom:1px solid var(--line)!important;padding:20px 0!important}
+.li-draft-row>span:first-of-type{flex:1;display:grid;gap:6px}.li-draft-row small,.li-draft-row>span:last-child{font-size:12px;color:var(--muted)}.li-draft-row strong{font-weight:500}
+.li-eyebrow{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
+@media(max-width:600px){.inbox-app .li-mail-columns{display:block;margin:0 -16px -24px}.li-mail-search{align-items:stretch}.li-mail-search>label{max-width:none;width:100%}.li-mail-search form{flex-basis:100%}.li-mailboxes button{font-size:11px;padding:6px!important}.li-mailboxes button svg{width:14px}.li-draft-row{flex-wrap:wrap}.li-draft-row>span:last-child{flex-basis:100%;padding-left:34px}.li-mail-meta{grid-template-columns:42px minmax(0,1fr)}}
+.inbox-app .li-mail-search form{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:nowrap;margin:0}
+.inbox-app .li-mail-search .li-search{max-width:none;margin:0;min-width:120px}.li-mail-search form>button{flex-shrink:0}
+@media(max-width:600px){.inbox-app[data-detail=true][data-view=mail] .li-nav,.inbox-app[data-detail=true][data-view=mail] .li-mail-tools,.inbox-app[data-detail=true][data-view=mail] .li-mail-search,.inbox-app[data-detail=true][data-view=mail] .li-selection{display:none}.inbox-app[data-detail=true][data-view=mail] .li-mail-columns{border-top:0}}

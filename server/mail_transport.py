@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from email import policy
 from email.parser import BytesParser
 from email.message import EmailMessage
-from email.utils import formatdate
+from email.utils import formatdate, formataddr
 from html.parser import HTMLParser
 import imaplib
 import base64
@@ -141,7 +141,7 @@ def parsed_message(raw, body=False, attachment=None):
         }
     result = {
         key: str(message.get(header, ""))[:1000]
-        for key, header in (("subject", "Subject"), ("sender", "From"), ("sent", "Date"), ("to", "To"),
+        for key, header in (("subject", "Subject"), ("sender", "From"), ("sent", "Date"), ("to", "To"), ("cc", "Cc"), ("reply_to", "Reply-To"),
                             ("message_id", "Message-ID"), ("in_reply_to", "In-Reply-To"), ("references", "References"))
     }
     if body:
@@ -218,7 +218,7 @@ def mailbox_folders(client):
     return {"folders": result, "truncated": False}
 
 
-def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False):
+def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False, search=""):
     selected_folder = folder_name(folder)
     with mail_client(target, cfg["username"], cfg["password"]) as client:
         if listing:
@@ -233,9 +233,14 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
         if validity is not None and version != str(validity):
             raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
         if uid is None:
-            status, values = client.uid(
-                "search", None, "ALL" if before is None else "UID 1:" + str(before - 1)
-            )
+            criteria = ["ALL" if before is None else "UID 1:" + str(before - 1)]
+            if search:
+                if any(ord(c) < 32 for c in search):
+                    raise HTTPException(400, "Ungültiger Suchtext.")
+                quoted = b'"' + search.encode("utf-8").replace(b"\\", b"\\\\").replace(b'"', b'\\"') + b'"'
+                status, values = client.uid("search", "CHARSET", "UTF-8", *criteria, "TEXT", quoted)
+            else:
+                status, values = client.uid("search", None, *criteria)
             if status != "OK":
                 raise ValueError("Mailbox search failed")
             ids = [int(v) for v in (values[0] or b"").split()]
@@ -248,9 +253,9 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
         messages = []
         for identity in selected:
             section = (
-                f"(UID RFC822.SIZE BODY.PEEK[]<0.{MAX_MAIL + 1}>)"
+                f"(UID FLAGS RFC822.SIZE BODY.PEEK[]<0.{MAX_MAIL + 1}>)"
                 if uid
-                else "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
+                else "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
             )
             status, response = client.uid("fetch", str(identity), section)
             literals = [v for v in response if isinstance(v, tuple)]
@@ -275,6 +280,7 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
                     "uid": identity,
                     "validity": version,
                     "folder": folder,
+                    **({"unread": b"\\Seen" not in imaplib.ParseFlags(meta), "favorite": b"\\Flagged" in imaplib.ParseFlags(meta)} if re.search(rb"\bFLAGS\s*\(", meta, re.I) else {}),
                     **parsed_message(raw, body=uid is not None, attachment=attachment),
                 }
             )
@@ -291,9 +297,14 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
 
 def send(target, cfg, draft, address):
     message = EmailMessage()
-    message["From"] = address
+    message["From"] = formataddr((draft.get("sender_name", ""), address))
     message["To"] = ", ".join(draft["recipients"])
     message["Subject"] = draft["subject"]
+    if draft.get("cc"):
+        message["Cc"] = ", ".join(draft["cc"])
+    for key, header in (("in_reply_to", "In-Reply-To"), ("references", "References")):
+        if draft.get(key):
+            message[header] = draft[key]
     message["Date"] = formatdate(localtime=False, usegmt=True)
     message["Message-ID"] = "<" + str(draft["id"]) + "@lumen.invalid>"
     message.set_content(draft["body"])
@@ -302,7 +313,7 @@ def send(target, cfg, draft, address):
         code, _ = client.mail(address)
         if code != 250:
             raise ValueError("Sender refused")
-        for recipient in draft["recipients"]:
+        for recipient in dict.fromkeys(draft["recipients"] + draft.get("cc", []) + draft.get("bcc", [])):
             code, _ = client.rcpt(recipient)
             if code not in (250, 251):
                 raise ValueError("Recipient refused")
@@ -379,3 +390,38 @@ def verify_smtp(target, cfg):
         code, _ = client.noop()
         if code != 250:
             raise ValueError("SMTP check refused")
+
+
+def arrivals(target, cfg, after, validity=None, limit=30):
+    """Read oldest new headers first so bounded worker batches never skip arrivals."""
+    with mail_client(target, cfg["username"], cfg["password"]) as client:
+        if client.select(folder_name("INBOX"), readonly=True)[0] != "OK":
+            raise ValueError("Mailbox unavailable")
+        versions = client.response("UIDVALIDITY")[1]
+        version = versions[0].decode() if versions and versions[0] else ""
+        if not version.isdigit() or not 1 <= int(version) <= 4294967295:
+            raise ValueError("No stable mailbox identity")
+        if validity is not None and int(version) != int(validity):
+            raise HTTPException(409, "Das Postfach wurde erneuert. Regeln bitte erneut aktivieren.")
+        status, values = client.uid("search", None, "UID", str(after + 1) + ":*")
+        if status != "OK":
+            raise ValueError("Mailbox search failed")
+        ids = sorted({int(v) for v in (values[0] or b"").split() if int(v) > after})
+        if any(not 1 <= v <= 4294967295 for v in ids):
+            raise ValueError("Invalid message identity")
+        messages = []
+        for uid in ids[:limit]:
+            status, response = client.uid("fetch", str(uid), "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)")
+            literals = [v for v in response if isinstance(v, tuple)]
+            if status != "OK" or not literals:
+                continue
+            meta = b" ".join(v[0] if isinstance(v, tuple) else v for v in response if isinstance(v, (tuple, bytes)))
+            found = re.search(rb"\bUID (\d+)", meta, re.I)
+            if not found or int(found[1]) != uid:
+                raise ValueError("Mismatched message identity")
+            messages.append(dict(uid=uid, validity=version, folder="INBOX",
+                                 unread=b"\\Seen" not in imaplib.ParseFlags(meta),
+                                 favorite=b"\\Flagged" in imaplib.ParseFlags(meta),
+                                 **parsed_message(literals[0][1])))
+        return dict(messages=messages, validity=version, through=ids[min(len(ids), limit)-1] if ids else after,
+                    has_more=len(ids) > limit)

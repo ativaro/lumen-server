@@ -12,7 +12,7 @@ from .inbox import AccountOptions, credentials, owned, public, target, task_lock
 from .service_access import service_cipher
 from . import mail_transport
 
-router = APIRouter()
+router = APIRouter(prefix="/api/inbox")
 
 
 class AccountEdit(BaseModel):

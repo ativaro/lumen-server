@@ -1,21 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  Mail,
-  Plus,
-  RefreshCw,
-  Send,
-  ShieldCheck,
-  ArrowLeft,
-  Download,
-  CalendarDays,
-  ListTodo,
-  ContactRound,
-  ListFilter,
-  AtSign,
-  Settings2,
-} from "lucide-react";
+import { Archive, AtSign, CalendarDays, Clock, ContactRound, Hourglass, ListFilter, ListTodo, Mail, Plus, RefreshCw, Send, Settings2, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { CalendarView } from "./calendar";
-import { ContextTranslation } from "./context-translation";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty } from "./ui";
@@ -24,569 +9,79 @@ import { InboxContacts } from "./inbox-contacts";
 import { InboxRules } from "./inbox-rules";
 import { InboxPreferences } from "./inbox-preferences";
 import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
+import { InboxMail, type InboxMessage } from "./inbox-mail";
+import { InboxDrafts, type ComposeIntent } from "./inbox-drafts";
 import "./inbox.css";
 
-type Account = InboxAccount;
-type Message = {
-  folder?: string;
-  uid: number;
-  validity: string;
-  subject: string;
-  sender: string;
-  sent: string;
-  to: string;
-  body?: string;
-  truncated?: boolean;
-  attachments?: { id: number; name: string; size: number }[];
-};
-type Draft = {
-  id: string;
-  account_id: string;
-  recipients: string[];
-  subject: string;
-  body: string;
-  state: string;
-  expires: string;
-};
-const status: Record<string, string> = {
-  pending: "Freigabe erforderlich",
-  sending: "Wird gesendet",
-  accepted: "Vom Mailserver angenommen",
-  uncertain: "Versand unklar – im Mailprogramm prüfen",
-  declined: "Abgelehnt",
-};
-
-export function Inbox({
-  canCreate,
-  admin,
-  onDirty,
-  embedded = false,
-}: {
-  canCreate: boolean;
-  admin: boolean;
-  onDirty: (dirty: boolean) => void;
-  embedded?: boolean;
+export function Inbox({ canCreate, admin, onDirty, embedded = false }: {
+  canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean;
 }) {
-  const [accounts, setAccounts] = useState<Account[]>([]),
-    [drafts, setDrafts] = useState<Draft[]>([]);
-  const [account, setAccount] = useState(""),
-    [view, setView] = useState("mail"),
-    [messages, setMessages] = useState<Message[]>([]),
-    [message, setMessage] = useState<Message | null>(null),
-    [before, setBefore] = useState<number | null>(null);
-  const [selected, setSelected] = useState<Draft | null>(null),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState("");
-  const [folder, setFolder] = useState("INBOX"),
-    [folders, setFolders] = useState<{ id: string; name: string }[]>([]),
-    [folderLimit, setFolderLimit] = useState(false);
-  const [calendarDirty, setCalendarDirty] = useState(false);
-  const [taskDirty, setTaskDirty] = useState(false);
-  const [sectionDirty, setSectionDirty] = useState(false);
-  const [compose, setCompose] = useState({
-    id: crypto.randomUUID(),
-    recipients: "",
-    subject: "",
-    body: "",
-  });
-  const dirty =
-    calendarDirty || taskDirty || sectionDirty || !!(compose.recipients || compose.subject || compose.body);
+  const [accounts, setAccounts] = useState<InboxAccount[]>([]), [account, setAccount] = useState("");
+  const [area, setArea] = useState("mail"), [box, setBox] = useState("inbox");
+  const [intent, setIntent] = useState<ComposeIntent | null>(null);
+  const [material, setMaterial] = useState<{kind:"task"|"event";message:InboxMessage}|null>(null);
+  const [sectionDirty, setSectionDirty] = useState(false), [mailBusy, setMailBusy] = useState(false), [detail, setDetail] = useState(false), [error, setError] = useState("");
+  const dirty = sectionDirty;
+  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (dirty) {
-        event.preventDefault();
-        event.returnValue = "";
-      }
-    };
-    window.addEventListener("beforeunload", beforeUnload);
-    return () => window.removeEventListener("beforeunload", beforeUnload);
+    const leave = (e: BeforeUnloadEvent) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", leave); return () => window.removeEventListener("beforeunload", leave);
   }, [dirty]);
-  useEffect(() => {
-    onDirty(dirty);
-    return () => onDirty(false);
-  }, [dirty, onDirty]);
   async function refresh() {
-    const [a, d] = await Promise.all([
-      api("/inbox/accounts"),
-      api("/inbox/drafts"),
-    ]);
-    setAccounts(a);
-    setDrafts(d);
-    setAccount((old) =>
-      a.some((x: Account) => x.id === old) ? old : a[0]?.id || "",
-    );
-    setSelected((old) =>
-      old ? d.find((x: Draft) => x.id === old.id) || null : null,
-    );
+    const a = await api<InboxAccount[]>("/inbox/accounts"); setAccounts(a);
+    setAccount(old => a.some(v => v.id === old) ? old : a[0]?.id || "");
   }
-  async function run(fn: () => Promise<void>) {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await fn();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+  useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
+  function compose(values: Partial<ComposeIntent> = {}) {
+    if (!accounts.length) { setArea("accounts"); return; }
+    setIntent({ ...values, token: crypto.randomUUID() }); setArea("mail"); setBox("drafts"); setDetail(true);
   }
-  useEffect(() => {
-    void run(refresh);
-  }, []);
-  useEffect(() => {
-    setFolder("INBOX");
-    setFolders([]);
-    setFolderLimit(false);
-  }, [account]);
-  useEffect(() => {
-    setMessages([]);
-    setMessage(null);
-    setBefore(null);
-  }, [account, folder]);
-  async function load(older = false) {
-    await run(async () => {
-      const result = await api(
-        "/inbox/accounts/" +
-          account +
-          "/messages?folder=" +
-          encodeURIComponent(folder) +
-          (older && before ? "&before=" + before : ""),
-      );
-      setMessages((old) =>
-        older ? [...old, ...result.messages] : result.messages,
-      );
-      setBefore(result.before);
-      setMessage(null);
-    });
-  }
-  function discardCompose() {
-    if (compose.recipients || compose.subject || compose.body) {
-      if (!confirm(tr("Diesen ungespeicherten Entwurf verwerfen?"))) return;
-    }
-    setCompose({id:crypto.randomUUID(),recipients:"",subject:"",body:""});
-    setView("drafts");
-  }
-  return (
-    <div className="inbox-app" data-view={["new","drafts"].includes(view) ? "mail" : view} data-detail={!!message || !!selected || view==="new"}>
-      <header className="li-header"><AppIcon name="inbox" size={32} /><h1>Lumen Inbox</h1></header>
-      <div className="li-shell">
-      <nav className="li-nav" aria-label={tr("Inbox-Bereiche")}>
-        <button className="primary li-new-message" disabled={busy || dirty || !account} onClick={() => { setSelected(null); setView("new"); }}><Plus size={17}/>{tr("Neue Nachricht")}</button>
-        <div className="li-area-links">{[
-          {id:"mail",label:"Post",icon:Mail}, {id:"calendar",label:"Kalender",icon:CalendarDays},
-          {id:"tasks",label:"Aufgaben",icon:ListTodo}, {id:"contacts",label:"Kontakte",icon:ContactRound},
-          {id:"rules",label:"Regeln",icon:ListFilter}, {id:"accounts",label:"Konten",icon:AtSign},
-          {id:"preferences",label:"Einstellungen",icon:Settings2},
-        ].map(({id,label,icon:Icon}) => <button key={id} aria-pressed={(["new","drafts"].includes(view) ? "mail" : view)===id} disabled={busy || dirty} onClick={() => setView(id)}><Icon size={17}/>{tr(label)}</button>)}</div>
-        {["mail","drafts","new"].includes(view) && <div className="li-mailboxes">
-          <label>{tr("Mailkonto")}<select value={account} disabled={busy || dirty} onChange={e => setAccount(e.target.value)}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
-          <button disabled={busy || dirty} aria-pressed={view==="mail"} onClick={() => setView("mail")}><Mail size={16}/>{tr("Posteingang")}</button>
-          <button disabled={busy || dirty} aria-pressed={view==="drafts"} onClick={() => setView("drafts")}><ShieldCheck size={16}/>{tr("Entwürfe")}<small>{drafts.filter(d=>d.state==="pending").length}</small></button>
-        </div>}
-      </nav>
-      <main className="li-stage">
-      {view==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email => { if(!accounts.length){setView("accounts");return;}setCompose({id:crypto.randomUUID(),recipients:email,subject:"",body:""});setView("new"); }}/>}
-      {view==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}
-      {view==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      {busy && <p role="status">{tr("Verbindung wird geprüft …")}</p>}
-      {view === "calendar" && (
-        <CalendarView canCreate={canCreate} onDirty={setCalendarDirty} />
-      )}
-      {view === "tasks" && <InboxTasks canCreate={canCreate} onDirty={setTaskDirty}/>}
-      {view === "mail" && (
-        <div className="inbox-columns">
-          <section className="panel inbox-list">
-            <div className="panel-heading">
-              <h2>
-                {folder === "INBOX"
-                  ? tr("Posteingang")
-                  : folders.find((item) => item.id === folder)?.name ||
-                    tr("Mailordner")}
-              </h2>
-              <button disabled={!account || busy} onClick={() => load()}>
-                <RefreshCw size={16} />
-                {tr("Laden")}
-              </button>
-            </div>
-            <div className="inbox-folder-controls">
-              <label>
-                {tr("Mailordner")}
-                <select
-                  aria-label={tr("Mailordner")}
-                  value={folder}
-                  disabled={busy}
-                  onChange={(event) => setFolder(event.target.value)}
-                >
-                  <option value="INBOX">{tr("Posteingang")}</option>
-                  {folders
-                    .filter((item) => item.id !== "INBOX")
-                    .map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <button
-                disabled={busy || !account}
-                onClick={() =>
-                  run(async () => {
-                    const result = await api(
-                      `/inbox/accounts/${account}/folders`,
-                    );
-                    setFolders(result.folders);
-                    setFolderLimit(result.truncated);
-                  })
-                }
-              >
-                {tr("Ordner laden")}
-              </button>
-            </div>
-            {folderLimit && (
-              <p className="muted">
-                {tr("Die ersten 200 Ordner werden angezeigt.")}
-              </p>
-            )}
-            {!messages.length && (
-              <p>
-                {tr("Lade die letzten Nachrichten deines gewählten Kontos.")}
-              </p>
-            )}
-            {messages.map((m) => (
-              <button
-                className={
-                  "inbox-message " + (message?.uid === m.uid ? "active" : "")
-                }
-                key={m.validity + ":" + m.uid}
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    setMessage(
-                      await api(
-                        "/inbox/accounts/" +
-                          account +
-                          "/messages/" +
-                          m.uid +
-                          "?validity=" +
-                          m.validity +
-                          "&folder=" +
-                          encodeURIComponent(folder),
-                      ),
-                    );
-                  })
-                }
-              >
-                <strong>{m.subject || tr("(Ohne Betreff)")}</strong>
-                <span>{m.sender}</span>
-                <small>{m.sent}</small>
-              </button>
-            ))}
-            {before && (
-              <button disabled={busy} onClick={() => load(true)}>
-                {tr("Ältere Nachrichten laden")}
-              </button>
-            )}
-          </section>
-          <section className="panel inbox-reading">
-            {message ? (
-              <>
-                <span className="eyebrow">{tr("NACHRICHT")}</span>
-                <h2>{message.subject || tr("(Ohne Betreff)")}</h2>
-                <p>{message.sender}</p>
-                <small>{message.sent}</small>
-                <hr />
-                <ContextTranslation key={[account, folder, message.validity, message.uid].join(":")} canCreate={canCreate && !embedded} source={message.subject} unavailable={embedded ? tr("Lumen Compose ist in Lumen Desktop verfügbar. Diese Inbox-Sitzung hat ausschließlich Zugriff auf Inbox.") : undefined}>
-                  <div className="inbox-body">{message.body}</div>
-                </ContextTranslation>
-                {message.truncated && (
-                  <p>
-                    {tr(
-                      "Text gekürzt. Die vollständige Nachricht bleibt im Mailprogramm verfügbar.",
-                    )}
-                  </p>
-                )}
-                {!!message.attachments?.length && (
-                  <section
-                    aria-label={tr("Anhänge")}
-                    className="inbox-attachments"
-                  >
-                    <h3>{tr("Anhänge")}</h3>
-                    {message.attachments.map((part) => (
-                      <button
-                        key={part.id}
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            const response = await fetch(
-                              `/api/inbox/accounts/${account}/messages/${message.uid}/attachments/${part.id}?validity=${message.validity}&folder=${encodeURIComponent(message.folder || folder)}`,
-                            );
-                            if (!response.ok) {
-                              const failure = await response
-                                .json()
-                                .catch(() => ({}));
-                              throw new Error(
-                                tr(
-                                  typeof failure.detail === "string"
-                                    ? failure.detail
-                                    : "Der Anhang konnte nicht geladen werden.",
-                                ),
-                              );
-                            }
-                            const url = URL.createObjectURL(
-                              await response.blob(),
-                            );
-                            const link = document.createElement("a");
-                            link.href = url;
-                            link.download =
-                              part.name.replace(/^.*[\\/]/, "") || "attachment";
-                            link.click();
-                            setTimeout(() => URL.revokeObjectURL(url), 1000);
-                          })
-                        }
-                      >
-                        <Download size={17} />
-                        <span>{part.name}</span>
-                        <small>{Math.ceil(part.size / 1024)} KB</small>
-                      </button>
-                    ))}
-                  </section>
-                )}
-                <p className="muted">
-                  {tr("Externe Bilder werden nicht automatisch geladen.")}
-                </p>
-              </>
-            ) : (
-              <Empty
-                title={tr("Wähle eine Nachricht.")}
-                text={tr(
-                  "Deine Mails werden nicht automatisch als Lumen-Gedächtnis gespeichert.",
-                )}
-                icon={Mail}
-              />
-            )}
-          </section>
-        </div>
-      )}
-      {view === "drafts" && (
-        <div className="inbox-columns">
-          <section className="panel inbox-list">
-            <div className="panel-heading">
-              <h2>{tr("Entwürfe")}</h2>
-              <button disabled={busy} onClick={() => run(refresh)}>
-                {tr("Aktualisieren")}
-              </button>
-            </div>
-            {!drafts.length && <p>{tr("Noch keine Entwürfe.")}</p>}
-            {drafts.map((d) => (
-              <button
-                className={
-                  "inbox-message " + (selected?.id === d.id ? "active" : "")
-                }
-                key={d.id}
-                onClick={() => setSelected(d)}
-              >
-                <strong>{d.subject}</strong>
-                <span>{d.recipients.join(", ")}</span>
-                <small>{tr(status[d.state] || d.state)}</small>
-              </button>
-            ))}
-          </section>
-          <section className="panel inbox-reading">
-            {selected ? (
-              <>
-                <span className="eyebrow">
-                  {tr(status[selected.state] || selected.state)}
-                </span>
-                <h2>{selected.subject}</h2>
-                <p>
-                  {tr("Von")}:{" "}
-                  {accounts.find((a) => a.id === selected.account_id)
-                    ?.address || tr("Entferntes Konto")}
-                </p>
-                <p>
-                  {tr("An")}: {selected.recipients.join(", ")}
-                </p>
-                <hr />
-                <div className="inbox-body">{selected.body}</div>
-                {selected.state === "pending" && (
-                  <div className="inbox-send-review">
-                    <p>
-                      <ShieldCheck size={18} />
-                      {tr(
-                        "Prüfe Empfänger und Inhalt. Nur diese Nachricht wird gesendet.",
-                      )}
-                    </p>
-                    <div className="inline-actions">
-                      <button
-                        disabled={busy}
-                        onClick={() =>
-                          run(async () => {
-                            await api(
-                              "/inbox/drafts/" + selected.id + "/decline",
-                              {},
-                            );
-                            await refresh();
-                          })
-                        }
-                      >
-                        {tr("Ablehnen")}
-                      </button>
-                      <button
-                        className="primary"
-                        disabled={
-                          busy || Date.parse(selected.expires) <= Date.now()
-                        }
-                        onClick={() =>
-                          run(async () => {
-                            await api(
-                              "/inbox/drafts/" + selected.id + "/approve",
-                              {},
-                            );
-                            await refresh();
-                          })
-                        }
-                      >
-                        <Send size={16} />
-                        {tr("Diese Nachricht senden")}
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {selected.state === "uncertain" && (
-                  <p role="status">
-                    {tr(
-                      "Bitte prüfe dein Mailkonto. Dieser Entwurf wird nicht erneut gesendet.",
-                    )}
-                  </p>
-                )}
-              </>
-            ) : (
-              <Empty
-                title={tr("Vor dem Senden prüfen.")}
-                text={tr(
-                  "Auch von Lumen vorgeschlagene Nachrichten warten hier auf deine Freigabe.",
-                )}
-                icon={ShieldCheck}
-              />
-            )}
-          </section>
-        </div>
-      )}
-      {view === "new" && (
-        <section className="panel inbox-compose">
-          <button className="text-button" onClick={discardCompose}>
-            <ArrowLeft size={16} />
-            {tr("Entwürfe")}
-          </button>
-          <h2>{tr("Neue Nachricht")}</h2>
-          <p>
-            {tr("Von")}: {accounts.find((a) => a.id === account)?.address}
-          </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void run(async () => {
-                const saved = await api("/inbox/drafts", {
-                  ...compose,
-                  account_id: account,
-                  recipients: compose.recipients
-                    .split(",")
-                    .map((v) => v.trim()),
-                });
-                setCompose({
-                  id: crypto.randomUUID(),
-                  recipients: "",
-                  subject: "",
-                  body: "",
-                });
-                setSelected(saved);
-                await refresh();
-                setView("drafts");
-              });
-            }}
-          >
-            <label>
-              {tr("Empfänger · mehrere mit Komma trennen")}
-              <input
-                value={compose.recipients}
-                required
-                maxLength={2550}
-                onChange={(e) =>
-                  setCompose({ ...compose, recipients: e.target.value })
-                }
-              />
-            </label>
-            <label>
-              {tr("Betreff")}
-              <input
-                value={compose.subject}
-                required
-                maxLength={200}
-                onChange={(e) =>
-                  setCompose({ ...compose, subject: e.target.value })
-                }
-              />
-            </label>
-            <label>
-              {tr("Nachricht")}
-              <textarea
-                value={compose.body}
-                required
-                maxLength={60000}
-                rows={12}
-                onChange={(e) =>
-                  setCompose({ ...compose, body: e.target.value })
-                }
-              />
-            </label>
-            <div className="inline-actions">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    confirm(tr("Diesen ungespeicherten Entwurf verwerfen?"))
-                  ) {
-                    setCompose({
-                      id: crypto.randomUUID(),
-                      recipients: "",
-                      subject: "",
-                      body: "",
-                    });
-                    setView("drafts");
-                  }
-                }}
-              >
-                {tr("Verwerfen")}
-              </button>
-              <button className="primary" disabled={busy || !account}>
-                {tr("Entwurf zur Prüfung speichern")}
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-      {view === "accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty}/>}
-      </main></div>
-    </div>
-  );
+  const drafting = !!intent || ["drafts", "scheduled"].includes(box) || (box === "sent" && !accounts.find(a => a.id === account)?.preferences.sent_folder);
+  return <div className="inbox-app" data-view={area} data-detail={detail}>
+    <header className="li-header"><AppIcon name="inbox" size={32}/><h1>Lumen Inbox</h1></header>
+    <div className="li-shell"><nav className="li-nav" aria-label={tr("Inbox-Bereiche")}>
+      <button className="primary li-new-message" disabled={dirty || mailBusy || !canCreate} onClick={() => compose()}><Plus size={17}/>{tr("Neue Nachricht")}</button>
+      <div className="li-area-links">{[
+        { id:"mail", label:"Post", icon:Mail }, { id:"calendar", label:"Kalender", icon:CalendarDays },
+        { id:"tasks", label:"Aufgaben", icon:ListTodo }, { id:"contacts", label:"Kontakte", icon:ContactRound },
+        { id:"rules", label:"Regeln", icon:ListFilter }, { id:"accounts", label:"Konten", icon:AtSign },
+        { id:"preferences", label:"Einstellungen", icon:Settings2 },
+      ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
+      {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => setAccount(e.target.value)}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
+        {[
+          {id:"inbox",label:"Posteingang",icon:Mail}, {id:"favorites",label:"Favoriten",icon:Star},
+          {id:"later",label:"Später",icon:Clock}, {id:"waiting",label:"Warten auf Antwort",icon:Hourglass},
+          {id:"drafts",label:"Entwürfe",icon:ShieldCheck}, {id:"scheduled",label:"Geplant",icon:Clock},
+          {id:"sent",label:"Gesendet",icon:Send}, {id:"archive",label:"Archiv",icon:Archive},
+          {id:"spam",label:"Spam",icon:Mail}, {id:"trash",label:"Papierkorb",icon:Trash2},
+        ].map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
+      </div>}
+    </nav><main className="li-stage">
+      {error && <p role="alert" className="error">{error}</p>}
+      {area==="mail" && (drafting
+        ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
+        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
+      {area==="calendar" && <CalendarView canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
+      {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="task"?material.message:undefined}/>}
+      {area==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email=>compose({recipients:[email]})}/>}
+      {area==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}
+      {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty}/>}
+      {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
+    </main></div>
+  </div>;
 }
 
-type InboxTask = {id:string;operation_id:string;title:string;due:string|null;done:boolean;trashed:boolean;state:'pending'|'ready';revision:number};
-const emptyTask = () => ({operation_id:crypto.randomUUID(),title:'',body:'',due:''});
+type InboxTask = {id:string;operation_id:string;title:string;due:string|null;done:boolean;trashed:boolean;state:'pending'|'ready';revision:number;source_id:string|null};
+const emptyTask = () => ({operation_id:crypto.randomUUID(),title:'',body:'',due:'',source_id:null as string|null});
 
-function InboxTasks({canCreate,onDirty}:{canCreate:boolean;onDirty:(value:boolean)=>void}) {
+function InboxTasks({canCreate,onDirty,source}:{canCreate:boolean;onDirty:(value:boolean)=>void;source?:InboxMessage}) {
   const [rows,setRows]=useState<InboxTask[]>([]),[next,setNext]=useState<number|null>(null),[trash,setTrash]=useState(false);
   const [selected,setSelected]=useState<InboxTask|null>(null),[body,setBody]=useState(''),[bodyError,setBodyError]=useState(''),[reading,setReading]=useState(false),[reload,setReload]=useState(0);
+  const [editingId,setEditingId]=useState<string|null>(null),[editingRevision,setEditingRevision]=useState(0);
   const [creating,setCreating]=useState(false),[draft,setDraft]=useState(emptyTask),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),pending=useRef(false);
   const dirty=creating&&!!(draft.title||draft.body||draft.due);
+  useEffect(()=>{if(source){setDraft({...emptyTask(),title:source.subject.slice(0,300),body:(source.body||'').slice(0,12000),source_id:source.reference_id});setCreating(true);}},[source?.reference_id]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
   async function act(fn:()=>Promise<void>){
@@ -622,19 +117,19 @@ function InboxTasks({canCreate,onDirty}:{canCreate:boolean;onDirty:(value:boolea
         <button disabled={busy||creating} aria-pressed={trash} onClick={()=>void act(()=>load(true))}>{tr('Papierkorb')}</button>
       </div>
       <button disabled={busy||creating} onClick={()=>void act(async()=>{await load();if(selected){const value=await api<InboxTask>('/inbox/tasks/'+selected.id);if(alive.current){setSelected(value);setReload(v=>v+1);}}})}><RefreshCw size={16}/>{tr('Aktualisieren')}</button>
-      <button disabled={busy||creating||!canCreate} onClick={()=>{setDraft(emptyTask());setCreating(true);setError('');}}><Plus size={16}/>{tr('Neue Aufgabe')}</button>
+      <button disabled={busy||creating||!canCreate} onClick={()=>{setEditingId(null);setEditingRevision(0);setDraft(emptyTask());setCreating(true);setError('');}}><Plus size={16}/>{tr('Neue Aufgabe')}</button>
     </div>
     {error&&<p className="error" role="alert">{tr(error)}</p>}
     {busy&&<p role="status">{tr('Aufgaben werden gespeichert oder geladen …')}</p>}
-    {creating?<section className="panel inbox-compose"><h2>{tr('Neue Inbox-Aufgabe')}</h2><form onSubmit={event=>{event.preventDefault();void act(async()=>{
+    {creating?<section className="panel inbox-compose"><h2>{tr(editingId?'Aufgabe bearbeiten':'Neue Inbox-Aufgabe')}</h2><form onSubmit={event=>{event.preventDefault();void act(async()=>{
       if([...draft.title].length>300)throw Error(tr('Titel: höchstens 300 Zeichen.'));
       if([...draft.body].length>12000||new TextEncoder().encode(draft.body).length>48000)throw Error(tr('Aufgabeninhalt: höchstens 12.000 Zeichen und 48.000 UTF-8-Bytes.'));
-      const value=await api<InboxTask>('/inbox/tasks',{...draft,due:draft.due||null});
+      const value=await api<InboxTask>('/inbox/tasks'+(editingId?'/'+editingId:''),{...draft,due:draft.due||null,...(editingId?{revision:editingRevision}:{})},editingId?'PUT':'POST');
       if(!alive.current)return;setDraft(emptyTask());setCreating(false);await load(false);if(alive.current)setSelected(value);
     });}}>
       <label>{tr('Titel der Aufgabe')}<input required maxLength={600} value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
       <label>{tr('Aufgabeninhalt')}<textarea rows={6} maxLength={24000} value={draft.body} disabled={busy} onChange={e=>setDraft({...draft,body:e.target.value})}/></label>
-      <p className="muted">{tr('Bis zu 12.000 Zeichen. Der Inhalt wird im eingerichteten Speicher für Anwendungsdaten abgelegt und bleibt nach der Anlage unverändert.')}</p>
+      <p className="muted">{tr('Bis zu 12.000 Zeichen. Der Inhalt wird im eingerichteten Speicher für Anwendungsdaten abgelegt. Du kannst ihn später bearbeiten.')}</p>
       <label>{tr('Fällig am (optional)')}<input type="date" value={draft.due} disabled={busy} onChange={e=>setDraft({...draft,due:e.target.value})}/></label>
       <p className="muted">{tr('Bei einem Fehler bleiben deine Eingaben und dieselbe Anlagekennung für einen erneuten Versuch erhalten.')}</p>
       <div className="lc-actions"><button type="submit" disabled={busy||!draft.title.trim()}>{tr('Aufgabe speichern')}</button><button type="button" disabled={busy} onClick={()=>{if(!dirty||confirm(tr('Ungespeicherte Eingaben verwerfen? Eine bereits bestätigte Serveranlage bleibt erhalten.'))){setDraft(emptyTask());setCreating(false);setError('');}}}>{tr('Verwerfen')}</button></div>
@@ -647,10 +142,11 @@ function InboxTasks({canCreate,onDirty}:{canCreate:boolean;onDirty:(value:boolea
       </section>
       <section className="panel inbox-reading" aria-label={tr('Aufgabendetails')}>
         {selected?<><h2>{selected.title}</h2><p role="status">{tr(selected.trashed?'Im Papierkorb':selected.state==='pending'?'Anlage unvollständig':selected.done?'Erledigt':'Offen')}</p>
+          {selected.source_id&&<p className="li-notice">{tr('Aus einer Mail erstellt. Der Text ist eine Kopie.')} <a href={'/?app=inbox&mail='+selected.source_id}>{tr('Originalmail öffnen')}</a></p>}
           {selected.due&&<p>{tr('Fällig am')}: {selected.due}</p>}
           {selected.state==='pending'&&<p>{tr('Die Anlage wurde noch nicht abgeschlossen. Wiederhole den ursprünglichen Speichervorgang mit unveränderten Eingaben. Die Kennung bleibt reserviert.')}</p>}
           {reading?<p role="status">{tr('Aufgabeninhalt wird geladen …')}</p>:bodyError?<p className="error" role="alert">{tr(bodyError)} <button onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button></p>:selected.state==='ready'&&<div className="inbox-body">{body||tr('Ohne weiteren Inhalt.')}</div>}
-          <div className="lc-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={busy} onClick={()=>void act(()=>change({done:!selected.done}))}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
+          <div className="lc-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={busy||reading||!!bodyError} onClick={()=>{setEditingId(selected.id);setEditingRevision(selected.revision);setDraft({operation_id:crypto.randomUUID(),title:selected.title,body,due:selected.due||'',source_id:selected.source_id});setCreating(true);}}>{tr('Bearbeiten')}</button>}{selected.state==='ready'&&!selected.trashed&&<button disabled={busy} onClick={()=>void act(()=>change({done:!selected.done}))}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
             <button disabled={busy} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void act(()=>change({trashed:!selected.trashed}));}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button></div>
           <p className="muted">{tr('Aufgaben im Papierkorb bleiben erhalten und lassen sich wiederherstellen. Wiederherstellen führt nichts aus.')}</p>
         </>:<Empty icon={Mail} title={tr('Eine Aufgabe auswählen')} text={tr('Hier findest du Inhalt, Fälligkeit und Status deiner persönlichen Aufgabe.')}/>}</section>

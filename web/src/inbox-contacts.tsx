@@ -24,7 +24,7 @@ export function InboxContacts({ canCreate, onDirty, compose }: { canCreate: bool
     setRows(old => cursor ? [...old, ...result.items] : result.items); setNext(result.next);
   }
   useEffect(() => {
-    const timer = setTimeout(() => { void run(() => load()); }, 150);
+    const timer = setTimeout(() => { void load().catch(e => setError((e as Error).message)); }, 150);
     return () => { clearTimeout(timer); generation.current++; };
   }, [query]);
   function edit(c: Contact) { setEditing({ ...c }); setConfirmDelete(false); setError(""); }

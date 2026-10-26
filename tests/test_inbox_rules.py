@@ -25,7 +25,7 @@ def test_rules_preview_future_baseline_private_and_conflict_safe(monkeypatch, tm
     assert stranger.get("/api/inbox/rules").json() == []
     assert stranger.post("/api/inbox/rules/preview", json=body).status_code == 404
     count = len(calls)
-    changed = owner.put("/api/inbox/rules/" + body["id"], json={**created.json(), "enabled": False})
+    changed = owner.put("/api/inbox/rules/" + body["id"], json={**{k:v for k,v in created.json().items() if k not in ("last_error","checked_at")}, "enabled": False})
     assert changed.status_code == 200 and len(calls) == count
-    assert owner.put("/api/inbox/rules/" + body["id"], json={**created.json(), "enabled": False}).status_code == 409
+    assert owner.put("/api/inbox/rules/" + body["id"], json={**{k:v for k,v in created.json().items() if k not in ("last_error","checked_at")}, "enabled": False}).status_code == 409
     assert owner.delete("/api/inbox/rules/" + body["id"] + "?revision=" + str(changed.json()["revision"])).status_code == 200

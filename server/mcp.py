@@ -604,7 +604,7 @@ def lumen_inbox_draft(
     account_id: str, request_id: str, recipients: list[str], subject: str, body: str
 ) -> dict:
     """Propose a fixed mail draft. Does NOT send: user must review recipients and content in Inbox and explicitly approve. Reuse request_id on retry."""
-    from .inbox import draft, Draft
+    from .inbox_drafts import draft, Draft
 
     return jsonable_encoder(
         draft(
