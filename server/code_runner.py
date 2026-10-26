@@ -64,28 +64,28 @@ class Projects:
         return self.control
 
     def workload(self, repo, *, mode='build'):
-        key=(str(repo.root),mode)
-        box=self.boxes.get(key)
-        if box and box['container'].poll() is None:return box
-        token=secrets.token_urlsafe(32)
-        controller_token=secrets.token_urlsafe(32)
-        environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8',
-            'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
-            'LUMEN_CODE_LOG_DIRECTORY':str(repo.root/'jobs'/mode),'LUMEN_CODE_LOG_BYTES':os.environ.get('LUMEN_CODE_LOG_BYTES','16777216'),
-            'LUMEN_CODE_WORKLOAD_TOKEN':token,'LUMEN_CODE_WORKLOAD_CONTROLLER_TOKEN':controller_token,
-            'LUMEN_CODE_CONNECT_PORTS':json.dumps(self.scope(repo)['connect_ports']),
-            'LUMEN_CODE_WORKLOAD_POLICY':json.dumps(dict(ports=self.scope(repo)['ports'],connect=self.scope(repo)['connect_ports']))}
-        container=self.containers().create(repo.root,
-            ['/usr/local/bin/python','/runner/code_workload.py'],environment,mode=mode)
-        box=dict(container=container,token=token,controller_token=controller_token,mode=mode)
-        self.boxes[key]=box
-        deadline=time.monotonic()+30
-        while container.poll() is None and time.monotonic()<deadline:
-            try:
-                workload_request(box,'GET','/health');return box
-            except OSError:time.sleep(.1)
-        container.terminate()
-        raise HTTPException(503,'Der Projektcontainer konnte nicht starten.')
+        with self.lock:
+            key=(str(repo.root),mode)
+            box=self.boxes.get(key)
+            if box and box['container'].poll() is None:return box
+            token=secrets.token_urlsafe(32)
+            controller_token=secrets.token_urlsafe(32)
+            environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8',
+                'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
+                'LUMEN_CODE_LOG_DIRECTORY':str(repo.root/'jobs'/mode),'LUMEN_CODE_LOG_BYTES':os.environ.get('LUMEN_CODE_LOG_BYTES','16777216'),
+                'LUMEN_CODE_WORKLOAD_TOKEN':token,'LUMEN_CODE_WORKLOAD_CONTROLLER_TOKEN':controller_token,
+                'LUMEN_CODE_CONNECT_PORTS':json.dumps(self.scope(repo)['connect_ports']),
+                'LUMEN_CODE_WORKLOAD_POLICY':json.dumps(dict(ports=self.scope(repo)['ports'],connect=self.scope(repo)['connect_ports']))}
+            container=self.containers().create(repo.root,
+                ['/usr/local/bin/python','/runner/code_workload.py'],environment,mode=mode)
+            box=dict(container=container,token=token,controller_token=controller_token,mode=mode)
+            deadline=time.monotonic()+30
+            while container.poll() is None and time.monotonic()<deadline:
+                try:
+                    workload_request(box,'GET','/health');self.boxes[key]=box;return box
+                except OSError:time.sleep(.1)
+            container.terminate()
+            raise HTTPException(503,'Der Projektcontainer konnte nicht starten.')
 
     def address(self, repo):
         return self.workload(repo)['container'].address

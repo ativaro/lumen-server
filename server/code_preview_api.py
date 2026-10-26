@@ -35,7 +35,7 @@ async def live_preview(socket: WebSocket, identity: UUID, path: str):
         return user
 
     try:
-        user = check()
+        user = await asyncio.to_thread(check)
         target = 'ws://127.0.0.1:8033' + endpoint(user['id'], identity, 'preview/' + quote(path, safe='/'))
         if socket.url.query:
             target += '?' + socket.url.query

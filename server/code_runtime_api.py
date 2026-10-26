@@ -2,6 +2,7 @@
 from typing import Literal
 from uuid import UUID
 from contextlib import ExitStack
+import asyncio
 import time
 import json
 import re
@@ -21,6 +22,21 @@ router = APIRouter(prefix='/api/code-library')
 
 def principal(request: Request):
     return device_user(request) if request.url.path.startswith('/bridge/') else current_user(request)
+
+
+async def retain_authority(authority, context):
+    pending=asyncio.create_task(asyncio.to_thread(authority.enter_context,context))
+    try:
+        return await asyncio.shield(pending)
+    except BaseException:
+        def release(completed):
+            try:completed.result()
+            except BaseException:pass
+            try:authority.close()
+            except BaseException:pass
+        # Cancellation cannot abandon a transaction whose thread acquires its lock later.
+        pending.add_done_callback(release)
+        raise
 
 
 class Create(BaseModel):
@@ -165,14 +181,15 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             if not chunk:
                 continue
             if time.monotonic() - checked >= 1:
-                check()
+                await asyncio.to_thread(check)
                 checked = time.monotonic()
             yield chunk
         # Retain authority only across the atomic replacement, not the whole transfer.
         if request.method != 'GET':
-            authority.enter_context(authorized(identity, user, kinds=('code','app') if preview else ('code',)))
+            await retain_authority(authority,authorized(identity, user, kinds=('code','app') if preview else ('code',)))
 
-    try:
+    def inspect():
+        nonlocal lineage
         with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
             if path=='engine/session' and request.method=='POST' and db.execute('''SELECT 1 FROM code_native_turns n
                 JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
@@ -190,7 +207,6 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
                 try:limit=int(request.query_params.get('limit',str(len(visible))))
                 except ValueError:raise HTTPException(422,'Ungültige Verlaufsposition.') from None
                 if limit<0:raise HTTPException(422,'Ungültige Verlaufsposition.')
-                await http.aclose()
                 return Response(json.dumps(visible[:limit]),media_type='application/json',headers={'Cache-Control':'no-store'})
             if session:
                 lineage = materials(db, identity, user, session=session)
@@ -198,11 +214,17 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             if not project:
                 raise HTTPException(409, 'Bitte zuerst einen Projektordner anlegen oder importieren.')
             headers['X-Lumen-Code-Head'] = project['head']
+    try:
+        prepared=await asyncio.to_thread(inspect)
+        if prepared is not None:
+            await http.aclose()
+            return prepared
         upstream = await http.send(http.build_request(request.method,
             endpoint(user['id'], identity, path) + ('?' + request.url.query if request.url.query else ''),
             headers=headers, content=incoming() if request.method not in ('GET', 'HEAD') else None), stream=True)
+        # Release the acquired writer inline; lock waiters may occupy every inspection thread.
         authority.close()
-        check()
+        await asyncio.to_thread(check)
         allowed = ('content-type', 'content-length', 'etag', 'link', 'content-disposition')
         if preview:
             allowed += ('location', 'set-cookie', 'content-security-policy', 'content-range', 'accept-ranges')
@@ -221,7 +243,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
         try:
             async for chunk in upstream.aiter_raw():
                 if time.monotonic() - checked >= 1:
-                    check()
+                    await asyncio.to_thread(check)
                     checked = time.monotonic()
                 yield chunk
         finally:
@@ -240,20 +262,23 @@ bridge = APIRouter()
 
 @bridge.post('/bridge/code-library/{identity}/runtime/import')
 async def import_folder(identity: UUID, revision: int, request: Request, user=Depends(device_user)):
-    with authorized(identity, user, revision=revision) as (db, _):
-        if db.execute('SELECT 1 FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone():
-            raise HTTPException(409, 'Dieser Projektordner wurde bereits angelegt. Vorhandene Dateien werden nicht ersetzt.')
+    def inspect():
+        with authorized(identity, user, revision=revision) as (db, _):
+            if db.execute('SELECT 1 FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone():
+                raise HTTPException(409, 'Dieser Projektordner wurde bereits angelegt. Vorhandene Dateien werden nicht ersetzt.')
+    def check():
+        with authorized(identity,user,revision=revision):pass
+    await asyncio.to_thread(inspect)
     authority = ExitStack()
     final = []
     async def incoming():
         checked = time.monotonic()
         async for chunk in request.stream():
             if time.monotonic() - checked >= 1:
-                with authorized(identity, user, revision=revision):
-                    pass
+                await asyncio.to_thread(check)
                 checked = time.monotonic()
             yield chunk
-        final.append(authority.enter_context(authorized(identity, user, revision=revision)))
+        final.append(await retain_authority(authority,authorized(identity, user, revision=revision)))
     token = runtime_token()
     if len(token) < 32:
         raise HTTPException(503, 'Die OpenCode-Projektlaufzeit ist noch nicht eingerichtet.')
@@ -269,6 +294,7 @@ async def import_folder(identity: UUID, revision: int, request: Request, user=De
                        (identity, user['id'], value['head']))
             return value
     finally:
+        # Complete/release the already acquired writer without queuing behind lock waiters.
         authority.close()
 
 

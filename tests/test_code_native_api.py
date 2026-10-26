@@ -508,3 +508,67 @@ def test_api_cancel_bypasses_clone_writer_lock_and_ends_real_git_before_binding(
         projects.cancel_git(repo.root)
         pool.shutdown(wait=True,cancel_futures=True)
         server.shutdown();server.server_close();listener.join(timeout=5)
+
+
+def test_streamed_write_polls_and_health_share_one_asgi_loop_without_deadlock(isolated_database,monkeypatch):
+    import asyncio,json,socket,threading,time
+    from concurrent.futures import ThreadPoolExecutor
+    from http.server import ThreadingHTTPServer
+    import httpx,uvicorn
+    from server.code_runner import Handler
+    release=threading.Event();received=threading.Event()
+    class Runtime(Handler):
+        def route(self):
+            if self.command=='POST':
+                list(self.chunks());received.set();assert release.wait(12)
+                return self.json(200,{'id':'synthetic-job'})
+            return self.json(200,{'items':[]})
+    runtime=ThreadingHTTPServer(('127.0.0.1',0),Runtime)
+    rt=threading.Thread(target=runtime.serve_forever,daemon=True);rt.start()
+    original=httpx.AsyncClient
+    def local_async_client(*args,**kwargs):
+        if kwargs.get('base_url')=='http://127.0.0.1:8033':kwargs['base_url']='http://127.0.0.1:'+str(runtime.server_port)
+        return original(*args,**kwargs)
+    monkeypatch.setattr(httpx,'AsyncClient',local_async_client)
+    browser,user=account()
+    entry=browser.post('/api/code-library',json={'kind':'code','title':'One-loop write authority'}).json()
+    with connection() as db:db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s)',(entry['id'],user['id'],'a'*40))
+    sock=socket.socket();sock.bind(('127.0.0.1',0));sock.listen()
+    server=uvicorn.Server(uvicorn.Config(app,host='127.0.0.1',port=sock.getsockname()[1],lifespan='off',log_level='error'))
+    def serve():
+        loop=asyncio.new_event_loop();asyncio.set_event_loop(loop)
+        # The lock owner must release even when all inspection workers are waiting.
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+        try:loop.run_until_complete(server.serve(sockets=[sock]))
+        finally:loop.run_until_complete(loop.shutdown_default_executor());loop.close()
+    api=threading.Thread(target=serve,daemon=True);api.start()
+    until=time.monotonic()+5
+    while not server.started and time.monotonic()<until:time.sleep(.01)
+    assert server.started
+    origin='http://127.0.0.1:'+str(sock.getsockname()[1]);base='/api/code-library/'+entry['id']+'/runtime'
+    headers={'Origin':'http://testserver','X-Lumen-CSRF':browser.headers['X-Lumen-CSRF'],
+             'Cookie':'lumen_session='+browser.cookies.get('lumen_session')}
+    pool=ThreadPoolExecutor(max_workers=5)
+    def call(method,path,**kwargs):
+        with httpx.Client(base_url=origin,headers=headers,timeout=10) as client:return client.request(method,path,**kwargs)
+    writer=pool.submit(call,'POST',base+'/jobs',json={'command':'true'})
+    try:
+        assert received.wait(5),'Write did not reach its delayed upstream response'
+        polls=[pool.submit(call,'GET',base+'/jobs') for _ in range(3)]
+        time.sleep(.15)
+        with httpx.Client(base_url=origin,timeout=2) as client:status=client.get('/api/status')
+        assert status.status_code==200
+        release.set()
+        assert writer.result(timeout=5).status_code==200
+        assert all(p.result(timeout=5).status_code==200 for p in polls)
+    finally:
+        release.set()
+        # A deliberately failing old implementation can leave the disposable loop in SQL wait.
+        with connection() as db:
+            for row in db.execute('SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid))>0').fetchall():
+                db.execute('SELECT pg_cancel_backend(%s)',(row['pid'],))
+        pool.shutdown(wait=True,cancel_futures=True)
+        server.should_exit=True;api.join(timeout=5)
+        runtime.shutdown();runtime.server_close();rt.join(timeout=5)
+        assert not api.is_alive()
+        with connection() as db:db.execute('DELETE FROM code_native_projects WHERE entry_id=%s',(entry['id'],))

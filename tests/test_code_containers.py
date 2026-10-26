@@ -6,6 +6,47 @@ from fastapi import HTTPException
 from server.code_containers import Containers
 
 
+def test_concurrent_workload_creation_reuses_one_ready_container(monkeypatch,tmp_path):
+    import threading,time
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from server import code_runner
+    root=tmp_path/'actor/project';root.mkdir(parents=True)
+    repo=SimpleNamespace(root=root,working=root/'working')
+    projects=code_runner.Projects(tmp_path);entered=threading.Event();release=threading.Event();calls=[]
+    class Container:
+        def poll(self):return None
+    def create(*args,**kwargs):
+        calls.append(kwargs);entered.set();assert release.wait(3);return Container()
+    projects.control=SimpleNamespace(create=create)
+    monkeypatch.setattr(code_runner,'workload_request',lambda *args,**kwargs:{'ready':True})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first=pool.submit(projects.workload,repo);assert entered.wait(1)
+        second=pool.submit(projects.workload,repo);time.sleep(.1);release.set()
+        assert first.result(timeout=2) is second.result(timeout=2)
+    assert len(calls)==1
+
+
+def test_cancelled_authority_acquisition_releases_its_late_transaction():
+    import asyncio,threading
+    from contextlib import ExitStack,contextmanager
+    from server.code_runtime_api import retain_authority
+    entered=threading.Event();allow=threading.Event();released=threading.Event()
+    @contextmanager
+    def guard():
+        entered.set();assert allow.wait(3)
+        try:yield 'acquired'
+        finally:released.set()
+    async def run():
+        stack=ExitStack();pending=asyncio.create_task(retain_authority(stack,guard()))
+        assert await asyncio.to_thread(entered.wait,1)
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):await pending
+        stack.close();allow.set()
+        assert await asyncio.to_thread(released.wait,2)
+    asyncio.run(run())
+
+
 @pytest.fixture
 def control(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_CODE_EXECUTION_IMAGE','registry.test/runtime@sha256:'+'a'*64)
