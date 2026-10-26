@@ -29,6 +29,17 @@ def parts(stream, format):
         yield from pdf_parts(stream, sys.argv[4], resume.get("page", 0), info)
     elif format == "image":
         yield from image_parts(stream, sys.argv[4])
+    elif format == "wav":
+        import wave
+        with wave.open(stream, "rb") as audio:
+            info.update(content_read=False, audio=dict(
+                channels=audio.getnchannels(), sample_rate=audio.getframerate(),
+                bits_per_sample=audio.getsampwidth()*8, frames=audio.getnframes(),
+                duration_seconds=audio.getnframes()/audio.getframerate(),
+                compression=audio.getcomptype(),
+            ))
+        yield dict(text="Observed WAV header (not transcribed; does not establish speech or topic): "
+                   + json.dumps(info['audio']), location={}, method="metadata")
     else:
         for text in iter_text(stream, "." + format):
             location = (

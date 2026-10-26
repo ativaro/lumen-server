@@ -15,7 +15,17 @@ Use the user's language. A filename or inventory is not document content.
 2. Read the actual contents. PDF text, local OCR for scans and raster images,
    Word tables, Excel cells/formulas, PowerPoint and OpenDocument use the same
    read tools. Macro code, external document links and formulas are not executed.
-   `supported` means a reader exists, not that this particular file was read.
+   `supported` means a text reader exists, not that this particular file was read.
+   Other formats remain usable as explicit sources (`inspectable`): call the same
+   source reader first instead of rejecting them based on extension or MIME alone.
+   A `content_status=metadata_only` result contains verified file facts, not the
+   document's subject, spoken words or a content summary. WAV header inspection
+   establishes duration, channels and encoding, never that the file contains speech.
+   Load `lumen-audio` and try the available configured transcription tool when
+   spoken content is needed and the current source/device/project grants allow it.
+   For another unavailable content reader, give useful verified facts and the
+   specific remaining limit. Do not invent contents or claim that no tools exist
+   without checking their actual capabilities. Never bypass a denied source.
 3. Start with the text/OCR reader **without `page`**, also for PNG/JPEG/scans.
    This runs local OCR and does not require a vision model. If a visual call is
    rejected by a text-only provider, retry without `page` before claiming no OCR

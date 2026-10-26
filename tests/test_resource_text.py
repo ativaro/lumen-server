@@ -162,6 +162,28 @@ def test_capability_is_metadata_only_and_keeps_plain_text_compatibility(monkeypa
     assert resource_text.extract(b'','text')==''
 
 
+def test_audio_and_unknown_files_can_be_inspected_without_claiming_text_support():
+    for name, mime in [('clip.wav', 'audio/wav'), ('disk.iso', 'application/octet-stream')]:
+        value = resource_text.capability(dict(name=name, mime=mime, size=100))
+        assert value['inspectable'] is True
+        assert value['supported'] is False
+
+
+def test_wav_header_facts_are_not_a_transcript():
+    import wave
+    stream = BytesIO()
+    with wave.open(stream, 'wb') as audio:
+        audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\0\0' * 50240)
+    value = resource_text.read_portion(BytesIO(stream.getvalue()), 'wav')
+    assert value['coverage']['content_read'] is False
+    assert value['coverage']['audio'] == dict(channels=1, sample_rate=16000, bits_per_sample=16,
+                                            frames=50240, duration_seconds=3.14, compression='NONE')
+    assert value['blocks'][0]['method'] == 'metadata'
+    assert 'not transcribed' in value['text']
+    assert value['next_offset'] is None
+
+
 def test_location_labels_do_not_turn_empty_slides_paragraphs_or_pdf_pages_into_sources():
     from pypdf import PdfWriter
     writer=PdfWriter();writer.add_blank_page(width=72,height=72);stream=BytesIO();writer.write(stream)

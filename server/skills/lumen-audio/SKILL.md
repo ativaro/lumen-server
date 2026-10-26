@@ -7,12 +7,16 @@ description: Create a meeting summary, radio script, transcription or spoken aud
 
 Use the available Lumen tools; their names may have an MCP server prefix.
 
-- Find actual server recordings with `lumen_media_list`. Never invent an ID,
+- Find actual server recordings with `lumen_media_list` or use the exact selected
+  Drive file ID returned by its source reader/search. Never invent an ID,
   infer a local filesystem path or claim that an unselected recording was heard.
 - For a selected WAV, use `lumen_media_transcribe`. Recognition must already be
   configured on the server; the tool does not install anything or use cloud STT.
   If unavailable, use `lumen_app_diagnose` with `app="audio"` to inspect the
-  current prerequisites. A configured text model does not provide speech
+  current prerequisites. Before a blanket refusal, inspect the selected source
+  with `lumen_files_read` (or the scoped project source reader): WAV metadata can
+  still establish duration and encoding. Report those as file facts, not a
+  transcript or proof of speech. A configured text model does not provide speech
   recognition. Report missing components; never install or switch providers
   without a separate authorized action. A readiness check is not a transcription.
 - Use `lumen_media_script` with mode `meeting` for a selected transcript's summary

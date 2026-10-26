@@ -51,6 +51,62 @@ def test_office_capability_preview_and_post_read_revision_guard(isolated_databas
     assert response.status_code in (403,404,409)
 
 
+def test_nontext_source_is_usable_but_metadata_never_claims_content(isolated_database, monkeypatch, tmp_path):
+    import wave
+    client, user = account(); other, _ = account()
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    stream = BytesIO()
+    with wave.open(stream, 'wb') as audio:
+        audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\0\0' * 50240)
+    for name, data, mime in [('Meeting.wav', stream.getvalue(), 'audio/wav'),
+                             ('unknown.bin', b'\0binary fixture', 'application/octet-stream'),
+                             ('malformed.wav', b'not a WAV', 'audio/wav')]:
+        file = immutable_file(uuid4(), DataOwner(user['id']), user, name, data, mime)
+        ref = dict(id=str(file['id']), kind='file', revision=file['version'], mode='reference')
+        capability = client.post('/api/context/capability', json=ref)
+        assert capability.status_code == 200 and capability.json()['inspectable']
+        preview = client.post('/api/context/preview', json=ref)
+        assert preview.status_code == 200, preview.text
+        value = preview.json()
+        assert value['content_status'] == 'metadata_only'
+        assert value['metadata']['size'] == len(data)
+        assert value['evidence']['metadata_only'] is True
+        assert value['evidence']['sha256'] == hashlib.sha256(data).hexdigest()
+        if name == 'Meeting.wav':
+            assert value['coverage']['audio']['duration_seconds'] == 3.14
+        if name == 'malformed.wav':
+            assert value['inspection_error'] == 'parse_failed'
+        assert other.post('/api/context/preview', json=ref).status_code in (403, 404)
+        task = client.post('/api/tasks', json=dict(prompt='Explain this source', attachments=[ref],
+                                                  idempotency_key=str(uuid4())))
+        assert task.status_code == 200
+        from server import assistant_tools
+        with connection() as db:
+            running = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
+                                 (task.json()['id'],)).fetchone()
+        inspected = assistant_tools.invoke(running, 'lumen_files_read', {'id':ref['id']}, uuid4())
+        assert inspected['content_status'] == 'metadata_only'
+        project = create(client)
+        root = '/api/project-collections/'+project['id']
+        assert client.post(root+'/links',json=dict(revision=1,kind='file',resource_id=ref['id'])).status_code == 200
+        candidates = client.get(root+'/question-sources').json()
+        assert next(item for item in candidates['items'] if item['id']==ref['id'])['eligible']
+        question = client.post(root+'/questions',json=dict(request_id=str(uuid4()),
+            revision=candidates['project']['revision'], question='Explain this source', project_chat=True,
+            sources=[{key:ref[key] for key in ('id','kind','revision')}]))
+        assert question.status_code == 200, question.text
+        with connection() as db:
+            project_task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
+                                     (question.json()['task']['id'],)).fetchone()
+        result = assistant_tools.invoke(project_task, 'lumen_project_source_read',
+                                        {key:ref[key] for key in ('id','kind','revision')}, uuid4())
+        assert result['content_status'] == 'metadata_only'
+        with connection() as db:
+            db.execute('UPDATE files SET trashed=true WHERE id=%s', (file['id'],))
+        assert client.post('/api/context/preview', json=ref).status_code in (403, 404, 409)
+
+
 def test_completed_turn_is_explicit_revision_bound_and_copy_semantics_survive(isolated_database):
     client,user=account()
     response=client.post('/api/tasks',json={'prompt':'VCF original question','idempotency_key':str(uuid4())})

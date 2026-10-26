@@ -581,7 +581,8 @@ def question_source_page(db,identity,offset,user):
                 reason = "" if value["ai_allowed"] else "Diese Notiz ist für Lumen gesperrt."
             elif link["kind"] == "file":
                 from .resource_text import capability
-                reason = capability(dict(value,name=value['title']))['reason']
+                available = capability(dict(value,name=value['title']))
+                reason = '' if available['inspectable'] else available['reason']
             elif link['kind']=='conversation':reason=''
         items.append(dict(id=link["id"], kind=link["kind"], title=value["title"] if value else None,
                           revision=value["revision"] if value else None, eligible=not reason, reason=reason))
