@@ -12,8 +12,8 @@ from test_inbox import SECRET, setup
 from test_inbox_tasks import inbox_target
 
 
-def connect(owner, user):
-    result = owner.post('/api/devices', json={'name': 'Synthetic Inbox desktop', 'capabilities': ['inbox']})
+def connect(owner, user, capabilities=None):
+    result = owner.post('/api/devices', json={'name': 'Synthetic Inbox desktop', 'capabilities': capabilities or ['inbox']})
     assert result.status_code == 200, result.text
     device = result.json()
     native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})

@@ -17,13 +17,13 @@ Kind = Literal['message', 'result', 'question', 'decision', 'suggestion', 'probl
 
 class Origin(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    kind: Literal['task', 'service_call', 'project', 'code_run', 'file', 'note']
+    kind: Literal['task', 'service_call', 'project', 'code_run', 'file', 'note', 'inbox_message', 'calendar_event']
     id: UUID
     item_id: UUID | None = None
 
     @model_validator(mode="after")
     def project_item(self):
-        if self.item_id and self.kind!="project":raise ValueError("Aufgaben gehören zu einem Projekt.")
+        if self.item_id and self.kind not in ("project","calendar_event"):raise ValueError("Die Unterreferenz ist für diese Quelle nicht zulässig.")
         return self
 
 

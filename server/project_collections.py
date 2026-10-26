@@ -203,25 +203,28 @@ class WebLink(BaseModel):
 
 @router.post('/{identity}/web-links')
 def add_web_link(identity:UUID,body:WebLink,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        return store_web_link(db,identity,body,user)
+
+
+def store_web_link(db,identity,body,user):
     from .content import personal_owner
     storage=personal_owner(user)
-    with connection(user['id']) as db:
-        from .mobile_devices import lock
-        lock(db,user,'projects')
-        current=project(db,identity,True)
-        saved=db.execute('SELECT * FROM project_web_links WHERE id=%s',(body.id,)).fetchone()
-        if saved:
-            linked=db.execute("SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='url' AND resource_id=%s",(identity,body.id)).fetchone()
-            if saved['owner_id']==user['id'] and saved['title']==body.title and saved['url']==body.url and linked:return public(current)
-            raise HTTPException(409,'Linkkennung bereits verwendet.')
-        if current['revision']!=body.revision or current['archived']:raise HTTPException(409,'Projekt inzwischen geändert. Bitte neu laden.')
-        inserted=db.execute('INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',(body.id,storage,user['id'],body.title,body.url)).fetchone()
-        if not inserted:raise HTTPException(409,'Linkkennung nicht verfügbar.')
-        db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'url',%s)",(identity,body.id))
-        row=db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *',(identity,)).fetchone()
-        changed(db,identity,{'id':str(identity)})
-        return public(dict(row,role=current['role']))
-
+    from .mobile_devices import lock
+    lock(db,user,'projects')
+    current=project(db,identity,True)
+    saved=db.execute('SELECT * FROM project_web_links WHERE id=%s',(body.id,)).fetchone()
+    if saved:
+        linked=db.execute("SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='url' AND resource_id=%s",(identity,body.id)).fetchone()
+        if saved['owner_id']==user['id'] and saved['title']==body.title and saved['url']==body.url and linked:return public(current)
+        raise HTTPException(409,'Linkkennung bereits verwendet.')
+    if current['revision']!=body.revision or current['archived']:raise HTTPException(409,'Projekt inzwischen geändert. Bitte neu laden.')
+    inserted=db.execute('INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',(body.id,storage,user['id'],body.title,body.url)).fetchone()
+    if not inserted:raise HTTPException(409,'Linkkennung nicht verfügbar.')
+    db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'url',%s)",(identity,body.id))
+    row=db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *',(identity,)).fetchone()
+    changed(db,identity,{'id':str(identity)})
+    return public(dict(row,role=current['role']))
 
 @bridge.get("")
 def paired_list(query: str = Query("", max_length=200), offset: int = Query(0, ge=0, le=5000), user=Depends(paired)):

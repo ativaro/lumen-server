@@ -15,7 +15,7 @@ const overlaps = (e: Appointment, key: string) => e.start.length===10 ? e.start<
 const displayTime = (text: string) => text.length === 10 ? tr("Ganztägig") : new Date(text).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
-export function CalendarView({ canCreate, onDirty, source }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage }) {
+export function CalendarView({ canCreate, onDirty, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event:string} }) {
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
   const [events, setEvents] = useState<Appointment[]>([]);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
@@ -77,6 +77,14 @@ export function CalendarView({ canCreate, onDirty, source }: { canCreate: boolea
     if (!target) {setNotice(tr("Lege zuerst einen Kalender an oder lass dir Bearbeitungsrechte geben."));return;}
     setCalendar(target);setAllDay(false);setEditing({id:crypto.randomUUID(),calendar_id:target.id,title:source.subject.slice(0,200),start:selectedDay+"T09:00",end:selectedDay+"T09:30",description:(source.body||"").slice(0,12000),location:"",revision:0,source_id:source.reference_id,repeat:"none",timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:0,attendees:[]});setPane("event");
   }, [source?.reference_id, calendars.length]);
+  useEffect(()=>{
+    if(!initial||!calendars.length)return;
+    const c=new AbortController();
+    void api<Appointment>("/calendar/local/"+initial.calendar+"/events/"+initial.event,undefined,undefined,c.signal).then(event=>{
+      if(!c.signal.aborted)editEvent(event);
+    }).catch(e=>{if(!c.signal.aborted)setError(e.message);});
+    return()=>c.abort();
+  },[initial?.calendar,initial?.event,calendars.length]);
   function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
   function refreshEvents() { setVisible(old => [...old]); }
   const archived = calendars.filter(c => c.archived), active = calendars.filter(c => c.role !== "invited" && !c.archived), invitations = calendars.filter(c => c.role === "invited");

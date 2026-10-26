@@ -58,3 +58,22 @@ def test_scheduled_send_runs_without_browser_once_and_account_edit_requires_revi
         row = db.execute("SELECT * FROM mail_drafts WHERE id=%s", (second,)).fetchone()
         assert row["state"] == "pending" and row["approved_revision"] is None
     assert len(sent) == 1
+
+
+def test_inbox_job_is_enqueued_transactionally_once(isolated_database):
+    import os
+    import procrastinate
+    from server.inbox_processing import enqueue
+    from test_auth import account
+    app=procrastinate.App(connector=procrastinate.SyncPsycopgConnector(conninfo=os.environ["LUMEN_DATABASE_URL"]))
+    with app.open():
+        app.schema_manager.apply_schema()
+        owner,user=account()
+        prefs=owner.get("/api/inbox/preferences").json()
+        assert owner.put("/api/inbox/preferences",json={**prefs,"notify_followup":True}).status_code==200
+        with connection() as db:
+            enqueue(db,app)
+            enqueue(db,app)
+        with connection() as db:
+            rows=db.execute("SELECT task_name,queue_name FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'").fetchall()
+            assert len(rows)==1 and rows[0]["queue_name"]=="inbox"

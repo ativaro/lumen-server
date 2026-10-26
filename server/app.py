@@ -294,6 +294,10 @@ app.include_router(inbox_actions_router)
 app.include_router(inbox_rules_router)
 app.include_router(inbox_accounts_router)
 app.include_router(inbox_drafts_router)
+from .inbox_analysis import router as inbox_analysis_router
+app.include_router(inbox_analysis_router)
+from .inbox_handoffs import router as inbox_handoffs_router
+app.include_router(inbox_handoffs_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)

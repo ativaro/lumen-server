@@ -985,6 +985,8 @@ function App() {
               setSelected(task);
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
+            else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
+            else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id});}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }
@@ -1057,7 +1059,7 @@ function App() {
             />
           )}
           {page === "inbox" && (
-            <Inbox
+            <Inbox initial={jump}
               key={profile.user.id}
               embedded={desktop || mobile}
               canCreate={canCreate}

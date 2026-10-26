@@ -65,3 +65,26 @@ def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_pa
     assert other.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 404
     assert other.get("/api/inbox/messages/" + ref).status_code == 404
     assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 409
+
+
+def test_external_images_use_the_existing_public_dns_transport_and_current_account(monkeypatch,tmp_path):
+    from server import mail_transport,service_access,web_reader
+    from test_inbox import setup
+    owner,user,cfg=setup(monkeypatch,tmp_path)
+    monkeypatch.setattr(mail_transport,"inbox",lambda *a:dict(uid=88,validity="1",folder="INBOX",subject="Images",
+        sender="Sender",to="Owner",sent="",body="Text",external_images=[{"src":"https://images.example.test/a.png","alt":"Picture"}]))
+    source=owner.get("/api/inbox/accounts/"+cfg["id"]+"/messages/88?validity=1").json()
+    calls=[]
+    def request(parsed,method,path,body,headers,**kw):
+        assert kw["resolve_address"] is web_reader.public_address
+        assert "Authorization" not in headers and "Cookie" not in headers and method=="GET"
+        calls.append(path)
+        return 200,{"content-type":"image/png"},b"synthetic image"
+    monkeypatch.setattr(service_access,"https_request",request)
+    path="/api/inbox/messages/"+source["reference_id"]+"/images/0"
+    response=owner.get(path)
+    assert response.status_code==200 and response.content==b"synthetic image" and calls==["/a.png"]
+    foreign,_=account()
+    assert foreign.get(path).status_code==404
+    owner.delete("/api/inbox/accounts/"+cfg["id"])
+    assert owner.get(path).status_code==404 and len(calls)==1

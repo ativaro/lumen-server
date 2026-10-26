@@ -25,12 +25,12 @@ def remember_result(db, account, user, result):
     candidates = result.get("messages", []) if "messages" in result else [result] if "uid" in result else []
     for item in candidates:
         identity = uuid5(account["id"], item.get("folder", "INBOX") + ":" + str(item["validity"]) + ":" + str(item["uid"]))
-        headers = {key: item[key] for key in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread") if key in item}
+        headers = {key: item[key] for key in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread", "external_images") if key in item}
         row = db.execute(
             """INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,folder,validity,uid) DO UPDATE
-               SET metadata=excluded.metadata,favorite=CASE WHEN %s THEN excluded.favorite ELSE inbox_message_states.favorite END,updated=now(),
-                   revision=inbox_message_states.revision+CASE WHEN (inbox_message_states.metadata<>excluded.metadata OR (%s AND inbox_message_states.favorite<>excluded.favorite)) THEN 1 ELSE 0 END
+               SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=CASE WHEN %s THEN excluded.favorite ELSE inbox_message_states.favorite END,updated=now(),
+                   revision=inbox_message_states.revision+CASE WHEN (inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR (%s AND inbox_message_states.favorite<>excluded.favorite)) THEN 1 ELSE 0 END
                RETURNING *""",
             (identity, user["id"], account["id"], item.get("folder", "INBOX"), int(item["validity"]), item["uid"], Jsonb(headers), item.get("favorite", False), "favorite" in item, "favorite" in item),
         ).fetchone()
@@ -100,3 +100,28 @@ def organized(view: Literal["favorites", "later", "waiting"], after: UUID | None
                AND (%s::uuid IS NULL OR m.id>%s) ORDER BY m.id LIMIT 201""", (after, after),
         ).fetchall()
         return dict(items=[metadata(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None)
+
+
+@router.get("/messages/{identity}/images/{index}")
+def external_image(identity:UUID,index:int,user=Depends(current_user)):
+    from urllib.parse import urlsplit
+    from fastapi.responses import Response
+    from .web_reader import normalize,public_address
+    from .service_access import https_request
+    with connection(user["id"]) as db:
+        row=reference(db,identity,user)
+        images=row["metadata"].get("external_images",[])
+        if not 0<=index<len(images):raise HTTPException(404,"Externes Bild nicht gefunden.")
+        address=normalize(images[index]["src"])
+    parsed=urlsplit(address)
+    try:
+        status,headers,payload=https_request(parsed,"GET",parsed.path+("?" + parsed.query if parsed.query else ""),"",
+            {"Accept":"image/png,image/jpeg,image/webp,image/gif"},limit=8*1024**2,resolve_address=public_address)
+        kind=headers.get("content-type","").split(";")[0].lower()
+        if status!=200 or kind not in ("image/png","image/jpeg","image/webp","image/gif"):
+            raise ValueError("No supported image")
+    except Exception:
+        raise HTTPException(502,"Dieses externe Bild konnte nicht sicher geladen werden.") from None
+    with connection(user["id"]) as db:reference(db,identity,user)
+    return Response(payload,media_type=kind,headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
+        "Content-Security-Policy":"default-src 'none'; sandbox"})

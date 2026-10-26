@@ -14,7 +14,6 @@ import socket
 import ssl
 import threading
 from types import SimpleNamespace
-from urllib.parse import urlsplit
 from fastapi import HTTPException
 from .service_access import resolve
 
@@ -115,9 +114,10 @@ class MailText(HTMLParser):
         if tag == "img" and not self.hidden and len(self.images)<20:
             values=dict(attrs)
             source=values.get("src") or ""
-            parsed=urlsplit(source)
-            if len(source)<=4000 and parsed.scheme=="https" and parsed.hostname and not parsed.username and not parsed.password:
-                self.images.append({"src":source,"alt":(values.get("alt") or "")[:500]})
+            from .web_reader import normalize
+            try:source=normalize(source)
+            except ValueError:return
+            self.images.append({"src":source,"alt":(values.get("alt") or "")[:500]})
         if tag in ("script", "style"):
             self.hidden += 1
         elif tag in ("br", "p", "div", "li"):

@@ -92,6 +92,8 @@ def process():
             WHERE NOT a.revoked AND u.active AND EXISTS(SELECT 1 FROM inbox_rules r WHERE r.account_id=a.id AND r.enabled)
               AND (p.polled_at IS NULL OR p.polled_at<now()-interval '1 minute')
             ORDER BY p.polled_at NULLS FIRST,a.id LIMIT 5""").fetchall()
+        from .inbox_notices import process as process_notices
+        process_notices()
         for item in scheduled:
             try:
                 dispatch(item["id"], {"id": item["user_id"]}, item["revision"], scheduled=True)
@@ -116,6 +118,14 @@ def process():
 def enqueue(db, app):
     if not db.execute("SELECT to_regclass('procrastinate_jobs') found").fetchone()["found"]:
         return
+    due=db.execute("""SELECT EXISTS(SELECT 1 FROM mail_drafts WHERE state='scheduled' AND scheduled_at<=now())
+        OR EXISTS(SELECT 1 FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id
+          LEFT JOIN inbox_account_processing p ON p.account_id=a.id WHERE r.enabled AND NOT a.revoked
+          AND (p.polled_at IS NULL OR p.polled_at<now()-interval '1 minute'))
+        OR EXISTS(SELECT 1 FROM inbox_preferences WHERE (processed_at IS NULL OR processed_at<now()-interval '1 minute')
+          AND (coalesce((payload->>'notify_mail')::boolean,false) OR coalesce((payload->>'notify_calendar')::boolean,false)
+          OR coalesce((payload->>'notify_followup')::boolean,false) OR coalesce((payload->>'auto_analyze')::boolean,false))) AS due""").fetchone()["due"]
+    if not due:return
     if db.execute("""SELECT 1 FROM procrastinate_jobs WHERE task_name='lumen.inbox.process'
                      AND status IN ('todo','doing')""").fetchone():
         return

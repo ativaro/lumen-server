@@ -262,6 +262,16 @@ def save_event(db, identity, body, user, update):
     return event_record(row, user)
 
 
+
+@router.get("/{identity}/events/{event_id}")
+def event_detail(identity:UUID,event_id:UUID,user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        guard(db,identity,user)
+        row=db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s",(event_id,identity)).fetchone()
+        if not row:raise HTTPException(404,"Termin nicht gefunden.")
+        return event_record(row,user)
+
+
 @router.post("/{identity}/events")
 def create_event(identity: UUID, body: EventBody, user=Depends(current_user)):
     with connection(user["id"]) as db:

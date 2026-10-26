@@ -20,6 +20,13 @@ def _proof(user):
 def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, executing=True):
     from .desktop_app_session import origin
     try:
+        from .inbox_analysis import guard as inbox_guard
+        try:
+            inbox_bound=inbox_guard(db,identity,user=user if request_access else None,executing=executing)
+        except HTTPException as error:
+            if error.status_code in (403,404,409):raise Denied() from None
+            raise
+        if inbox_bound is not None:return True
         from .code_project_access import task_origin
         try:
             native = task_origin(db, identity, executing=executing)
@@ -60,6 +67,10 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, e
 
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
+    if user.get('desktop_app')=='inbox':
+        from .inbox_analysis import guard
+        if guard(db,identity,user=user,executing=False) is None:raise Denied()
+        return True
     if user.get('desktop_app')=='projects':
         from .project_app_access import read_task
         return read_task(db,identity,user)

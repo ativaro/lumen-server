@@ -5,6 +5,7 @@ import { tr } from "./i18n";
 import type { InboxAccount } from "./inbox-accounts";
 import type { ComposeIntent } from "./inbox-drafts";
 import type { InboxPreferencesValue } from "./inbox-preferences";
+import { InboxHandoff, type InboxHandoffTarget } from "./inbox-handoff";
 import { ContextTranslation } from "./context-translation";
 
 export type InboxMessage = {
@@ -16,10 +17,12 @@ export type InboxMessage = {
 };
 type Folder = { id: string; name: string };
 type Receipt = { id: string; state: string; results: InboxMessage[]; detail: string };
+type MailAnalysis = {id:string;task_id:string;purpose:"summary"|"reply"|"steps";state:string;result:string|null;error:string|null};
 const boxNames: Record<string, string> = { inbox: "Posteingang", favorites: "Favoriten", later: "Später", waiting: "Warten auf Antwort", archive: "Archiv", trash: "Papierkorb", spam: "Spam", sent: "Gesendet" };
 
-export function InboxMail({ account, box, embedded, canCreate, onCompose, onDetail, onBusy, onMaterial }: {
+export function InboxMail({ account, box, embedded, canCreate, onCompose, onDetail, onBusy, onMaterial, initialReference }: {
   account: InboxAccount | undefined; box: string; embedded: boolean; canCreate: boolean;
+  initialReference?: string | null;
   onCompose: (intent: ComposeIntent) => void; onDetail: (value: boolean) => void; onBusy: (value: boolean) => void;
   onMaterial: (kind: "task" | "event", message: InboxMessage) => void;
 }) {
@@ -30,9 +33,24 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
   const [busy, setBusy] = useState(false), [reading, setReading] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [organizing, setOrganizing] = useState(false), [snooze, setSnooze] = useState(""), [followup, setFollowup] = useState(""), [waiting, setWaiting] = useState(false);
   const [preferences,setPreferences]=useState<InboxPreferencesValue|null>(null),[showImages,setShowImages]=useState(false);
+  const [handoff,setHandoff]=useState<{target:InboxHandoffTarget;analysis?:string}|null>(null);
+  const [analyses,setAnalyses]=useState<MailAnalysis[]>([]),[analysisError,setAnalysisError]=useState("");
+  const [analysisRefresh,setAnalysisRefresh]=useState(0);
+  const initialHandled=useRef<string|null>(null);
+  const analysisIntent=useRef<{message:string;purpose:string;operation_id:string}|null>(null);
   const generation = useRef(0), selection = useRef(0), pending = useRef(false);
   const organized = ["favorites", "later", "waiting"].includes(box);
   const chosenFolder = box === "inbox" ? folder : box === "provider" ? folder : account?.preferences[(box + "_folder") as keyof InboxAccount["preferences"]] || "";
+  useEffect(()=>{
+    const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;setAnalyses([]);setAnalysisError("");
+    if(!selected?.reference_id)return ()=>c.abort();
+    const read=async()=>{try{
+      const rows=await api<MailAnalysis[]>("/inbox/messages/"+selected.reference_id+"/analyses",undefined,undefined,c.signal);
+      if(c.signal.aborted)return;setAnalyses(rows);
+      timer=setTimeout(()=>{if(!document.hidden)void read();else timer=setTimeout(()=>void read(),30000);},rows.some(r=>["queued","running"].includes(r.state))?2000:30000);
+    }catch(e){if(!c.signal.aborted)setAnalysisError((e as Error).message);}};
+    void read();return()=>{c.abort();clearTimeout(timer);};
+  },[selected?.reference_id,analysisRefresh]);
   useEffect(()=>{const c=new AbortController();void api<InboxPreferencesValue>("/inbox/preferences",undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setPreferences(v);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[]);
   useEffect(()=>{if(!preferences?.poll_minutes)return;const timer=setInterval(()=>{if(!document.hidden&&!pending.current)void act(()=>load());},preferences.poll_minutes*60000);return()=>clearInterval(timer);},[preferences?.poll_minutes,account?.id,box,chosenFolder,search]);
   useEffect(()=>setShowImages(!!preferences?.load_images),[selected?.reference_id,preferences?.load_images]);
@@ -61,9 +79,9 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
   useEffect(() => {
     const c = new AbortController(); ++selection.current; setSelected(null); setMarked(new Set()); setRows([]); setNext(null); setError(""); setNotice("");
     setBusy(true);
-    void load(undefined, c.signal).catch(e => { if (!c.signal.aborted) setError(e.message); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
+    void load(undefined, c.signal).then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) setError(e.message); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); generation.current++; selection.current++; };
-  }, [account?.id, box, chosenFolder, search]);
+  }, [account?.id, box, chosenFolder, search, initialReference]);
   useEffect(() => {
     const c = new AbortController(); setFolders([]);
     if (account) void api("/inbox/accounts/" + account.id + "/folders", undefined, undefined, c.signal).then(r => {
@@ -89,7 +107,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
     setMarked(new Set()); setChooser(false); setNotice(tr("Auswahl aktualisiert."));
   }
   async function open(item: InboxMessage) {
-    const token = ++selection.current; setSelected(item); setReading(true); setOrganizing(false); setError("");
+    const token = ++selection.current; setSelected(item); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
       let message = await api<InboxMessage>("/inbox/messages/" + item.reference_id);
       if (token !== selection.current) return;
@@ -139,16 +157,27 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
           <h2>{selected.subject || tr("Ohne Betreff")}</h2><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{selected.sent}</dd></dl>
           <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode); onCompose({ ...values, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
           <button disabled={busy || reading} onClick={startOrganizing}><Clock size={16}/>{tr("Später / Nachfassen")}</button>
-          <details><summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary><button onClick={() => onMaterial("task", selected)}>{tr("Aufgabe daraus erstellen")}</button><button onClick={() => onMaterial("event", selected)}>{tr("Termin daraus erstellen")}</button></details></div>
+          <details><summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary><button onClick={() => onMaterial("task", selected)}>{tr("Aufgabe daraus erstellen")}</button><button onClick={() => onMaterial("event", selected)}>{tr("Termin daraus erstellen")}</button>{([["note","In Notes speichern"],["project","Im Projekt verknüpfen"],["project_task","Projektaufgabe erstellen"],["conversation","Mit Lumen besprechen"]] as const).map(([target,label])=><button key={target} disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target})}>{tr(label)}</button>)}</details></div>
           {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {
             const result = await api<InboxMessage>("/inbox/messages/" + selected.reference_id, { revision: selected.reference_revision, snoozed_until: snooze ? new Date(snooze).toISOString() : null, followup_at: followup ? new Date(followup).toISOString() : null, wait_for_reply: waiting }, "PATCH"); update([result]); setOrganizing(false);
           }); }}><label>{tr("Bis dahin zurückstellen")}<input type="datetime-local" value={snooze} onChange={e => setSnooze(e.target.value)}/></label><label>{tr("Nachfassen am")}<input type="datetime-local" value={followup} onChange={e => setFollowup(e.target.value)}/></label><label className="check"><input type="checkbox" checked={waiting} onChange={e => setWaiting(e.target.checked)}/>{tr("Ich warte auf eine Antwort")}</label><div className="inline-actions"><button disabled={busy}>{tr("Merken")}</button><button type="button" onClick={() => setOrganizing(false)}>{tr("Abbrechen")}</button></div></form>}
           {reading ? <p role="status">{tr("Nachricht wird geladen …")}</p> : <>{!embedded ? <ContextTranslation canCreate={canCreate} source={selected.subject}><div className="inbox-body">{selected.body}</div></ContextTranslation> : <div className="inbox-body">{selected.body}</div>}{selected.truncated && <p className="muted">{tr("Sehr langer Nachrichtentext wurde gekürzt. Das Original bleibt im Postfach erhalten.")}</p>}
-          {!!selected.external_images?.length && <div className="li-mail-images">{showImages?selected.external_images.map((img,index)=><img key={index} src={img.src} alt={img.alt} loading="lazy" referrerPolicy="no-referrer"/>):<button onClick={()=>setShowImages(true)}>{tr("Externe Bilder für diese Nachricht laden")}</button>}</div>}
+          <section className="li-form-section" aria-label={tr("Lumen zur Nachricht")}><h3>{tr("Mit Lumen weiter")}</h3>
+            <div className="inline-actions">{([["summary","Zusammenfassen"],["reply","Antwort vorbereiten"],["steps","Nächste Schritte"]] as const).map(([purpose,label])=><button key={purpose} disabled={busy||reading||!canCreate} onClick={()=>void act(async()=>{
+              if(analysisIntent.current?.message!==selected.reference_id||analysisIntent.current?.purpose!==purpose)analysisIntent.current={message:selected.reference_id,purpose,operation_id:crypto.randomUUID()};
+              await api("/inbox/messages/"+selected.reference_id+"/analyses",{operation_id:analysisIntent.current.operation_id,purpose});
+              analysisIntent.current=null;setAnalysisRefresh(v=>v+1);
+            })}>{tr(label)}</button>)}</div>
+            <p className="muted">{tr("Lumen liest diese Nachricht. Ergebnisse sind Vorschläge; versendet wird erst nach deiner Freigabe.")}</p>
+            {analysisError&&<p className="error" role="alert">{analysisError}</p>}
+            {analyses.map((a,index)=><details open={index===0} className="li-analysis" key={a.id}><summary>{tr(a.purpose==="summary"?"Zusammenfassung":a.purpose==="reply"?"Antwortvorschlag":"Nächste Schritte")}</summary>{["queued","running"].includes(a.state)?<p role="status">{tr("Lumen bearbeitet die Mail …")}</p>:a.result?<><div className="inbox-body">{a.result}</div>{a.purpose==="reply"&&<button disabled={busy} onClick={()=>void act(async()=>{const values=await api("/inbox/messages/"+selected.reference_id+"/compose?mode=reply");onCompose({...values,body:a.result+"\n\n"+values.body,token:crypto.randomUUID()});})}>{tr("Als Antwortentwurf prüfen")}</button>}<div className="inline-actions"><button onClick={()=>setHandoff({target:"note",analysis:a.id})}>{tr("In Notes speichern")}</button><button onClick={()=>setHandoff({target:"project_task",analysis:a.id})}>{tr("Projektaufgabe erstellen")}</button><button onClick={()=>setHandoff({target:"conversation",analysis:a.id})}>{tr("Mit Lumen besprechen")}</button></div></>:<p className="error" role="status">{a.error||tr("Diese Analyse konnte nicht abgeschlossen werden.")}</p>}</details>)}
+          </section>
+          {!!selected.external_images?.length && <div className="li-mail-images">{showImages?selected.external_images.map((img,index)=><img key={index} src={"/api/inbox/messages/"+selected.reference_id+"/images/"+index} alt={img.alt||tr("Externes Bild – möglicherweise nicht verfügbar")} loading="lazy" referrerPolicy="no-referrer"/>):<button onClick={()=>setShowImages(true)}>{tr("Externe Bilder für diese Nachricht laden")}</button>}</div>}
           {!!selected.attachments?.length && <div className="li-attachments"><h3>{tr("Anhänge")}</h3>{selected.attachments.map(a => <a className="button" key={a.id} href={"/api/inbox/accounts/" + selected.account_id + "/messages/" + selected.uid + "/attachments/" + a.id + "?validity=" + selected.validity + "&folder=" + encodeURIComponent(selected.folder)} download><Download size={16}/>{a.name} <small>{new Intl.NumberFormat(undefined, { style: "unit", unit: a.size<1024?"byte":a.size<1024**2?"kilobyte":"megabyte", maximumFractionDigits: 1 }).format(a.size/(a.size<1024?1:a.size<1024**2?1024:1024**2))}</small></a>)}</div>}
 </>}
         </> : <div className="li-empty"><MailOpen size={28}/><h3>{tr("Deine Post im Blick")}</h3><p>{tr("Wähle eine Nachricht. Antworten, Anhänge und nächste Schritte bleiben hier zusammen.")}</p></div>}
       </section>
     </div>
+    {handoff&&selected&&<InboxHandoff key={selected.reference_id+handoff.target+(handoff.analysis||"")} message={selected.reference_id} target={handoff.target} analysis={handoff.analysis} close={()=>setHandoff(null)}/>}
   </section>;
 }

@@ -2,16 +2,16 @@ import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "calendar", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system"]);
 export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;page?:number;offset?:number } | null };
-const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media" };
+const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
   const ref = value as Record<string, unknown>;
   const hasTask = Object.hasOwn(ref, "item_id"), keys = Object.keys(ref).sort().join(",");
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-  if (keys !== (hasTask && app === "projects" ? "app,id,item_id" : "app,id") ||
+  if (keys !== (hasTask && ["projects","inbox"].includes(app) ? "app,id,item_id" : "app,id") ||
       ref.app !== referenceApps[app] || typeof ref.id !== "string" || !uuid.test(ref.id) ||
       hasTask && (typeof ref.item_id !== "string" || !uuid.test(ref.item_id))) return null;
-  return { page: ref.app as string, jump: { id: ref.id, kind: app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
+  return { page: ref.app as string, jump: { id: ref.id, kind: app==="inbox"?(hasTask?"calendar_event":"inbox_message"):app === "projects" ? "project" : app === "notes" ? "note" : app === "audio" ? "record" : "code", ...(hasTask ? {task:ref.item_id as string} : {}) } };
 }
 
 declare global { interface Window { __lumenOpenReference?: (value: unknown) => boolean | null; __lumenNativeAppLinks?: unknown } }
@@ -50,7 +50,8 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" ? query.get("project") : null;
-  return { page, jump: folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
+  const mail=page==="inbox"?query.get("mail"):null, calendar=page==="inbox"?query.get("calendar"):null,event=page==="inbox"?query.get("event"):null;
+  return { page, jump: mail?{id:mail,kind:"inbox_message"}:calendar&&event?{id:calendar,kind:"calendar_event",task:event}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean) {
@@ -76,6 +77,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("record");
     if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
+    for(const key of ["mail","calendar","event"])url.searchParams.delete(key);
+    if(route.page==="inbox"&&route.jump?.kind==="inbox_message")url.searchParams.set("mail",route.jump.id);
+    if(route.page==="inbox"&&route.jump?.kind==="calendar_event"&&route.jump.task){url.searchParams.set("calendar",route.jump.id);url.searchParams.set("event",route.jump.task);}
     url.searchParams.delete("project");
     url.searchParams.delete('project_task');
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);
@@ -90,7 +94,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (previous.current) history.pushState(state, "", url);
     else history.replaceState(state, "", url);
     previous.current = serialized;
-  }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.page,route.jump?.offset, enabled]);
+  }, [route.page, route.jump?.id, route.jump?.kind,route.jump?.task,route.jump?.page,route.jump?.offset, enabled]);
   useEffect(() => {
     if (!enabled) return;
     const pop = (event: PopStateEvent) => {

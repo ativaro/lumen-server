@@ -13,9 +13,14 @@ import { InboxMail, type InboxMessage } from "./inbox-mail";
 import { InboxDrafts, type ComposeIntent } from "./inbox-drafts";
 import "./inbox.css";
 
-export function Inbox({ canCreate, admin, onDirty, embedded = false }: {
-  canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean;
+export function Inbox({ canCreate, admin, onDirty, embedded = false, initial }: {
+  canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string}|null;
 }) {
+  const calendarRef=initial?.kind==="calendar_event"?initial.id:new URLSearchParams(location.search).get("calendar"), eventRef=initial?.kind==="calendar_event"?initial.task:new URLSearchParams(location.search).get("event");
+  useEffect(()=>{if(calendarRef&&eventRef)setArea("calendar");},[calendarRef,eventRef]);
+  const [messageRef,setMessageRef]=useState<string|null>(null);
+  const mailRef=initial?.kind==="inbox_message"?initial.id:new URLSearchParams(location.search).get("mail");
+  useEffect(()=>{if(!mailRef)return;const c=new AbortController();void api<InboxMessage>("/inbox/messages/"+mailRef,undefined,undefined,c.signal).then(m=>{if(!c.signal.aborted){setAccount(m.account_id);setArea("mail");setBox("inbox");setMessageRef(mailRef);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[mailRef]);
   const [accounts, setAccounts] = useState<InboxAccount[]>([]), [account, setAccount] = useState("");
   const [area, setArea] = useState("mail"), [box, setBox] = useState("inbox");
   const [intent, setIntent] = useState<ComposeIntent | null>(null);
@@ -47,21 +52,21 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false }: {
         { id:"rules", label:"Regeln", icon:ListFilter }, { id:"accounts", label:"Konten", icon:AtSign },
         { id:"preferences", label:"Einstellungen", icon:Settings2 },
       ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
-      {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => setAccount(e.target.value)}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
+      {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => {setMessageRef(null);setAccount(e.target.value);}}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
         {[
           {id:"inbox",label:"Posteingang",icon:Mail}, {id:"favorites",label:"Favoriten",icon:Star},
           {id:"later",label:"Später",icon:Clock}, {id:"waiting",label:"Warten auf Antwort",icon:Hourglass},
           {id:"drafts",label:"Entwürfe",icon:ShieldCheck}, {id:"scheduled",label:"Geplant",icon:Clock},
           {id:"sent",label:"Gesendet",icon:Send}, {id:"archive",label:"Archiv",icon:Archive},
           {id:"spam",label:"Spam",icon:Mail}, {id:"trash",label:"Papierkorb",icon:Trash2},
-        ].map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
+        ].map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setMessageRef(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
       </div>}
     </nav><main className="li-stage">
       {error && <p role="alert" className="error">{error}</p>}
       {area==="mail" && (drafting
         ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
-        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
-      {area==="calendar" && <CalendarView canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
+        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
+      {area==="calendar" && <CalendarView initial={calendarRef&&eventRef?{calendar:calendarRef,event:eventRef}:undefined} canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}
