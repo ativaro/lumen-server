@@ -9,7 +9,7 @@ import re
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from .auth import current_user
 from .devices import device_user
 from .code_project_access import authorized, materials
@@ -48,6 +48,27 @@ class Create(BaseModel):
 class Open(BaseModel):
     model_config = ConfigDict(extra='forbid')
     mode: Literal['plan', 'build'] = 'build'
+
+
+class Execution(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    target: str = Field(pattern=r'^(local|[a-z][a-z0-9-]{0,39})$')
+
+
+@router.get('/{identity}/runtime/execution')
+def execution_targets(identity:UUID,user=Depends(principal)):
+    with authorized(identity,user,lock=False):pass
+    result=runtime(user['id'],identity,'GET','execution')
+    with authorized(identity,user,lock=False):return result
+
+
+@router.post('/{identity}/runtime/execution')
+def execution(identity: UUID, body: Execution, user=Depends(principal)):
+    with authorized(identity,user) as (db,_):
+        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s
+            AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
+            raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
+        return runtime(user['id'],identity,'POST','execution',body.model_dump())
 
 
 @router.get('/{identity}/runtime/info')
@@ -138,8 +159,9 @@ def apply(identity: UUID, body: Apply, user=Depends(principal)):
 async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(principal)):
     root = path.split('/')[0]
     preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
-    if root not in ('tree', 'file', 'status', 'diff', 'patch', 'engine', 'jobs', 'ports', 'export') and not preview:
+    if root not in ('tree', 'file', 'status', 'diff', 'patch', 'engine', 'jobs', 'ports', 'export', 'execution') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
+    if root=='execution' and request.method!='GET':raise HTTPException(405,'Ausführungsziel über die Projekteinstellung ändern.')
     session = None
     if root == 'engine':
         pieces = path.split('/')

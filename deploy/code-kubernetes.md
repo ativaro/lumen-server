@@ -80,3 +80,81 @@ private Dateien bleiben erhalten. `LUMEN_CODE_GIT_MEMORY_BYTES` begrenzt den Hea
 Git-Kindprozesses (Standard 128 MiB), nicht Dateigröße oder Projektumfang. Die
 Controllerkapazität muss dazu passen; bei großen Rechenaufgaben Betreiberkapazität
 anpassen. Benutzer-/Systemkonfiguration und Hooks werden weiterhin nicht geladen.
+
+## Externe Builds und Tests über SSH
+
+Ein Code-Projekt kann unter **Build & Test** ein freigegebenes SSH-Ziel auswählen.
+Normale OpenCode-Shellbefehle und die Prozessansicht verwenden dasselbe Ziel.
+Bei SSH startet Lumen keinen lokalen Build-/Testcontainer. Die isolierte
+OpenCode-Engine bleibt auf Lumen Server. Planung liest die lokale Projektkopie;
+Remote-Shellbefehle sind im Planmodus gesperrt. Ein nicht erreichbares oder
+widerrufenes Ziel erzeugt einen Fehler, keinen lokalen Ersatzlauf.
+
+Der Betreiber richtet einen eigenen unprivilegierten SSH-Buildbenutzer pro
+Lumen-Nutzer ein. Dieser Benutzer darf ausschließlich die dafür vorgesehene
+Buildumgebung erreichen: Projektbefehle haben dessen volle Rechte. Keine privaten
+Dateien, Serververwaltungsschlüssel oder produktiven Zugänge dort hinterlegen.
+Der eigene Build-Datenträger braucht eine passende Speicher-/Prozessbegrenzung.
+Auf dem Ziel werden OpenSSH, Python 3.11+ und `/bin/sh` benötigt; keine Docker-
+Laufzeit, kein Lumen-Dienst und kein dauerhaft installierter Agent.
+
+Im **Controller**, ausschließlich dort, `LUMEN_CODE_SSH_TARGETS` auf eine private
+JSON-Datei setzen. Schlüssel und SSH-Konfiguration schreibgeschützt außerhalb von
+`/code-projects` einbinden, z. B. als Kubernetes Secret mit Dateirechten 0400 und
+passendem `runAsUser`/`fsGroup`. Niemals in ein Projekt, Image oder Repository
+kopieren. Für die SSH-Verbindung wird kein Passwort im Modell oder Browser
+gespeichert. Dieser erste SSH-Weg verwendet die geschützte Betreiber-Konfiguration;
+er ist noch keine Vault-Oberfläche zur Einrichtung eigener SSH-Schlüssel.
+
+Beispiel **ohne echte Zugangsdaten**:
+
+```json
+{
+  "linux-builder": {
+    "title": "Mein Linux-Buildrechner",
+    "owners": ["00000000-0000-0000-0000-000000000001"],
+    "host": "lumen-builder",
+    "config": "/code-ssh/config",
+    "root": "/srv/lumen-builds"
+  }
+}
+```
+
+`owners` enthält genau einen Lumen-Nutzer. Mehrere Nutzer bekommen getrennte
+SSH-Konten/Zieldefinitionen. `host` ist ein Alias in der vom Betreiber verwalteten
+OpenSSH-Konfiguration, kein frei vom Modell gewählter Host. Konfiguration z. B.:
+
+```sshconfig
+Host lumen-builder
+    HostName build.example.invalid
+    User lumen-build
+    IdentityFile /code-ssh/identity
+    IdentitiesOnly yes
+    UserKnownHostsFile /code-ssh/known_hosts
+```
+
+Den echten Hostschlüssel außerhalb der Verbindung verifizieren und in
+`known_hosts` hinterlegen. StrictHostKeyChecking, BatchMode und abgeschaltete
+Agentweiterleitung werden erzwungen. Der angegebene entfernte Ordner muss bereits
+existieren, dem Buildbenutzer gehören und Modus 0700 haben.
+
+Jeder Befehl erhält eine neue private Kopie der aktuellen Projektdateien. Ausgabe
+streamt zurück; Rückgabecode und resultierende Dateihashes werden geprüft. Neue
+Dateien, Binärdateien und Löschungen kommen zurück. Lokale parallele Änderungen
+werden erhalten; widersprüchliche Dateien liegen unter `.lumen-results/<id>/`
+zur Prüfung. Konflikte liefern Code 124, Übertragungs-/SSH-Fehler Code 125,
+Abbruch Code 130. Andere Rückgabecodes stammen vom tatsächlichen Projektbefehl.
+Nach dem Job werden dessen temporäre Dateien entfernt. Abbruch oder SSH-Abbruch
+beendet die entfernte Prozessgruppe; absichtlich aus der Gruppe ausgebrochene
+Daemonprozesse sind Aufgabe der begrenzten Buildumgebung des Betreibers.
+
+Pro Transfer gelten 512 MiB reguläre Dateibytes und 100.000 Archiveinträge;
+Überschreitungen brechen ausdrücklich ab. Temporäre Übertragungsdateien liegen
+im Code-Datenspeicher bzw. dem entfernten Build-Ordner, nicht auf der Systemdisk.
+Es gibt noch keinen inkrementellen Paketcache. Das SSH-Ziel ist für Builds und
+Tests; die integrierte App-Vorschau bleibt dort ausdrücklich nicht verfügbar.
+Gespeicherte Apps ändern ihr Ausführungsziel dadurch nicht automatisch.
+
+Ein beliebiger MCP ist noch kein Ausführungsziel. Er muss verifizierbaren
+Dateitransfer, Prozessstart/-abbruch, Ausgabe und Rückgabecodes anbieten. Der
+SSH-Weg behauptet keine generelle MCP-Kompatibilität.

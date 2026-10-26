@@ -122,6 +122,13 @@ def process(task, check, progress):
                 'A Lumen note, task or app is only saved after the human reviews and confirms it in the Lumen UI. Never claim a review offer was saved.'}}}
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
+        execution=runtime(task['actor_id'],turn['entry_id'],'GET','execution')
+        if execution['target']!='local':
+            options['agent']['lumen-code']['prompt'] += (
+                ' Shell commands run on the explicitly selected external SSH build machine. '
+                'Use paths relative to the shell working directory; absolute paths from file tools refer to the server copy. '
+                'Each command receives the current files and returns changed files after it ends. '
+                'Do not claim build success without a successful real exit code. The integrated app preview is not available on this target.')
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',
                 dict(configuration=options, mode=turn['mode'], broker_port=native['port'], session_id=turn['session_id']))
         session = 'engine/session/' + turn['session_id']
