@@ -1,4 +1,5 @@
 """Persistent Compose task fences; callers keep their actor transaction through publish."""
+
 from fastapi import HTTPException
 from psycopg.errors import InsufficientPrivilege, LockNotAvailable
 
@@ -19,46 +20,61 @@ def _proof(user):
 
 def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, executing=True):
     from .desktop_app_session import origin
+
     try:
         from .inbox_analysis import guard as inbox_guard
+
         try:
-            inbox_bound=inbox_guard(db,identity,user=user if request_access else None,executing=executing)
+            inbox_bound = inbox_guard(
+                db, identity, user=user if request_access else None, executing=executing
+            )
         except HTTPException as error:
-            if error.status_code in (403,404,409):raise Denied() from None
+            if error.status_code in (403, 404, 409):
+                raise Denied() from None
             raise
-        if inbox_bound is not None:return True
+        if inbox_bound is not None:
+            return True
         from .code_project_access import task_origin
+
         try:
             native = task_origin(db, identity, executing=executing)
         except HTTPException as error:
-            if error.status_code in (403,404,409):raise Denied() from None
+            if error.status_code in (403, 404, 409):
+                raise Denied() from None
             raise
         if native:
             if request_access:
                 check_reader(db, user)
             return True
         from .compose_pdf_jobs import lock as pdf_lock
+
         if pdf_lock(db, identity, user if request_access else None) is not None:
             return True
         from .audio_app_access import task_guard as audio_guard
+
         if audio_guard(db, identity) is not None:
             return True
-        bound = db.execute('SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound',
-                          (identity, origin(), request_access, device, csrf)).fetchone()['bound']
+        bound = db.execute(
+            "SELECT lumen_lock_desktop_task(%s,%s,%s,%s,%s) AS bound",
+            (identity, origin(), request_access, device, csrf),
+        ).fetchone()["bound"]
         if not bound:
             from .code_app_access import task_guard
+
             try:
-                bound=task_guard(db,identity)
+                bound = task_guard(db, identity)
             except HTTPException as error:
-                if error.status_code==403:
+                if error.status_code == 403:
                     raise Denied() from None
                 raise
         if not bound:
             from .project_app_access import task_guard as project_guard
+
             try:
-                bound=project_guard(db,identity)
+                bound = project_guard(db, identity)
             except HTTPException as error:
-                if error.status_code==403:raise Denied() from None
+                if error.status_code == 403:
+                    raise Denied() from None
                 raise
         return bound
     except InsufficientPrivilege:
@@ -67,22 +83,27 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, e
 
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
-    if user.get('desktop_app')=='inbox':
+    if user.get("desktop_app") == "inbox":
         from .inbox_analysis import guard
-        if guard(db,identity,user=user,executing=False) is None:raise Denied()
+
+        if guard(db, identity, user=user, executing=False) is None:
+            raise Denied()
         return True
-    if user.get('desktop_app')=='projects':
+    if user.get("desktop_app") == "projects":
         from .project_app_access import read_task
-        return read_task(db,identity,user)
-    if user.get('desktop_app')=='code':
+
+        return read_task(db, identity, user)
+    if user.get("desktop_app") == "code":
         from .code_app_access import read_task
-        read_task(db,identity,user)
-        return _guard(db,identity,False,executing=False)
-    if user.get('desktop_app') == 'audio':
+
+        read_task(db, identity, user)
+        return _guard(db, identity, False, executing=False)
+    if user.get("desktop_app") == "audio":
         from .audio_app_access import read_task, task_guard
+
         read_task(db, identity, user)
         task = task_guard(db, identity)
-        if task is not None and task['tool_device_id'] != user['device_id']:
+        if task is not None and task["tool_device_id"] != user["device_id"]:
             raise Denied()
         return task is not None
     device, csrf = _proof(user)

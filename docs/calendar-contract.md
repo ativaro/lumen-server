@@ -1,4 +1,28 @@
-# CalDAV in Inbox
+# Kalender in Lumen Inbox
+
+## Native private und gemeinsame Kalender
+
+Lumen-Kalender haben eigene Termine und ausdrückliche Freigaben pro Kalender.
+Nur angemeldete Lumen-Nutzer desselben Servers können eingeladen werden.
+„Ansehen“ erlaubt Lesen; „Bearbeiten“ zusätzlich Terminänderungen. Erst die
+Annahme macht Termine sichtbar. Nur der Eigentümer verwaltet Freigaben;
+Widerruf, Verlassen und Ausblenden werden bei neuen Zugriffen unmittelbar geprüft.
+Andere Projekt- oder Gerätefreigaben werden dadurch nicht erteilt.
+
+Monat und Agenda verwenden dieselben Panorama-Bausteine wie externe Kalender.
+Termine unterstützen Zeitzonen, ganztägige und mehrtägige Einträge, wöchentliche
+und monatliche Serien sowie Erinnerungen. Serien werden insgesamt bearbeitet;
+Einzelausnahmen sind nicht implementiert. Teilnehmende sind Informationen im
+Termin: Es werden keine Einladungsmails automatisch versendet. Für native
+Erinnerungen werden die vorhandenen Lumen-Mitteilungen und Ruhezeiten verwendet.
+
+Ein übernommener Mailtext ist eine Kopie und in einem geteilten Kalender sichtbar.
+Der private Originalmail-Verweis bleibt beim Ersteller. Modelle und MCP können
+freigegebene Kalender lesen und neue Termine vorschlagen. Erst persönliche
+Freigabe der unveränderlichen Vorschau erstellt den Termin; Berechtigungen werden
+dabei erneut geprüft. Kein Modellwerkzeug verwaltet Kalenderfreigaben.
+
+## CalDAV-Konten
 
 Umfang: privates Konto, vorhandene Kalender finden, begrenzte Zeitspanne anzeigen,
 neue Termine und ausdrücklich geprüfte Änderungen einzelner Termine. Derselbe
@@ -23,7 +47,7 @@ Keine automatische Änderung oder Aufnahme ins Gedächtnis.
   expandiert Serien. Begrenzte DAV-Anfragen über vorhandene HTTPS-Grenzen,
   defusedxml für XML. Pakete exakt pinnen, Hashes/Lizenzen/SBOM aktualisieren.
 
-Abnahme: echter TLS-DAV-Testserver (Entdeckung, Anzeige, Schreibbedingung, Konflikt),
+Abnahmewege: echter TLS-DAV-Testserver (Entdeckung, Anzeige, Schreibbedingung, Konflikt),
 fremder Nutzer/Admin, Widerruf, URL-/XML-Angriffe, Unicode/Zeitzonen/Serien,
 Parallelfreigabe/Abbruch, DE/EN und mobile Browserbedienung.
 

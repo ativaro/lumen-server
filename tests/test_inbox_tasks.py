@@ -1,4 +1,5 @@
 """Personal Inbox tasks: real RLS/DB/Objects, no mail account or model."""
+
 import hashlib
 import json
 import shutil
@@ -176,7 +177,6 @@ def test_tasks_device_scope_rechecked_on_old_principal(inbox_target):
 def test_tasks_invalid_object_and_storage_policy_do_not_copy_body(inbox_target):
     target,_=inbox_target;client,user=account();body=draft();task=create(client,body)
     with connection() as db:
-        row=db.execute('SELECT * FROM inbox_tasks').fetchone()
         db.execute('UPDATE inbox_tasks SET body_sha256=%s WHERE id=%s',('0'*64,task['id']))
     assert client.get('/api/inbox/tasks/'+task['id']+'/content').status_code==503
     assert client.get('/api/inbox/tasks/'+task['id']).status_code==200
@@ -202,7 +202,9 @@ def test_edit_task_body_cas_and_replay_preserve_identity(inbox_target):
     payload = dict(operation_id=str(uuid4()), title="Original", body="Original body")
     row = owner.post("/api/inbox/tasks", json=payload).json()
     path = "/api/inbox/tasks/" + row["id"]
-    changed = dict(operation_id=str(uuid4()), revision=1, title="Edited", body="Edited body", due="2026-11-04")
+    changed = dict(
+        operation_id=str(uuid4()), revision=1, title="Edited", body="Edited body", due="2026-11-04"
+    )
     result = owner.put(path, json=changed)
     assert result.status_code == 200, result.text
     assert result.json()["id"] == row["id"] and result.json()["revision"] == 2

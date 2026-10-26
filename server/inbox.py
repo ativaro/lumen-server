@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from .auth import current_user, admin_user
-from .content import access, personal_owner
+from .content import personal_owner
 from .db import connection
 from .data_ownership import DataOwner
 from .service_access import service_cipher, resolve
@@ -28,18 +28,18 @@ router = APIRouter(prefix="/api/inbox")
 
 
 class InboxTaskCreate(BaseModel):
-    model_config = ConfigDict(extra='forbid')
+    model_config = ConfigDict(extra="forbid")
     operation_id: UUID
-    title: str = Field(min_length=1,max_length=300)
-    body: str = Field(default='',max_length=12000)
+    title: str = Field(min_length=1, max_length=300)
+    body: str = Field(default="", max_length=12000)
     due: date | None = None
     source_id: UUID | None = None
 
-    @model_validator(mode='after')
+    @model_validator(mode="after")
     def valid(self):
-        self.title=self.title.strip()
-        if not self.title or '\0' in self.title+self.body or len(self.body.encode())>48000:
-            raise ValueError('Ungültiger Aufgabeninhalt.')
+        self.title = self.title.strip()
+        if not self.title or "\0" in self.title + self.body or len(self.body.encode()) > 48000:
+            raise ValueError("Ungültiger Aufgabeninhalt.")
         return self
 
 
@@ -58,7 +58,22 @@ def task_lock(db,user):
 
 
 def task_metadata(row):
-    return {k:row[k] for k in ('id','operation_id','title','due','done','trashed','state','revision','source_id','created','updated')}
+    return {
+        k: row[k]
+        for k in (
+            "id",
+            "operation_id",
+            "title",
+            "due",
+            "done",
+            "trashed",
+            "state",
+            "revision",
+            "source_id",
+            "created",
+            "updated",
+        )
+    }
 
 
 def task_record(db,identity):
@@ -67,40 +82,66 @@ def task_record(db,identity):
     return row
 
 
-@router.post('/tasks')
-def create_inbox_task(body:InboxTaskCreate,user=Depends(current_user)):
+@router.post("/tasks")
+def create_inbox_task(body: InboxTaskCreate, user=Depends(current_user)):
     from . import storage
-    content=body.body.encode()
-    submitted=body.model_dump(mode='json',exclude={'operation_id'})
-    if submitted['source_id'] is None:submitted.pop('source_id')
-    signature=hashlib.sha256(json.dumps(submitted,sort_keys=True).encode()).hexdigest()
-    identity=uuid5(user['id'],'inbox-task:'+str(body.operation_id))
-    with connection(user['id']) as db:
-        task_lock(db,user)
+
+    content = body.body.encode()
+    submitted = body.model_dump(mode="json", exclude={"operation_id"})
+    if submitted["source_id"] is None:
+        submitted.pop("source_id")
+    signature = hashlib.sha256(json.dumps(submitted, sort_keys=True).encode()).hexdigest()
+    identity = uuid5(user["id"], "inbox-task:" + str(body.operation_id))
+    with connection(user["id"]) as db:
+        task_lock(db, user)
         if body.source_id:
             from .inbox_messages import reference
-            reference(db,body.source_id,user)
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-tasks:'+str(user['id']),))
-        row=db.execute('SELECT * FROM inbox_tasks WHERE id=%s FOR UPDATE',(identity,)).fetchone()
+
+            reference(db, body.source_id, user)
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("inbox-tasks:" + str(user["id"]),)
+        )
+        row = db.execute("SELECT * FROM inbox_tasks WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if row:
-            if row['fingerprint']!=signature:raise HTTPException(409,'Diese Aufgabenkennung wurde bereits anders verwendet.')
-            if row['state']=='ready':return task_metadata(row)
+            if row["fingerprint"] != signature:
+                raise HTTPException(409, "Diese Aufgabenkennung wurde bereits anders verwendet.")
+            if row["state"] == "ready":
+                return task_metadata(row)
         else:
-            if db.execute('SELECT count(*) n FROM inbox_tasks').fetchone()['n']>=500:
-                raise HTTPException(507,'Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen.')
-            with storage.storage_errors():destination=storage.dedicated(storage.target(category='app_data'))
-            row=db.execute('''INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256,source_id)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-                (identity,user['id'],body.operation_id,signature,body.title,body.due,destination['id'],'inbox-'+identity.hex,len(content),hashlib.sha256(content).hexdigest(),body.source_id)).fetchone()
+            if db.execute("SELECT count(*) n FROM inbox_tasks").fetchone()["n"] >= 500:
+                raise HTTPException(
+                    507, "Maximal 500 Inbox-Aufgaben einschließlich Papierkorb und begonnener Anlagen."
+                )
+            with storage.storage_errors():
+                destination = storage.dedicated(storage.target(category="app_data"))
+            row = db.execute(
+                """INSERT INTO inbox_tasks(id,owner_id,operation_id,fingerprint,title,due,body_target,body_key,body_size,body_sha256,source_id)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
+                (
+                    identity,
+                    user["id"],
+                    body.operation_id,
+                    signature,
+                    body.title,
+                    body.due,
+                    destination["id"],
+                    "inbox-" + identity.hex,
+                    len(content),
+                    hashlib.sha256(content).hexdigest(),
+                    body.source_id,
+                ),
+            ).fetchone()
     # Commit the original target/hash before object I/O, as with existing object reservations.
     with storage.storage_errors():
-        destination=storage.dedicated(storage.target(row['body_target']))
-        storage.Objects(destination).put(row['body_key'],io.BytesIO(content))
-    with connection(user['id']) as db:
-        task_lock(db,user)
-        current=task_record(db,identity)
-        if current['state']=='pending':
-            current=db.execute("UPDATE inbox_tasks SET state='ready',updated=now() WHERE id=%s RETURNING *",(identity,)).fetchone()
+        destination = storage.dedicated(storage.target(row["body_target"]))
+        storage.Objects(destination).put(row["body_key"], io.BytesIO(content))
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        current = task_record(db, identity)
+        if current["state"] == "pending":
+            current = db.execute(
+                "UPDATE inbox_tasks SET state='ready',updated=now() WHERE id=%s RETURNING *", (identity,)
+            ).fetchone()
         return task_metadata(current)
 
 
@@ -150,52 +191,91 @@ class InboxTaskContentEdit(InboxTaskCreate):
     revision: int = Field(ge=1)
 
 
-@router.put('/tasks/{identity}')
-def edit_inbox_task_content(identity:UUID,body:InboxTaskContentEdit,user=Depends(current_user)):
+@router.put("/tasks/{identity}")
+def edit_inbox_task_content(identity: UUID, body: InboxTaskContentEdit, user=Depends(current_user)):
     from . import storage
     from .inbox_messages import reference
-    content=body.body.encode()
-    signature=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True).encode()).hexdigest()
-    with connection(user['id']) as db:
-        task_lock(db,user)
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-task-edit:'+str(identity),))
-        task=task_record(db,identity)
-        prior=db.execute('SELECT * FROM inbox_task_edits WHERE id=%s',(body.operation_id,)).fetchone()
+
+    content = body.body.encode()
+    signature = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("inbox-task-edit:" + str(identity),)
+        )
+        task = task_record(db, identity)
+        prior = db.execute("SELECT * FROM inbox_task_edits WHERE id=%s", (body.operation_id,)).fetchone()
         if prior:
-            if prior['fingerprint']!=signature or prior['task_id']!=identity:
-                raise HTTPException(409,'Diese Bearbeitungskennung wurde bereits anders verwendet.')
-            if prior['state']=='published':return task_metadata(task)
-        if task['revision']!=body.revision or task['state']!='ready':
-            raise HTTPException(409,'Aufgabe inzwischen geändert. Bitte neu laden.')
-        if body.source_id:reference(db,body.source_id,user)
+            if prior["fingerprint"] != signature or prior["task_id"] != identity:
+                raise HTTPException(409, "Diese Bearbeitungskennung wurde bereits anders verwendet.")
+            if prior["state"] == "published":
+                return task_metadata(task)
+        if task["revision"] != body.revision or task["state"] != "ready":
+            raise HTTPException(409, "Aufgabe inzwischen geändert. Bitte neu laden.")
+        if body.source_id:
+            reference(db, body.source_id, user)
         if not prior:
-            with storage.storage_errors():destination=storage.dedicated(storage.target(category='app_data'))
-            prior=db.execute("""INSERT INTO inbox_task_edits(id,owner_id,task_id,expected_revision,fingerprint,target_id,object_key,body_size,body_sha256)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-                (body.operation_id,user['id'],identity,body.revision,signature,destination['id'],
-                 'inbox-edit-'+body.operation_id.hex,len(content),hashlib.sha256(content).hexdigest())).fetchone()
-            if not prior:raise HTTPException(409,'Diese Bearbeitungskennung wurde bereits verwendet.')
-        storage._register_publication(db,prior['target_id'],prior['object_key'])
-    with connection(user['id']) as db:
-        task_lock(db,user)
-        db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('inbox-task-edit:'+str(identity),))
-        task=task_record(db,identity)
-        prior=db.execute('SELECT * FROM inbox_task_edits WHERE id=%s FOR UPDATE',(body.operation_id,)).fetchone()
-        if prior['state']=='published':return task_metadata(task)
-        if task['revision']!=body.revision:raise HTTPException(409,'Aufgabe inzwischen geändert. Bitte neu laden.')
-        if body.source_id:reference(db,body.source_id,user)
-        with storage._publication_lock(db,prior['target_id'],prior['object_key']):
             with storage.storage_errors():
-                destination=storage.dedicated(storage.target(prior['target_id']))
-                storage.Objects(destination).put(prior['object_key'],io.BytesIO(content))
-            row=db.execute("""UPDATE inbox_tasks SET title=%s,due=%s,source_id=%s,
+                destination = storage.dedicated(storage.target(category="app_data"))
+            prior = db.execute(
+                """INSERT INTO inbox_task_edits(id,owner_id,task_id,expected_revision,fingerprint,target_id,object_key,body_size,body_sha256)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
+                (
+                    body.operation_id,
+                    user["id"],
+                    identity,
+                    body.revision,
+                    signature,
+                    destination["id"],
+                    "inbox-edit-" + body.operation_id.hex,
+                    len(content),
+                    hashlib.sha256(content).hexdigest(),
+                ),
+            ).fetchone()
+            if not prior:
+                raise HTTPException(409, "Diese Bearbeitungskennung wurde bereits verwendet.")
+        storage._register_publication(db, prior["target_id"], prior["object_key"])
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("inbox-task-edit:" + str(identity),)
+        )
+        task = task_record(db, identity)
+        prior = db.execute(
+            "SELECT * FROM inbox_task_edits WHERE id=%s FOR UPDATE", (body.operation_id,)
+        ).fetchone()
+        if prior["state"] == "published":
+            return task_metadata(task)
+        if task["revision"] != body.revision:
+            raise HTTPException(409, "Aufgabe inzwischen geändert. Bitte neu laden.")
+        if body.source_id:
+            reference(db, body.source_id, user)
+        with storage._publication_lock(db, prior["target_id"], prior["object_key"]):
+            with storage.storage_errors():
+                destination = storage.dedicated(storage.target(prior["target_id"]))
+                storage.Objects(destination).put(prior["object_key"], io.BytesIO(content))
+            row = db.execute(
+                """UPDATE inbox_tasks SET title=%s,due=%s,source_id=%s,
                 body_target=%s,body_key=%s,body_size=%s,body_sha256=%s,revision=revision+1,updated=now()
-                WHERE id=%s RETURNING *""",(body.title,body.due,body.source_id,prior['target_id'],prior['object_key'],
-                    prior['body_size'],prior['body_sha256'],identity)).fetchone()
-            db.execute("UPDATE inbox_task_edits SET state='published' WHERE id=%s",(body.operation_id,))
-            db.execute('RESET ROLE')
-            db.execute('DELETE FROM storage_gc WHERE target_id=%s AND key=%s',(prior['target_id'],prior['object_key']))
-            storage._register_publication(db,task['body_target'],task['body_key'])
+                WHERE id=%s RETURNING *""",
+                (
+                    body.title,
+                    body.due,
+                    body.source_id,
+                    prior["target_id"],
+                    prior["object_key"],
+                    prior["body_size"],
+                    prior["body_sha256"],
+                    identity,
+                ),
+            ).fetchone()
+            db.execute("UPDATE inbox_task_edits SET state='published' WHERE id=%s", (body.operation_id,))
+            db.execute("RESET ROLE")
+            db.execute(
+                "DELETE FROM storage_gc WHERE target_id=%s AND key=%s",
+                (prior["target_id"], prior["object_key"]),
+            )
+            storage._register_publication(db, task["body_target"], task["body_key"])
             return task_metadata(row)
 
 
@@ -331,7 +411,20 @@ def owned(db, identity, user):
 
 
 def public(row):
-    return {key: row[key] for key in ("id", "title", "address", "imap_target", "smtp_target", "preferences", "revision", "checked_at", "connection_error")}
+    return {
+        key: row[key]
+        for key in (
+            "id",
+            "title",
+            "address",
+            "imap_target",
+            "smtp_target",
+            "preferences",
+            "revision",
+            "checked_at",
+            "connection_error",
+        )
+    }
 
 
 def credentials(row):
@@ -365,12 +458,16 @@ def create(body: Account, user=Depends(current_user)):
     with connection(user["id"]) as db:
         scoped(user, db)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
-        if owner != DataOwner(UUID(str(user['id']))):
+        if owner != DataOwner(UUID(str(user["id"]))):
             raise HTTPException(403, "Mailkonten gehören in deinen privaten Bereich.")
-        db.execute('SELECT lumen_lock_data_owner(%s,true)', (owner,))
+        db.execute("SELECT lumen_lock_data_owner(%s,true)", (owner,))
         existing = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (body.id,)).fetchone()
         if existing:
-            if existing["revoked"] or credentials(existing) != cfg or AccountOptions(**existing["preferences"]) != body.preferences:
+            if (
+                existing["revoked"]
+                or credentials(existing) != cfg
+                or AccountOptions(**existing["preferences"]) != body.preferences
+            ):
                 raise HTTPException(409, "Diese Konto-ID wurde bereits anders verwendet.")
             return public(existing)
         if (
@@ -413,17 +510,28 @@ def accounts(user=Depends(current_user)):
 @router.delete("/accounts/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),)
+        )
         owned(db, identity, user)
         db.execute("UPDATE mail_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
         db.execute(
-            "UPDATE mail_drafts SET state='declined',approved_revision=NULL,scheduled_at=NULL,revision=revision+1,detail='Mailkonto entfernt. Diese Nachricht wird nicht versendet.' WHERE account_id=%s AND state IN ('pending','queued','scheduled')", (identity,)
+            "UPDATE mail_drafts SET state='declined',approved_revision=NULL,scheduled_at=NULL,revision=revision+1,detail='Mailkonto entfernt. Diese Nachricht wird nicht versendet.' WHERE account_id=%s AND state IN ('pending','queued','scheduled')",
+            (identity,),
         )
     return {"ok": True}
 
 
 def read_mail(
-    identity, user, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False, search=""
+    identity,
+    user,
+    before=None,
+    uid=None,
+    validity=None,
+    attachment=None,
+    folder="INBOX",
+    listing=False,
+    search="",
 ):
     with connection(user["id"]) as db:
         row = owned(db, identity, user)
@@ -436,8 +544,15 @@ def read_mail(
             ).fetchone()["ok"]:
                 raise HTTPException(429, "Eine Postfachanfrage läuft bereits.")
             result = mail_transport.inbox(
-                target(row["imap_target"], "imap"), cfg, before, uid, validity, attachment, folder, listing,
-                **({"search": search} if search else {})
+                target(row["imap_target"], "imap"),
+                cfg,
+                before,
+                uid,
+                validity,
+                attachment,
+                folder,
+                listing,
+                **({"search": search} if search else {}),
             )
     except HTTPException:
         raise
@@ -449,6 +564,7 @@ def read_mail(
         owned(db, identity, user)
         target(row["imap_target"], "imap")
         from .inbox_messages import remember_result
+
         result = remember_result(db, row, user, result)
     return result
 
@@ -496,26 +612,32 @@ def attachment(
     value = read_mail(identity, user, uid=uid, validity=validity, attachment=part, folder=folder)
     name = PurePosixPath(value["name"].replace("\\", "/")).name or "attachment"
     with connection(user["id"]) as db:
-        row=owned(db,identity,user)
-        cfg=credentials(row)
+        row = owned(db, identity, user)
+        cfg = credentials(row)
+
     def check():
         with connection(user["id"]) as db:
-            owned(db,identity,user)
-            target(row["imap_target"],"imap")
-    stream=mail_transport.stream_attachment(target(row["imap_target"],"imap"),cfg,uid,validity,folder,value,check)
+            owned(db, identity, user)
+            target(row["imap_target"], "imap")
+
+    stream = mail_transport.stream_attachment(
+        target(row["imap_target"], "imap"), cfg, uid, validity, folder, value, check
+    )
     try:
-        first=next(stream,b"")
+        first = next(stream, b"")
     except HTTPException:
         raise
     except Exception:
         stream.close()
-        raise HTTPException(502,"Der Anhang konnte nicht geladen werden.") from None
+        raise HTTPException(502, "Der Anhang konnte nicht geladen werden.") from None
+
     def content():
         try:
             yield first
             yield from stream
         finally:
             stream.close()
+
     return StreamingResponse(
         content(),
         media_type="application/octet-stream",

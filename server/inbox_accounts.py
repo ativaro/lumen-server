@@ -1,4 +1,5 @@
 """Account edits are explicit; saved secrets never leave the server."""
+
 import json
 from uuid import UUID
 
@@ -39,7 +40,9 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
         raise HTTPException(422, "Kontoname erforderlich.")
     with connection(user["id"]) as db:
         task_lock(db, user)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),)
+        )
         # The exclusive row lock serializes changes with already authorized mail I/O.
         owned(db, identity, user)
         row = db.execute("SELECT * FROM mail_accounts WHERE id=%s FOR UPDATE", (identity,)).fetchone()
@@ -50,20 +53,34 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
         username = body.username if body.username is not None else cfg["username"]
         if new_imap != row["imap_target"] or new_smtp != row["smtp_target"] or username != cfg["username"]:
             if body.password is None:
-                raise HTTPException(422, "Bei Änderungen von Server oder Benutzername das Passwort neu eingeben.")
+                raise HTTPException(
+                    422, "Bei Änderungen von Server oder Benutzername das Passwort neu eingeben."
+                )
         if any(c in username for c in "\r\n\0"):
             raise HTTPException(422, "Ungültiger Benutzername.")
         password = body.password.get_secret_value() if body.password is not None else cfg["password"]
         if any(c in password for c in "\r\n\0"):
             raise HTTPException(422, "Ungültiges Passwort.")
-        target(new_imap, "imap"); target(new_smtp, "smtp")
-        cfg.update(title=body.title.strip(), username=username, password=password,
-                   imap_target=str(new_imap), smtp_target=str(new_smtp))
+        target(new_imap, "imap")
+        target(new_smtp, "smtp")
+        cfg.update(
+            title=body.title.strip(),
+            username=username,
+            password=password,
+            imap_target=str(new_imap),
+            smtp_target=str(new_smtp),
+        )
         changed = db.execute(
             """UPDATE mail_accounts SET title=%s,preferences=%s,config_cipher=%s,imap_target=%s,smtp_target=%s,
                revision=revision+1,checked_at=NULL,connection_error=false WHERE id=%s RETURNING *""",
-            (body.title.strip(), Jsonb(body.preferences.model_dump(mode="json")),
-             service_cipher().encrypt(json.dumps(cfg).encode()).decode(), new_imap, new_smtp, identity),
+            (
+                body.title.strip(),
+                Jsonb(body.preferences.model_dump(mode="json")),
+                service_cipher().encrypt(json.dumps(cfg).encode()).decode(),
+                new_imap,
+                new_smtp,
+                identity,
+            ),
         ).fetchone()
         return public(changed)
 
@@ -72,7 +89,9 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
 def check(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),)
+        )
         row = owned(db, identity, user)
         cfg = credentials(row)
         result = {"imap": False, "smtp": False}
@@ -86,6 +105,8 @@ def check(identity: UUID, user=Depends(current_user)):
                 result[protocol] = True
             except Exception:
                 pass  # Provider replies may contain delegated account information.
-        db.execute("UPDATE mail_accounts SET checked_at=now(),connection_error=%s WHERE id=%s",
-                   (not all(result.values()), identity))
+        db.execute(
+            "UPDATE mail_accounts SET checked_at=now(),connection_error=%s WHERE id=%s",
+            (not all(result.values()), identity),
+        )
         return result

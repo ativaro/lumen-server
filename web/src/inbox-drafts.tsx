@@ -11,7 +11,7 @@ export type MailDraft = {
   state?: string; scheduled_at?: string | null; detail?: string;
 };
 type DraftSummary=Omit<MailDraft,"body">;
-export type ComposeIntent = Partial<MailDraft> & { token: string };
+export type ComposeIntent = Partial<MailDraft> & { token: string; source_attachments?:{id:number;name:string;size:number}[] };
 export const draftStatus: Record<string, string> = { pending: "Entwurf", queued:"Wartet auf Versand", scheduled: "Geplant", sending: "Wird gesendet", accepted: "Vom Mailserver angenommen", uncertain: "Versand unklar – im Postfach prüfen", declined: "Verworfen" };
 const addresses = (value: string) => value.split(/[,;\n]/).map(s => s.trim()).filter(Boolean);
 function formOf(d: MailDraft) { return { ...d, toText: d.recipients.join(", "), ccText: d.cc.join(", "), bccText: d.bcc.join(", ") }; }
@@ -25,6 +25,8 @@ export function InboxDrafts({ accounts, account, view, intent, canCreate, onDirt
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [at, setAt] = useState("");
   const [uploading,setUploading]=useState(false),[fileQueue,setFileQueue]=useState<{id:string;file:File}[]>([]);
   const filePicker=useRef<HTMLInputElement>(null),uploadAbort=useRef<AbortController|null>(null);
+  const [forwarded,setForwarded]=useState<Set<number>>(new Set());
+  const importIntent=useRef(new Map<number,string>());
   const [more,setMore]=useState(false);
   const readGeneration=useRef(0),selectedRef=useRef(selected);selectedRef.current=selected;
   const pending = useRef(false), alive = useRef(true), title = useRef<HTMLInputElement>(null);
@@ -54,7 +56,7 @@ export function InboxDrafts({ accounts, account, view, intent, canCreate, onDirt
     const sender = accounts.find(a => a.id === (intent.account_id || account));
     setEditor(formOf({ id: crypto.randomUUID(), revision: 0, account_id: account, recipients: [], cc: [], bcc: [], subject: "",
       body: sender?.preferences.signature ? "\n\n" + sender.preferences.signature : "", ...intent }));
-    setSelected(null); setReview(false); setAt(""); setError("");
+    setSelected(null); setReview(false); setAt(""); setError("");setForwarded(new Set());importIntent.current.clear();
   }, [intent?.token]);
   useEffect(() => { if (editor) title.current?.focus(); }, [editor?.id]);
   async function persist(value=editor) {
@@ -106,6 +108,11 @@ export function InboxDrafts({ accounts, account, view, intent, canCreate, onDirt
         <label>BCC<input value={editor.bccText} maxLength={25500} onChange={e => setEditor({ ...editor, bccText: e.target.value })}/></label></div>
         <label>{tr("Betreff")}<input value={editor.subject} maxLength={200} onChange={e => setEditor({ ...editor, subject: e.target.value })}/></label>
         <label>{tr("Nachricht")}<textarea rows={14} maxLength={60000} value={editor.body} onChange={e => setEditor({ ...editor, body: e.target.value })}/></label>
+        {!!intent?.source_attachments?.length&&<div className="li-notice"><h3>{tr("Anhänge der Originalmail")}</h3><p>{tr("Wähle die Anhänge, die du mit dieser Nachricht weitergeben möchtest. Es werden eigene Kopien im Entwurf gespeichert.")}</p>{intent.source_attachments.map(a=><button type="button" key={a.id} disabled={forwarded.has(a.id)} onClick={()=>void act(async()=>{
+          const current=await persist();setEditor(formOf(current));let operation=importIntent.current.get(a.id);if(!operation){operation=crypto.randomUUID();importIntent.current.set(a.id,operation);}
+          const updated=await api<MailDraft>("/inbox/drafts/"+current.id+"/source-attachments/"+a.id,{revision:current.revision,source_id:current.source_id,operation_id:operation});
+          setEditor(formOf(updated));setForwarded(old=>new Set([...old,a.id]));
+        })}>{a.name} · {tr(forwarded.has(a.id)?"Übernommen":"Anhang übernehmen")}</button>)}</div>}
         <div className="li-attachments"><button type="button" onClick={()=>filePicker.current?.click()} disabled={!!fileQueue.length}><Paperclip size={16}/>{tr("Anhänge hinzufügen")}</button>
           <input hidden ref={filePicker} type="file" multiple aria-label={tr("Anhänge auswählen")} onChange={e=>{const queue=Array.from(e.target.files||[]).map(file=>({id:crypto.randomUUID(),file}));e.target.value="";setFileQueue(queue);if(queue.length)void act(()=>attach(queue));}}/>
           {!!fileQueue.length&&!uploading&&<div className="li-notice"><p>{fileQueue.length} {tr("Anhänge noch nicht übertragen")}</p><button type="button" onClick={()=>void act(()=>attach())}>{tr("Übertragung erneut versuchen")}</button><button type="button" onClick={()=>setFileQueue([])}>{tr("Auswahl aufheben")}</button></div>}

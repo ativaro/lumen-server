@@ -1,4 +1,5 @@
 """Private, understandable rules; activation starts after the current mailbox."""
+
 from uuid import UUID
 from typing import Literal
 
@@ -46,8 +47,16 @@ class Order(BaseModel):
 
 
 def record(row):
-    return dict(row["payload"], id=row["id"], account_id=row["account_id"], enabled=row["enabled"],
-                position=row["position"], revision=row["revision"], last_error=row["last_error"], checked_at=row["checked_at"])
+    return dict(
+        row["payload"],
+        id=row["id"],
+        account_id=row["account_id"],
+        enabled=row["enabled"],
+        position=row["position"],
+        revision=row["revision"],
+        last_error=row["last_error"],
+        checked_at=row["checked_at"],
+    )
 
 
 def config(body):
@@ -65,9 +74,12 @@ def matches(rule, message):
 def rules(user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
-        return [record(r) for r in db.execute(
-            "SELECT r.* FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.created,r.id"
-        ).fetchall()]
+        return [
+            record(r)
+            for r in db.execute(
+                "SELECT r.* FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.created,r.id"
+            ).fetchall()
+        ]
 
 
 @router.post("/rules/preview")
@@ -94,11 +106,22 @@ def save(body, user, update):
         if update and (body.revision < 1 or previous["revision"] != body.revision):
             raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
         if previous and not update:
-            if {k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")} != {**body.model_dump(mode="python"), "revision": previous["revision"]}:
+            if {k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")} != {
+                **body.model_dump(mode="python"),
+                "revision": previous["revision"],
+            }:
                 raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
             return record(previous)
-        validity = int(baseline["validity"]) if baseline else previous["baseline_validity"] if previous else None
-        uid = max((m["uid"] for m in baseline["messages"]), default=0) if baseline else previous["baseline_uid"] if previous else None
+        validity = (
+            int(baseline["validity"]) if baseline else previous["baseline_validity"] if previous else None
+        )
+        uid = (
+            max((m["uid"] for m in baseline["messages"]), default=0)
+            if baseline
+            else previous["baseline_uid"]
+            if previous
+            else None
+        )
         if update:
             if previous["account_id"] != body.account_id:
                 raise HTTPException(400, "Für ein anderes Konto eine neue Regel anlegen.")
@@ -111,7 +134,16 @@ def save(body, user, update):
             row = db.execute(
                 """INSERT INTO inbox_rules(id,owner_id,account_id,payload,enabled,position,baseline_validity,baseline_uid)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-                (body.id, user["id"], body.account_id, Jsonb(config(body)), body.enabled, body.position, validity, uid),
+                (
+                    body.id,
+                    user["id"],
+                    body.account_id,
+                    Jsonb(config(body)),
+                    body.enabled,
+                    body.position,
+                    validity,
+                    uid,
+                ),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
@@ -136,19 +168,24 @@ def reorder(body: Order, user=Depends(current_user)):
         raise HTTPException(422, "Doppelte Regelkennung.")
     with connection(user["id"]) as db:
         private_lock(db, user)
-        known = db.execute("SELECT r.id FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.id FOR UPDATE OF r").fetchall()
+        known = db.execute(
+            "SELECT r.id FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.id FOR UPDATE OF r"
+        ).fetchall()
         if {r["id"] for r in known} != set(body.ids):
             raise HTTPException(409, "Regelliste inzwischen geändert. Bitte neu laden.")
         for position, identity in enumerate(body.ids):
-            db.execute("UPDATE inbox_rules SET position=%s,revision=revision+1,updated=now() WHERE id=%s",
-                       (position, identity))
+            db.execute(
+                "UPDATE inbox_rules SET position=%s,revision=revision+1,updated=now() WHERE id=%s",
+                (position, identity),
+            )
 
 
 @router.delete("/rules/{identity}")
 def remove(identity: UUID, revision: int, user=Depends(current_user)):
     with connection(user["id"]) as db:
         private_lock(db, user)
-        if not db.execute("DELETE FROM inbox_rules WHERE id=%s AND revision=%s RETURNING id",
-                          (identity, revision)).fetchone():
+        if not db.execute(
+            "DELETE FROM inbox_rules WHERE id=%s AND revision=%s RETURNING id", (identity, revision)
+        ).fetchone():
             raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
     return {"ok": True}

@@ -12,8 +12,8 @@ import { viewKind, TEXT_LIMIT, type ViewFile } from "./file-view";
 import "./reader.css";
 const PDFReader = lazy(() => import("./pdf-reader"));
 
-export default function Reader({ canCreate, initialId, back, backLabel }: {
-  backLabel?: string;
+export default function Reader({ canCreate, initialId, back, backLabel, fixed=false }: {
+  backLabel?: string; fixed?:boolean;
   canCreate: boolean; initialId?: string; back?: (id?: string) => void;
 }) {
   const [files, setFiles] = useState<ViewFile[]>([]), [selected, setSelected] = useState(initialId ?? "");
@@ -24,11 +24,12 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
   const contentUrl = chosen ? "/api/files/" + chosen.id + "/content" : "";
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
   useEffect(() => {
+    if(fixed)return;
     const c = new AbortController();
     api<ViewFile[]>("/files", undefined, undefined, c.signal)
       .then(setFiles).catch(e => { if (!c.signal.aborted) setError(e.message); });
     return () => c.abort();
-  }, []);
+  }, [fixed]);
   useEffect(() => {
     const c = new AbortController(); setChosen(null); setContent(""); setError(""); setZoom(1); setExtracted(false);
     if (!selected) { setLoading(false); return; }
@@ -61,6 +62,7 @@ export default function Reader({ canCreate, initialId, back, backLabel }: {
   return <section className="lr-shell" aria-label="Lumen Reader">
     <header className="lr-header">{back && <button className="secondary" onClick={() => back(selected || undefined)}><ArrowLeft size={17}/>{backLabel || tr("Zurück zum Gespräch")}</button>}<div><span className="eyebrow">{tr("LESEN & ANSCHAUEN")}</span><h1><BookOpen size={24}/>Lumen Reader</h1></div>{chosen && <a className="secondary" href={contentUrl}><Download size={16}/>{tr("Herunterladen")}</a>}</header>
     <div className="lr-toolbar"><label>{tr("Datei")}<select aria-label={tr("Datei im Reader")} value={selected} onChange={e => setSelected(e.target.value)}><option value="">{tr("Datei auswählen")}</option>{options.map(f => <option key={f.id} value={f.id}>{f.name} · {tr("Version")} {f.version}</option>)}</select></label>{kind === "image" && <div className="lr-zoom"><button aria-label={tr("Verkleinern")} disabled={zoom <= 0.5} onClick={() => setZoom(z => z - 0.25)}><ZoomOut size={18}/></button><span>{Math.round(zoom * 100)}%</span><button aria-label={tr("Vergrößern")} disabled={zoom >= 3} onClick={() => setZoom(z => z + 0.25)}><ZoomIn size={18}/></button></div>}</div>
+    {chosen?.inbox_source&&<p className="lr-toolbar"><a href={"/?app=inbox&mail="+chosen.inbox_source}>{tr("Originalmail in Lumen Inbox öffnen")}</a></p>}
     {chosen && chosen.purpose && chosen.purpose !== "user" && <div className="lr-toolbar"><p>{tr("Diese Datei gehört zu einer Lumen-App. Eine gespeicherte Kopie kannst du in Drive unabhängig bearbeiten.")}</p><SaveToFiles key={chosen.id} file={chosen.id} writable={canCreate}/></div>}
     {error && <p className="error" role="alert">{error}</p>}{loading && <p role="status">{tr("Datei wird geladen …")}</p>}
     {!selected && <Empty icon={BookOpen} title={tr("Deine Dateien in Ruhe ansehen")} text={tr("PDF, Word, Excel, PowerPoint, OpenDocument, Bilder, Text, Markdown, Audio und Video aus Lumen Drive öffnen.")}/>}

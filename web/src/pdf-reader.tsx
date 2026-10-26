@@ -51,7 +51,7 @@ export default function Reader({
     transcript = useRef<HTMLParagraphElement>(null);
   useEffect(() => { setSelected(initialId ?? ""); }, [initialId]);
   useEffect(() => {
-    if (source) return;
+    if (source||embedded) return;
     let alive = true;
     api<FileRow[]>("/files")
       .then((rows) => {
@@ -63,7 +63,7 @@ export default function Reader({
     return () => {
       alive = false;
     };
-  }, [initialId, source?.url]);
+  }, [initialId, source?.url,embedded]);
   useEffect(() => {
     setDoc(null);
     setChosen(null);

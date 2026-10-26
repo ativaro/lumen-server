@@ -201,30 +201,53 @@ class WebLink(BaseModel):
         return value.strip()
 
 
-@router.post('/{identity}/web-links')
-def add_web_link(identity:UUID,body:WebLink,user=Depends(current_user)):
-    with connection(user['id']) as db:
-        return store_web_link(db,identity,body,user)
+@router.post("/{identity}/web-links")
+def add_web_link(identity: UUID, body: WebLink, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        return store_web_link(db, identity, body, user)
 
 
-def store_web_link(db,identity,body,user):
+def store_web_link(db, identity, body, user):
     from .content import personal_owner
-    storage=personal_owner(user)
+
+    storage = personal_owner(user)
     from .mobile_devices import lock
-    lock(db,user,'projects')
-    current=project(db,identity,True)
-    saved=db.execute('SELECT * FROM project_web_links WHERE id=%s',(body.id,)).fetchone()
+
+    lock(db, user, "projects")
+    current = project(db, identity, True)
+    saved = db.execute("SELECT * FROM project_web_links WHERE id=%s", (body.id,)).fetchone()
     if saved:
-        linked=db.execute("SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='url' AND resource_id=%s",(identity,body.id)).fetchone()
-        if saved['owner_id']==user['id'] and saved['title']==body.title and saved['url']==body.url and linked:return public(current)
-        raise HTTPException(409,'Linkkennung bereits verwendet.')
-    if current['revision']!=body.revision or current['archived']:raise HTTPException(409,'Projekt inzwischen geändert. Bitte neu laden.')
-    inserted=db.execute('INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id',(body.id,storage,user['id'],body.title,body.url)).fetchone()
-    if not inserted:raise HTTPException(409,'Linkkennung nicht verfügbar.')
-    db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'url',%s)",(identity,body.id))
-    row=db.execute('UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *',(identity,)).fetchone()
-    changed(db,identity,{'id':str(identity)})
-    return public(dict(row,role=current['role']))
+        linked = db.execute(
+            "SELECT 1 FROM project_collection_links WHERE project_id=%s AND kind='url' AND resource_id=%s",
+            (identity, body.id),
+        ).fetchone()
+        if (
+            saved["owner_id"] == user["id"]
+            and saved["title"] == body.title
+            and saved["url"] == body.url
+            and linked
+        ):
+            return public(current)
+        raise HTTPException(409, "Linkkennung bereits verwendet.")
+    if current["revision"] != body.revision or current["archived"]:
+        raise HTTPException(409, "Projekt inzwischen geändert. Bitte neu laden.")
+    inserted = db.execute(
+        "INSERT INTO project_web_links(id,data_owner,owner_id,title,url) VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING id",
+        (body.id, storage, user["id"], body.title, body.url),
+    ).fetchone()
+    if not inserted:
+        raise HTTPException(409, "Linkkennung nicht verfügbar.")
+    db.execute(
+        "INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'url',%s)",
+        (identity, body.id),
+    )
+    row = db.execute(
+        "UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *",
+        (identity,),
+    ).fetchone()
+    changed(db, identity, {"id": str(identity)})
+    return public(dict(row, role=current["role"]))
+
 
 @bridge.get("")
 def paired_list(query: str = Query("", max_length=200), offset: int = Query(0, ge=0, le=5000), user=Depends(paired)):
@@ -335,23 +358,37 @@ def unlink(identity: UUID, body: Link, user=Depends(current_user)):
 
 def change_link(identity, body, user, remove=False):
     with connection(user["id"]) as db:
-        from .mobile_devices import lock
-        lock(db,user,'projects')
-        old = project(db, identity, True, body.revision)
-        if old["archived"]:
-            raise HTTPException(409, "Projekt ist archiviert.")
-        if remove:
-            db.execute("DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s", (identity, body.kind, body.resource_id))
-        else:
-            grant(user, body.kind, db=db, identity=body.resource_id)
-            target=resource(db, body.kind, body.resource_id)
-            if target is None:
-                raise HTTPException(404, "Inhalt nicht verfügbar oder nicht freigegeben.")
-            grant(user,body.kind,db=db,identity=target['id'])
-            if body.kind != 'file' or not file_link_anchor(db, identity, body.resource_id):
-                db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (identity, body.kind, body.resource_id))
-        row = db.execute("UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *", (identity,)).fetchone()
-        return public(dict(row, role=old["role"]))
+        return store_link(db, identity, body, user, remove)
+
+
+def store_link(db, identity, body, user, remove=False):
+    from .mobile_devices import lock
+
+    lock(db, user, "projects")
+    old = project(db, identity, True, body.revision)
+    if old["archived"]:
+        raise HTTPException(409, "Projekt ist archiviert.")
+    if remove:
+        db.execute(
+            "DELETE FROM project_collection_links WHERE project_id=%s AND kind=%s AND resource_id=%s",
+            (identity, body.kind, body.resource_id),
+        )
+    else:
+        grant(user, body.kind, db=db, identity=body.resource_id)
+        target = resource(db, body.kind, body.resource_id)
+        if target is None:
+            raise HTTPException(404, "Inhalt nicht verfügbar oder nicht freigegeben.")
+        grant(user, body.kind, db=db, identity=target["id"])
+        if body.kind != "file" or not file_link_anchor(db, identity, body.resource_id):
+            db.execute(
+                "INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING",
+                (identity, body.kind, body.resource_id),
+            )
+    row = db.execute(
+        "UPDATE project_collections SET revision=revision+1,updated=now() WHERE id=%s RETURNING *",
+        (identity,),
+    ).fetchone()
+    return public(dict(row, role=old["role"]))
 
 
 @bridge.get("/resources/search")
@@ -500,40 +537,66 @@ class Capture(BaseModel):
 @router.post("/{identity}/capture")
 def capture(identity: UUID, body: Capture, user=Depends(current_user)):
     """One reviewed native capture; source metadata never grants original access."""
-    import hashlib,json
+    import hashlib
+    import json
     from psycopg.errors import InsufficientPrivilege
     from .mobile_devices import lock
-    if any(ref.kind!='file' for ref in body.files) or len({ref.id for ref in body.files})!=len(body.files):
-        raise HTTPException(422,'Nur verschiedene bestätigte Drive-Dateien übernehmen.')
-    fingerprint=hashlib.sha256(json.dumps(body.model_dump(mode='json'),sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-    with connection(user['id']) as db:
-        lock(db,user,'projects')
-        current=project(db,identity,write=True)
-        previous=db.execute("SELECT payload FROM events WHERE project_id=%s AND kind='project.capture' AND payload->>'operation_id'=%s ORDER BY id LIMIT 1",
-                            (identity,str(body.operation_id))).fetchone()
+
+    if any(ref.kind != "file" for ref in body.files) or len({ref.id for ref in body.files}) != len(
+        body.files
+    ):
+        raise HTTPException(422, "Nur verschiedene bestätigte Drive-Dateien übernehmen.")
+    fingerprint = hashlib.sha256(
+        json.dumps(body.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+    with connection(user["id"]) as db:
+        lock(db, user, "projects")
+        current = project(db, identity, write=True)
+        previous = db.execute(
+            "SELECT payload FROM events WHERE project_id=%s AND kind='project.capture' AND payload->>'operation_id'=%s ORDER BY id LIMIT 1",
+            (identity, str(body.operation_id)),
+        ).fetchone()
         if previous:
-            if previous['payload']['sha256']!=fingerprint:raise HTTPException(409,'Diese Übernahme wurde bereits mit anderem Inhalt bestätigt.')
-            lock(db,user,'projects')
-            return dict(project=public(current),operation_id=body.operation_id)
-        if current['revision']!=body.revision or current['archived']:
-            raise HTTPException(409,'Das Projekt wurde geändert. Die Übernahme erneut prüfen.')
-        text=body.title+'\n\n'+body.text+'\n\nQuelle: '+body.source_url
-        notes=(current['notes']+'\n\n' if current['notes'] else '')+text
-        if len(notes)>12000:raise HTTPException(413,'Der Projektinhalt überschreitet 12.000 Zeichen. Einen kleineren Text auswählen.')
+            if previous["payload"]["sha256"] != fingerprint:
+                raise HTTPException(409, "Diese Übernahme wurde bereits mit anderem Inhalt bestätigt.")
+            lock(db, user, "projects")
+            return dict(project=public(current), operation_id=body.operation_id)
+        if current["revision"] != body.revision or current["archived"]:
+            raise HTTPException(409, "Das Projekt wurde geändert. Die Übernahme erneut prüfen.")
+        text = body.title + "\n\n" + body.text + "\n\nQuelle: " + body.source_url
+        notes = (current["notes"] + "\n\n" if current["notes"] else "") + text
+        if len(notes) > 12000:
+            raise HTTPException(
+                413, "Der Projektinhalt überschreitet 12.000 Zeichen. Einen kleineren Text auswählen."
+            )
         for ref in body.files:
-            grant(user,'file',db=db,identity=ref.id)
-            value=resource(db,'file',ref.id)
-            if not value or value['revision']!=ref.revision:raise HTTPException(409,'Eine bestätigte Drive-Datei wurde geändert oder entzogen.')
-            if not file_link_anchor(db,identity,ref.id):
-                db.execute("INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'file',%s) ON CONFLICT DO NOTHING",(identity,ref.id))
-            try:db.execute('SELECT lumen_lock_project_source(%s,%s,%s,%s)',(identity,'file',ref.id,ref.revision))
-            except InsufficientPrivilege:raise HTTPException(403,'Die bestätigte Drive-Datei ist nicht mehr freigegeben.') from None
-        row=edit_locked(db,identity,Edit(revision=current['revision'],title=current['title'],notes=notes,archived=False))
-        db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.capture',%s)",
-                   (identity,Jsonb(dict(operation_id=str(body.operation_id),sha256=fingerprint))))
-        changed(db,identity,{'id':str(identity)})
-        lock(db,user,'projects')
-        return dict(project=row,operation_id=body.operation_id)
+            grant(user, "file", db=db, identity=ref.id)
+            value = resource(db, "file", ref.id)
+            if not value or value["revision"] != ref.revision:
+                raise HTTPException(409, "Eine bestätigte Drive-Datei wurde geändert oder entzogen.")
+            if not file_link_anchor(db, identity, ref.id):
+                db.execute(
+                    "INSERT INTO project_collection_links(project_id,kind,resource_id) VALUES(%s,'file',%s) ON CONFLICT DO NOTHING",
+                    (identity, ref.id),
+                )
+            try:
+                db.execute(
+                    "SELECT lumen_lock_project_source(%s,%s,%s,%s)", (identity, "file", ref.id, ref.revision)
+                )
+            except InsufficientPrivilege:
+                raise HTTPException(403, "Die bestätigte Drive-Datei ist nicht mehr freigegeben.") from None
+        row = edit_locked(
+            db,
+            identity,
+            Edit(revision=current["revision"], title=current["title"], notes=notes, archived=False),
+        )
+        db.execute(
+            "INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.capture',%s)",
+            (identity, Jsonb(dict(operation_id=str(body.operation_id), sha256=fingerprint))),
+        )
+        changed(db, identity, {"id": str(identity)})
+        lock(db, user, "projects")
+        return dict(project=row, operation_id=body.operation_id)
 
 
 @router.get("/{identity}/question-sources")

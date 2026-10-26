@@ -1,4 +1,5 @@
 """Editable private drafts; explicit approval always binds the displayed revision."""
+
 from datetime import datetime, timezone
 import time
 from psycopg.errors import InsufficientPrivilege
@@ -63,11 +64,29 @@ class Revision(BaseModel):
     revision: int = Field(ge=1)
 
 
-def public(row,include_body=True):
-    return {k: row[k] for k in ("id", "account_id", "recipients", "subject", "body", "state",
-                               "revision", "created", "expires", "scheduled_at", "detail") if include_body or k!="body"} | {
-        "cc": row["details"].get("cc", []), "bcc": row["details"].get("bcc", []),
-        "source_id": row["details"].get("source_id"), "attachments": row["details"].get("attachments", []), "sender_name": row["details"].get("sender_name", "")
+def public(row, include_body=True):
+    return {
+        k: row[k]
+        for k in (
+            "id",
+            "account_id",
+            "recipients",
+            "subject",
+            "body",
+            "state",
+            "revision",
+            "created",
+            "expires",
+            "scheduled_at",
+            "detail",
+        )
+        if include_body or k != "body"
+    } | {
+        "cc": row["details"].get("cc", []),
+        "bcc": row["details"].get("bcc", []),
+        "source_id": row["details"].get("source_id"),
+        "attachments": row["details"].get("attachments", []),
+        "sender_name": row["details"].get("sender_name", ""),
     }
 
 
@@ -86,9 +105,8 @@ def source_headers(db, body, user):
     msgid = str(headers.get("message_id", ""))
     if not MESSAGE_ID.fullmatch(msgid):
         return {"source_id": str(body.source_id)}
-    refs = MESSAGE_ID.findall(str(headers.get("references", ""))) [-19:]
-    return {"source_id": str(body.source_id), "in_reply_to": msgid,
-            "references": " ".join(refs + [msgid])}
+    refs = MESSAGE_ID.findall(str(headers.get("references", "")))[-19:]
+    return {"source_id": str(body.source_id), "in_reply_to": msgid, "references": " ".join(refs + [msgid])}
 
 
 def save(body, user, update=False):
@@ -101,8 +119,11 @@ def save(body, user, update=False):
         if old and not update:
             if any(old[k] != value for k, value in submitted.items()) or any(
                 old["details"].get(k, [] if k in ("cc", "bcc") else None) != value
-                for k, value in (("cc", body.cc), ("bcc", body.bcc),
-                                 ("source_id", str(body.source_id) if body.source_id else None))
+                for k, value in (
+                    ("cc", body.cc),
+                    ("bcc", body.bcc),
+                    ("source_id", str(body.source_id) if body.source_id else None),
+                )
             ):
                 raise HTTPException(409, "Diese Entwurfs-ID wurde bereits anders verwendet.")
             return public(old)
@@ -110,11 +131,18 @@ def save(body, user, update=False):
             if not old:
                 raise HTTPException(404, "Entwurf nicht gefunden.")
             if old["revision"] != body.revision or old["state"] != "pending":
-                raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben. Bitte neu laden.")
+                raise HTTPException(
+                    409, "Entwurf inzwischen geändert oder bereits freigegeben. Bitte neu laden."
+                )
             if old["account_id"] != body.account_id:
                 raise HTTPException(400, "Für einen anderen Absender einen neuen Entwurf anlegen.")
-        details = dict(attachments=old["details"].get("attachments", []) if old else [], cc=body.cc, bcc=body.bcc, sender_name=account["preferences"].get("sender_name", ""),
-                       **source_headers(db, body, user))
+        details = dict(
+            attachments=old["details"].get("attachments", []) if old else [],
+            cc=body.cc,
+            bcc=body.bcc,
+            sender_name=account["preferences"].get("sender_name", ""),
+            **source_headers(db, body, user),
+        )
         if update:
             row = db.execute(
                 """UPDATE mail_drafts SET recipients=%s,subject=%s,body=%s,details=%s,revision=revision+1,
@@ -122,13 +150,26 @@ def save(body, user, update=False):
                 (Jsonb(body.recipients), body.subject, body.body, Jsonb(details), body.id),
             ).fetchone()
         else:
-            if db.execute("SELECT count(*) n FROM mail_drafts WHERE created>now()-interval '1 day'").fetchone()["n"] >= 100:
+            if (
+                db.execute(
+                    "SELECT count(*) n FROM mail_drafts WHERE created>now()-interval '1 day'"
+                ).fetchone()["n"]
+                >= 100
+            ):
                 raise HTTPException(429, "Maximal 100 Entwürfe pro Tag.")
             row = db.execute(
                 """INSERT INTO mail_drafts(id,user_id,data_owner,account_id,recipients,subject,body,details)
                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-                (body.id, user["id"], account["data_owner"], body.account_id, Jsonb(body.recipients),
-                 body.subject, body.body, Jsonb(details)),
+                (
+                    body.id,
+                    user["id"],
+                    account["data_owner"],
+                    body.account_id,
+                    Jsonb(body.recipients),
+                    body.subject,
+                    body.body,
+                    Jsonb(details),
+                ),
             ).fetchone()
             if not row:
                 raise HTTPException(409, "Diese Entwurfs-ID wurde bereits verwendet.")
@@ -148,27 +189,31 @@ def edit(identity: UUID, body: Draft, user=Depends(current_user)):
 
 
 @router.get("/drafts")
-def drafts(before:UUID|None=None,user=Depends(current_user)):
+def drafts(before: UUID | None = None, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         db.execute("""UPDATE mail_drafts SET state='uncertain',detail='Versand unklar. Im Postfach prüfen.'
                       WHERE state='sending' AND started<now()-interval '2 minutes'""")
-        cursor=None
+        cursor = None
         if before:
-            cursor=db.execute("SELECT created,id FROM mail_drafts WHERE id=%s",(before,)).fetchone()
-            if not cursor:raise HTTPException(404,"Entwurfsseite nicht gefunden.")
-        rows=db.execute("""SELECT * FROM mail_drafts WHERE (%s::uuid IS NULL OR (created,id)<(%s,%s))
+            cursor = db.execute("SELECT created,id FROM mail_drafts WHERE id=%s", (before,)).fetchone()
+            if not cursor:
+                raise HTTPException(404, "Entwurfsseite nicht gefunden.")
+        rows = db.execute(
+            """SELECT * FROM mail_drafts WHERE (%s::uuid IS NULL OR (created,id)<(%s,%s))
                          ORDER BY created DESC,id DESC LIMIT 100""",
-                        (before,cursor["created"] if cursor else None,before)).fetchall()
-        return [public(r,include_body=False) for r in rows]
+            (before, cursor["created"] if cursor else None, before),
+        ).fetchall()
+        return [public(r, include_body=False) for r in rows]
 
 
 @router.get("/drafts/{identity}")
-def draft_details(identity:UUID,user=Depends(current_user)):
+def draft_details(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        row=db.execute("SELECT * FROM mail_drafts WHERE id=%s",(identity,)).fetchone()
-        if not row:raise HTTPException(404,"Entwurf nicht gefunden.")
+        task_lock(db, user)
+        row = db.execute("SELECT * FROM mail_drafts WHERE id=%s", (identity,)).fetchone()
+        if not row:
+            raise HTTPException(404, "Entwurf nicht gefunden.")
         return public(row)
 
 
@@ -180,9 +225,13 @@ def decline(identity: UUID, body: Revision, user=Depends(current_user)):
         if row["revision"] != body.revision or row["state"] != "pending":
             raise HTTPException(409, "Dieser Entwurf ist nicht mehr offen. Bitte neu laden.")
         from .inbox_attachments import discard
-        discard(db,identity)
-        row = db.execute("""UPDATE mail_drafts SET state='declined',revision=revision+1,
-                          approved_revision=NULL,details=jsonb_set(details,'{attachments}','[]') WHERE id=%s RETURNING *""", (identity,)).fetchone()
+
+        discard(db, identity)
+        row = db.execute(
+            """UPDATE mail_drafts SET state='declined',revision=revision+1,
+                          approved_revision=NULL,details=jsonb_set(details,'{attachments}','[]') WHERE id=%s RETURNING *""",
+            (identity,),
+        ).fetchone()
         return public(row)
 
 
@@ -191,10 +240,13 @@ def cancel(identity: UUID, body: Revision, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         row = record(db, identity)
-        if row["revision"] != body.revision or row["state"] not in ("scheduled","queued"):
+        if row["revision"] != body.revision or row["state"] not in ("scheduled", "queued"):
             raise HTTPException(409, "Dieser Versand wurde inzwischen geändert oder bereits begonnen.")
-        row = db.execute("""UPDATE mail_drafts SET state='pending',scheduled_at=NULL,
-                          approved_revision=NULL,revision=revision+1 WHERE id=%s RETURNING *""", (identity,)).fetchone()
+        row = db.execute(
+            """UPDATE mail_drafts SET state='pending',scheduled_at=NULL,
+                          approved_revision=NULL,revision=revision+1 WHERE id=%s RETURNING *""",
+            (identity,),
+        ).fetchone()
         return public(row)
 
 
@@ -202,21 +254,28 @@ def dispatch(identity, user, expected):
     with connection(user["id"]) as db:
         task_lock(db, user)
         item = record(db, identity)
-        if item["revision"] != expected or item["state"] not in ("queued","scheduled"):
+        if item["revision"] != expected or item["state"] not in ("queued", "scheduled"):
             raise HTTPException(409, "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.")
         if item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc):
             raise HTTPException(409, "Der geplante Versand ist noch nicht fällig.")
         if not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         account = owned(db, item["account_id"], user)
-        if item["account_revision"] != account["revision"] or not device_valid(db,item):
-            db.execute("""UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,
-                          detail='Mailkonto oder Gerätefreigabe geändert. Versand bitte erneut prüfen.',revision=revision+1 WHERE id=%s""", (identity,))
+        if item["account_revision"] != account["revision"] or not device_valid(db, item):
+            db.execute(
+                """UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,
+                          detail='Mailkonto oder Gerätefreigabe geändert. Versand bitte erneut prüfen.',revision=revision+1 WHERE id=%s""",
+                (identity,),
+            )
             return public(record(db, identity))
         from .inbox_attachments import selected
-        item["_attachments"]=selected(db,item)
+
+        item["_attachments"] = selected(db, item)
         cfg, destination = credentials(account), target(account["smtp_target"], "smtp")
-        db.execute("UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1 WHERE id=%s", (identity,))
+        db.execute(
+            "UPDATE mail_drafts SET state='sending',started=now(),revision=revision+1 WHERE id=%s",
+            (identity,),
+        )
     state, detail = "uncertain", "Versand unklar. Im Postfach prüfen; kein automatischer erneuter Versand."
     try:
         with connection(user["id"]) as db:
@@ -225,71 +284,99 @@ def dispatch(identity, user, expected):
             if current["revision"] != account["revision"]:
                 raise ValueError("Account changed after confirmation")
             target(account["smtp_target"], "smtp")
-            heartbeat=[0.0]
+            heartbeat = [0.0]
+
             def progress():
-                if time.monotonic()-heartbeat[0]<15:return
-                heartbeat[0]=time.monotonic()
+                if time.monotonic() - heartbeat[0] < 15:
+                    return
+                heartbeat[0] = time.monotonic()
                 with connection(user["id"]) as beat:
-                    beat.execute("UPDATE mail_drafts SET started=now() WHERE id=%s AND state='sending'",(identity,))
-            mail_transport.send(destination, cfg, {**item, **item["details"],"_progress":progress}, account["address"])
+                    beat.execute(
+                        "UPDATE mail_drafts SET started=now() WHERE id=%s AND state='sending'", (identity,)
+                    )
+
+            mail_transport.send(
+                destination, cfg, {**item, **item["details"], "_progress": progress}, account["address"]
+            )
         state, detail = "accepted", ""
     except mail_transport.DeliveryRefused as failure:
-        state,detail="pending",str(failure)
+        state, detail = "pending", str(failure)
     except Exception:
         pass  # SMTP may have accepted DATA before the connection failed; never replay.
     with connection(user["id"]) as db:
-        db.execute("""UPDATE mail_drafts SET state=%s,detail=%s,
+        db.execute(
+            """UPDATE mail_drafts SET state=%s,detail=%s,
                     approved_revision=CASE WHEN %s='pending' THEN NULL ELSE approved_revision END,
                     scheduled_at=CASE WHEN %s='pending' THEN NULL ELSE scheduled_at END WHERE id=%s""",
-                   (state,detail,state,state,identity))
+            (state, detail, state, state, identity),
+        )
         return public(record(db, identity))
 
 
-def device_valid(db,item):
-    if not item["approved_device"]:return True
+def device_valid(db, item):
+    if not item["approved_device"]:
+        return True
     try:
         with db.transaction():
-            db.execute("SELECT lumen_inbox_analysis_device(%s,%s)",(item["approved_device"],item["approved_device_revision"]))
+            db.execute(
+                "SELECT lumen_inbox_analysis_device(%s,%s)",
+                (item["approved_device"], item["approved_device_revision"]),
+            )
         return True
-    except InsufficientPrivilege:return False
+    except InsufficientPrivilege:
+        return False
 
 
 @router.post("/drafts/{identity}/approve")
 def approve(identity: UUID, body: Approval, user=Depends(current_user)):
     if user.get("task_id"):
-        raise HTTPException(403,"Den Versand selbst in Inbox bestätigen.")
-    now=datetime.now(timezone.utc)
-    when=body.send_at or now
-    if body.send_at and not 5<=(when-now).total_seconds()<=366*86400:
-        raise HTTPException(422,"Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
+        raise HTTPException(403, "Den Versand selbst in Inbox bestätigen.")
+    now = datetime.now(timezone.utc)
+    when = body.send_at or now
+    if body.send_at and not 5 <= (when - now).total_seconds() <= 366 * 86400:
+        raise HTTPException(422, "Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        row=record(db,identity)
-        account=owned(db,row["account_id"],user)
-        if row["revision"]!=body.revision or row["state"]!="pending":
-            raise HTTPException(409,"Entwurf inzwischen geändert oder bereits freigegeben.")
-        if row["expires"]<=now:
-            raise HTTPException(409,"Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
+        task_lock(db, user)
+        row = record(db, identity)
+        account = owned(db, row["account_id"], user)
+        if row["revision"] != body.revision or row["state"] != "pending":
+            raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
+        if row["expires"] <= now:
+            raise HTTPException(409, "Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
         if not row["recipients"] or not row["subject"].strip() or not row["body"].strip():
-            raise HTTPException(422,"Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
+            raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         from .inbox_attachments import selected
-        selected(db,row)
-        device_revision=None
+
+        selected(db, row)
+        device_revision = None
         if user.get("device_id"):
-            device_revision=db.execute("SELECT lumen_inbox_analysis_device(%s,NULL) AS revision",(user["device_id"],)).fetchone()["revision"]
-        row=db.execute("""UPDATE mail_drafts SET state=%s,scheduled_at=%s,revision=revision+1,
+            device_revision = db.execute(
+                "SELECT lumen_inbox_analysis_device(%s,NULL) AS revision", (user["device_id"],)
+            ).fetchone()["revision"]
+        row = db.execute(
+            """UPDATE mail_drafts SET state=%s,scheduled_at=%s,revision=revision+1,
              approved_revision=revision+1,account_revision=%s,approved_device=%s,approved_device_revision=%s
-             WHERE id=%s RETURNING *""",("scheduled" if body.send_at else "queued",when,account["revision"],
-             user.get("device_id"),device_revision,identity)).fetchone()
+             WHERE id=%s RETURNING *""",
+            (
+                "scheduled" if body.send_at else "queued",
+                when,
+                account["revision"],
+                user.get("device_id"),
+                device_revision,
+                identity,
+            ),
+        ).fetchone()
         return public(row)
 
 
 @router.get("/messages/{identity}/compose")
 def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user=Depends(current_user)):
     from .inbox_messages import message
+
     source = message(identity, user)
     with connection(user["id"]) as db:
         account = owned(db, source["account_id"], user)
+
     def addresses(value):
         result = []
         for _, address in getaddresses([value]):
@@ -297,14 +384,32 @@ def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user
                 email_address(address)
             except ValueError:
                 continue
-            if address.casefold() != account["address"].casefold() and address.casefold() not in {a.casefold() for a in result}:
+            if address.casefold() != account["address"].casefold() and address.casefold() not in {
+                a.casefold() for a in result
+            }:
                 result.append(address)
         return result
+
     recipients = addresses(source.get("reply_to") or source.get("sender", "")) if mode != "forward" else []
     cc = addresses(source.get("to", "") + "," + source.get("cc", "")) if mode == "reply_all" else []
     cc = [address for address in cc if address.casefold() not in {a.casefold() for a in recipients}]
     signature = account["preferences"].get("signature", "")
     quote = "\n".join("> " + line for line in source.get("body", "").splitlines())
-    return dict(id=str(uuid4()), revision=0, account_id=account["id"], recipients=recipients, cc=cc, bcc=[],
-                source_id=str(identity), subject=("Fwd: " if mode == "forward" else "Re: ") + source["subject"],
-                body=("\n\n" + signature if signature else "") + "\n\n" + source["sender"] + " · " + source.get("sent", "") + "\n" + quote)
+    return dict(
+        id=str(uuid4()),
+        revision=0,
+        account_id=account["id"],
+        recipients=recipients,
+        cc=cc,
+        bcc=[],
+        source_id=str(identity),
+        source_attachments=source.get("attachments", []) if mode == "forward" else [],
+        subject=("Fwd: " if mode == "forward" else "Re: ") + source["subject"],
+        body=("\n\n" + signature if signature else "")
+        + "\n\n"
+        + source["sender"]
+        + " · "
+        + source.get("sent", "")
+        + "\n"
+        + quote,
+    )

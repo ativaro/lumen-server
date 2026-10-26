@@ -103,6 +103,21 @@ from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
+from .installation import router as installation_router
+from .calendar_accounts import router as calendar_accounts_router
+from .calendar_shared import router as shared_calendar_router
+from .inbox_organization import router as inbox_organization_router
+from .inbox_messages import router as inbox_messages_router
+from .inbox_actions import router as inbox_actions_router
+from .inbox_rules import router as inbox_rules_router
+from .inbox_accounts import router as inbox_accounts_router
+from .inbox_drafts import router as inbox_drafts_router
+from .inbox_analysis import router as inbox_analysis_router
+from .inbox_handoffs import router as inbox_handoffs_router
+from .inbox_incoming import router as inbox_incoming_router
+from .inbox_attachments import router as inbox_attachments_router
+from .mobile_catalog import router as mobile_catalog_router
+from .note_versions import router as note_versions_router
 
 
 @asynccontextmanager
@@ -187,7 +202,7 @@ async def boundaries(request: Request, call_next):
     return response
 
 
-from .installation import router as installation_router
+
 app.include_router(installation_router)
 app.include_router(auth_router)
 app.include_router(mobile_login_router)
@@ -277,15 +292,8 @@ app.include_router(services_router)
 
 app.include_router(inbox_router)
 app.include_router(calendar_router)
-from .calendar_accounts import router as calendar_accounts_router
+
 app.include_router(calendar_accounts_router)
-from .calendar_shared import router as shared_calendar_router
-from .inbox_organization import router as inbox_organization_router
-from .inbox_messages import router as inbox_messages_router
-from .inbox_actions import router as inbox_actions_router
-from .inbox_rules import router as inbox_rules_router
-from .inbox_accounts import router as inbox_accounts_router
-from .inbox_drafts import router as inbox_drafts_router
 
 app.include_router(shared_calendar_router)
 app.include_router(inbox_organization_router)
@@ -294,12 +302,13 @@ app.include_router(inbox_actions_router)
 app.include_router(inbox_rules_router)
 app.include_router(inbox_accounts_router)
 app.include_router(inbox_drafts_router)
-from .inbox_analysis import router as inbox_analysis_router
+
 app.include_router(inbox_analysis_router)
-from .inbox_handoffs import router as inbox_handoffs_router
+
 app.include_router(inbox_handoffs_router)
-from .inbox_attachments import router as inbox_attachments_router
+
 app.include_router(inbox_attachments_router)
+app.include_router(inbox_incoming_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)
@@ -342,7 +351,7 @@ app.include_router(memory_sources_router)
 app.include_router(knowledge_permissions_router)
 app.include_router(knowledge_context_router)
 
-from .mobile_catalog import router as mobile_catalog_router
+
 app.include_router(mobile_catalog_router)
-from .note_versions import router as note_versions_router
+
 app.include_router(note_versions_router)

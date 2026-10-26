@@ -109,13 +109,16 @@ class MailText(HTMLParser):
         self.images = []
 
     def handle_starttag(self, tag, attrs):
-        if tag == "img" and not self.hidden and len(self.images)<20:
-            values=dict(attrs)
-            source=values.get("src") or ""
+        if tag == "img" and not self.hidden and len(self.images) < 20:
+            values = dict(attrs)
+            source = values.get("src") or ""
             from .web_reader import normalize
-            try:source=normalize(source)
-            except ValueError:return
-            self.images.append({"src":source,"alt":(values.get("alt") or "")[:500]})
+
+            try:
+                source = normalize(source)
+            except ValueError:
+                return
+            self.images.append({"src": source, "alt": (values.get("alt") or "")[:500]})
         if tag in ("script", "style"):
             self.hidden += 1
         elif tag in ("br", "p", "div", "li"):
@@ -131,12 +134,23 @@ class MailText(HTMLParser):
 
 
 def parsed_message(raw):
-    if len(raw)>MAX_MAIL:
+    if len(raw) > MAX_MAIL:
         raise ValueError("Header response limit")
-    message=BytesParser(policy=policy.default).parsebytes(raw)
-    return {key:str(message.get(header,""))[:1000] for key,header in (
-        ("subject","Subject"),("sender","From"),("sent","Date"),("to","To"),("cc","Cc"),
-        ("reply_to","Reply-To"),("message_id","Message-ID"),("in_reply_to","In-Reply-To"),("references","References"))}
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    return {
+        key: str(message.get(header, ""))[:1000]
+        for key, header in (
+            ("subject", "Subject"),
+            ("sender", "From"),
+            ("sent", "Date"),
+            ("to", "To"),
+            ("cc", "Cc"),
+            ("reply_to", "Reply-To"),
+            ("message_id", "Message-ID"),
+            ("in_reply_to", "In-Reply-To"),
+            ("references", "References"),
+        )
+    }
 
 
 def folder_name(identity):
@@ -193,7 +207,17 @@ def mailbox_folders(client):
     return {"folders": result, "truncated": False}
 
 
-def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, folder="INBOX", listing=False, search=""):
+def inbox(
+    target,
+    cfg,
+    before=None,
+    uid=None,
+    validity=None,
+    attachment=None,
+    folder="INBOX",
+    listing=False,
+    search="",
+):
     selected_folder = folder_name(folder)
     with mail_client(target, cfg["username"], cfg["password"]) as client:
         if listing:
@@ -209,8 +233,9 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
             raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
         if uid is not None:
             from .mail_parts import read
+
             value = read(client, uid, attachment)
-            return value if attachment is not None else dict(value,uid=uid,validity=version,folder=folder)
+            return value if attachment is not None else dict(value, uid=uid, validity=version, folder=folder)
         if uid is None:
             criteria = ["ALL" if before is None else "UID 1:" + str(before - 1)]
             if search:
@@ -249,38 +274,58 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
                     "uid": identity,
                     "validity": version,
                     "folder": folder,
-                    **({"unread": b"\\Seen" not in imaplib.ParseFlags(meta), "favorite": b"\\Flagged" in imaplib.ParseFlags(meta)} if re.search(rb"\bFLAGS\s*\(", meta, re.I) else {}),
+                    **(
+                        {
+                            "unread": b"\\Seen" not in imaplib.ParseFlags(meta),
+                            "favorite": b"\\Flagged" in imaplib.ParseFlags(meta),
+                        }
+                        if re.search(rb"\bFLAGS\s*\(", meta, re.I)
+                        else {}
+                    ),
                     **parsed_message(raw),
                 }
             )
-        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids)>30 else None}
-
+        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > 30 else None}
 
 
 class DeliveryRefused(ValueError):
     """Known rejection before message DATA; a new human review is required."""
 
 
-def send(target,cfg,draft,address):
+def send(target, cfg, draft, address):
     from .mail_outbound import prepare
-    size,chunks=prepare(draft,address)
-    with mail_client(target,cfg["username"],cfg["password"],deadline=None if draft.get("_attachments") else DEADLINE) as client:
-        advertised=client.esmtp_features.get("size")
-        if advertised and advertised.isdigit() and int(advertised)>0 and size>int(advertised):
-            raise DeliveryRefused("Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen.")
-        code,_=client.mail(address,options=["SIZE="+str(size)] if "size" in client.esmtp_features else [])
-        if code!=250:raise DeliveryRefused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet.")
-        for recipient in dict.fromkeys(draft["recipients"]+draft.get("cc",[])+draft.get("bcc",[])):
-            code,_=client.rcpt(recipient)
-            if code not in (250,251):raise DeliveryRefused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet.")
-        code,_=client.docmd("DATA")
-        if code!=354:raise DeliveryRefused("Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet.")
+
+    size, chunks = prepare(draft, address)
+    with mail_client(
+        target, cfg["username"], cfg["password"], deadline=None if draft.get("_attachments") else DEADLINE
+    ) as client:
+        advertised = client.esmtp_features.get("size")
+        if advertised and advertised.isdigit() and int(advertised) > 0 and size > int(advertised):
+            raise DeliveryRefused(
+                "Die Nachricht überschreitet das Größenlimit des Mailanbieters. Anhänge verkleinern oder als Link teilen und erneut prüfen."
+            )
+        code, _ = client.mail(
+            address, options=["SIZE=" + str(size)] if "size" in client.esmtp_features else []
+        )
+        if code != 250:
+            raise DeliveryRefused("Der Mailanbieter hat den Absender abgelehnt. Es wurde nichts versendet.")
+        for recipient in dict.fromkeys(draft["recipients"] + draft.get("cc", []) + draft.get("bcc", [])):
+            code, _ = client.rcpt(recipient)
+            if code not in (250, 251):
+                raise DeliveryRefused("Mindestens ein Empfänger wurde abgelehnt. Es wurde nichts versendet.")
+        code, _ = client.docmd("DATA")
+        if code != 354:
+            raise DeliveryRefused(
+                "Der Mailanbieter hat die Übertragung abgelehnt. Es wurde nichts versendet."
+            )
         for chunk in chunks:
-            if draft.get("_progress"):draft["_progress"]()
-            client.send(re.sub(rb"(?m)^\.",b"..",chunk))
+            if draft.get("_progress"):
+                draft["_progress"]()
+            client.send(re.sub(rb"(?m)^\.", b"..", chunk))
         client.send(b".\r\n")
-        code,_=client.getreply()
-        if code!=250:raise ValueError("Message not accepted")
+        code, _ = client.getreply()
+        if code != 250:
+            raise ValueError("Message not accepted")
 
 
 def uid_set(value, maximum=200):
@@ -301,7 +346,11 @@ def uid_set(value, maximum=200):
 
 def change(target, cfg, folder, validity, uids, action, destination=None):
     selected = sorted(set(uids))
-    if not selected or len(selected) > 200 or any(type(uid) is not int or not 1 <= uid <= 4294967295 for uid in selected):
+    if (
+        not selected
+        or len(selected) > 200
+        or any(type(uid) is not int or not 1 <= uid <= 4294967295 for uid in selected)
+    ):
         raise HTTPException(400, "Ungültige Nachrichtenauswahl.")
     if action not in ("read", "unread", "star", "unstar", "move"):
         raise HTTPException(400, "Unbekannte Nachrichtenaktion.")
@@ -320,7 +369,10 @@ def change(target, cfg, folder, validity, uids, action, destination=None):
             raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
         capabilities = {v.upper() for v in client.capabilities}
         if action == "move" and not {b"MOVE", b"UIDPLUS"} <= capabilities:
-            raise HTTPException(409, "Dieser Mailserver bietet kein Verschieben mit bestätigter Nachrichtenzuordnung. Bitte im Mailprogramm verschieben.")
+            raise HTTPException(
+                409,
+                "Dieser Mailserver bietet kein Verschieben mit bestätigter Nachrichtenzuordnung. Bitte im Mailprogramm verschieben.",
+            )
         status, found = client.uid("search", None, "UID", sequence)
         if status != "OK" or not found or sorted(int(v) for v in found[0].split()) != selected:
             raise HTTPException(409, "Die Auswahl wurde im Postfach geändert. Bitte neu laden.")
@@ -372,30 +424,47 @@ def arrivals(target, cfg, after, validity=None, limit=30):
             raise ValueError("Invalid message identity")
         messages = []
         for uid in ids[:limit]:
-            status, response = client.uid("fetch", str(uid), "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)")
+            status, response = client.uid(
+                "fetch",
+                str(uid),
+                "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)",
+            )
             literals = [v for v in response if isinstance(v, tuple)]
             if status != "OK" or not literals:
                 continue
-            meta = b" ".join(v[0] if isinstance(v, tuple) else v for v in response if isinstance(v, (tuple, bytes)))
+            meta = b" ".join(
+                v[0] if isinstance(v, tuple) else v for v in response if isinstance(v, (tuple, bytes))
+            )
             found = re.search(rb"\bUID (\d+)", meta, re.I)
             if not found or int(found[1]) != uid:
                 raise ValueError("Mismatched message identity")
-            messages.append(dict(uid=uid, validity=version, folder="INBOX",
-                                 unread=b"\\Seen" not in imaplib.ParseFlags(meta),
-                                 favorite=b"\\Flagged" in imaplib.ParseFlags(meta),
-                                 **parsed_message(literals[0][1])))
-        return dict(messages=messages, validity=version, through=ids[min(len(ids), limit)-1] if ids else after,
-                    has_more=len(ids) > limit)
+            messages.append(
+                dict(
+                    uid=uid,
+                    validity=version,
+                    folder="INBOX",
+                    unread=b"\\Seen" not in imaplib.ParseFlags(meta),
+                    favorite=b"\\Flagged" in imaplib.ParseFlags(meta),
+                    **parsed_message(literals[0][1]),
+                )
+            )
+        return dict(
+            messages=messages,
+            validity=version,
+            through=ids[min(len(ids), limit) - 1] if ids else after,
+            has_more=len(ids) > limit,
+        )
 
 
 def stream_attachment(target, cfg, uid, validity, folder, spec, check):
     from .mail_parts import stream
-    with mail_client(target,cfg["username"],cfg["password"],deadline=None) as client:
-        if client.select(folder_name(folder),readonly=True)[0]!="OK":
+
+    with mail_client(target, cfg["username"], cfg["password"], deadline=None) as client:
+        if client.select(folder_name(folder), readonly=True)[0] != "OK":
             raise ValueError("Mailbox unavailable")
-        versions=client.response("UIDVALIDITY")[1]
-        if not versions or not versions[0] or versions[0].decode()!=str(validity):
-            raise HTTPException(409,"Das Postfach wurde erneuert. Bitte neu laden.")
-        for chunk in stream(client,uid,spec):
+        versions = client.response("UIDVALIDITY")[1]
+        if not versions or not versions[0] or versions[0].decode() != str(validity):
+            raise HTTPException(409, "Das Postfach wurde erneuert. Bitte neu laden.")
+        for chunk in stream(client, uid, spec):
             check()
             yield chunk

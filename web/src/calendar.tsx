@@ -2,26 +2,24 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
+import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
 import { CalDAVCalendar } from "./calendar-dav";
 import { CalendarSharing, type CalendarInfo } from "./calendar-sharing";
 import "./inbox.css";
 
 type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; repeat?: "none" | "weekly" | "monthly"; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string };
-const day = (d: Date) => [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
-const inputTime = (text: string) => text.length === 10 ? text : new Date(new Date(text).getTime() - new Date(text).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-const eventDay = (e: Appointment) => e.start.length === 10 ? e.start : day(new Date(e.start));
-const shiftDay = (text: string, amount: number) => { const d=new Date(text+"T12:00");d.setDate(d.getDate()+amount);return day(d); };
-const overlaps = (e: Appointment, key: string) => e.start.length===10 ? e.start<=key && e.end>key : new Date(e.start)<new Date(shiftDay(key,1)+"T00:00") && new Date(e.end)>new Date(key+"T00:00");
-const displayTime = (text: string) => text.length === 10 ? tr("Ganztägig") : new Date(text).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
+import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarInput as inputTime,calendarOverlaps as overlaps,calendarTime as displayTime } from "./calendar-month";
+const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
 export function CalendarView({ canCreate, onDirty, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event:string} }) {
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
+  const [proposals,setProposals]=useState<CalendarProposal[]>([]),[proposal,setProposal]=useState<CalendarProposal|null>(null);
   const [events, setEvents] = useState<Appointment[]>([]);
   const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
   const [selectedDay, setSelectedDay] = useState(day(new Date()));
   const [view, setView] = useState<"month" | "agenda" | "dav">("month");
-  const [pane, setPane] = useState<"event" | "calendar" | "shares" | null>(null);
+  const [pane, setPane] = useState<"event" | "calendar" | "shares" | "proposal" | null>(null);
   const [editing, setEditing] = useState<Appointment | null>(null), [calendar, setCalendar] = useState<CalendarInfo | null>(null);
   const [calendarName, setCalendarName] = useState(""), [allDay, setAllDay] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -37,7 +35,8 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function refresh() {
-    const rows: CalendarInfo[] = await api("/calendar/local?include_archived=true");
+    const [rows,changes]=await Promise.all([api<CalendarInfo[]>("/calendar/local?include_archived=true"),api<CalendarProposal[]>("/calendar/proposals")]);
+    setProposals(changes.filter(p=>p.native_calendar_id));setProposal(old=>old?changes.find(p=>p.id===old.id)||null:null);
     setCalendars(rows);
     const first = !initialized.current; initialized.current = true;
     setVisible(old => first ? rows.filter(c => c.role !== "invited" && !c.archived).map(c => c.id) : old.filter(id => rows.some(c => c.id === id && c.role !== "invited" && !c.archived)));
@@ -95,7 +94,8 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
   }
   return <div className="lcalendar" ref={editor}>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="li-notice" role="status">{notice}</p>}
-    {pane === "shares" && calendar ? <CalendarSharing calendar={calendar} close={close} />
+    {pane==="proposal"&&proposal?<>{back}<CalendarProposalReview value={proposal} canCreate={canCreate&&!busy} run={run} updated={async()=>{await refresh();refreshEvents();}}/></>
+    : pane === "shares" && calendar ? <CalendarSharing calendar={calendar} close={close} />
     : pane === "calendar" ? <section className="li-editor">{back}<h2>{tr(calendar ? "Kalender bearbeiten" : "Neuer Kalender")}</h2>
       <form onSubmit={e => { e.preventDefault(); void run(async () => {
         const saved = calendar ? await api("/calendar/local/" + calendar.id, { title: calendarName, revision: calendar.revision }, "PUT") : await api("/calendar/local", { id: crypto.randomUUID(), title: calendarName });
@@ -130,6 +130,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
     : <>
       <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
       <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy || davDirty} onClick={() => setView(v)}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy || davDirty} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
+      {view!=="dav"&&!!proposals.length&&<details className="li-form-section"><summary>{tr("Terminänderungen prüfen")} · {proposals.filter(p=>p.state==="pending").length}</summary>{proposals.map(p=><button className="li-draft-row" key={p.id} disabled={busy} onClick={()=>{setProposal(p);setPane("proposal");}}><span>{p.after.title}</span><small>{tr(calendarProposalStates[p.state]||p.state)}</small></button>)}</details>}
       {view === "dav" ? <CalDAVCalendar canCreate={canCreate} onDirty={setDavDirty} /> : <>
         {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name} · {tr(c.invited_role==="editor"?"Gemeinsam bearbeiten":"Nur ansehen")}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}
         <div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => setVisible(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />{c.title}<small>{tr(c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
@@ -138,10 +139,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
         {!!archived.length && <details className="li-notice"><summary>{tr("Ausgeblendete Kalender")}</summary>{archived.map(c=><div className="li-row" key={c.id}><strong>{c.title}</strong><button disabled={busy} onClick={()=>void run(async()=>{await api("/calendar/local/"+c.id,{title:c.title,revision:c.revision,archived:false},"PUT");await refresh();setVisible(old=>[...old,c.id]);})}>{tr("Wiederherstellen")}</button></div>)}</details>}
         {!active.length ? <div className="li-empty"><CalendarDays size={28} /><h3>{tr("Dein erster Kalender")}</h3><p>{tr("Privat beginnen und bei Bedarf einzelne Menschen einladen.")}</p><button className="primary" disabled={!canCreate || busy} onClick={() => editCalendar()}>{tr("Kalender anlegen")}</button></div>
         : <><div className="li-month-heading"><button aria-label={tr("Vorheriger Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={18} /></button><h3>{month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}</h3><button aria-label={tr("Nächster Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={18} /></button></div>
-          {view === "agenda" ? events.length ? events.map(eventRow) : <p className="li-empty">{tr("Keine Termine in diesem Monat.")}</p> : <div className="li-calendar-layout"><div className="li-month-grid" aria-label={month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}>
-            {(weekStart==="monday"?["Mo","Di","Mi","Do","Fr","Sa","So"]:["So","Mo","Di","Mi","Do","Fr","Sa"]).map(d => <span className="li-weekday" key={d}>{tr(d)}</span>)}
-            {Array.from({ length: 42 }, (_, n) => { const date = new Date(month.getFullYear(), month.getMonth(), 1 - (weekStart==="monday"?(month.getDay()+6)%7:month.getDay()) + n), key = day(date), entries = events.filter(e => overlaps(e,key)); return <button key={key} className={"li-day " + (date.getMonth() !== month.getMonth() ? "outside" : "")} aria-label={date.toLocaleDateString(locale()) + " · " + (entries.map(e => e.title).join(", ") || tr("Keine Termine"))} aria-pressed={selectedDay === key} onClick={() => setSelectedDay(key)}><span>{date.getDate()}</span>{entries.slice(0, 2).map(e => <small key={e.id+e.start}><time>{displayTime(e.start)}</time><span>{e.title}</span></small>)}{!!entries.length && <span className="li-day-count">{entries.length} ·</span>}</button>; })}
-          </div><aside className="li-agenda"><h3>{new Date(selectedDay + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })}</h3>{events.filter(e => overlaps(e,selectedDay)).map(eventRow)}{!events.some(e => overlaps(e,selectedDay)) && <p className="muted">{tr("Keine Termine an diesem Tag.")}</p>}<button disabled={!canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Termin hinzufügen")}</button><h3 className="li-next">{tr("Als Nächstes")}</h3>{events.filter(e => eventDay(e) > selectedDay).slice(0, 3).map(eventRow)}</aside></div>}</>}
+          {view === "agenda" ? events.length ? events.map(eventRow) : <p className="li-empty">{tr("Keine Termine in diesem Monat.")}</p> : <div className="li-calendar-layout"><CalendarMonth events={events} month={month} selected={selectedDay} onSelect={setSelectedDay} weekStart={weekStart}/><aside className="li-agenda"><h3>{new Date(selectedDay + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })}</h3>{events.filter(e => overlaps(e,selectedDay)).map(eventRow)}{!events.some(e => overlaps(e,selectedDay)) && <p className="muted">{tr("Keine Termine an diesem Tag.")}</p>}<button disabled={!canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Termin hinzufügen")}</button><h3 className="li-next">{tr("Als Nächstes")}</h3>{events.filter(e => eventDay(e) > selectedDay).slice(0, 3).map(eventRow)}</aside></div>}</>}
       </>}
     </>}
   </div>;

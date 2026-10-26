@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, SecretStr, model_validator, field_validator
 from psycopg.types.json import Jsonb
 from .auth import current_user
-from .content import access, personal_owner
+from .content import personal_owner
 from .db import connection
 from .data_ownership import DataOwner
 from .inbox import scoped, target
@@ -50,7 +50,9 @@ def owned(db, identity, user):
 
 
 def public(row):
-    return {k: row[k] for k in ("id", "title", "target_id", "path", "revision", "checked_at", "connection_error")}
+    return {
+        k: row[k] for k in ("id", "title", "target_id", "path", "revision", "checked_at", "connection_error")
+    }
 
 
 def credentials(row):
@@ -130,7 +132,10 @@ def accounts(user=Depends(current_user)):
 @router.delete("/accounts/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("calendar-account-edit:" + str(identity),),
+        )
         owned(db, identity, user)
         db.execute("UPDATE calendar_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
         db.execute(
@@ -218,7 +223,10 @@ class Proposal(BaseModel):
 
 def public_proposal(row):
     return {
-        **{k: row[k] for k in ("id", "account_id", "state", "created", "expires", "detail")},
+        **{
+            k: row[k]
+            for k in ("id", "account_id", "native_calendar_id", "state", "created", "expires", "detail")
+        },
         **{k: row["payload"][k] for k in ("before", "after")},
     }
 
@@ -289,6 +297,20 @@ def approve(identity: UUID, user=Depends(current_user)):
         ).fetchone()
         if not item:
             raise HTTPException(409, "Dieser Vorschlag ist nicht mehr offen.")
+        if user.get("task_id"):
+            raise HTTPException(403, "Terminänderung persönlich in Inbox bestätigen.")
+        if item["native_calendar_id"]:
+            from .calendar_shared import EventBody, save_event
+
+            save_event(
+                db,
+                item["native_calendar_id"],
+                EventBody(id=identity, **item["payload"]["after"]),
+                user,
+                False,
+            )
+            db.execute("UPDATE calendar_proposals SET state='accepted' WHERE id=%s", (identity,))
+            return {"id": identity, "state": "accepted"}
         row = owned(db, item["account_id"], user)
         cfg = credentials(row)
         target(row["target_id"], "caldav")
@@ -301,7 +323,9 @@ def approve(identity: UUID, user=Depends(current_user)):
             payload = item["payload"]
             headers = {"Content-Type": "text/calendar; charset=utf-8"}
             headers.update({"If-Match": payload["etag"]} if payload["etag"] else {"If-None-Match": "*"})
-            status, _, _ = dav.request(destination, cfg, "PUT", payload["path"], payload["ics"].encode(), headers)
+            status, _, _ = dav.request(
+                destination, cfg, "PUT", payload["path"], payload["ics"].encode(), headers
+            )
         state = "accepted" if status in (200, 201, 204) else "conflict" if status == 412 else "uncertain"
     except Exception:
         pass  # A timeout may follow a successful write. Never replay automatically or echo remote content.

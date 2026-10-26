@@ -1,8 +1,9 @@
 """Private draft files use the existing encrypted app_data object store."""
+
 import hashlib
 from uuid import UUID
 
-from fastapi import APIRouter,Depends,HTTPException,Request,Query
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from starlette.concurrency import run_in_threadpool
 import tempfile
 import os
@@ -11,155 +12,254 @@ from urllib.parse import quote
 
 from .auth import current_user
 from .db import connection
-from .inbox import task_lock,owned
-from .inbox_drafts import record,public
+from .inbox import task_lock, owned
+from .inbox_drafts import record, public
 from .files import upload_name
 from . import storage
 
-router=APIRouter(prefix="/api/inbox")
+router = APIRouter(prefix="/api/inbox")
 
 
-def manifest(db,draft):
-    rows=db.execute("SELECT * FROM inbox_draft_attachments WHERE draft_id=%s AND ready AND NOT removed ORDER BY created,id",(draft["id"],)).fetchall()
-    return [{key:row[key] for key in ("id","name","size")} for row in rows]
+def manifest(db, draft):
+    rows = db.execute(
+        "SELECT * FROM inbox_draft_attachments WHERE draft_id=%s AND ready AND NOT removed ORDER BY created,id",
+        (draft["id"],),
+    ).fetchall()
+    return [{key: row[key] for key in ("id", "name", "size")} for row in rows]
 
 
-def selected(db,draft):
-    ids=[UUID(item["id"]) for item in draft["details"].get("attachments",[])]
-    if not ids:return []
-    rows=db.execute("SELECT * FROM inbox_draft_attachments WHERE draft_id=%s AND id=ANY(%s) AND ready AND NOT removed FOR SHARE",
-                    (draft["id"],ids)).fetchall()
-    if len(rows)!=len(ids):raise HTTPException(409,"Ein geprüfter Anhang ist nicht mehr verfügbar. Entwurf neu laden.")
-    return sorted(rows,key=lambda row:ids.index(row["id"]))
+def selected(db, draft):
+    ids = [UUID(item["id"]) for item in draft["details"].get("attachments", [])]
+    if not ids:
+        return []
+    rows = db.execute(
+        "SELECT * FROM inbox_draft_attachments WHERE draft_id=%s AND id=ANY(%s) AND ready AND NOT removed FOR SHARE",
+        (draft["id"], ids),
+    ).fetchall()
+    if len(rows) != len(ids):
+        raise HTTPException(409, "Ein geprüfter Anhang ist nicht mehr verfügbar. Entwurf neu laden.")
+    return sorted(rows, key=lambda row: ids.index(row["id"]))
 
 
 @router.post("/drafts/{identity}/attachments/{attachment_id}")
-async def upload(identity:UUID,attachment_id:UUID,request:Request,revision:int=Query(ge=1),
-                 name:str=Query(min_length=1,max_length=1024),size:int=Query(ge=0,le=2**63-1),user=Depends(current_user)):
-    await run_in_threadpool(check_upload,identity,attachment_id,name,revision,size,user)
-    with storage.upload_slot(),tempfile.TemporaryFile() as output:
-        received=0
+async def upload(
+    identity: UUID,
+    attachment_id: UUID,
+    request: Request,
+    revision: int = Query(ge=1),
+    name: str = Query(min_length=1, max_length=1024),
+    size: int = Query(ge=0, le=2**63 - 1),
+    user=Depends(current_user),
+):
+    await run_in_threadpool(check_upload, identity, attachment_id, name, revision, size, user)
+    with storage.upload_slot(), tempfile.TemporaryFile() as output:
+        received = 0
         async for chunk in request.stream():
-            received+=len(chunk)
-            if received>size:raise HTTPException(413,"Die Übertragung ist größer als angekündigt.")
-            stats=os.statvfs(tempfile.gettempdir())
-            if stats.f_bavail*stats.f_frsize-len(chunk)<136*1024**2:
-                raise HTTPException(507,"Temporäre Speicherreserve erreicht. Die Übertragung wurde angehalten.")
-            await run_in_threadpool(output.write,chunk)
-        if received!=size:raise HTTPException(400,"Die Übertragung ist unvollständig.")
+            received += len(chunk)
+            if received > size:
+                raise HTTPException(413, "Die Übertragung ist größer als angekündigt.")
+            stats = os.statvfs(tempfile.gettempdir())
+            if stats.f_bavail * stats.f_frsize - len(chunk) < 136 * 1024**2:
+                raise HTTPException(
+                    507, "Temporäre Speicherreserve erreicht. Die Übertragung wurde angehalten."
+                )
+            await run_in_threadpool(output.write, chunk)
+        if received != size:
+            raise HTTPException(400, "Die Übertragung ist unvollständig.")
         output.seek(0)
-        return await run_in_threadpool(save_upload,identity,attachment_id,name,output,revision,user)
+        return await run_in_threadpool(save_upload, identity, attachment_id, name, output, revision, user)
 
 
-def check_upload(identity,attachment_id,name,revision,size,user):
+def check_upload(identity, attachment_id, name, revision, size, user):
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        draft=record(db,identity)
-        owned(db,draft["account_id"],user)
-        previous=db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND ready AND NOT removed",(attachment_id,identity)).fetchone()
-        try:filename=upload_name(name)
-        except ValueError:raise HTTPException(422,"Ungültiger Dateiname.") from None
-        replay=previous and previous["name"]==filename and previous["size"]==size
-        if draft["state"]!="pending" or (draft["revision"]!=revision and not replay):
-            raise HTTPException(409,"Entwurf inzwischen geändert. Bitte neu laden.")
+        task_lock(db, user)
+        draft = record(db, identity)
+        owned(db, draft["account_id"], user)
+        previous = db.execute(
+            "SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND ready AND NOT removed",
+            (attachment_id, identity),
+        ).fetchone()
+        try:
+            filename = upload_name(name)
+        except ValueError:
+            raise HTTPException(422, "Ungültiger Dateiname.") from None
+        replay = previous and previous["name"] == filename and previous["size"] == size
+        if draft["state"] != "pending" or (draft["revision"] != revision and not replay):
+            raise HTTPException(409, "Entwurf inzwischen geändert. Bitte neu laden.")
     with storage.storage_errors():
-        destination=storage.dedicated(storage.target(category="app_data"))
-        status=storage.capacity(destination)
+        destination = storage.dedicated(storage.target(category="app_data"))
+        status = storage.capacity(destination)
         from .storage_crypto import encoded_size
-        needed=encoded_size(size)
-        if not replay and (status["used"]+needed>destination["budget_bytes"] or (status["free"] is not None and status["free"]-needed<status["reserve"])):
-            raise HTTPException(507,"Das Speicherbudget oder die Speicherreserve reicht für diesen Anhang nicht aus.")
-    stats=os.statvfs(tempfile.gettempdir())
-    if stats.f_bavail*stats.f_frsize-size<136*1024**2:
-        raise HTTPException(507,"Nicht genügend temporärer Speicher für diesen Anhang. Als Drive-Link teilen oder Speicher freigeben.")
+
+        needed = encoded_size(size)
+        if not replay and (
+            status["used"] + needed > destination["budget_bytes"]
+            or (status["free"] is not None and status["free"] - needed < status["reserve"])
+        ):
+            raise HTTPException(
+                507, "Das Speicherbudget oder die Speicherreserve reicht für diesen Anhang nicht aus."
+            )
+    stats = os.statvfs(tempfile.gettempdir())
+    if stats.f_bavail * stats.f_frsize - size < 136 * 1024**2:
+        raise HTTPException(
+            507,
+            "Nicht genügend temporärer Speicher für diesen Anhang. Als Drive-Link teilen oder Speicher freigeben.",
+        )
 
 
-def save_upload(identity,attachment_id,filename,stream,revision,user):
+def save_upload(identity, attachment_id, filename, stream, revision, user):
     from psycopg.types.json import Jsonb
+
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        draft=record(db,identity)
-        owned(db,draft["account_id"],user)
-        if draft["state"]!="pending":raise HTTPException(409,"Anhänge nur in einem offenen Entwurf ändern.")
-    name=upload_name(filename)
-    stream.seek(0,2)
-    size=stream.tell()
+        task_lock(db, user)
+        draft = record(db, identity)
+        owned(db, draft["account_id"], user)
+        if draft["state"] != "pending":
+            raise HTTPException(409, "Anhänge nur in einem offenen Entwurf ändern.")
+    name = upload_name(filename)
+    stream.seek(0, 2)
+    size = stream.tell()
     stream.seek(0)
-    digest=hashlib.file_digest(stream,"sha256").hexdigest()
+    digest = hashlib.file_digest(stream, "sha256").hexdigest()
     stream.seek(0)
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        draft=record(db,identity)
-        owned(db,draft["account_id"],user)
-        previous=db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s",(attachment_id,)).fetchone()
+        task_lock(db, user)
+        draft = record(db, identity)
+        owned(db, draft["account_id"], user)
+        previous = db.execute(
+            "SELECT * FROM inbox_draft_attachments WHERE id=%s", (attachment_id,)
+        ).fetchone()
         if previous:
-            if previous["draft_id"]!=identity or previous["name"]!=name or previous["size"]!=size or previous["sha256"]!=digest or previous["removed"]:
-                raise HTTPException(409,"Diese Anhangkennung wurde bereits anders verwendet.")
-            if previous["ready"]:return public(draft)
-        if draft["revision"]!=revision or draft["state"]!="pending":
-            raise HTTPException(409,"Entwurf inzwischen geändert. Bitte neu laden.")
-        if len(draft["details"].get("attachments",[]))>=1000:
-            raise HTTPException(422,"Für mehr als 1000 Anhänge mehrere Nachrichten verwenden.")
+            if (
+                previous["draft_id"] != identity
+                or previous["name"] != name
+                or previous["size"] != size
+                or previous["sha256"] != digest
+                or previous["removed"]
+            ):
+                raise HTTPException(409, "Diese Anhangkennung wurde bereits anders verwendet.")
+            if previous["ready"]:
+                return public(draft)
+        if draft["revision"] != revision or draft["state"] != "pending":
+            raise HTTPException(409, "Entwurf inzwischen geändert. Bitte neu laden.")
+        if len(draft["details"].get("attachments", [])) >= 1000:
+            raise HTTPException(422, "Für mehr als 1000 Anhänge mehrere Nachrichten verwenden.")
         if not previous:
-            with storage.storage_errors():destination=storage.dedicated(storage.target(category="app_data"))
-            previous=db.execute("""INSERT INTO inbox_draft_attachments(id,owner_id,draft_id,name,size,sha256,target_id,object_key)
-                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-                (attachment_id,user["id"],identity,name,size,digest,destination["id"],"inbox-attachment-"+attachment_id.hex)).fetchone()
-            if not previous:raise HTTPException(409,"Diese Anhangkennung wurde bereits verwendet.")
-        storage._register_publication(db,previous["target_id"],previous["object_key"])
-    with connection(user["id"]) as db:
-        task_lock(db,user)
-        draft=record(db,identity)
-        owned(db,draft["account_id"],user)
-        previous=db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s FOR UPDATE",(attachment_id,)).fetchone()
-        if previous["ready"]:return public(draft)
-        if draft["revision"]!=revision or draft["state"]!="pending":
-            raise HTTPException(409,"Entwurf inzwischen geändert. Bitte neu laden.")
-        with storage._publication_lock(db,previous["target_id"],previous["object_key"]):
             with storage.storage_errors():
-                destination=storage.dedicated(storage.target(previous["target_id"]))
-                storage.Objects(destination).put(previous["object_key"],stream,encrypt=True)
-            db.execute("UPDATE inbox_draft_attachments SET ready=true WHERE id=%s",(attachment_id,))
-            details=dict(draft["details"],attachments=[dict(item,id=str(item["id"])) for item in manifest(db,draft)])
-            draft=db.execute("""UPDATE mail_drafts SET details=%s,revision=revision+1,approved_revision=NULL,
-                 expires=now()+interval '24 hours' WHERE id=%s RETURNING *""",(Jsonb(details),identity)).fetchone()
+                destination = storage.dedicated(storage.target(category="app_data"))
+            previous = db.execute(
+                """INSERT INTO inbox_draft_attachments(id,owner_id,draft_id,name,size,sha256,target_id,object_key)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
+                (
+                    attachment_id,
+                    user["id"],
+                    identity,
+                    name,
+                    size,
+                    digest,
+                    destination["id"],
+                    "inbox-attachment-" + attachment_id.hex,
+                ),
+            ).fetchone()
+            if not previous:
+                raise HTTPException(409, "Diese Anhangkennung wurde bereits verwendet.")
+        storage._register_publication(db, previous["target_id"], previous["object_key"])
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        draft = record(db, identity)
+        owned(db, draft["account_id"], user)
+        previous = db.execute(
+            "SELECT * FROM inbox_draft_attachments WHERE id=%s FOR UPDATE", (attachment_id,)
+        ).fetchone()
+        if previous["ready"]:
+            return public(draft)
+        if draft["revision"] != revision or draft["state"] != "pending":
+            raise HTTPException(409, "Entwurf inzwischen geändert. Bitte neu laden.")
+        with storage._publication_lock(db, previous["target_id"], previous["object_key"]):
+            with storage.storage_errors():
+                destination = storage.dedicated(storage.target(previous["target_id"]))
+                storage.Objects(destination).put(previous["object_key"], stream, encrypt=True)
+            db.execute("UPDATE inbox_draft_attachments SET ready=true WHERE id=%s", (attachment_id,))
+            details = dict(
+                draft["details"], attachments=[dict(item, id=str(item["id"])) for item in manifest(db, draft)]
+            )
+            draft = db.execute(
+                """UPDATE mail_drafts SET details=%s,revision=revision+1,approved_revision=NULL,
+                 expires=now()+interval '24 hours' WHERE id=%s RETURNING *""",
+                (Jsonb(details), identity),
+            ).fetchone()
             db.execute("RESET ROLE")
-            db.execute("DELETE FROM storage_gc WHERE target_id=%s AND key=%s",(previous["target_id"],previous["object_key"]))
+            db.execute(
+                "DELETE FROM storage_gc WHERE target_id=%s AND key=%s",
+                (previous["target_id"], previous["object_key"]),
+            )
             return public(draft)
 
 
 @router.delete("/drafts/{identity}/attachments/{attachment_id}")
-def remove(identity:UUID,attachment_id:UUID,revision:int,user=Depends(current_user)):
+def remove(identity: UUID, attachment_id: UUID, revision: int, user=Depends(current_user)):
     from psycopg.types.json import Jsonb
+
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        draft=record(db,identity)
-        if draft["revision"]!=revision or draft["state"]!="pending":
-            raise HTTPException(409,"Entwurf inzwischen geändert oder bereits freigegeben.")
-        row=db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND NOT removed FOR UPDATE",(attachment_id,identity)).fetchone()
-        if not row:raise HTTPException(404,"Anhang nicht gefunden.")
-        db.execute("UPDATE inbox_draft_attachments SET removed=true WHERE id=%s",(attachment_id,))
-        details=dict(draft["details"],attachments=[dict(item,id=str(item["id"])) for item in manifest(db,draft)])
-        draft=db.execute("UPDATE mail_drafts SET details=%s,revision=revision+1,approved_revision=NULL WHERE id=%s RETURNING *",(Jsonb(details),identity)).fetchone()
-        storage._register_publication(db,row["target_id"],row["object_key"])
+        task_lock(db, user)
+        draft = record(db, identity)
+        if draft["revision"] != revision or draft["state"] != "pending":
+            raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
+        row = db.execute(
+            "SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND NOT removed FOR UPDATE",
+            (attachment_id, identity),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Anhang nicht gefunden.")
+        db.execute("UPDATE inbox_draft_attachments SET removed=true WHERE id=%s", (attachment_id,))
+        details = dict(
+            draft["details"], attachments=[dict(item, id=str(item["id"])) for item in manifest(db, draft)]
+        )
+        draft = db.execute(
+            "UPDATE mail_drafts SET details=%s,revision=revision+1,approved_revision=NULL WHERE id=%s RETURNING *",
+            (Jsonb(details), identity),
+        ).fetchone()
+        storage._register_publication(db, row["target_id"], row["object_key"])
         return public(draft)
 
 
 @router.get("/drafts/{identity}/attachments/{attachment_id}")
-def download(identity:UUID,attachment_id:UUID,user=Depends(current_user)):
+def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        task_lock(db,user)
-        row=db.execute("SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND ready AND NOT removed",(attachment_id,identity)).fetchone()
-        if not row:raise HTTPException(404,"Anhang nicht gefunden.")
-    def content():
-        with storage.storage_errors(),storage.Objects(storage.target(row["target_id"])).open(row["object_key"]) as stream:
-            while chunk:=stream.read(256*1024):
-                with connection(user["id"]) as db:task_lock(db,user)
-                yield chunk
-    return StreamingResponse(content(),media_type="application/octet-stream",headers={
-        "Content-Disposition":"attachment; filename*=UTF-8''"+quote(row["name"],safe=""),
-        "Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","X-Content-Type-Options":"nosniff"})
+        task_lock(db, user)
+        row = db.execute(
+            "SELECT * FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND ready AND NOT removed",
+            (attachment_id, identity),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Anhang nicht gefunden.")
 
-def discard(db,identity):
-    rows=db.execute("UPDATE inbox_draft_attachments SET removed=true WHERE draft_id=%s AND NOT removed RETURNING target_id,object_key",(identity,)).fetchall()
-    for row in rows:storage._register_publication(db,row["target_id"],row["object_key"])
+    def content():
+        with (
+            storage.storage_errors(),
+            storage.Objects(storage.target(row["target_id"])).open(row["object_key"]) as stream,
+        ):
+            while chunk := stream.read(256 * 1024):
+                with connection(user["id"]) as db:
+                    task_lock(db, user)
+                yield chunk
+
+    return StreamingResponse(
+        content(),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["name"], safe=""),
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def discard(db, identity):
+    rows = db.execute(
+        "UPDATE inbox_draft_attachments SET removed=true WHERE draft_id=%s AND NOT removed RETURNING target_id,object_key",
+        (identity,),
+    ).fetchall()
+    for row in rows:
+        storage._register_publication(db, row["target_id"], row["object_key"])

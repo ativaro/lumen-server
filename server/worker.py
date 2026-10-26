@@ -22,6 +22,7 @@ _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector
 @queue.task(name="lumen.inbox.process")
 def process_inbox():
     from .inbox_processing import process
+
     process()
 
 
@@ -561,15 +562,24 @@ def _dispatch_pending():
     with connection() as db:
         db.execute(
             "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
-            ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
+            (
+                "photos-producer-enabled"
+                if os.getenv("LUMEN_PHOTO_PREVIEWS", "true") == "true"
+                else "photos-producer-paused",
+            ),
         )
-        db.execute("INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",('code-events-producer-enabled' if os.getenv('LUMEN_CODE_EVENTS','true')=='true' else 'code-events-producer-paused',))
+        db.execute(
+            "INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
+            (
+                "code-events-producer-enabled"
+                if os.getenv("LUMEN_CODE_EVENTS", "true") == "true"
+                else "code-events-producer-paused",
+            ),
+        )
         db.execute(
             "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
         )
-        pending = db.execute(
-            PENDING_TASKS
-        ).fetchall()
+        pending = db.execute(PENDING_TASKS).fetchall()
         for row in pending:
             _enqueue(db, row)
         recover_expired(db)
@@ -577,9 +587,11 @@ def _dispatch_pending():
 
         cleanup_vault_unlocks(db)
         from .inbox_processing import enqueue as enqueue_inbox
+
         enqueue_inbox(db, _dispatch_queue)
-        if os.getenv('LUMEN_DOCUMENT_PREPARATION', 'true') == 'true':
+        if os.getenv("LUMEN_DOCUMENT_PREPARATION", "true") == "true":
             from .document_index import enqueue
+
             enqueue(db, _dispatch_queue)
 
 
@@ -623,14 +635,30 @@ async def main():
             await queue.schema_manager.apply_schema_async()
         running = [
             asyncio.create_task(dispatch()),
-            asyncio.create_task(queue.run_worker_async(queues=["default"],
-                concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))))),
-            asyncio.create_task(queue.run_worker_async(queues=["inbox"], concurrency=1,
-                install_signal_handlers=False, delete_jobs="always")),
-            asyncio.create_task(queue.run_worker_async(queues=["photo-previews"], concurrency=1,
-                install_signal_handlers=False)),
-            asyncio.create_task(queue.run_worker_async(queues=["document-previews"], concurrency=1,
-                install_signal_handlers=False,delete_jobs="always")),
+            asyncio.create_task(
+                queue.run_worker_async(
+                    queues=["default"],
+                    concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
+                )
+            ),
+            asyncio.create_task(
+                queue.run_worker_async(
+                    queues=["inbox"], concurrency=1, install_signal_handlers=False, delete_jobs="always"
+                )
+            ),
+            asyncio.create_task(
+                queue.run_worker_async(
+                    queues=["photo-previews"], concurrency=1, install_signal_handlers=False
+                )
+            ),
+            asyncio.create_task(
+                queue.run_worker_async(
+                    queues=["document-previews"],
+                    concurrency=1,
+                    install_signal_handlers=False,
+                    delete_jobs="always",
+                )
+            ),
         ]
         try:
             # One signal owner; cancelling the sibling worker waits for its graceful stop.

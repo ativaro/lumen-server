@@ -1,9 +1,10 @@
 """Stable, private mail references; message bodies remain at the mail provider."""
+
 from datetime import datetime
 from typing import Literal
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
@@ -15,26 +16,82 @@ router = APIRouter(prefix="/api/inbox")
 
 
 def metadata(row):
-    return dict(row["metadata"], reference_id=row["id"], account_id=row["account_id"],
-                folder=row["folder"], uid=row["uid"], validity=str(row["validity"]),
-                favorite=row["favorite"], snoozed_until=row["snoozed_until"], followup_at=row["followup_at"],
-                wait_for_reply=row["wait_for_reply"], reference_revision=row["revision"])
+    return dict(
+        row["metadata"],
+        reference_id=row["id"],
+        account_id=row["account_id"],
+        folder=row["folder"],
+        uid=row["uid"],
+        validity=str(row["validity"]),
+        favorite=row["favorite"],
+        snoozed_until=row["snoozed_until"],
+        followup_at=row["followup_at"],
+        wait_for_reply=row["wait_for_reply"],
+        reference_revision=row["revision"],
+    )
 
 
 def remember_result(db, account, user, result):
     candidates = result.get("messages", []) if "messages" in result else [result] if "uid" in result else []
     for item in candidates:
-        identity = uuid5(account["id"], item.get("folder", "INBOX") + ":" + str(item["validity"]) + ":" + str(item["uid"]))
-        headers = {key: item[key] for key in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread", "external_images") if key in item}
+        identity = uuid5(
+            account["id"], item.get("folder", "INBOX") + ":" + str(item["validity"]) + ":" + str(item["uid"])
+        )
+        headers = {
+            key: item[key]
+            for key in (
+                "subject",
+                "sender",
+                "sent",
+                "to",
+                "cc",
+                "reply_to",
+                "message_id",
+                "in_reply_to",
+                "references",
+                "unread",
+                "external_images",
+            )
+            if key in item
+        }
         row = db.execute(
             """INSERT INTO inbox_message_states(id,owner_id,account_id,folder,validity,uid,metadata,favorite)
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,folder,validity,uid) DO UPDATE
                SET metadata=inbox_message_states.metadata||excluded.metadata,favorite=CASE WHEN %s THEN excluded.favorite ELSE inbox_message_states.favorite END,updated=now(),
                    revision=inbox_message_states.revision+CASE WHEN (inbox_message_states.metadata<>(inbox_message_states.metadata||excluded.metadata) OR (%s AND inbox_message_states.favorite<>excluded.favorite)) THEN 1 ELSE 0 END
                RETURNING *""",
-            (identity, user["id"], account["id"], item.get("folder", "INBOX"), int(item["validity"]), item["uid"], Jsonb(headers), item.get("favorite", False), "favorite" in item, "favorite" in item),
+            (
+                identity,
+                user["id"],
+                account["id"],
+                item.get("folder", "INBOX"),
+                int(item["validity"]),
+                item["uid"],
+                Jsonb(headers),
+                item.get("favorite", False),
+                "favorite" in item,
+                "favorite" in item,
+            ),
         ).fetchone()
-        item.update({k: v for k, v in metadata(row).items() if k not in ("subject", "sender", "sent", "to", "cc", "reply_to", "message_id", "in_reply_to", "references", "unread")})
+        item.update(
+            {
+                k: v
+                for k, v in metadata(row).items()
+                if k
+                not in (
+                    "subject",
+                    "sender",
+                    "sent",
+                    "to",
+                    "cc",
+                    "reply_to",
+                    "message_id",
+                    "in_reply_to",
+                    "references",
+                    "unread",
+                )
+            }
+        )
     return result
 
 
@@ -63,6 +120,12 @@ class OrganizationEdit(BaseModel):
         return value
 
 
+@router.get("/messages/{identity}/reference")
+def message_reference(identity: UUID, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        return metadata(reference(db, identity, user))
+
+
 @router.get("/messages/{identity}")
 def message(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
@@ -77,8 +140,10 @@ def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user))
         raise HTTPException(422, "Wähle eine gültige Nachrichtenaktion.")
     with connection(user["id"]) as db:
         row = reference(db, identity, user)
-        values = {key: getattr(body, key) if key in fields else row[key]
-                  for key in ("favorite", "snoozed_until", "followup_at", "wait_for_reply")}
+        values = {
+            key: getattr(body, key) if key in fields else row[key]
+            for key in ("favorite", "snoozed_until", "followup_at", "wait_for_reply")
+        }
         changed = db.execute(
             """UPDATE inbox_message_states SET favorite=%s,snoozed_until=%s,followup_at=%s,wait_for_reply=%s,
                revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *""",
@@ -90,38 +155,66 @@ def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user))
 
 
 @router.get("/organized")
-def organized(view: Literal["favorites", "later", "waiting"], after: UUID | None = None, user=Depends(current_user)):
-    predicate = {"favorites": "m.favorite", "later": "m.snoozed_until IS NOT NULL", "waiting": "m.wait_for_reply"}[view]
+def organized(
+    view: Literal["favorites", "later", "waiting"], after: UUID | None = None, user=Depends(current_user)
+):
+    predicate = {
+        "favorites": "m.favorite",
+        "later": "m.snoozed_until IS NOT NULL",
+        "waiting": "m.wait_for_reply",
+    }[view]
     with connection(user["id"]) as db:
         task_lock(db, user)
         rows = db.execute(
             """SELECT m.* FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id
-               WHERE NOT a.revoked AND """ + predicate + """
-               AND (%s::uuid IS NULL OR m.id>%s) ORDER BY m.id LIMIT 201""", (after, after),
+               WHERE NOT a.revoked AND """
+            + predicate
+            + """
+               AND (%s::uuid IS NULL OR m.id>%s) ORDER BY m.id LIMIT 201""",
+            (after, after),
         ).fetchall()
-        return dict(items=[metadata(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None)
+        return dict(
+            items=[metadata(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None
+        )
 
 
 @router.get("/messages/{identity}/images/{index}")
-def external_image(identity:UUID,index:int,user=Depends(current_user)):
+def external_image(identity: UUID, index: int, user=Depends(current_user)):
     from urllib.parse import urlsplit
     from fastapi.responses import Response
-    from .web_reader import normalize,public_address
+    from .web_reader import normalize, public_address
     from .service_access import https_request
+
     with connection(user["id"]) as db:
-        row=reference(db,identity,user)
-        images=row["metadata"].get("external_images",[])
-        if not 0<=index<len(images):raise HTTPException(404,"Externes Bild nicht gefunden.")
-        address=normalize(images[index]["src"])
-    parsed=urlsplit(address)
+        row = reference(db, identity, user)
+        images = row["metadata"].get("external_images", [])
+        if not 0 <= index < len(images):
+            raise HTTPException(404, "Externes Bild nicht gefunden.")
+        address = normalize(images[index]["src"])
+    parsed = urlsplit(address)
     try:
-        status,headers,payload=https_request(parsed,"GET",parsed.path+("?" + parsed.query if parsed.query else ""),"",
-            {"Accept":"image/png,image/jpeg,image/webp,image/gif"},limit=8*1024**2,resolve_address=public_address)
-        kind=headers.get("content-type","").split(";")[0].lower()
-        if status!=200 or kind not in ("image/png","image/jpeg","image/webp","image/gif"):
+        status, headers, payload = https_request(
+            parsed,
+            "GET",
+            parsed.path + ("?" + parsed.query if parsed.query else ""),
+            "",
+            {"Accept": "image/png,image/jpeg,image/webp,image/gif"},
+            limit=8 * 1024**2,
+            resolve_address=public_address,
+        )
+        kind = headers.get("content-type", "").split(";")[0].lower()
+        if status != 200 or kind not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
             raise ValueError("No supported image")
     except Exception:
-        raise HTTPException(502,"Dieses externe Bild konnte nicht sicher geladen werden.") from None
-    with connection(user["id"]) as db:reference(db,identity,user)
-    return Response(payload,media_type=kind,headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
-        "Content-Security-Policy":"default-src 'none'; sandbox"})
+        raise HTTPException(502, "Dieses externe Bild konnte nicht sicher geladen werden.") from None
+    with connection(user["id"]) as db:
+        reference(db, identity, user)
+    return Response(
+        payload,
+        media_type=kind,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )

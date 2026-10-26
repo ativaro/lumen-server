@@ -1,4 +1,5 @@
 """Lumen calendars: explicit invitations and revocable per-calendar roles."""
+
 from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil.rrule import rrule, WEEKLY, MONTHLY
@@ -147,17 +148,32 @@ def calendars(include_archived: bool = False, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         rows = db.execute(
-            "SELECT *,lumen_calendar_role(id) AS role FROM inbox_calendars WHERE NOT archived OR (%s AND owner_id=lumen_uid()) ORDER BY created,id", (include_archived,)
+            "SELECT *,lumen_calendar_role(id) AS role FROM inbox_calendars WHERE NOT archived OR (%s AND owner_id=lumen_uid()) ORDER BY created,id",
+            (include_archived,),
         ).fetchall()
-        invitations = {r["calendar_id"]: r for r in db.execute(
-            "SELECT id,calendar_id,role FROM inbox_calendar_members WHERE recipient_id=%s", (user["id"],)
-        ).fetchall()}
+        invitations = {
+            r["calendar_id"]: r
+            for r in db.execute(
+                "SELECT id,calendar_id,role FROM inbox_calendar_members WHERE recipient_id=%s", (user["id"],)
+            ).fetchall()
+        }
     with connection() as lookup:
-        names = {r["id"]: r["name"] for r in lookup.execute(
-            "SELECT id,name FROM users WHERE id=ANY(%s::uuid[])", (list({r["owner_id"] for r in rows}),)
-        ).fetchall()}
-    return [dict(calendar_record(r), role="owner" if r["owner_id"] == user["id"] else r["role"], owner_name=names.get(r["owner_id"], ""),
-                 grant_id=invitations.get(r["id"], {}).get("id"), invited_role=invitations.get(r["id"], {}).get("role")) for r in rows]
+        names = {
+            r["id"]: r["name"]
+            for r in lookup.execute(
+                "SELECT id,name FROM users WHERE id=ANY(%s::uuid[])", (list({r["owner_id"] for r in rows}),)
+            ).fetchall()
+        }
+    return [
+        dict(
+            calendar_record(r),
+            role="owner" if r["owner_id"] == user["id"] else r["role"],
+            owner_name=names.get(r["owner_id"], ""),
+            grant_id=invitations.get(r["id"], {}).get("id"),
+            invited_role=invitations.get(r["id"], {}).get("role"),
+        )
+        for r in rows
+    ]
 
 
 @router.post("")
@@ -191,26 +207,82 @@ def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
         return calendar_record(result)
 
 
-
 def occurrences(row, user, start, end):
     event = event_record(row, user)
     if event.get("repeat", "none") == "none":
         return [event]
     spec = EventBody.model_validate(dict(row["payload"], id=row["id"], revision=row["revision"]))
     zone = ZoneInfo(spec.timezone)
-    base = spec.start.astimezone(zone) if isinstance(spec.start, datetime) else datetime.combine(spec.start, time(), zone)
-    finish = spec.end.astimezone(zone) if isinstance(spec.end, datetime) else datetime.combine(spec.end, time(), zone)
+    base = (
+        spec.start.astimezone(zone)
+        if isinstance(spec.start, datetime)
+        else datetime.combine(spec.start, time(), zone)
+    )
+    finish = (
+        spec.end.astimezone(zone)
+        if isinstance(spec.end, datetime)
+        else datetime.combine(spec.end, time(), zone)
+    )
     duration = finish - base
     lower, upper = datetime.combine(start, time(), zone), datetime.combine(end, time(), zone)
     result = []
-    for item in rrule(WEEKLY if spec.repeat == "weekly" else MONTHLY, dtstart=base).between(lower-duration, upper, inc=True):
+    for item in rrule(WEEKLY if spec.repeat == "weekly" else MONTHLY, dtstart=base).between(
+        lower - duration, upper, inc=True
+    ):
         if item >= upper or item + duration <= lower:
             continue
         all_day = not isinstance(spec.start, datetime)
-        result.append(dict(event, series_start=event["start"], series_end=event["end"],
-                           start=(item.date() if all_day else item).isoformat(),
-                           end=((item+duration).date() if all_day else item+duration).isoformat()))
+        result.append(
+            dict(
+                event,
+                series_start=event["start"],
+                series_end=event["end"],
+                start=(item.date() if all_day else item).isoformat(),
+                end=((item + duration).date() if all_day else item + duration).isoformat(),
+            )
+        )
     return result
+
+
+@router.post("/{identity}/proposals")
+def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
+    import hashlib
+    from .calendar import public_proposal
+    from .content import personal_owner
+
+    digest = hashlib.sha256((str(identity) + body.model_dump_json()).encode()).hexdigest()
+    with connection(user["id"]) as db:
+        guard(db, identity, user, write=True)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
+        old = db.execute("SELECT * FROM calendar_proposals WHERE id=%s", (body.id,)).fetchone()
+        if old:
+            if old["request_hash"] != digest:
+                raise HTTPException(409, "Diese Vorschlagskennung wurde bereits anders verwendet.")
+            return public_proposal(old)
+        if (
+            db.execute(
+                "SELECT count(*) n FROM calendar_proposals WHERE created>now()-interval '1 day'"
+            ).fetchone()["n"]
+            >= 100
+        ):
+            raise HTTPException(429, "Maximal 100 Terminvorschläge pro Tag.")
+        if body.source_id:
+            from .inbox_messages import reference
+
+            reference(db, body.source_id, user)
+        row = db.execute(
+            """INSERT INTO calendar_proposals(id,user_id,data_owner,native_calendar_id,request_hash,payload)
+                          VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",
+            (
+                body.id,
+                user["id"],
+                personal_owner(user),
+                identity,
+                digest,
+                Jsonb(dict(before=None, after=body.model_dump(mode="json", exclude={"id", "revision"}))),
+            ),
+        ).fetchone()
+        return public_proposal(row)
 
 
 @router.get("/{identity}/events")
@@ -224,19 +296,23 @@ def events(identity: UUID, start: date, end: date, after: UUID | None = None, us
                AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
             (identity, timestamp(end), timestamp(start), after, after),
         ).fetchall()
-        return dict(items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
-                    next=rows[199]["id"] if len(rows) > 200 else None)
+        return dict(
+            items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
+            next=rows[199]["id"] if len(rows) > 200 else None,
+        )
 
 
 def save_event(db, identity, body, user, update):
     guard(db, identity, user, write=True)
     if body.source_id:
         from .inbox_messages import reference
+
         reference(db, body.source_id, user)
     values = body.model_dump(mode="json", exclude={"id", "revision"})
     if update:
-        previous = db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s",
-                              (body.id, identity)).fetchone()
+        previous = db.execute(
+            "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (body.id, identity)
+        ).fetchone()
         if previous and previous["creator_id"] != user["id"]:
             if body.source_id is not None:
                 raise HTTPException(403, "Die private Originalquelle bleibt beim Ersteller des Termins.")
@@ -253,8 +329,9 @@ def save_event(db, identity, body, user, update):
             (body.id, identity, user["id"], Jsonb(values), timestamp(body.start), timestamp(body.end)),
         ).fetchone()
         if not row:
-            old = db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s",
-                             (body.id, identity)).fetchone()
+            old = db.execute(
+                "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (body.id, identity)
+            ).fetchone()
             if old and old["creator_id"] == user["id"] and old["payload"] == values:
                 return event_record(old, user)
     if not row:
@@ -262,14 +339,16 @@ def save_event(db, identity, body, user, update):
     return event_record(row, user)
 
 
-
 @router.get("/{identity}/events/{event_id}")
-def event_detail(identity:UUID,event_id:UUID,user=Depends(current_user)):
+def event_detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        guard(db,identity,user)
-        row=db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s",(event_id,identity)).fetchone()
-        if not row:raise HTTPException(404,"Termin nicht gefunden.")
-        return event_record(row,user)
+        guard(db, identity, user)
+        row = db.execute(
+            "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (event_id, identity)
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Termin nicht gefunden.")
+        return event_record(row, user)
 
 
 @router.post("/{identity}/events")
@@ -306,33 +385,44 @@ def share_record(row):
 def shares(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         guard(db, identity, user, owner=True)
-        rows = db.execute("SELECT * FROM inbox_calendar_members WHERE calendar_id=%s ORDER BY created,id",
-                          (identity,)).fetchall()
+        rows = db.execute(
+            "SELECT * FROM inbox_calendar_members WHERE calendar_id=%s ORDER BY created,id", (identity,)
+        ).fetchall()
     with connection() as lookup:
-        people = {r["id"]: dict(r) for r in lookup.execute(
-            "SELECT id,name,email FROM users WHERE id=ANY(%s::uuid[])", ([r["recipient_id"] for r in rows],)
-        ).fetchall()}
+        people = {
+            r["id"]: dict(r)
+            for r in lookup.execute(
+                "SELECT id,name,email FROM users WHERE id=ANY(%s::uuid[])",
+                ([r["recipient_id"] for r in rows],),
+            ).fetchall()
+        }
     return [dict(share_record(r), person=people.get(r["recipient_id"])) for r in rows]
 
 
 @router.post("/{identity}/shares")
 def invite(identity: UUID, body: ShareBody, user=Depends(current_user)):
     from uuid import uuid4
+
     email_address(body.email)
     with connection(user["id"]) as db:
         row = guard(db, identity, user, owner=True)
         if row["revision"] != body.revision:
             raise HTTPException(409, "Kalender inzwischen geändert. Bitte neu laden.")
         with connection() as lookup:
-            person = lookup.execute("SELECT id FROM users WHERE lower(email)=%s AND active",
-                                    (body.email.strip().lower(),)).fetchone()
+            person = lookup.execute(
+                "SELECT id FROM users WHERE lower(email)=%s AND active", (body.email.strip().lower(),)
+            ).fetchone()
         if not person or person["id"] == user["id"]:
             raise HTTPException(400, "Aktives anderes Lumen-Konto auf diesem Server erforderlich.")
-        old = db.execute("SELECT * FROM inbox_calendar_members WHERE calendar_id=%s AND recipient_id=%s",
-                         (identity, person["id"])).fetchone()
+        old = db.execute(
+            "SELECT * FROM inbox_calendar_members WHERE calendar_id=%s AND recipient_id=%s",
+            (identity, person["id"]),
+        ).fetchone()
         if old:
             if old["role"] != body.role:
-                raise HTTPException(409, "Diese Person wurde bereits eingeladen. Bearbeite die bestehende Freigabe.")
+                raise HTTPException(
+                    409, "Diese Person wurde bereits eingeladen. Bearbeite die bestehende Freigabe."
+                )
             return share_record(old)
         result = db.execute(
             "INSERT INTO inbox_calendar_members(id,calendar_id,recipient_id,role) VALUES(%s,%s,%s,%s) RETURNING *",
@@ -372,13 +462,16 @@ def membership(identity: UUID, body: Membership, user=Depends(current_user)):
     with connection(user["id"]) as db:
         guard(db, identity, user, membership=True)
         if body.action == "accept":
-            result = db.execute("SELECT lumen_calendar_accept(%s,%s) AS accepted",
-                                (identity, body.grant_id)).fetchone()["accepted"]
+            result = db.execute(
+                "SELECT lumen_calendar_accept(%s,%s) AS accepted", (identity, body.grant_id)
+            ).fetchone()["accepted"]
         else:
-            result = bool(db.execute(
-                "DELETE FROM inbox_calendar_members WHERE calendar_id=%s AND id=%s AND recipient_id=%s RETURNING id",
-                (identity, body.grant_id, user["id"]),
-            ).fetchone())
+            result = bool(
+                db.execute(
+                    "DELETE FROM inbox_calendar_members WHERE calendar_id=%s AND id=%s AND recipient_id=%s RETURNING id",
+                    (identity, body.grant_id, user["id"]),
+                ).fetchone()
+            )
         if not result:
             raise HTTPException(409, "Diese Einladung ist nicht mehr aktuell.")
     return {"ok": True}

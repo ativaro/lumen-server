@@ -1,4 +1,5 @@
 """Private CalDAV settings and read-only connection verification."""
+
 import json
 from uuid import UUID
 
@@ -45,25 +46,41 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
         raise HTTPException(422, "Ungültiger Kalenderpfad.") from None
     with connection(user["id"]) as db:
         task_lock(db, user)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("calendar-account-edit:" + str(identity),),
+        )
         owned(db, identity, user)
         row = db.execute("SELECT * FROM calendar_accounts WHERE id=%s FOR UPDATE", (identity,)).fetchone()
         if row["revision"] != body.revision:
             raise HTTPException(409, "Kalenderkonto inzwischen geändert. Bitte neu laden.")
         cfg = credentials(row)
-        changed = row["target_id"] != body.target_id or row["path"] != path or cfg["username"] != body.username
+        changed = (
+            row["target_id"] != body.target_id or row["path"] != path or cfg["username"] != body.username
+        )
         if changed and body.password is None:
             raise HTTPException(422, "Für einen anderen Kalenderzugang das Passwort erneut eingeben.")
         cfg.update(title=body.title.strip(), target_id=str(body.target_id), path=path, username=body.username)
         if body.password:
             cfg["password"] = body.password.get_secret_value()
-        row = db.execute("""UPDATE calendar_accounts SET title=%s,target_id=%s,path=%s,config_cipher=%s,
+        row = db.execute(
+            """UPDATE calendar_accounts SET title=%s,target_id=%s,path=%s,config_cipher=%s,
                             revision=revision+1,checked_at=NULL,connection_error='' WHERE id=%s RETURNING *""",
-                         (body.title.strip(), body.target_id, path, service_cipher().encrypt(json.dumps(cfg).encode()).decode(), identity)).fetchone()
+            (
+                body.title.strip(),
+                body.target_id,
+                path,
+                service_cipher().encrypt(json.dumps(cfg).encode()).decode(),
+                identity,
+            ),
+        ).fetchone()
         if changed:
-            db.execute("""UPDATE calendar_proposals SET state='declined',
+            db.execute(
+                """UPDATE calendar_proposals SET state='declined',
                           detail='Kalenderzugang geändert. Diesen Termin erneut vorbereiten und prüfen.'
-                          WHERE account_id=%s AND state='pending'""", (identity,))
+                          WHERE account_id=%s AND state='pending'""",
+                (identity,),
+            )
         return public(row)
 
 
@@ -71,13 +88,19 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
 def check(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar-account-edit:" + str(identity),))
+        db.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("calendar-account-edit:" + str(identity),),
+        )
         account = owned(db, identity, user)
         try:
             dav.collections(target(account["target_id"], "caldav"), credentials(account))
             ok = True
         except Exception:
             ok = False
-        row = db.execute("""UPDATE calendar_accounts SET checked_at=now(),connection_error=%s
-                            WHERE id=%s RETURNING *""", ("" if ok else "Kalenderzugang prüfen.", identity)).fetchone()
+        row = db.execute(
+            """UPDATE calendar_accounts SET checked_at=now(),connection_error=%s
+                            WHERE id=%s RETURNING *""",
+            ("" if ok else "Kalenderzugang prüfen.", identity),
+        ).fetchone()
         return dict(public(row), connected=ok)

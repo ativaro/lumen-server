@@ -1,5 +1,3 @@
-import io
-import json
 from email.message import EmailMessage
 from email.policy import SMTP
 from concurrent.futures import ThreadPoolExecutor
@@ -143,9 +141,11 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1})
     assert result.json()["state"] == "queued" and SECRET not in result.text
     inbox_processing.process()
-    latest=owner.get("/api/inbox/drafts").json()
-    assert next(row for row in latest if row["id"]==second["id"])["state"]=="uncertain"
-    assert owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1}).status_code == 409
+    latest = owner.get("/api/inbox/drafts").json()
+    assert next(row for row in latest if row["id"] == second["id"])["state"] == "uncertain"
+    assert (
+        owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1}).status_code == 409
+    )
     pending = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     with connection() as db:
         db.execute(
@@ -157,14 +157,14 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
 
 
 def test_mime_is_text_and_bounds():
-    raw=b"Subject: =?utf-8?b?R3LDvMOfZQ==?=\r\nFrom: a@example.test\r\n\r\n"
-    assert mail_transport.parsed_message(raw)["subject"]=="Grüße"
-    parser=mail_transport.MailText()
+    raw = b"Subject: =?utf-8?b?R3LDvMOfZQ==?=\r\nFrom: a@example.test\r\n\r\n"
+    assert mail_transport.parsed_message(raw)["subject"] == "Grüße"
+    parser = mail_transport.MailText()
     parser.feed('<p>Hello</p><img src="https://tracker.test/a"><script>attack()</script>')
-    assert "".join(parser.parts).strip()=="Hello"
-    assert parser.images==[{"src":"https://tracker.test/a","alt":""}]
+    assert "".join(parser.parts).strip() == "Hello"
+    assert parser.images == [{"src": "https://tracker.test/a", "alt": ""}]
     with pytest.raises(ValueError):
-        mail_transport.parsed_message(b"x"*(mail_transport.MAX_MAIL+1))
+        mail_transport.parsed_message(b"x" * (mail_transport.MAX_MAIL + 1))
 
 
 def test_attachments_stay_private_downloads_and_recheck_revocation(monkeypatch, tmp_path):
@@ -174,11 +174,12 @@ def test_attachments_stay_private_downloads_and_recheck_revocation(monkeypatch, 
     mail.set_content("Visible text")
     data = b"<script>no execution</script>\x00binary"
     mail.add_attachment(data, maintype="text", subtype="html", filename="../../日本語.html")
-    raw = mail.as_bytes(policy=SMTP)
+
     def read(target, config, before, uid, validity, attachment, folder, listing):
-        assert uid==42 and validity==7 and attachment==0
-        return {"name":"../../日本語.html","section":"2","encoding":"binary","size":len(data)}
-    monkeypatch.setattr(mail_transport,"stream_attachment",lambda *a:(part for part in [data]))
+        assert uid == 42 and validity == 7 and attachment == 0
+        return {"name": "../../日本語.html", "section": "2", "encoding": "binary", "size": len(data)}
+
+    monkeypatch.setattr(mail_transport, "stream_attachment", lambda *a: (part for part in [data]))
     monkeypatch.setattr(mail_transport, "inbox", read)
     path = "/api/inbox/accounts/" + cfg["id"] + "/messages/42/attachments/0?validity=7"
     response = owner.get(path)
@@ -304,20 +305,41 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                         self.out(b"* SEARCH 42\r\n")
                     elif command.startswith(b"UID FETCH"):
                         import re
+
                         if b"BODYSTRUCTURE" in command:
-                            data=payload.split(b"\r\n\r\n")[0]+b"\r\n\r\n"
-                            shape=b'(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 14 1)("APPLICATION" "OCTET-STREAM" NIL NIL NIL "BASE64" '+str(len(base64.encodebytes(attachment_data))).encode()+b' NIL ("ATTACHMENT" ("FILENAME" "proof.bin"))) "MIXED")'
-                            field=b'FLAGS () BODYSTRUCTURE '+shape+b' BODY[HEADER.FIELDS (SUBJECT FROM TO DATE)]'
+                            data = payload.split(b"\r\n\r\n")[0] + b"\r\n\r\n"
+                            shape = (
+                                b'(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 14 1)("APPLICATION" "OCTET-STREAM" NIL NIL NIL "BASE64" '
+                                + str(len(base64.encodebytes(attachment_data))).encode()
+                                + b' NIL ("ATTACHMENT" ("FILENAME" "proof.bin"))) "MIXED")'
+                            )
+                            field = (
+                                b"FLAGS () BODYSTRUCTURE "
+                                + shape
+                                + b" BODY[HEADER.FIELDS (SUBJECT FROM TO DATE)]"
+                            )
                         elif b"BODY.PEEK[" in command and b"HEADER.FIELDS" not in command:
-                            part=re.search(rb"BODY.PEEK\[(\d+)\]<([0-9]+)\.([0-9]+)>",command)
-                            raw=b"Bounded body\r\n" if part[1]==b"1" else base64.encodebytes(attachment_data)
-                            offset,amount=int(part[2]),int(part[3])
-                            data=raw[offset:offset+amount]
-                            field=b"BODY["+part[1]+b"]<"+part[2]+b">"
+                            part = re.search(rb"BODY.PEEK\[(\d+)\]<([0-9]+)\.([0-9]+)>", command)
+                            raw = (
+                                b"Bounded body\r\n"
+                                if part[1] == b"1"
+                                else base64.encodebytes(attachment_data)
+                            )
+                            offset, amount = int(part[2]), int(part[3])
+                            data = raw[offset : offset + amount]
+                            field = b"BODY[" + part[1] + b"]<" + part[2] + b">"
                         else:
-                            data=payload.split(b"\r\n\r\n")[0]+b"\r\n\r\n"
-                            field=b"BODY[HEADER.FIELDS (SUBJECT FROM TO DATE)]"
-                        self.out(b"* 1 FETCH (UID 42 "+field+b" {"+str(len(data)).encode()+b"}\r\n"+data+b")\r\n")
+                            data = payload.split(b"\r\n\r\n")[0] + b"\r\n\r\n"
+                            field = b"BODY[HEADER.FIELDS (SUBJECT FROM TO DATE)]"
+                        self.out(
+                            b"* 1 FETCH (UID 42 "
+                            + field
+                            + b" {"
+                            + str(len(data)).encode()
+                            + b"}\r\n"
+                            + data
+                            + b")\r\n"
+                        )
                     elif command.startswith(b"LOGIN"):
                         assert isinstance(self.request, ssl.SSLSocket)
                         assert SECRET.encode() in command
@@ -385,7 +407,14 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                     assert message["body"] == "Bounded body\r\n"
                     downloaded = mail_transport.inbox(target, cfg, uid=42, validity=7, attachment=0)
                     assert downloaded["name"] == "proof.bin"
-                    assert b"".join(mail_transport.stream_attachment(target,cfg,42,7,"INBOX",downloaded,lambda:None))==attachment_data
+                    assert (
+                        b"".join(
+                            mail_transport.stream_attachment(
+                                target, cfg, 42, 7, "INBOX", downloaded, lambda: None
+                            )
+                        )
+                        == attachment_data
+                    )
                     with pytest.raises(Exception) as changed:
                         mail_transport.inbox(target, cfg, uid=42, validity=8)
                     assert changed.value.status_code == 409

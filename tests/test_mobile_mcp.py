@@ -1,4 +1,5 @@
 """A conversation keeps its delegated tools when continued from an authorized phone."""
+
 from uuid import uuid4
 
 import pytest
@@ -58,7 +59,9 @@ def test_browser_to_mobile_followup_keeps_mcp_and_opt_out_blocks_next_turn():
     remote_mcp.check(reply, expected["refs"])
     path = "/api/devices/" + profile["device_id"] + "/data-access"
     rights = owner.get(path).json()
-    removed = owner.put(path, json=dict(areas=[a for a in rights["areas"] if a != "services"], revision=rights["revision"]))
+    removed = owner.put(
+        path, json=dict(areas=[a for a in rights["areas"] if a != "services"], revision=rights["revision"])
+    )
     removed.raise_for_status()
     with pytest.raises(HTTPException):
         remote_mcp.check(reply, expected["refs"])
@@ -70,9 +73,15 @@ def test_browser_to_mobile_followup_keeps_mcp_and_opt_out_blocks_next_turn():
     resumed = followup(mobile, denied)
     assert remote_mcp.configuration(resumed) == expected
     latest = owner.get(path).json()
-    owner.put(path, json=dict(areas=[a for a in latest['areas'] if a != 'vault_sync'], revision=latest['revision'])).raise_for_status()
-    names = {item['name'] for item in assistant_tools.catalogue(resumed)}
-    assert not names & {'lumen_vault_mcp_propose', 'lumen_vault_mcp_status'}
+    owner.put(
+        path,
+        json=dict(
+            areas=[a for a in latest["areas"] if a not in ("vault_sync", "device_control")],
+            revision=latest["revision"],
+        ),
+    ).raise_for_status()
+    names = {item["name"] for item in assistant_tools.catalogue(resumed)}
+    assert not names & {"lumen_vault_mcp_propose", "lumen_vault_mcp_status"}
     assert remote_mcp.configuration(resumed) == expected
     # The scope permits using explicitly delegated tools, never device or connection administration.
     assert mobile.get("/api/devices").status_code == 403

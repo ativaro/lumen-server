@@ -1059,7 +1059,7 @@ function App() {
             />
           )}
           {page === "inbox" && (
-            <Inbox initial={jump}
+            <Inbox initial={jump} onNavigate={setJump}
               key={profile.user.id}
               embedded={desktop || mobile}
               canCreate={canCreate}

@@ -1,5 +1,7 @@
 """Reviewed native-app routes; new server endpoints are never granted implicitly."""
 
+from .inbox_routes import ROUTES as inbox_routes
+
 ROUTES: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
@@ -76,10 +78,9 @@ permit('photos', 'PUT', '/api/photos/albums/{identity}/items', '/api/photos/lock
        '/api/photos/discover/photo/{identity}/categories', '/api/photos/discover/faces/{identity}/visibility',
        '/api/photos/{identity}/labels')
 permit('photos', 'DELETE', '/api/photos/albums/{identity}')
-from .inbox_routes import ROUTES as inbox_routes
 
 for inbox_method, inbox_paths in inbox_routes.items():
-    permit('inbox', inbox_method, *sorted(inbox_paths))
+    permit("inbox", inbox_method, *sorted(inbox_paths))
 permit('household', 'GET', '/api/household')
 permit('household', 'PUT', '/api/household/{identity}')
 permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',
@@ -102,6 +103,7 @@ permit('device_control', 'DELETE', '/api/device-pairings/{identity}', '/api/auth
 
 def areas(method, path):
     return ROUTES.get((method, path))
+
 
 permit('code', 'GET', '/api/code-library/{identity}/versions', '/api/code-library/{identity}/versions/{version}')
 

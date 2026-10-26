@@ -1,5 +1,5 @@
 export type ViewFile = {
-  purpose?: string; id: string; name: string; mime: string; size: number; version: number; can_write?: boolean };
+  inbox_source?:string; purpose?: string; id: string; name: string; mime: string; size: number; version: number; can_write?: boolean };
 export type ViewKind = "pdf" | "image" | "markdown" | "text" | "document" | "audio" | "video" | "download";
 export function viewKind(file: Pick<ViewFile, "name" | "mime">): ViewKind {
   if (file.mime === "application/pdf") return "pdf";

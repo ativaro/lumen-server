@@ -1,4 +1,5 @@
 """Private Inbox contacts, preferences and stable message references."""
+
 from typing import Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -75,7 +76,9 @@ def contact_record(row):
 
 
 @router.get("/contacts")
-def contacts(search: str = Query(default="", max_length=300), after: UUID | None = None, user=Depends(current_user)):
+def contacts(
+    search: str = Query(default="", max_length=300), after: UUID | None = None, user=Depends(current_user)
+):
     with connection(user["id"]) as db:
         task_lock(db, user)
         rows = db.execute(
@@ -83,8 +86,9 @@ def contacts(search: str = Query(default="", max_length=300), after: UUID | None
                AND strpos(lower(concat_ws(' ',payload->>'name',payload->>'email',payload->>'organization',payload->>'phone')),lower(%s))>0 ORDER BY id LIMIT 201""",
             (after, after, search),
         ).fetchall()
-        return dict(items=[contact_record(r) for r in rows[:200]],
-                    next=rows[199]["id"] if len(rows) > 200 else None)
+        return dict(
+            items=[contact_record(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None
+        )
 
 
 @router.post("/contacts")
@@ -130,8 +134,9 @@ def edit_contact(identity: UUID, body: Contact, user=Depends(current_user)):
 def delete_contact(identity: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
     with connection(user["id"]) as db:
         private_lock(db, user)
-        if not db.execute("DELETE FROM inbox_contacts WHERE id=%s AND revision=%s RETURNING id",
-                          (identity, revision)).fetchone():
+        if not db.execute(
+            "DELETE FROM inbox_contacts WHERE id=%s AND revision=%s RETURNING id", (identity, revision)
+        ).fetchone():
             raise HTTPException(409, "Kontakt inzwischen geändert. Bitte neu laden.")
     return {"ok": True}
 

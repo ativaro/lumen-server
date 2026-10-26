@@ -84,10 +84,10 @@
 .li-mail-search{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:20px}
 .li-mail-search form{display:flex;align-items:center;gap:8px;flex:1}.li-mail-search label{margin:0}.li-mail-search .li-search{flex:1}
 .li-mail-search>label{font-size:11px;max-width:240px}.li-selection{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--line)}
-.inbox-app .li-mail-columns{margin:0 -24px -24px;grid-template-columns:minmax(240px,.85fr) minmax(0,1.5fr);min-height:520px;border-top:1px solid var(--line)}
+.inbox-app .li-mail-columns{margin:0 -24px -24px;grid-template-columns:260px minmax(0,1fr);min-height:520px;border-top:1px solid var(--line)}
 .li-message-row{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:12px 0}.li-message-row.active{background:var(--soft)}
 .inbox-app .li-message-open{display:grid;gap:4px;text-align:left;justify-content:stretch;flex:1;border:0;background:transparent;padding:0;white-space:normal}
-.li-message-open span,.li-message-open small{font-size:11px;color:var(--muted);overflow-wrap:anywhere}.li-message-open strong{font-size:13px;font-weight:400}.li-message-open strong.unread{font-weight:600}
+.li-message-open span,.li-message-open small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}.li-message-open strong{font-size:14px;font-weight:400}.li-message-open strong.unread{font-weight:600}
 .inbox-app .li-icon{border:0;background:transparent;padding:4px;min-width:32px}
 .li-mail-meta{display:grid;grid-template-columns:60px minmax(0,1fr);gap:6px 12px;font-size:12px;color:var(--muted);margin:0 0 24px}.li-mail-meta dd{margin:0;overflow-wrap:anywhere}.li-mail-meta dt{font-weight:500}
 .li-message-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:24px}.li-message-actions button{font-size:12px}
@@ -105,3 +105,5 @@
 .li-handoff{position:fixed;inset:0 0 0 auto;margin:0;width:min(520px,100%);max-width:100%;max-height:none;height:100dvh;padding:32px;background:var(--surface);color:var(--text);border:0;border-left:1px solid var(--line);box-shadow:-12px 0 50px #0004;overflow:auto}
 .li-handoff::backdrop{background:#0005}.li-handoff>button:first-child{margin-bottom:32px}.li-handoff p{line-height:1.7}.li-handoff select{width:100%}.li-handoff label{display:grid;gap:8px;margin:24px 0}
 .li-analysis>summary{cursor:pointer;font-weight:500;list-style-position:inside}.li-analysis>.inbox-body{padding-top:12px}
+
+.li-handoff.li-attachment-reader{width:min(1200px,100%)}

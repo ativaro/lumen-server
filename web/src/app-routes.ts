@@ -50,7 +50,8 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
   const note = page === "note" ? query.get("note") : null;
   const project = page === "projects" ? query.get("project") : null;
-  const mail=page==="inbox"?query.get("mail"):null, calendar=page==="inbox"?query.get("calendar"):null,event=page==="inbox"?query.get("event"):null;
+  const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value:null;};
+  const mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
   return { page, jump: mail?{id:mail,kind:"inbox_message"}:calendar&&event?{id:calendar,kind:"calendar_event",task:event}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.

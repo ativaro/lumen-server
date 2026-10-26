@@ -784,6 +784,12 @@ def metadata(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         binding = _artifact_binding(db, identity, user)
         result = public_file(_read_file(db, identity, user, expected=binding)[0])
+        source = db.execute(
+            "SELECT message_id FROM inbox_handoff_receipts WHERE result->>'id'=%s AND result->>'source_id'=message_id::text ORDER BY created LIMIT 1",
+            (str(identity),),
+        ).fetchone()
+        if source:
+            result["inbox_source"] = str(source["message_id"])
         _artifact_binding(db, identity, user, binding)
         return result
 
@@ -993,6 +999,7 @@ def versions(identity: UUID, user=Depends(current_user)):
             result = [public_file(row) for row in rows]
         _artifact_binding(db, identity, user, binding)
         return result
+
 
 @router.post("/files/{identity}/restore")
 async def restore(identity: UUID, replaces: UUID, user=Depends(current_user)):

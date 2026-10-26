@@ -6,14 +6,26 @@ from test_auth import account
 def test_contacts_are_private_versioned_and_searchable():
     owner, user = account()
     other, person = account()
-    body = dict(id=str(uuid4()), name="Lea Muster", email="lea@example.invalid", organization="Fotobuch", phone="", note="Auswahl besprechen", favorite=True)
+    body = dict(
+        id=str(uuid4()),
+        name="Lea Muster",
+        email="lea@example.invalid",
+        organization="Fotobuch",
+        phone="",
+        note="Auswahl besprechen",
+        favorite=True,
+    )
     result = owner.post("/api/inbox/contacts", json=body)
     assert result.status_code == 200, result.text
-    saved = result.json()
     assert other.get("/api/inbox/contacts").json()["items"] == []
     assert owner.get("/api/inbox/contacts?search=fotobuch").json()["items"][0]["id"] == body["id"]
     assert other.put("/api/inbox/contacts/" + body["id"], json={**body, "revision": 1}).status_code == 404
-    assert owner.put("/api/inbox/contacts/" + body["id"], json={**body, "name": "Lea", "revision": 1}).status_code == 200
+    assert (
+        owner.put(
+            "/api/inbox/contacts/" + body["id"], json={**body, "name": "Lea", "revision": 1}
+        ).status_code
+        == 200
+    )
     assert owner.put("/api/inbox/contacts/" + body["id"], json={**body, "revision": 1}).status_code == 409
     assert owner.delete("/api/inbox/contacts/" + body["id"] + "?revision=2").status_code == 200
     with connection(person["id"]) as db:
@@ -32,11 +44,15 @@ def test_preferences_do_not_enable_background_actions_implicitly():
     assert changed.json()["notify_mail"] is True
     assert other.get("/api/inbox/preferences").json()["notify_mail"] is False
     assert owner.put("/api/inbox/preferences", json=original).status_code == 409
-    assert owner.put("/api/inbox/preferences", json={**changed.json(), "quiet_start": "99:99"}).status_code == 422
+    assert (
+        owner.put("/api/inbox/preferences", json={**changed.json(), "quiet_start": "99:99"}).status_code
+        == 422
+    )
 
 
 def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_path):
     from server import inbox, mail_transport
+
     monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "service-key"))
     owner, user = account()
     other, _ = account()
@@ -45,19 +61,46 @@ def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_pa
     monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
     targets = []
     for protocol, port in (("imap", 993), ("smtp", 465)):
-        target = owner.post("/api/inbox/targets", json=dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"))
+        target = owner.post(
+            "/api/inbox/targets",
+            json=dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"),
+        )
         assert target.status_code == 200, target.text
         targets.append(target.json()["id"])
-    config = dict(id=str(uuid4()), title="Private test", address="alex@example.invalid", username="alex",
-                  password="test-password", store_credentials=True, imap_target=targets[0], smtp_target=targets[1])
+    config = dict(
+        id=str(uuid4()),
+        title="Private test",
+        address="alex@example.invalid",
+        username="alex",
+        password="test-password",
+        store_credentials=True,
+        imap_target=targets[0],
+        smtp_target=targets[1],
+    )
     assert owner.post("/api/inbox/accounts", json=config).status_code == 200
-    item = dict(uid=1, validity="10", folder="INBOX", subject="Angebot", sender="Mara", sent="", to="Alex", body="Privat")
+    item = dict(
+        uid=1,
+        validity="10",
+        folder="INBOX",
+        subject="Angebot",
+        sender="Mara",
+        sent="",
+        to="Alex",
+        body="Privat",
+    )
+
     def transport(*args, **kwargs):
         return dict(messages=[dict(item)], validity="10", before=None)
+
     monkeypatch.setattr(mail_transport, "inbox", transport)
     result = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
     ref = result["reference_id"]
-    assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=result["reference_revision"], favorite=True)).status_code == 200
+    assert (
+        owner.patch(
+            "/api/inbox/messages/" + ref, json=dict(revision=result["reference_revision"], favorite=True)
+        ).status_code
+        == 200
+    )
     refreshed = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
     assert refreshed["reference_id"] == ref and refreshed["favorite"] is True
     assert owner.get("/api/inbox/organized?view=favorites").json()["items"][0]["reference_id"] == ref
@@ -67,24 +110,40 @@ def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_pa
     assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 409
 
 
-def test_external_images_use_the_existing_public_dns_transport_and_current_account(monkeypatch,tmp_path):
-    from server import mail_transport,service_access,web_reader
+def test_external_images_use_the_existing_public_dns_transport_and_current_account(monkeypatch, tmp_path):
+    from server import mail_transport, service_access, web_reader
     from test_inbox import setup
-    owner,user,cfg=setup(monkeypatch,tmp_path)
-    monkeypatch.setattr(mail_transport,"inbox",lambda *a:dict(uid=88,validity="1",folder="INBOX",subject="Images",
-        sender="Sender",to="Owner",sent="",body="Text",external_images=[{"src":"https://images.example.test/a.png","alt":"Picture"}]))
-    source=owner.get("/api/inbox/accounts/"+cfg["id"]+"/messages/88?validity=1").json()
-    calls=[]
-    def request(parsed,method,path,body,headers,**kw):
+
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        mail_transport,
+        "inbox",
+        lambda *a: dict(
+            uid=88,
+            validity="1",
+            folder="INBOX",
+            subject="Images",
+            sender="Sender",
+            to="Owner",
+            sent="",
+            body="Text",
+            external_images=[{"src": "https://images.example.test/a.png", "alt": "Picture"}],
+        ),
+    )
+    source = owner.get("/api/inbox/accounts/" + cfg["id"] + "/messages/88?validity=1").json()
+    calls = []
+
+    def request(parsed, method, path, body, headers, **kw):
         assert kw["resolve_address"] is web_reader.public_address
-        assert "Authorization" not in headers and "Cookie" not in headers and method=="GET"
+        assert "Authorization" not in headers and "Cookie" not in headers and method == "GET"
         calls.append(path)
-        return 200,{"content-type":"image/png"},b"synthetic image"
-    monkeypatch.setattr(service_access,"https_request",request)
-    path="/api/inbox/messages/"+source["reference_id"]+"/images/0"
-    response=owner.get(path)
-    assert response.status_code==200 and response.content==b"synthetic image" and calls==["/a.png"]
-    foreign,_=account()
-    assert foreign.get(path).status_code==404
-    owner.delete("/api/inbox/accounts/"+cfg["id"])
-    assert owner.get(path).status_code==404 and len(calls)==1
+        return 200, {"content-type": "image/png"}, b"synthetic image"
+
+    monkeypatch.setattr(service_access, "https_request", request)
+    path = "/api/inbox/messages/" + source["reference_id"] + "/images/0"
+    response = owner.get(path)
+    assert response.status_code == 200 and response.content == b"synthetic image" and calls == ["/a.png"]
+    foreign, _ = account()
+    assert foreign.get(path).status_code == 404
+    owner.delete("/api/inbox/accounts/" + cfg["id"])
+    assert owner.get(path).status_code == 404 and len(calls) == 1

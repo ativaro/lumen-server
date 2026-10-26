@@ -119,9 +119,9 @@ Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und
 
 ### Lumen Inbox und Kalender – Nachrichten und Termine bearbeiten
 
-Verbinde eigene IMAP-/SMTP-Konten, wähle Postfächer und lies Nachrichten. Anhänge werden bewusst heruntergeladen; externe Bilder werden nicht automatisch geladen. Lumen kann einen Antwortentwurf vorbereiten. **Gesendet wird erst nach deiner ausdrücklichen Freigabe der konkreten Vorschau.**
+Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden eine gemeinsame Panorama-Oberfläche. Nachrichten lesen, beantworten, weiterleiten, mit Anhängen prüfen und bewusst sofort oder später versenden. **Gesendet wird erst nach deiner ausdrücklichen Freigabe der konkreten Version.** Mailregeln und optionale Hinweise arbeiten im Hintergrund; Lumen-Analysen bleiben Vorschläge.
 
-Über CalDAV kannst du Kalender und Termine ansehen sowie neue oder geänderte Einzeltermine prüfen und bestätigen. Serien und Einladungen bearbeitest du weiterhin im ursprünglichen Kalender. Es gibt kein automatisches Versenden von E-Mails und keine pauschale Freigabe zur Postfachänderung. [Inbox](docs/inbox.md) · [Kalender](docs/calendar-contract.md).
+Native Lumen-Kalender können mit angemeldeten Lumen-Nutzern zum Ansehen oder Bearbeiten geteilt werden. Termine werden erst nach Annahme der Einladung sichtbar. Monat, Agenda, Serien und Erinnerungen sind vorhanden. CalDAV-Konten bleiben separat anschließbar; externe Serien und Einladungen bearbeitest du im ursprünglichen Kalender. Quellenübergaben zu Reader, Drive, Notes, Projekten und Gesprächen erklären Kopie und Link und behalten die jeweiligen Rechte. [Inbox und Grenzen](docs/inbox.md) · [Kalender](docs/calendar-contract.md).
 
 ### Lumen Code & Automation – eigene Helfer und Abläufe
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Archive, AtSign, CalendarDays, Clock, ContactRound, Hourglass, ListFilter, ListTodo, Mail, Plus, RefreshCw, Send, Settings2, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { CalendarView } from "./calendar";
+import { readAppRoute, type AppRoute } from "./app-routes";
 import { api } from "./api";
 import { tr } from "./i18n";
 import { Empty } from "./ui";
@@ -13,14 +14,22 @@ import { InboxMail, type InboxMessage } from "./inbox-mail";
 import { InboxDrafts, type ComposeIntent } from "./inbox-drafts";
 import "./inbox.css";
 
-export function Inbox({ canCreate, admin, onDirty, embedded = false, initial }: {
-  canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string}|null;
+export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, onNavigate }: {
+  canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string}|null; onNavigate?:(jump:AppRoute["jump"])=>void;
 }) {
-  const calendarRef=initial?.kind==="calendar_event"?initial.id:new URLSearchParams(location.search).get("calendar"), eventRef=initial?.kind==="calendar_event"?initial.task:new URLSearchParams(location.search).get("event");
+  const route=initial===undefined?readAppRoute().jump:initial;
+  const resolvedRef=useRef<string|null>(null);
+  const calendarRef=route?.kind==="calendar_event"?route.id:null,eventRef=route?.kind==="calendar_event"?route.task:null;
   useEffect(()=>{if(calendarRef&&eventRef)setArea("calendar");},[calendarRef,eventRef]);
   const [messageRef,setMessageRef]=useState<string|null>(null);
-  const mailRef=initial?.kind==="inbox_message"?initial.id:new URLSearchParams(location.search).get("mail");
-  useEffect(()=>{if(!mailRef)return;const c=new AbortController();void api<InboxMessage>("/inbox/messages/"+mailRef,undefined,undefined,c.signal).then(m=>{if(!c.signal.aborted){setAccount(m.account_id);setArea("mail");setBox("inbox");setMessageRef(mailRef);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[mailRef]);
+  const mailRef=route?.kind==="inbox_message"?route.id:null;
+  useEffect(()=>{
+    if(!mailRef||resolvedRef.current===mailRef)return;
+    const c=new AbortController();void api<InboxMessage>("/inbox/messages/"+mailRef+"/reference",undefined,undefined,c.signal).then(m=>{
+      if(!c.signal.aborted){resolvedRef.current=mailRef;setAccount(m.account_id);setArea("mail");setBox("inbox");setMessageRef(mailRef);}
+    }).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();
+  },[mailRef]);
+  function selectedMessage(id:string|null){resolvedRef.current=id;onNavigate?.(id?{id,kind:"inbox_message"}:null);}
   const [accounts, setAccounts] = useState<InboxAccount[]>([]), [account, setAccount] = useState("");
   const [area, setArea] = useState("mail"), [box, setBox] = useState("inbox");
   const [intent, setIntent] = useState<ComposeIntent | null>(null);
@@ -51,7 +60,7 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial }: 
         { id:"tasks", label:"Aufgaben", icon:ListTodo }, { id:"contacts", label:"Kontakte", icon:ContactRound },
         { id:"rules", label:"Regeln", icon:ListFilter }, { id:"accounts", label:"Konten", icon:AtSign },
         { id:"preferences", label:"Einstellungen", icon:Settings2 },
-      ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
+      ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null);setMessageRef(null);selectedMessage(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
       {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => {setMessageRef(null);setAccount(e.target.value);}}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
         {[
           {id:"inbox",label:"Posteingang",icon:Mail}, {id:"favorites",label:"Favoriten",icon:Star},
@@ -65,7 +74,7 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial }: 
       {error && <p role="alert" className="error">{error}</p>}
       {area==="mail" && (drafting
         ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
-        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
+        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
       {area==="calendar" && <CalendarView initial={calendarRef&&eventRef?{calendar:calendarRef,event:eventRef}:undefined} canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email=>compose({recipients:[email]})}/>}

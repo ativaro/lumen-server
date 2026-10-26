@@ -1,60 +1,100 @@
-# Inbox: private Mailkonten
+# Lumen Inbox
 
-Vertrag: Mailkonten gehören ausschließlich zum angemeldeten Benutzerkonto; IMAP ausschließlich lesend,
-SMTP nur nach Freigabe eines unveränderlichen Entwurfs im Browser. Das Modell kann
-Entwürfe vorschlagen, nicht senden. Keine automatische Übernahme von Mails als
-Gedächtnis. Geräte brauchen eine zusätzliche, standardmäßig deaktivierte Inbox-
-Berechtigung. Serverseitig gespeicherte Zugangsdaten nutzen den separaten
-Dienstschlüssel und bleiben für den Betreiber entschlüsselbar.
+Die gemeinsame Panorama-Oberfläche bietet Post, Kalender, persönliche Aufgaben,
+Kontakte, Regeln, Konten und Einstellungen. Desktop und Mobile verwenden dieselben
+Serverdaten und Fachfunktionen. Änderungen in dieser Quelle sind erst nach der
+zugehörigen Installationsabnahme auf einem Server verfügbar.
 
-Ein Administrator erlaubt konkrete Host-/Port-/TLS-Kombinationen. DNS wird vor
-jeder Verbindung geprüft und die geprüfte IP benutzt; Zertifikat und Hostname
-bleiben verbindlich. STARTTLS muss vor Anmeldung erfolgreich sein. Kein Klartext,
-kein Zertifikats-Bypass und keine vom Nutzer benannte CA-Datei auf dem Server.
-IMAP verwendet UID + UIDVALIDITY, BODY.PEEK und EXAMINE; keine Lösch-/Flagbefehle.
-Antworten, MIME-Inhalt, Anzahl und Laufzeit sind begrenzt. HTML wird als Text
-angezeigt, lädt keine Bilder und führt keine Skripte aus.
+## Post und Versand
 
-SMTP-Freigabe beansprucht den Entwurf einmalig und persistiert den Sendebeginn vor
-der Netzwerkanfrage. Verbindungsabbruch oder Serverausfall nach Sendebeginn bleibt
-unklar und wird nicht erneut gesendet. „Vom Mailserver angenommen“ behauptet
-keine Zustellung beim Empfänger. Widerruf blockiert neue Verbindungen/Freigaben;
-eine bereits übertragene Nachricht kann nicht zurückgerufen werden.
+Eigene IMAP-/SMTP-Konten bleiben privat. Mailserver werden durch den Administrator
+mit Host, Port und TLS-Verfahren freigegeben. Gespeicherte Zugangsdaten sind an
+Konto und Besitzer gebunden und mit dem separaten Dienstschlüssel verschlüsselt;
+der Serverbetreiber kann sie entschlüsseln. Ein anderer Server oder Benutzername
+verlangt eine erneute Passworteingabe. Verbindungsprüfungen versenden keine Mail.
 
-Erste Abnahme: synthetischer IMAP-/SMTP-Server mit echtem TLS, Header-/MIME-Grenzen,
-UID-Wechsel, fremde Konten, Gerätewiderruf, parallele Sendefreigabe und unklare
-Übertragung. UI: Konto, Posteingang, Nachricht, Entwurf, konkrete Sendefreigabe,
-DE/EN und 390/768/1440 px. Der inzwischen vorhandene CalDAV-Weg wird im
-[Kalendervertrag](calendar-contract.md) separat beschrieben.
+Post unterstützt Anbieterordner, Suche, Auswahl/Alles auswählen, gelesen/ungelesen,
+Favoriten, Verschieben, Archiv, Spam und Papierkorb. Spezialordner werden unter
+Konten zugeordnet. Verschieben verwendet nur bestätigtes IMAP MOVE mit UIDPLUS;
+ein unklarer Vorgang wird nicht wiederholt. Ein vollständiger Ordnerabruf lädt
+höchstens 200 Ordner; Nachrichten werden seitenweise geladen. Regeln und
+Benachrichtigungen arbeiten in begrenzten Batches und behalten ihren Fortschritt.
 
-Proton Mail benötigt eine erreichbare Proton Bridge. Die persönliche Desktop-
-Bridge wird nicht automatisch exponiert, installiert oder kopiert. Die normale
-Serveranbindung benötigt ein vom Server erreichbares TLS-Ziel mit vertrauenswürdigem
-Zertifikat; localhost des Desktops ist nicht localhost des Containers.
+Antworten, Allen antworten und Weiterleiten erstellen einen bearbeitbaren Entwurf.
+CC/BCC, Signatur, lokale Anhänge und bewusst ausgewählte Originalanhänge erscheinen
+in der Versandprüfung. Speichern versendet nichts. Die persönliche Freigabe bindet
+die angezeigte Entwurfsversion, Anhänge, das Konto und die aktuelle Gerätefreigabe.
+Sofortiger und geplanter Versand laufen über die vorhandene Hintergrundwarteschlange.
+Ein wartender Versand lässt sich bis zum Sendebeginn aufheben.
+
+SMTP-Daten und Anhänge werden blockweise übertragen. Speicherbudget, tatsächlicher
+freier Speicher und das vom Mailanbieter veröffentlichte Größenlimit bleiben
+verbindlich. Eine bekannte Ablehnung vor DATA führt zur erneuten Prüfung; ein
+Verbindungsabbruch nach möglichem Sendebeginn bleibt unklar und wird niemals
+automatisch erneut gesendet. „Vom Mailserver angenommen“ bestätigt keine Zustellung.
+Der Versandverlauf in Inbox ist unabhängig vom Gesendet-Ordner des Anbieters.
+Gesendete Anhänge bleiben als private Kopien gespeichert; das Verwerfen eines
+offenen Entwurfs gibt dessen Anhangspeicher über die bestehende GC frei.
+
+## Nachricht und Anhänge
+
+Header, Text und MIME-Teile werden getrennt abgerufen. Nachrichtentext ist auf einen
+sichtbar gekennzeichneten Auszug begrenzt (512 KiB kodierter MIME-Teil, maximal
+120.000 dargestellte Zeichen). Große Anhänge verhindern das Lesen der Mail nicht.
+Anhanggrößen aus der Mailstruktur sind Übertragungsgrößen einschließlich Kodierung.
+Downloads verwenden feste Blöcke, UIDVALIDITY und erneute Rechteprüfungen.
+
+HTML wird als Text dargestellt; Skripte werden nicht ausgeführt. Externe Bilder
+bleiben zunächst aus. Nach ausdrücklichem Laden beziehungsweise gespeichertem Opt-in
+holt ein Same-Origin-Endpunkt nur bekannte öffentliche HTTPS-Bildadressen ab.
+Keine Cookies, Weiterleitungen oder privaten Netzwerkziele; unterstützte Rasterbilder
+sind für diese Vorschau auf 8 MiB begrenzt.
+
+Reader öffnet eine ausdrücklich erstellte Drive-Kopie im bestehenden Reader.
+Eine Projektübergabe verknüpft die Kopie; sie ändert deren Zugriffsrechte nicht.
+Die Quelle bleibt für den ursprünglichen Besitzer erreichbar. Geteilte Dateien
+verraten anderen Lesern keine private Inbox-Quellenkennung. Notes übernimmt eine
+eigene Notiz mit zunächst ausgeschaltetem Lumen-Zugriff. Projektaufgaben und
+Gespräche übernehmen bewusst bestätigten Text samt Rückweg. Ein bloßer Projektlink
+erteilt keinen Postfachzugriff. Jeder Zielbereich benötigt seine eigene
+Gerätefreigabe.
+
+## Lumen, Regeln und Hinweise
+
+Zusammenfassen, Antwort vorbereiten und Nächste Schritte starten normale
+Textverarbeitungsaufträge ohne Werkzeuge. Der Auftrag enthält einen ausdrücklich
+markierten Mailauszug, keine Zugangsdaten oder automatisch geladenen Anhänge.
+Konto-, Geräte- und Opt-in-Widerruf werden vor der Ausführung und Veröffentlichung
+erneut geprüft. Ergebnisse werden als Vorschläge angezeigt; kein automatischer
+Versand und keine automatische Aufnahme ins Gedächtnis.
+
+Regeln unterstützen Absender, Betreff und Anhangname sowie Verschieben,
+Wichtig markieren und Wiedervorlage am nächsten Morgen. Vorschau verändert nichts.
+Aktivierung und Bearbeitung beginnen bei künftig eintreffender Post.
+Regeln laufen in festgelegter Reihenfolge; unklare Wirkungen und ein Wechsel der
+UIDVALIDITY pausieren die Verarbeitung zur Prüfung.
+
+Optionale Hinweise betreffen neue Post, Antworten, Wiedervorlagen und native
+Kalendererinnerungen. Ruhezeiten verschieben die Ausgabe, stabile Quellschlüssel
+verhindern Wiederholungen. Bestehende Zustellkategorien werden nicht umgestellt.
+Automatische Analyse ist ein eigenes Opt-in. Polling, Zeitzone, Wochenbeginn,
+Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
+
+## Grenzen und Anschluss
+
+Google und Microsoft verwenden derzeit die vorhandenen IMAP-/SMTP- beziehungsweise
+CalDAV-Verbindungen, sofern der Anbieter diese für das Konto unterstützt.
+Ein direkter OAuth-Anmeldeweg ist nicht enthalten. Proton benötigt eine vom Server
+erreichbare, vertrauenswürdig abgesicherte Proton Bridge; die persönliche
+Desktop-Bridge wird nicht automatisch exponiert.
+
+Native und externe Kalender sind im [Kalendervertrag](calendar-contract.md)
+beschrieben. Private Konten, Kontakte, Einstellungen und Mailreferenzen erhalten
+RLS-Schutz. Gemeinsame Kalender benötigen eine Einladung und deren Annahme.
+Bestehende Benutzerinhalte werden durch die neuen Inbox-Migrationen nicht
+verschoben oder neu zugeordnet.
 
 Quellen: [Python IMAP](https://docs.python.org/3/library/imaplib.html),
 [Python SMTP](https://docs.python.org/3/library/smtplib.html),
+[IMAPClient](https://imapclient.readthedocs.io/),
 [Proton Bridge](https://proton.me/support/imap-smtp-and-pop3-setup).
-
-## Ausgewählte Anhänge
-
-Nachrichtendetails zeigen Dateinamen und dekodierte Größe der MIME-Anhänge.
-Erst ein Klick lädt den ausgewählten Anhang. Download verwendet die stabile
-Nachrichtenkennung/UIDVALIDITY und prüft Konto und freigegebenes TLS-Ziel erneut.
-Die gesamte Nachricht bleibt auf 2 MiB begrenzt; größere Nachrichten werden
-mit einem verständlichen Verweis auf das Mailprogramm abgewiesen.
-Anhänge werden als Download mit `application/octet-stream`, `nosniff`,
-`no-store` und Sandbox geliefert, niemals als HTML ausgeführt.
-Keine automatische Speicherung im Lumen-Gedächtnis oder Serverdateibereich.
-Echte TLS-/STARTTLS-Tests prüfen binäre Bytegleichheit; UI prüft Unicode-Namen,
-explizite Auswahl, sichtbaren Widerrufsfehler und DE/EN bei 390/768/1440 px.
-
-## Mailordner
-
-Ordner laden zeigt bis zu 200 auswählbare IMAP-Ordner. Native Auswahl, Inhalt
-und Anhänge verwenden denselben undurchsichtigen Ordnerbezeichner plus UID und
-UIDVALIDITY. Sonderzeichen, Leerzeichen, IMAP-UTF-7 und literale Ordnernamen
-bleiben erhalten; Kontrollzeichen und überlange Namen werden verworfen.
-EXAMINE/BODY.PEEK bleiben lesend. Der Wechsel leert die vorherige Auswahl.
-MCP bietet `lumen_inbox_folders` sowie eine optionale Ordner-ID beim Nachrichtenlesen.
-Eigene Inbox-Gerätefreigabe und erneute Rechteprüfung gelten unverändert.
