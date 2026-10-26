@@ -5106,5 +5106,6 @@
   "Ohne Build- und Testziel": "No build and test target",
   "Code und Projektdateien kannst du bereits erstellen und bearbeiten. Zum Bauen, Testen und Ausführen wird ein eigenes externes Ziel benötigt.": "You can already create and edit code and project files. Building, testing and running commands require your own external target.",
   "Noch kein Build- und Testziel eingerichtet. Dateien und Code-Chat bleiben nutzbar; Befehle können erst mit einem externen Ziel ausgeführt werden.": "No build and test target is configured. Files and the code chat remain available; running commands requires an external target.",
-  "Befehle laufen mit den Rechten deines freigegebenen SSH-Buildkontos. Dateien und Ergebnisse werden übertragen. Die App-Vorschau ist für dieses Ziel noch nicht verfügbar.": "Commands run with the permissions of your approved SSH build account. Files and results are transferred. App preview is not yet available for this target."
+  "Befehle laufen mit den Rechten deines freigegebenen SSH-Buildkontos. Dateien und Ergebnisse werden übertragen. Die App-Vorschau ist für dieses Ziel noch nicht verfügbar.": "Commands run with the permissions of your approved SSH build account. Files and results are transferred. App preview is not yet available for this target.",
+  "Gespräch wird wieder verbunden …": "Reconnecting conversation…"
 }
