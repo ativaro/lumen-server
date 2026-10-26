@@ -220,6 +220,10 @@ def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolate
         assert any(part['type'] == 'tool' and part['tool'] == 'write' for message in history for part in message['parts'])
         assert any(part['type']=='tool' and part['tool'].endswith('code_material_read') and part['state']['status']=='completed' for message in history for part in message['parts'])
         assert 'selected-container-material-canary' in json.dumps(history)
+        user_parts=[part for message in history if message['info']['role']=='user' for part in message['parts'] if part['type']=='text']
+        assert [part['text'] for part in user_parts if not part.get('synthetic')] == ['Write the application file.']
+        assert any(part.get('synthetic') and note['id'] in part['text'] for part in user_parts)
+        assert note['id'] in json.dumps(requests[0][1]['messages'])
         assert 'synthetic-provider-key-stays-in-api' not in json.dumps(history)
         assert len(requests) >= 3
         assert all(header == 'Bearer synthetic-provider-key-stays-in-api' for header, _ in requests)

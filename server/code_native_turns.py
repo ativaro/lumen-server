@@ -125,16 +125,18 @@ def process(task, check, progress):
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',
                 dict(configuration=options, mode=turn['mode'], broker_port=native['port'], session_id=turn['session_id']))
         session = 'engine/session/' + turn['session_id']
-        prompt = task['prompt']
+        parts = [{'type': 'text', 'text': task['prompt']}]
         if materials:
-            prompt += '\n\nSelected Lumen material references. Read the relevant source portions with the material tool:\n' + json.dumps(materials, default=str, ensure_ascii=False)
+            parts.append({'type': 'text', 'synthetic': True,
+                'text': 'Selected Lumen material references. Read the relevant source portions with the material tool:\n'
+                    + json.dumps(materials, default=str, ensure_ascii=False)})
         check()
         progress('OpenCode arbeitet in deiner privaten Projektfassung.')
         from .code_runtime_client import endpoint
         url = 'http://127.0.0.1:8033' + endpoint(task['actor_id'], turn['entry_id'], 'engine')
         response = asyncio.run(engine.session_response(url, None, turn['session_id'],
             {'agent': 'lumen-code', 'model': {'providerID': provider_id, 'modelID': model_id},
-             'parts': [{'type': 'text', 'text': prompt}]}, native['check'], configuration, deadline=False,
+             'parts': parts}, native['check'], configuration, deadline=False,
             headers={'Authorization': 'Bearer ' + runtime_token()}))
         if not response.is_success:
             raise RuntimeError('OpenCode hat den Auftrag mit HTTP ' + str(response.status_code) + ' beendet.')
