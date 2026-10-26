@@ -1,5 +1,6 @@
 """Paired Inbox uses the same private mail, calendar and task records as the browser."""
 
+from test_inbox_tasks import inbox_target as inbox_target
 from uuid import uuid4
 
 from fastapi.testclient import TestClient

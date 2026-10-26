@@ -175,7 +175,8 @@ def test_native_proposal_cannot_publish_after_share_revocation(isolated_database
         EventBody(id=uuid4(), title="Not published", start="2026-10-29", end="2026-10-30"),
         user,
     )
-    assert owner.delete(path + "/shares/" + share["id"] + "?revision=1").status_code == 200
+    current=owner.get(path+"/shares").json()[0]
+    assert owner.delete(path + "/shares/" + share["id"] + "?revision="+str(current["revision"])).status_code == 200
     assert editor.post(
         "/api/calendar/proposals/" + str(proposal["id"]) + "/approve", json={}
     ).status_code in (403, 404)

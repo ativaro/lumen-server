@@ -1,3 +1,4 @@
+from test_inbox_tasks import inbox_target as inbox_target
 from email.parser import BytesParser
 from email import policy
 from uuid import uuid4
