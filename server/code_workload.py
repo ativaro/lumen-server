@@ -10,19 +10,25 @@ import socket
 import subprocess
 import sys
 import threading
-from code_job_output import Output
+try:
+    from .code_job_output import Output
+except ImportError:
+    from code_job_output import Output
 
 
 class Jobs:
-    def __init__(self):
+    def __init__(self, *, settings=None, launch=None):
+        self.settings = os.environ if settings is None else settings
+        self.launch = launch
         self.items = {}
         self.lock = threading.RLock()
-        self.policy=json.loads(os.environ['LUMEN_CODE_WORKLOAD_POLICY'])
-        self.logs=Path(os.environ['LUMEN_CODE_LOG_DIRECTORY'])
-        self.output=Output(self.logs,os.environ.get('LUMEN_CODE_LOG_BYTES','16777216'),self.items,self.lock)
+        self.policy=json.loads(self.settings['LUMEN_CODE_WORKLOAD_POLICY'])
+        self.logs=Path(self.settings['LUMEN_CODE_LOG_DIRECTORY'])
+        self.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.output=Output(self.logs,self.settings.get('LUMEN_CODE_LOG_BYTES','16777216'),self.items,self.lock)
 
     def start(self, command, directory, *, stream=False, exposed=False):
-        root = Path(os.environ['LUMEN_CODE_DIRECTORY']).resolve(strict=True)
+        root = Path(self.settings['LUMEN_CODE_DIRECTORY']).resolve(strict=True)
         cwd = Path(directory).resolve(strict=True)
         if not cwd.is_relative_to(root):raise ValueError('Foreign command directory')
         if not isinstance(command,str):raise ValueError('Invalid command')
@@ -30,14 +36,14 @@ class Jobs:
         identity = secrets.token_hex(16)
         path = self.logs/identity
         env = dict(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
-            LUMEN_CODE_DIRECTORY=str(root), LUMEN_CODE_MODE=os.environ['LUMEN_CODE_MODE'],
+            LUMEN_CODE_DIRECTORY=str(root), LUMEN_CODE_MODE=self.settings['LUMEN_CODE_MODE'],
             LUMEN_CODE_PORTS=json.dumps(ports), LUMEN_CODE_CONNECT_PORTS=json.dumps(connect), PORT=str(ports['PORT']))
         metadata=len(command.encode())+256
         self.output.reserve(metadata)
         with self.lock:
             path=path.with_suffix('.log');path.touch(mode=0o600)
             try:
-                process=subprocess.Popen([sys.executable,'/runner/code_job.py','-c',command],cwd=cwd,env=env,
+                process=self.launch(command,cwd,env,stream) if self.launch else subprocess.Popen([sys.executable,'/runner/code_job.py','-c',command],cwd=cwd,env=env,
                     stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE if stream else subprocess.STDOUT,start_new_session=True)
             except BaseException:
                 self.output.metadata-=metadata;path.unlink(missing_ok=True);raise

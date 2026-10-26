@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 
 
 def request(box, method, path, value=None, *, trusted=False):
-    req=urllib.request.Request('http://'+box['container'].address+':8034'+path,
+    req=urllib.request.Request('http://'+box['container'].address+':'+str(box.get('port',8034))+path,
         method=method,data=json.dumps(value).encode() if value is not None else None,
         headers={'Authorization':'Bearer '+box['controller_token' if trusted else 'token'],'Content-Type':'application/json'})
     with urllib.request.urlopen(req, timeout=30) as response:return json.load(response)
