@@ -14,6 +14,14 @@ import { InboxMail, type InboxMessage } from "./inbox-mail";
 import { InboxDrafts, type ComposeIntent } from "./inbox-drafts";
 import "./inbox.css";
 
+const mailViews = [
+          {id:"inbox",label:"Posteingang",icon:Mail}, {id:"favorites",label:"Favoriten",icon:Star},
+          {id:"later",label:"Später",icon:Clock}, {id:"waiting",label:"Warten auf Antwort",icon:Hourglass},
+          {id:"drafts",label:"Entwürfe",icon:ShieldCheck}, {id:"scheduled",label:"Geplant",icon:Clock},
+          {id:"sent",label:"Gesendet",icon:Send}, {id:"outbox",label:"Versandverlauf",icon:Send}, {id:"archive",label:"Archiv",icon:Archive},
+          {id:"spam",label:"Spam",icon:Mail}, {id:"trash",label:"Papierkorb",icon:Trash2},
+];
+
 export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, onNavigate }: {
   canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string}|null; onNavigate?:(jump:AppRoute["jump"])=>void;
 }) {
@@ -62,13 +70,8 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
         { id:"preferences", label:"Einstellungen", icon:Settings2 },
       ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null);setMessageRef(null);selectedMessage(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
       {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => {setMessageRef(null);setAccount(e.target.value);}}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
-        {[
-          {id:"inbox",label:"Posteingang",icon:Mail}, {id:"favorites",label:"Favoriten",icon:Star},
-          {id:"later",label:"Später",icon:Clock}, {id:"waiting",label:"Warten auf Antwort",icon:Hourglass},
-          {id:"drafts",label:"Entwürfe",icon:ShieldCheck}, {id:"scheduled",label:"Geplant",icon:Clock},
-          {id:"sent",label:"Gesendet",icon:Send}, {id:"outbox",label:"Versandverlauf",icon:Send}, {id:"archive",label:"Archiv",icon:Archive},
-          {id:"spam",label:"Spam",icon:Mail}, {id:"trash",label:"Papierkorb",icon:Trash2},
-        ].map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setMessageRef(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
+        <label className="li-mailbox-select">{tr("Postansicht")}<select value={box} disabled={dirty || mailBusy} onChange={e=>{setIntent(null);setMessageRef(null);setBox(e.target.value);}}>{mailViews.map(({id,label})=><option key={id} value={id}>{tr(label)}</option>)}</select></label>
+        {mailViews.map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setMessageRef(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
       </div>}
     </nav><section className="li-stage">
       {error && <p role="alert" className="error">{error}</p>}

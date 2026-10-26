@@ -107,3 +107,7 @@
 .li-analysis>summary{cursor:pointer;font-weight:500;list-style-position:inside}.li-analysis>.inbox-body{padding-top:12px}
 
 .li-handoff.li-attachment-reader{width:min(1200px,100%)}
+
+.li-mailbox-select{display:none!important}
+.mobile-app .inbox-app>.li-header{display:none}
+@media(max-width:600px){.li-mailboxes>button{display:none}.li-mailbox-select{display:grid!important}.li-mailboxes>label{flex:1 1 140px;max-width:calc(50% - 4px)}.mobile-app .li-shell{min-height:0}}

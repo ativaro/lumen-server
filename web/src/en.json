@@ -5101,5 +5101,6 @@
   "Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden.": "Provider access expired or was revoked. Reconnect the account.",
   "Dieses Anbieterkonto ist schon verbunden. In der Kontenübersicht Wiederverbinden wählen.": "This provider account is already connected. Choose Reconnect in the account overview.",
   "Anmeldung abgelaufen. Bitte neu beginnen.": "Sign-in expired. Please start again.",
-  "Termin ansehen": "View event"
+  "Termin ansehen": "View event",
+  "Postansicht": "Mail view"
 }
