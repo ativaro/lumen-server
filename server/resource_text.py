@@ -54,7 +54,10 @@ def capability(row):
         "pdf"
         if mime == "application/pdf" or suffix == ".pdf"
         else "text"
-        if mime in TEXT_MIMES or suffix in {".txt", ".md", ".markdown", ".csv", ".json", ".log"}
+        if mime.startswith("text/") or mime in TEXT_MIMES or suffix in {
+            ".txt", ".md", ".markdown", ".csv", ".json", ".log", ".py", ".js", ".ts",
+            ".yaml", ".yml", ".toml", ".xml", ".html", ".htm", ".css",
+        }
         else "image"
         if mime
         in {
@@ -73,12 +76,15 @@ def capability(row):
         in {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".bmp", ".avif", ".heic", ".heif", ".jxl"}
         else (suffix if suffix in OFFICE_SUFFIXES else OFFICE_MIMES.get(mime, "")).lstrip(".")
     )
-    reason = "" if format else "Dieser Dateityp ist nicht als Textquelle unterstützt."
+    supported = bool(format)
+    if not format and (mime in {"audio/wav", "audio/x-wav", "audio/wave"} or suffix == ".wav"):
+        format = "wav"
+    reason = "" if supported else "Für diesen Dateityp werden zunächst Dateidaten untersucht; ein Textinhalt ist damit noch nicht gelesen."
     if not format and suffix in {".doc", ".xls", ".ppt"}:
         reason = "Für dieses ältere binäre Officeformat fehlt auf dem Server ein isolierter Konverter. Moderne Office- und OpenDocument-Dateien werden direkt gelesen."
     limits = dict(characters=MAX_TEXT, source_bytes=512*1024**2, seconds=150, memory_bytes=1536 * 1024**2, paginated=True)
     return dict(
-        supported=bool(format) and not reason, readable=None, format=format, limits=limits, reason=reason
+        supported=supported, inspectable=True, readable=None, format=format, limits=limits, reason=reason
     )
 
 
@@ -130,7 +136,7 @@ def read_portion(stream, format, offset=0, *, page=None, resume=None):
         or resume["base"] > offset
     ):
         raise HTTPException(422, "Ungültige interne Lesefortsetzung.")
-    if format not in {"text", "pdf", "image", *(v[1:] for v in OFFICE_SUFFIXES)}:
+    if format not in {"text", "pdf", "image", "wav", *(v[1:] for v in OFFICE_SUFFIXES)}:
         raise HTTPException(422, "Dieser Dateityp ist nicht als Textquelle unterstützt.")
     try:
         descriptor = stream.fileno()

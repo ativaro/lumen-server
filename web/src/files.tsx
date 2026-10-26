@@ -113,11 +113,14 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   const menuFile = menu ? [...files, ...trash].find(f => f.id === menu.id) : null;
   const capabilityKey = menuFile && !menuFile.trashed ? JSON.stringify([scope, menuFile.id, menuFile.version, menuFile.revision]) : "";
   const currentCapability = capability?.key === capabilityKey ? capability : null;
+  const canDiscuss = currentCapability?.value?.supported === true || currentCapability?.value?.inspectable === true;
   let capabilityHint = "Dateiformat wird geprüft …";
   if (currentCapability?.error) capabilityHint = currentCapability.error;
   else if (currentCapability?.value) capabilityHint = currentCapability.value.supported
     ? "Öffnet einen Entwurf. Du sendest selbst."
-    : currentCapability.value.reason || "Für dieses Dateiformat ist kein Lumen-Text verfügbar.";
+    : currentCapability.value.inspectable
+      ? "Lumen prüft die Datei mit verfügbaren Werkzeugen."
+      : currentCapability.value.reason || "Für dieses Dateiformat ist kein Lumen-Text verfügbar.";
   const checkedWritable = checked.length > 0 && files.concat(trash).filter(f => checked.includes(f.id)).every(f => f.can_write);
   const [destinations, setDestinations] = useState<FolderRow[]>([]);
   useEffect(() => {
@@ -297,7 +300,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     const targets=files.filter(f=>checked.includes(f.id));
     if(!targets.length||targets.length>20)throw Error(tr("Bitte 1 bis 20 Dateien auswählen."));
     const refs:Attachment[]=targets.map(f=>({id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}));
-    for(const ref of refs){const value=await sourceCapability(ref);if(!value.supported)throw Error(ref.title+": "+value.reason);}
+    for(const ref of refs){const value=await sourceCapability(ref);if(!value.supported&&!value.inspectable)throw Error(ref.title+": "+value.reason);}
     discuss(refs,tr(instruction));
   }
   const moving = modal === "move" || modal === "move-many";
@@ -314,8 +317,8 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
     <a role="menuitem" href={url(f)}><Download size={17}/>{tr("Herunterladen")}</a>
     {!f.trashed && <button role="menuitem" onClick={()=>{toolOpener.current=opener;setReuse(f);}}><ExternalLink size={17}/>{tr("In Lumen verwenden …")}</button>}
     {!f.trashed && <details><summary><Sparkles size={17}/><span>{tr("Mit Lumen …")}<small>{tr(capabilityHint)}</small></span><ChevronRight size={15}/></summary>
-      <div role="group" aria-label={tr("Mit Lumen …")}>{lumenFileActions.map(([label, instruction]) => <button key={label} role="menuitem" disabled={busy || currentCapability?.value?.supported !== true}
-        onClick={() => { if (currentCapability?.value?.supported === true) discuss([{id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}], tr(instruction)); }}>{tr(label)}</button>)}</div>
+      <div role="group" aria-label={tr("Mit Lumen …")}>{lumenFileActions.map(([label, instruction]) => <button key={label} role="menuitem" disabled={busy || !canDiscuss}
+        onClick={() => { if (canDiscuss) discuss([{id:f.id,kind:"file",revision:f.version,mode:"reference",title:f.name}], tr(instruction)); }}>{tr(label)}</button>)}</div>
     </details>}
     <hr/>
     {!f.trashed && <>

@@ -1,6 +1,7 @@
 """Explicit task context: revision-bound references or user-confirmed snapshots."""
 
 import hashlib
+import json
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -178,13 +179,31 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0, page=None)
         raise HTTPException(409, "Die Dateiversion stimmt nicht überein.")
     from .resource_text import capability, cached
     supported=capability(row)
-    if not supported['supported']:
-        raise HTTPException(400,supported['reason'])
     if metadata_only:
         return dict(title=row["name"], text="")
     try:
         from .document_index import portion
-        value = portion(db, row, offset) if page is None else None
+        metadata = None
+        if not supported['supported']:
+            if page is not None or offset:
+                raise HTTPException(422, 'Dateidaten haben keine Seitenansicht oder Lesefortsetzung.')
+            metadata = {key:row[key] for key in ('name','mime','size','version','sha256')}
+            value = dict(text='', next_offset=None, truncated=False, blocks=[], coverage=dict(content_read=False))
+            if supported['format'] == 'wav':
+                try:
+                    value = cached((str(row['data_owner']),str(row['id']),row['version'],row['sha256'],'wav'),0,None,
+                                   lambda resume: file_portion(row,'wav'))
+                except HTTPException as error:
+                    code = (error.headers or {}).get('X-Lumen-Document-Error')
+                    if error.status_code != 422 or not code:
+                        raise
+                    value['inspection_error'] = code
+            value.update(metadata=metadata, content_status='metadata_only',
+                         text='Verified file metadata only; contents have not been read or transcribed. '
+                              'Do not infer speech, topic or purpose from the filename. '
+                              + json.dumps(metadata,ensure_ascii=False)+'\n'+value['text'])
+        else:
+            value = portion(db, row, offset) if page is None else None
         if value is None:
             value=cached((str(row['data_owner']),str(row['id']),row['version'],row['sha256'],supported['format']),offset,page,
                          lambda resume: file_portion(row, supported['format'], offset, page=page, resume=resume))
@@ -194,6 +213,8 @@ def read(db, ref, *, metadata_only=False, destination=None, offset=0, page=None)
         ensure_file_audience(db,current,destination)
         result=dict(title=row['name'],revision=row['version'],**value)
         result['evidence']=dict(file_id=str(row['id']),version=row['version'],sha256=row['sha256'],format=supported['format'],offset=offset,end_offset=offset+len(value['text']))
+        if metadata is not None:
+            result['evidence']['metadata_only'] = True
         return result
     except ValueError:
         raise HTTPException(409, 'Der Dateiinhalt stimmt nicht mit dieser Version überein.') from None

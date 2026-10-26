@@ -9,7 +9,7 @@ export type Attachment = {
   mode: "reference" | "copy";
   title: string;
 };
-type Source = Attachment & {supported: boolean; reason: string};
+type Source = Attachment & {supported: boolean; inspectable?: boolean; reason: string};
 export function ContextPicker({
   value,
   change,
@@ -130,8 +130,8 @@ export function ContextPicker({
           >
             <option value="">{tr("Auswählen …")}</option>
             {rows.map((row) => (
-              <option key={row.kind+":"+row.id} value={row.kind+":"+row.id} disabled={!row.supported}>
-                {row.kind === "file" ? "Lumen Drive" : row.kind === "conversation" ? tr("Gesprächsbeitrag") : "Lumen Notes"} · {row.title}{row.reason ? " · "+tr(row.reason) : ""}
+              <option key={row.kind+":"+row.id} value={row.kind+":"+row.id} disabled={!row.supported && !row.inspectable}>
+                {row.kind === "file" ? "Lumen Drive" : row.kind === "conversation" ? tr("Gesprächsbeitrag") : "Lumen Notes"} · {row.title}{row.reason && !row.inspectable ? " · "+tr(row.reason) : ""}
               </option>
             ))}
           </select>
