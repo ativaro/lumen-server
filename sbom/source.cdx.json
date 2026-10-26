@@ -5,7 +5,7 @@
   "serialNumber": "urn:uuid:af40f341-1b92-4deb-97dd-50c8ff43ecdf",
   "version": 1,
   "metadata": {
-    "timestamp": "2026-10-17T08:32:48.812Z",
+    "timestamp": "2026-10-26T16:51:24.601071Z",
     "lifecycles": [
       {
         "phase": "pre-build"
@@ -36,7 +36,7 @@
       },
       {
         "name": "lumen:requirements-sha256",
-        "value": "399db78deac608126edf3380f09f738e673323024b0acecbf9af5279b4f21999"
+        "value": "76149edcb85b96ea5cf0782669eb999f271bd81cc3cb0a8fbec7cfe631e8aa17"
       }
     ]
   },
@@ -5209,10 +5209,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/certifi@2026.7.22",
+      "bom-ref": "pkg:pypi/certifi@2026.10.19",
       "name": "certifi",
-      "version": "2026.7.22",
-      "purl": "pkg:pypi/certifi@2026.7.22",
+      "version": "2026.10.19",
+      "purl": "pkg:pypi/certifi@2026.10.19",
       "licenses": [
         {
           "license": {
@@ -5489,10 +5489,10 @@
     },
     {
       "type": "library",
-      "bom-ref": "pkg:pypi/opentelemetry-api@1.45.0",
+      "bom-ref": "pkg:pypi/opentelemetry-api@1.45.1",
       "name": "opentelemetry-api",
-      "version": "1.45.0",
-      "purl": "pkg:pypi/opentelemetry-api@1.45.0",
+      "version": "1.45.1",
+      "purl": "pkg:pypi/opentelemetry-api@1.45.1",
       "licenses": [
         {
           "license": {
@@ -6294,6 +6294,118 @@
       "licenses": [
         {
           "expression": "LicenseRef-Lumen-EULA"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/h2@4.4.1",
+      "name": "h2",
+      "version": "4.4.1",
+      "purl": "pkg:pypi/h2@4.4.1",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/hpack@4.2.0",
+      "name": "hpack",
+      "version": "4.2.0",
+      "purl": "pkg:pypi/hpack@4.2.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/hyperframe@6.1.0",
+      "name": "hyperframe",
+      "version": "6.1.0",
+      "purl": "pkg:pypi/hyperframe@6.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/imapclient@4.1.0",
+      "name": "imapclient",
+      "version": "4.1.0",
+      "purl": "pkg:pypi/imapclient@4.1.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pyside6-essentials@6.12.0",
+      "name": "pyside6-essentials",
+      "version": "6.12.0",
+      "purl": "pkg:pypi/pyside6-essentials@6.12.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/shiboken6@6.12.0",
+      "name": "shiboken6",
+      "version": "6.12.0",
+      "purl": "pkg:pypi/shiboken6@6.12.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pillow@13.0.0",
+      "name": "pillow",
+      "version": "13.0.0",
+      "purl": "pkg:pypi/pillow@13.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT-CMU"
+          }
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "bom-ref": "pkg:pypi/pypdfium2@5.14.0",
+      "name": "pypdfium2",
+      "version": "5.14.0",
+      "purl": "pkg:pypi/pypdfium2@5.14.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "See supplied notices"
+          }
         }
       ]
     }
@@ -7612,7 +7724,7 @@
         "pkg:pypi/attrs@26.1.0",
         "pkg:pypi/boto3@1.43.108",
         "pkg:pypi/botocore@1.43.108",
-        "pkg:pypi/certifi@2026.7.22",
+        "pkg:pypi/certifi@2026.10.19",
         "pkg:pypi/cffi@2.1.1",
         "pkg:pypi/click@8.5.0",
         "pkg:pypi/croniter@6.2.4",
@@ -7632,7 +7744,7 @@
         "pkg:pypi/jsonschema-specifications@2025.9.1",
         "pkg:pypi/mcp@2.3.0",
         "pkg:pypi/mcp-types@2.3.0",
-        "pkg:pypi/opentelemetry-api@1.45.0",
+        "pkg:pypi/opentelemetry-api@1.45.1",
         "pkg:pypi/packaging@26.3",
         "pkg:pypi/procrastinate@3.10.0",
         "pkg:pypi/psycopg@3.3.6",
@@ -7678,7 +7790,15 @@
         "pkg:golang/stdlib@1.26.5",
         "pkg:golang/github.com/disintegration/imaging@v1.6.2",
         "pkg:golang/github.com/rwcarlsen/goexif@v0.0.0-20190401172101-9e8deecbddbd",
-        "pkg:golang/golang.org/x/image@v0.43.0"
+        "pkg:golang/golang.org/x/image@v0.43.0",
+        "pkg:pypi/h2@4.4.1",
+        "pkg:pypi/hpack@4.2.0",
+        "pkg:pypi/hyperframe@6.1.0",
+        "pkg:pypi/imapclient@4.1.0",
+        "pkg:pypi/pyside6-essentials@6.12.0",
+        "pkg:pypi/shiboken6@6.12.0",
+        "pkg:pypi/pillow@13.0.0",
+        "pkg:pypi/pypdfium2@5.14.0"
       ]
     }
   ]

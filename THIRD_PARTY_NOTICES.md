@@ -42,7 +42,7 @@ licenses or rights in your own document outputs.
 | attrs | 26.1.0 | MIT |
 | boto3 | 1.43.108 | See supplied notices |
 | botocore | 1.43.108 | See supplied notices |
-| certifi | 2026.7.22 | Mozilla Public License 2.0 (MPL 2.0) |
+| certifi | 2026.10.19 | Mozilla Public License 2.0 (MPL 2.0) |
 | cffi | 2.1.1 | MIT-0 |
 | click | 8.5.0 | BSD-3-Clause |
 | croniter | 6.2.4 | MIT |
@@ -52,30 +52,27 @@ licenses or rights in your own document outputs.
 | h11 | 0.16.0 | MIT License |
 | h2 | 4.4.1 | MIT |
 | hpack | 4.2.0 | MIT |
-| hyperframe | 6.1.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httpcore2 | 2.13.1 | BSD-3-Clause |
 | httptools | 0.8.0 | MIT |
 | httpx | 0.28.1 | BSD License |
 | httpx2 | 2.13.1 | BSD-3-Clause |
+| hyperframe | 6.1.0 | MIT License |
 | icalendar | 7.3.0 | BSD-2-Clause |
+| imapclient | 4.1.0 | BSD-3-Clause |
 | idna | 3.20 | BSD-3-Clause |
 | jmespath | 1.1.0 | MIT License |
 | jsonschema | 4.26.0 | MIT |
 | jsonschema-specifications | 2025.9.1 | MIT |
 | mcp | 2.3.0 | MIT License |
 | mcp-types | 2.3.0 | MIT License |
-| opentelemetry-api | 1.45.0 | Apache-2.0 |
+| opentelemetry-api | 1.45.1 | Apache-2.0 |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | procrastinate | 3.10.0 | MIT License |
 | psycopg | 3.3.6 | LGPL-3.0-only |
 | psycopg-binary | 3.3.6 | LGPL-3.0-only |
 | psycopg-pool | 3.3.3 | LGPL-3.0-only |
 | pycparser | 3.0 | BSD-3-Clause |
-| pillow | 13.0.0 | MIT-CMU and bundled dependency notices |
-| pypdfium2 / PDFium | 5.14.0 | Apache-2.0 OR BSD-3-Clause and bundled dependency notices |
-| pyside6-essentials | 6.12.0 | LGPL-3.0-only (selected runtime) |
-| shiboken6 | 6.12.0 | LGPL-3.0-only |
 | pydantic | 2.13.5 | MIT |
 | pydantic-core | 2.46.5 | MIT |
 | pyjwt | 2.15.1 | MIT |
@@ -99,11 +96,18 @@ licenses or rights in your own document outputs.
 | uvloop | 0.23.0 | Apache Software License |
 | watchfiles | 1.3.0 | MIT License |
 | websockets | 17.2 | BSD-3-Clause |
+| pyside6-essentials | 6.12.0 | LGPL-3.0-only (selected runtime) |
+| shiboken6 | 6.12.0 | LGPL-3.0-only |
+| pillow | 13.0.0 | MIT-CMU and bundled dependency notices |
+| pypdfium2 / PDFium | 5.14.0 | Apache-2.0 OR BSD-3-Clause and bundled dependency notices |
 
 ## Web runtime and fonts
 
 | Package | Version | License |
 |---|---|---|
+| @floating-ui/core | 1.8.0 | MIT |
+| @floating-ui/dom | 1.8.0 | MIT |
+| @floating-ui/utils | 0.2.12 | MIT |
 | @fontsource/dm-sans | 5.3.0 | OFL-1.1 |
 | @napi-rs/canvas | 1.0.10 | MIT |
 | @napi-rs/canvas-android-arm64 | 1.0.10 | MIT |
@@ -117,6 +121,38 @@ licenses or rights in your own document outputs.
 | @napi-rs/canvas-linux-x64-musl | 1.0.10 | MIT |
 | @napi-rs/canvas-win32-arm64-msvc | 1.0.10 | MIT |
 | @napi-rs/canvas-win32-x64-msvc | 1.0.10 | MIT |
+| @tiptap/core | 3.32.0 | MIT |
+| @tiptap/extension-blockquote | 3.32.0 | MIT |
+| @tiptap/extension-bold | 3.32.0 | MIT |
+| @tiptap/extension-bubble-menu | 3.32.0 | MIT |
+| @tiptap/extension-bullet-list | 3.32.0 | MIT |
+| @tiptap/extension-code | 3.32.0 | MIT |
+| @tiptap/extension-code-block | 3.32.0 | MIT |
+| @tiptap/extension-document | 3.32.0 | MIT |
+| @tiptap/extension-dropcursor | 3.32.0 | MIT |
+| @tiptap/extension-floating-menu | 3.32.0 | MIT |
+| @tiptap/extension-gapcursor | 3.32.0 | MIT |
+| @tiptap/extension-hard-break | 3.32.0 | MIT |
+| @tiptap/extension-heading | 3.32.0 | MIT |
+| @tiptap/extension-horizontal-rule | 3.32.0 | MIT |
+| @tiptap/extension-italic | 3.32.0 | MIT |
+| @tiptap/extension-link | 3.32.0 | MIT |
+| @tiptap/extension-list | 3.32.0 | MIT |
+| @tiptap/extension-list-item | 3.32.0 | MIT |
+| @tiptap/extension-list-keymap | 3.32.0 | MIT |
+| @tiptap/extension-ordered-list | 3.32.0 | MIT |
+| @tiptap/extension-paragraph | 3.32.0 | MIT |
+| @tiptap/extension-strike | 3.32.0 | MIT |
+| @tiptap/extension-table | 3.32.0 | MIT |
+| @tiptap/extension-task-item | 3.32.0 | MIT |
+| @tiptap/extension-task-list | 3.32.0 | MIT |
+| @tiptap/extension-text | 3.32.0 | MIT |
+| @tiptap/extension-underline | 3.32.0 | MIT |
+| @tiptap/extensions | 3.32.0 | MIT |
+| @tiptap/markdown | 3.32.0 | MIT |
+| @tiptap/pm | 3.32.0 | MIT |
+| @tiptap/react | 3.32.0 | MIT |
+| @tiptap/starter-kit | 3.32.0 | MIT |
 | @types/debug | 4.1.13 | MIT |
 | @types/estree | 1.0.9 | MIT |
 | @types/estree-jsx | 1.0.5 | MIT |
@@ -124,7 +160,9 @@ licenses or rights in your own document outputs.
 | @types/mdast | 4.0.4 | MIT |
 | @types/ms | 2.1.0 | MIT |
 | @types/react | 19.3.0 | MIT |
+| @types/react-dom | 19.3.0 | MIT |
 | @types/unist | 3.0.3 | MIT |
+| @types/use-sync-external-store | 0.0.6 | MIT |
 | @ungap/structured-clone | 1.4.0 | ISC |
 | bail | 2.0.2 | MIT |
 | ccount | 2.0.1 | MIT |
@@ -141,6 +179,9 @@ licenses or rights in your own document outputs.
 | escape-string-regexp | 5.0.0 | MIT |
 | estree-util-is-identifier-name | 3.0.0 | MIT |
 | extend | 3.0.2 | MIT |
+| fast-equals | 5.4.5 | MIT |
+| fflate | 0.8.3 | MIT |
+| hash-wasm | 4.12.0 | MIT |
 | hast-util-to-jsx-runtime | 2.3.6 | MIT |
 | hast-util-whitespace | 3.0.0 | MIT |
 | html-url-attributes | 3.0.1 | MIT |
@@ -150,9 +191,13 @@ licenses or rights in your own document outputs.
 | is-decimal | 2.0.1 | MIT |
 | is-hexadecimal | 2.0.1 | MIT |
 | is-plain-obj | 4.1.0 | MIT |
+| kdbxweb | 2.1.1 | MIT |
+| kdbxweb/node_modules/@xmldom/xmldom | 0.8.15 | MIT |
+| linkifyjs | 4.3.3 | MIT |
 | longest-streak | 3.1.0 | MIT |
 | lucide-react | 1.52.0 | ISC |
 | markdown-table | 3.0.4 | MIT |
+| marked | 17.0.6 | MIT |
 | mdast-util-find-and-replace | 3.0.3 | MIT |
 | mdast-util-from-markdown | 2.1.0 | MIT |
 | mdast-util-gfm | 3.1.0 | MIT |
@@ -198,10 +243,25 @@ licenses or rights in your own document outputs.
 | micromark-util-symbol | 2.0.1 | MIT |
 | micromark-util-types | 2.0.3 | MIT |
 | ms | 2.1.3 | MIT |
+| orderedmap | 2.1.1 | MIT |
 | parse-entities | 4.0.2 | MIT |
 | parse-entities/node_modules/@types/unist | 2.0.11 | MIT |
 | pdfjs-dist | 6.4.299 | Apache-2.0 |
 | property-information | 7.2.0 | MIT |
+| prosemirror-changeset | 2.4.4 | MIT |
+| prosemirror-commands | 1.7.2 | MIT |
+| prosemirror-dropcursor | 1.8.4 | MIT |
+| prosemirror-gapcursor | 1.4.1 | MIT |
+| prosemirror-history | 1.5.1 | MIT |
+| prosemirror-inputrules | 1.5.1 | MIT |
+| prosemirror-keymap | 1.2.3 | MIT |
+| prosemirror-model | 1.25.12 | MIT |
+| prosemirror-schema-list | 1.5.1 | MIT |
+| prosemirror-state | 1.4.4 | MIT |
+| prosemirror-tables | 1.8.5 | MIT |
+| prosemirror-transform | 1.12.2 | MIT |
+| prosemirror-view | 1.42.6 | MIT |
+| qrcode-generator | 2.0.4 | MIT |
 | react | 19.3.0 | MIT |
 | react-dom | 19.3.0 | MIT |
 | react-markdown | 10.1.0 | MIT |
@@ -209,6 +269,7 @@ licenses or rights in your own document outputs.
 | remark-parse | 11.0.0 | MIT |
 | remark-rehype | 11.1.2 | MIT |
 | remark-stringify | 11.0.0 | MIT |
+| rope-sequence | 1.3.4 | MIT |
 | scheduler | 0.28.0 | MIT |
 | space-separated-tokens | 2.0.2 | MIT |
 | stringify-entities | 4.0.4 | MIT |
@@ -222,8 +283,10 @@ licenses or rights in your own document outputs.
 | unist-util-stringify-position | 4.0.0 | MIT |
 | unist-util-visit | 5.1.0 | MIT |
 | unist-util-visit-parents | 6.0.2 | MIT |
+| use-sync-external-store | 1.7.0 | MIT |
 | vfile | 6.0.3 | MIT |
 | vfile-message | 4.0.3 | MIT |
+| w3c-keyname | 2.2.8 | MIT |
 | zwitch | 2.0.4 | MIT |
 
 ## Lumen artwork and native connector
