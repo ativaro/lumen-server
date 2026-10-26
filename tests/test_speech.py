@@ -9,14 +9,27 @@ from server import speech, worker
 from test_auth import account
 
 
-def wav():
+def wav(sample=b"\1\0"):
     data = io.BytesIO()
     with wave.open(data, "wb") as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(16000)
-        stream.writeframes(b"\0\0" * 1600)
+        stream.writeframes(sample * 1600)
     return data.getvalue()
+
+
+def test_digital_silence_is_not_invented_speech(monkeypatch, tmp_path):
+    import hashlib
+    model=tmp_path/'model.bin';model.write_bytes(b'synthetic model')
+    (tmp_path/'audio.wav').write_bytes(wav(b'\0\0'))
+    monkeypatch.setattr(speech,'ready',lambda:True)
+    monkeypatch.setattr(speech,'model_path',lambda:model)
+    monkeypatch.setattr(speech,'MODEL_HASH',hashlib.sha256(model.read_bytes()).hexdigest())
+    monkeypatch.setattr(speech.subprocess,'Popen',lambda *a,**k:pytest.fail('Zero samples must not reach an inference model'))
+    checks=[]
+    assert speech.recognize(tmp_path,'auto',lambda:checks.append(True),lambda text:None)==''
+    assert checks==[True]
 
 
 def test_transcription_sources_private_and_server_only(monkeypatch, tmp_path):

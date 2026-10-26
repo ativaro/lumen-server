@@ -161,9 +161,12 @@ def recognize(directory, language, check, progress, *, timestamps=True, max_seco
         ):
             raise RuntimeError("Spracherkennung benötigt Mono-WAV, 16 kHz, 16 Bit und höchstens 15 Minuten.")
         frames = stream.getnframes()
-        if len(stream.readframes(frames)) != frames * 2:
+        samples = stream.readframes(frames)
+        if len(samples) != frames * 2:
             raise RuntimeError("Die Audioaufnahme ist unvollständig.")
     check()
+    if not any(samples):
+        return ""
     progress("Sprache wird auf deinem Server erkannt …")
     environment = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(directory)}
     process = subprocess.Popen(
