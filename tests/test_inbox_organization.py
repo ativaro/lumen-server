@@ -1,0 +1,67 @@
+from uuid import uuid4
+from server.db import connection
+from test_auth import account
+
+
+def test_contacts_are_private_versioned_and_searchable():
+    owner, user = account()
+    other, person = account()
+    body = dict(id=str(uuid4()), name="Lea Muster", email="lea@example.invalid", organization="Fotobuch", phone="", note="Auswahl besprechen", favorite=True)
+    result = owner.post("/api/inbox/contacts", json=body)
+    assert result.status_code == 200, result.text
+    saved = result.json()
+    assert other.get("/api/inbox/contacts").json()["items"] == []
+    assert owner.get("/api/inbox/contacts?search=fotobuch").json()["items"][0]["id"] == body["id"]
+    assert other.put("/api/inbox/contacts/" + body["id"], json={**body, "revision": 1}).status_code == 404
+    assert owner.put("/api/inbox/contacts/" + body["id"], json={**body, "name": "Lea", "revision": 1}).status_code == 200
+    assert owner.put("/api/inbox/contacts/" + body["id"], json={**body, "revision": 1}).status_code == 409
+    assert owner.delete("/api/inbox/contacts/" + body["id"] + "?revision=2").status_code == 200
+    with connection(person["id"]) as db:
+        assert db.execute("SELECT * FROM inbox_contacts").fetchall() == []
+
+
+def test_preferences_do_not_enable_background_actions_implicitly():
+    owner, _ = account()
+    other, _ = account()
+    prefs = owner.get("/api/inbox/preferences")
+    assert prefs.status_code == 200, prefs.text
+    original = prefs.json()
+    assert original["auto_analyze"] is False and original["notify_mail"] is False
+    changed = owner.put("/api/inbox/preferences", json={**original, "notify_mail": True})
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["notify_mail"] is True
+    assert other.get("/api/inbox/preferences").json()["notify_mail"] is False
+    assert owner.put("/api/inbox/preferences", json=original).status_code == 409
+    assert owner.put("/api/inbox/preferences", json={**changed.json(), "quiet_start": "99:99"}).status_code == 422
+
+
+def test_mail_reference_survives_refresh_and_remains_private(monkeypatch, tmp_path):
+    from server import inbox, mail_transport
+    monkeypatch.setenv("LUMEN_SERVICE_KEY_FILE", str(tmp_path / "service-key"))
+    owner, user = account()
+    other, _ = account()
+    with connection() as db:
+        db.execute("UPDATE users SET admin=true WHERE id=%s", (user["id"],))
+    monkeypatch.setattr(inbox, "resolve", lambda _: "192.0.2.1")
+    targets = []
+    for protocol, port in (("imap", 993), ("smtp", 465)):
+        target = owner.post("/api/inbox/targets", json=dict(host=uuid4().hex + ".invalid", port=port, protocol=protocol, tls="ssl"))
+        assert target.status_code == 200, target.text
+        targets.append(target.json()["id"])
+    config = dict(id=str(uuid4()), title="Private test", address="alex@example.invalid", username="alex",
+                  password="test-password", store_credentials=True, imap_target=targets[0], smtp_target=targets[1])
+    assert owner.post("/api/inbox/accounts", json=config).status_code == 200
+    item = dict(uid=1, validity="10", folder="INBOX", subject="Angebot", sender="Mara", sent="", to="Alex", body="Privat")
+    def transport(*args, **kwargs):
+        return dict(messages=[dict(item)], validity="10", before=None)
+    monkeypatch.setattr(mail_transport, "inbox", transport)
+    result = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
+    ref = result["reference_id"]
+    assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=result["reference_revision"], favorite=True)).status_code == 200
+    refreshed = owner.get("/api/inbox/accounts/" + config["id"] + "/messages").json()["messages"][0]
+    assert refreshed["reference_id"] == ref and refreshed["favorite"] is True
+    assert owner.get("/api/inbox/organized?view=favorites").json()["items"][0]["reference_id"] == ref
+    assert other.get("/api/inbox/organized?view=favorites").json()["items"] == []
+    assert other.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 404
+    assert other.get("/api/inbox/messages/" + ref).status_code == 404
+    assert owner.patch("/api/inbox/messages/" + ref, json=dict(revision=1, favorite=False)).status_code == 409

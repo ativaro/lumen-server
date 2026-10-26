@@ -1,0 +1,163 @@
+"""Private Inbox contacts, preferences and stable message references."""
+from datetime import datetime
+from typing import Literal
+from uuid import UUID, uuid5
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from psycopg.types.json import Jsonb
+
+from .auth import current_user
+from .db import connection
+from .inbox import task_lock, email_address, owned, read_mail
+
+router = APIRouter()
+
+
+class Contact(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: UUID
+    revision: int = Field(default=0, ge=0)
+    name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=254)
+    organization: str = Field(default="", max_length=300)
+    phone: str = Field(default="", max_length=100)
+    note: str = Field(default="", max_length=12000)
+    favorite: bool = False
+
+    @field_validator("name", "organization", "phone", "note")
+    @classmethod
+    def text(cls, value):
+        if "\0" in value:
+            raise ValueError("Ungültiger Kontaktinhalt.")
+        return value.strip()
+
+    @field_validator("email")
+    @classmethod
+    def address(cls, value):
+        email_address(value)
+        return value.strip()
+
+
+class Preferences(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(default=0, ge=0)
+    notify_mail: bool = False
+    notify_calendar: bool = False
+    notify_followup: bool = False
+    auto_analyze: bool = False
+    load_images: bool = False
+    quiet_start: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_end: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    quiet_enabled: bool = True
+    timezone: str = Field(default="UTC", max_length=100)
+    poll_minutes: Literal[0, 5, 15] = 5
+    week_start: Literal["monday", "sunday"] = "monday"
+    default_account: UUID | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_timezone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Ungültige Zeitzone.") from None
+        return value
+
+
+def private_lock(db, user):
+    task_lock(db, user)
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("inbox-organize:" + str(user["id"]),))
+
+
+def contact_record(row):
+    return dict(row["payload"], id=row["id"], revision=row["revision"])
+
+
+@router.get("/contacts")
+def contacts(search: str = Query(default="", max_length=300), after: UUID | None = None, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        rows = db.execute(
+            """SELECT * FROM inbox_contacts WHERE (%s::uuid IS NULL OR id>%s)
+               AND strpos(lower(payload::text),lower(%s))>0 ORDER BY id LIMIT 201""",
+            (after, after, search),
+        ).fetchall()
+        return dict(items=[contact_record(r) for r in rows[:200]],
+                    next=rows[199]["id"] if len(rows) > 200 else None)
+
+
+@router.post("/contacts")
+def create_contact(body: Contact, user=Depends(current_user)):
+    payload = body.model_dump(mode="json", exclude={"id", "revision"})
+    if not body.name:
+        raise HTTPException(422, "Kontaktname erforderlich.")
+    with connection(user["id"]) as db:
+        private_lock(db, user)
+        old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (body.id,)).fetchone()
+        if old:
+            if old["payload"] != payload:
+                raise HTTPException(409, "Diese Kontaktkennung wurde bereits verwendet.")
+            return contact_record(old)
+        row = db.execute(
+            "INSERT INTO inbox_contacts(id,owner_id,payload) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *",
+            (body.id, user["id"], Jsonb(payload)),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Diese Kontaktkennung wurde bereits verwendet.")
+        return contact_record(row)
+
+
+@router.put("/contacts/{identity}")
+def edit_contact(identity: UUID, body: Contact, user=Depends(current_user)):
+    if identity != body.id or not body.name or body.revision < 1:
+        raise HTTPException(422, "Kontakt und Revision prüfen.")
+    with connection(user["id"]) as db:
+        private_lock(db, user)
+        old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (identity,)).fetchone()
+        if not old:
+            raise HTTPException(404, "Kontakt nicht gefunden.")
+        row = db.execute(
+            "UPDATE inbox_contacts SET payload=%s,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
+            (Jsonb(body.model_dump(mode="json", exclude={"id", "revision"})), identity, body.revision),
+        ).fetchone()
+        if not row:
+            raise HTTPException(409, "Kontakt inzwischen geändert. Bitte neu laden.")
+        return contact_record(row)
+
+
+@router.delete("/contacts/{identity}")
+def delete_contact(identity: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        private_lock(db, user)
+        if not db.execute("DELETE FROM inbox_contacts WHERE id=%s AND revision=%s RETURNING id",
+                          (identity, revision)).fetchone():
+            raise HTTPException(409, "Kontakt inzwischen geändert. Bitte neu laden.")
+    return {"ok": True}
+
+
+@router.get("/preferences")
+def preferences(user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        row = db.execute("SELECT * FROM inbox_preferences WHERE owner_id=%s", (user["id"],)).fetchone()
+        return Preferences(**(row["payload"] if row else {}), revision=row["revision"] if row else 0)
+
+
+@router.put("/preferences")
+def save_preferences(body: Preferences, user=Depends(current_user)):
+    payload = body.model_dump(mode="json", exclude={"revision"})
+    with connection(user["id"]) as db:
+        private_lock(db, user)
+        if body.default_account:
+            owned(db, body.default_account, user)
+        old = db.execute("SELECT * FROM inbox_preferences WHERE owner_id=%s", (user["id"],)).fetchone()
+        if (old["revision"] if old else 0) != body.revision:
+            raise HTTPException(409, "Einstellungen inzwischen geändert. Bitte neu laden.")
+        row = db.execute(
+            """INSERT INTO inbox_preferences(owner_id,payload) VALUES(%s,%s) ON CONFLICT(owner_id)
+               DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now() RETURNING *""",
+            (user["id"], Jsonb(payload)),
+        ).fetchone()
+        return Preferences(**row["payload"], revision=row["revision"])

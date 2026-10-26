@@ -41,3 +41,9 @@
 .panorama .lcalendar h3,.panorama .inbox-app h3{font-size:17px;font-weight:500}
 .lcalendar .segmented{display:flex;gap:6px;flex-wrap:wrap;background:transparent;border:0}
 .lcalendar .segmented button{padding:8px 12px;border:1px solid var(--line);border-radius:calc(var(--radius)*.7)}
+.li-search{display:flex!important;align-items:center;gap:8px!important;border:1px solid var(--line);border-radius:calc(var(--radius)*.7);padding:8px 12px;max-width:460px}
+.li-search input{border:0;background:transparent!important;padding:0!important;box-shadow:none!important}
+.li-avatar{display:grid;place-items:center;flex-shrink:0;width:34px;height:34px;border-radius:50%;background:var(--soft);font-size:12px;color:var(--muted)}
+.li-settings{max-width:760px}.li-setting{padding:18px 0;border-bottom:1px solid var(--line)}
+.li-setting p{margin:6px 0 0 25px;font-size:12px;color:var(--muted)}
+.li-settings .li-fields{margin-top:20px}

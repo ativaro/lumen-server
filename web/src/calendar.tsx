@@ -24,9 +24,10 @@ export function CalendarView({ canCreate, onDirty }: { canCreate: boolean; onDir
   const [calendarName, setCalendarName] = useState(""), [allDay, setAllDay] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [davDirty, setDavDirty] = useState(false);
   const generation = useRef(0), initialized = useRef(false), editor = useRef<HTMLDivElement>(null);
   const dirty = pane === "event" || pane === "calendar";
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
+  useEffect(() => { onDirty(dirty || davDirty); return () => onDirty(false); }, [dirty, davDirty, onDirty]);
   useEffect(() => { if (pane) editor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [pane]);
   async function run(fn: () => Promise<void>) {
     if (busy) return; setBusy(true); setError(""); setNotice("");
@@ -105,8 +106,8 @@ export function CalendarView({ canCreate, onDirty }: { canCreate: boolean; onDir
       </form></section>
     : <>
       <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
-      <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy} onClick={() => setView(v)}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
-      {view === "dav" ? <CalDAVCalendar canCreate={canCreate} onDirty={onDirty} /> : <>
+      <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy || davDirty} onClick={() => setView(v)}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy || davDirty} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
+      {view === "dav" ? <CalDAVCalendar canCreate={canCreate} onDirty={setDavDirty} /> : <>
         {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}
         <div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => setVisible(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />{c.title}<small>{tr(c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
           {c.role === "owner" ? <><button aria-label={tr("Kalender teilen") + " · " + c.title} onClick={() => { setCalendar(c); setPane("shares"); }}><Share2 size={16} /></button><button onClick={() => editCalendar(c)}>{tr("Verwalten")}</button></> : <button onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action: "leave" }); await refresh(); })}>{tr("Verlassen")}</button>}</div>)}

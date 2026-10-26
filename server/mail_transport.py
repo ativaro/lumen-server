@@ -141,7 +141,8 @@ def parsed_message(raw, body=False, attachment=None):
         }
     result = {
         key: str(message.get(header, ""))[:1000]
-        for key, header in (("subject", "Subject"), ("sender", "From"), ("sent", "Date"), ("to", "To"))
+        for key, header in (("subject", "Subject"), ("sender", "From"), ("sent", "Date"), ("to", "To"),
+                            ("message_id", "Message-ID"), ("in_reply_to", "In-Reply-To"), ("references", "References"))
     }
     if body:
         part = message.get_body(preferencelist=("plain", "html"))
@@ -249,7 +250,7 @@ def inbox(target, cfg, before=None, uid=None, validity=None, attachment=None, fo
             section = (
                 f"(UID RFC822.SIZE BODY.PEEK[]<0.{MAX_MAIL + 1}>)"
                 if uid
-                else "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE)]<0.12000>)"
+                else "(UID BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
             )
             status, response = client.uid("fetch", str(identity), section)
             literals = [v for v in response if isinstance(v, tuple)]

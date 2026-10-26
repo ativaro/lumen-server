@@ -364,6 +364,8 @@ def read_mail(
     with connection(user["id"]) as db:
         owned(db, identity, user)
         target(row["imap_target"], "imap")
+        from .inbox_messages import remember_result
+        result = remember_result(db, row, user, result)
     return result
 
 
@@ -526,3 +528,14 @@ def approve(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         db.execute("UPDATE mail_drafts SET state=%s WHERE id=%s", (state, identity))
     return {"id": identity, "state": state}
+
+
+from .inbox_organization import router as organization_router
+
+router.include_router(organization_router)
+
+
+from .inbox_messages import router as message_router
+
+router.include_router(message_router)
+
