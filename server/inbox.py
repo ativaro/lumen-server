@@ -203,6 +203,27 @@ def email_address(value):
     return value
 
 
+class AccountOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sender_name: str = Field(default="", max_length=200)
+    signature: str = Field(default="", max_length=10000)
+    archive_folder: str | None = Field(default=None, max_length=1400)
+    trash_folder: str | None = Field(default=None, max_length=1400)
+    sent_folder: str | None = Field(default=None, max_length=1400)
+    drafts_folder: str | None = Field(default=None, max_length=1400)
+    spam_folder: str | None = Field(default=None, max_length=1400)
+
+    @model_validator(mode="after")
+    def valid(self):
+        if any(c in self.sender_name for c in "\r\n\0") or "\0" in self.signature:
+            raise ValueError("Ungültige Absenderangaben.")
+        for key in ("archive_folder", "trash_folder", "sent_folder", "drafts_folder", "spam_folder"):
+            value = getattr(self, key)
+            if value is not None:
+                mail_transport.folder_name(value)
+        return self
+
+
 class Account(BaseModel):
     id: UUID
     title: str = Field(min_length=1, max_length=100)
@@ -212,6 +233,7 @@ class Account(BaseModel):
     imap_target: UUID
     smtp_target: UUID
     store_credentials: Literal[True]
+    preferences: AccountOptions = Field(default_factory=AccountOptions)
 
     @model_validator(mode="after")
     def valid(self):
@@ -250,7 +272,7 @@ def owned(db, identity, user):
 
 
 def public(row):
-    return {key: row[key] for key in ("id", "title", "address", "imap_target", "smtp_target")}
+    return {key: row[key] for key in ("id", "title", "address", "imap_target", "smtp_target", "preferences", "revision", "checked_at", "connection_error")}
 
 
 def credentials(row):
@@ -275,7 +297,7 @@ def create(body: Account, user=Depends(current_user)):
     target(body.imap_target, "imap")
     target(body.smtp_target, "smtp")
     cfg = {
-        **body.model_dump(mode="json", exclude={"password", "store_credentials"}),
+        **body.model_dump(mode="json", exclude={"password", "store_credentials", "preferences"}),
         "user_id": str(user["id"]),
         "data_owner": str(owner),
         "password": body.password.get_secret_value(),
@@ -289,7 +311,7 @@ def create(body: Account, user=Depends(current_user)):
         db.execute('SELECT lumen_lock_data_owner(%s,true)', (owner,))
         existing = db.execute("SELECT * FROM mail_accounts WHERE id=%s", (body.id,)).fetchone()
         if existing:
-            if existing["revoked"] or credentials(existing) != cfg:
+            if existing["revoked"] or credentials(existing) != cfg or AccountOptions(**existing["preferences"]) != body.preferences:
                 raise HTTPException(409, "Diese Konto-ID wurde bereits anders verwendet.")
             return public(existing)
         if (
@@ -300,7 +322,7 @@ def create(body: Account, user=Depends(current_user)):
         ):
             raise HTTPException(409, "Maximal zehn Mailkonten.")
         row = db.execute(
-            "INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
+            "INSERT INTO mail_accounts(id,user_id,data_owner,title,address,config_cipher,imap_target,smtp_target,preferences) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *",
             (
                 body.id,
                 user["id"],
@@ -310,6 +332,7 @@ def create(body: Account, user=Depends(current_user)):
                 encrypted,
                 body.imap_target,
                 body.smtp_target,
+                Jsonb(body.preferences.model_dump(mode="json")),
             ),
         ).fetchone()
     return public(row)
@@ -331,6 +354,7 @@ def accounts(user=Depends(current_user)):
 @router.delete("/accounts/{identity}")
 def revoke(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail-account-edit:" + str(identity),))
         owned(db, identity, user)
         db.execute("UPDATE mail_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
         db.execute(
@@ -539,3 +563,18 @@ from .inbox_messages import router as message_router
 
 router.include_router(message_router)
 
+
+
+from .inbox_actions import router as action_router
+
+router.include_router(action_router)
+
+
+from .inbox_rules import router as rule_router
+
+router.include_router(rule_router)
+
+
+from .inbox_accounts import router as account_settings_router
+
+router.include_router(account_settings_router)

@@ -309,3 +309,73 @@ def send(target, cfg, draft, address):
         code, _ = client.data(message.as_bytes(policy=policy.SMTP))
         if code != 250:
             raise ValueError("Message not accepted")
+
+
+def uid_set(value, maximum=200):
+    """Expand a bounded server UID set, never a wildcard or unbounded range."""
+    result = []
+    for part in value.split(b","):
+        ends = part.split(b":")
+        if not 1 <= len(ends) <= 2 or any(not end.isdigit() for end in ends):
+            raise ValueError("Invalid UID mapping")
+        start, end = int(ends[0]), int(ends[-1])
+        if not 1 <= start <= end <= 4294967295 or end - start + 1 > maximum - len(result):
+            raise ValueError("UID mapping limit")
+        result.extend(range(start, end + 1))
+    if len(set(result)) != len(result):
+        raise ValueError("Duplicate UID mapping")
+    return result
+
+
+def change(target, cfg, folder, validity, uids, action, destination=None):
+    selected = sorted(set(uids))
+    if not selected or len(selected) > 200 or any(type(uid) is not int or not 1 <= uid <= 4294967295 for uid in selected):
+        raise HTTPException(400, "Ungültige Nachrichtenauswahl.")
+    if action not in ("read", "unread", "star", "unstar", "move"):
+        raise HTTPException(400, "Unbekannte Nachrichtenaktion.")
+    source = folder_name(folder)
+    target_folder = folder_name(destination) if action == "move" else None
+    if action == "move" and destination == folder:
+        raise HTTPException(400, "Quell- und Zielordner sind gleich.")
+    sequence = ",".join(map(str, selected))
+    with mail_client(target, cfg["username"], cfg["password"]) as client:
+        status, _ = client.select(source, readonly=False)
+        if status != "OK":
+            raise ValueError("Mailbox unavailable")
+        versions = client.response("UIDVALIDITY")[1]
+        version = versions[0].decode() if versions and versions[0] else ""
+        if version != str(validity):
+            raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
+        capabilities = {v.upper() for v in client.capabilities}
+        if action == "move" and not {b"MOVE", b"UIDPLUS"} <= capabilities:
+            raise HTTPException(409, "Dieser Mailserver bietet kein Verschieben mit bestätigter Nachrichtenzuordnung. Bitte im Mailprogramm verschieben.")
+        status, found = client.uid("search", None, "UID", sequence)
+        if status != "OK" or not found or sorted(int(v) for v in found[0].split()) != selected:
+            raise HTTPException(409, "Die Auswahl wurde im Postfach geändert. Bitte neu laden.")
+        if action == "move":
+            status, _ = client.uid("MOVE", sequence, target_folder)
+            if status != "OK":
+                raise ValueError("Move refused")
+            mappings = client.response("COPYUID")[1]
+            if not mappings or not isinstance(mappings[0], bytes):
+                raise ValueError("Missing stable move mapping")
+            parts = mappings[0].split()
+            if len(parts) != 3 or not parts[0].isdigit() or not 1 <= int(parts[0]) <= 4294967295:
+                raise ValueError("Invalid move mapping")
+            before, after = uid_set(parts[1]), uid_set(parts[2])
+            if sorted(before) != selected or len(after) != len(before):
+                raise ValueError("Mismatched move mapping")
+            return dict(folder=destination, validity=int(parts[0]), uids=dict(zip(before, after)))
+        flag = r"(\Seen)" if action in ("read", "unread") else r"(\Flagged)"
+        command = "+FLAGS.SILENT" if action in ("read", "star") else "-FLAGS.SILENT"
+        status, _ = client.uid("store", sequence, command, flag)
+        if status != "OK":
+            raise ValueError("Flag change refused")
+        return dict(folder=folder, validity=int(validity), uids={uid: uid for uid in selected})
+
+
+def verify_smtp(target, cfg):
+    with mail_client(target, cfg["username"], cfg["password"]) as client:
+        code, _ = client.noop()
+        if code != 250:
+            raise ValueError("SMTP check refused")

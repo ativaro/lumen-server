@@ -47,3 +47,36 @@
 .li-settings{max-width:760px}.li-setting{padding:18px 0;border-bottom:1px solid var(--line)}
 .li-setting p{margin:6px 0 0 25px;font-size:12px;color:var(--muted)}
 .li-settings .li-fields{margin-top:20px}
+.inbox-app{border:1px solid var(--line);border-radius:var(--radius);overflow:clip;background:var(--window)}
+.li-header{display:flex;align-items:center;gap:10px;padding:16px 24px;border-bottom:1px solid var(--line)}
+.panorama .li-header h1{font-size:19px;font-weight:500;letter-spacing:-.4px;margin:0;line-height:1.4}
+.li-shell{display:grid;grid-template-columns:224px minmax(0,1fr);min-height:710px}
+.li-nav{display:flex;flex-direction:column;gap:5px;padding:24px 12px;border-right:1px solid var(--line)}
+.li-nav button{justify-content:flex-start;width:100%;font-size:13px;padding:10px}
+.li-nav .li-new-message{justify-content:center;margin-bottom:16px}
+.li-area-links{display:grid;gap:4px}
+.li-area-links button[aria-pressed=true],.li-mailboxes button[aria-pressed=true]{background:var(--soft)}
+.li-mailboxes{padding-top:16px;margin-top:16px;border-top:1px solid var(--line)}
+.li-mailboxes label{font-size:12px}
+.li-mailboxes select{padding:8px;font-size:12px}
+.li-mailboxes small{margin-left:auto;color:var(--muted)}
+.li-stage{padding:24px;min-width:0;background:var(--surface)}
+.inbox-app .inbox-columns{display:grid;grid-template-columns:260px minmax(0,1fr);gap:0;margin:-24px}
+.inbox-app .inbox-columns>.panel{border:0;border-radius:0;box-shadow:none;padding:24px}
+.inbox-app .inbox-columns>.inbox-list{background:var(--window);border-right:1px solid var(--line)}
+.inbox-app .inbox-message{border:1px solid transparent;border-radius:calc(var(--radius)*.7);padding:12px;margin:4px 0;background:transparent}
+.inbox-app .inbox-message.active{background:var(--soft);border-color:var(--line)}
+.inbox-app .inbox-message strong{font-size:13px;font-weight:500}
+.inbox-app .inbox-message span{font-size:12px;color:var(--muted)}
+.inbox-app .inbox-body{font-size:14px;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
+.inbox-app .inbox-accounts,.inbox-app .inbox-compose{padding:0;border:0;background:transparent;box-shadow:none}
+.inbox-app .li-mobile-back{display:none}
+.inbox-app .li-stage>.lcalendar{padding:0}
+@media(max-width:1100px){.inbox-app .inbox-columns{grid-template-columns:230px minmax(0,1fr)}.li-shell{grid-template-columns:190px minmax(0,1fr)}}
+@media(max-width:850px){.li-shell{display:block}.li-nav{padding:8px 12px;border-right:0;border-bottom:1px solid var(--line)}.li-area-links{display:flex;flex-wrap:wrap;gap:4px}.li-area-links button{width:auto;font-size:12px;padding:8px 10px}.li-nav .li-new-message{margin:0 0 8px;width:auto;align-self:flex-start}.li-mailboxes{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;padding-top:8px}.li-mailboxes label{margin:0;max-width:100%}.li-mailboxes button{width:auto}.li-stage{padding:24px}}
+@media(max-width:600px){.li-header{padding:14px 16px}.li-area-links{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.li-area-links button{flex-direction:column;justify-content:center;gap:4px;font-size:11px;padding:6px 2px}.li-nav{padding:8px}.li-stage{padding:24px 16px}.inbox-app .inbox-columns{display:block;margin:-24px -16px}.inbox-app .inbox-columns>.panel{padding:24px 16px}.inbox-app .inbox-columns>.inbox-list{border:0}.inbox-app .inbox-columns>.inbox-reading{display:none}.inbox-app[data-detail=true][data-view=mail] .inbox-columns>.inbox-reading{display:block}.inbox-app[data-detail=true][data-view=mail] .inbox-columns>.inbox-list{display:none}.inbox-app .li-mobile-back{display:inline-flex;margin-bottom:16px}.li-mailboxes{gap:4px}.li-mailboxes label{flex-basis:100%}.li-mailboxes select{font-size:14px}.inbox-app .inbox-folder-controls{flex-wrap:wrap}.inbox-app .inbox-folder-controls label{max-width:100%}}
+@media(max-width:600px){.inbox-app:not([data-view=mail]) .inbox-columns>.inbox-reading{display:block}}
+.li-search{flex-direction:row!important}.li-search input{flex:1}
+.li-row>div:first-of-type{flex:1}
+.li-row-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media(max-width:600px){.li-shell{min-height:0}.li-row-actions{flex-basis:100%}.li-row>div:first-of-type{flex-basis:calc(100% - 50px)}}

@@ -7,21 +7,26 @@ import {
   ShieldCheck,
   ArrowLeft,
   Download,
+  CalendarDays,
+  ListTodo,
+  ContactRound,
+  ListFilter,
+  AtSign,
+  Settings2,
 } from "lucide-react";
 import { CalendarView } from "./calendar";
 import { ContextTranslation } from "./context-translation";
 import { api } from "./api";
 import { tr } from "./i18n";
-import { PageTitle, Empty } from "./ui";
+import { Empty } from "./ui";
+import { AppIcon } from "./app-icon";
+import { InboxContacts } from "./inbox-contacts";
+import { InboxRules } from "./inbox-rules";
+import { InboxPreferences } from "./inbox-preferences";
+import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
+import "./inbox.css";
 
-type Account = { id: string; title: string; address: string };
-type Target = {
-  id: string;
-  host: string;
-  port: number;
-  protocol: string;
-  tls: string;
-};
+type Account = InboxAccount;
 type Message = {
   folder?: string;
   uid: number;
@@ -63,7 +68,6 @@ export function Inbox({
   embedded?: boolean;
 }) {
   const [accounts, setAccounts] = useState<Account[]>([]),
-    [targets, setTargets] = useState<Target[]>([]),
     [drafts, setDrafts] = useState<Draft[]>([]);
   const [account, setAccount] = useState(""),
     [view, setView] = useState("mail"),
@@ -78,6 +82,7 @@ export function Inbox({
     [folderLimit, setFolderLimit] = useState(false);
   const [calendarDirty, setCalendarDirty] = useState(false);
   const [taskDirty, setTaskDirty] = useState(false);
+  const [sectionDirty, setSectionDirty] = useState(false);
   const [compose, setCompose] = useState({
     id: crypto.randomUUID(),
     recipients: "",
@@ -85,7 +90,7 @@ export function Inbox({
     body: "",
   });
   const dirty =
-    calendarDirty || taskDirty || !!(compose.recipients || compose.subject || compose.body);
+    calendarDirty || taskDirty || sectionDirty || !!(compose.recipients || compose.subject || compose.body);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (dirty) {
@@ -101,13 +106,11 @@ export function Inbox({
     return () => onDirty(false);
   }, [dirty, onDirty]);
   async function refresh() {
-    const [a, t, d] = await Promise.all([
+    const [a, d] = await Promise.all([
       api("/inbox/accounts"),
-      api("/inbox/targets"),
       api("/inbox/drafts"),
     ]);
     setAccounts(a);
-    setTargets(t);
     setDrafts(d);
     setAccount((old) =>
       a.some((x: Account) => x.id === old) ? old : a[0]?.id || "",
@@ -157,62 +160,35 @@ export function Inbox({
       setMessage(null);
     });
   }
+  function discardCompose() {
+    if (compose.recipients || compose.subject || compose.body) {
+      if (!confirm(tr("Diesen ungespeicherten Entwurf verwerfen?"))) return;
+    }
+    setCompose({id:crypto.randomUUID(),recipients:"",subject:"",body:""});
+    setView("drafts");
+  }
   return (
-    <>
-      <PageTitle
-        eyebrow="LUMEN INBOX"
-        title={tr(view === "tasks" ? "Deine Aufgaben. In deiner Inbox." : "Deine Post. In deinem Bereich.")}
-      />
-      <div className="inbox-toolbar">
-        {view !== "calendar" && view !== "tasks" && (
-          <label>
-            {tr("Mailkonto")}
-            <select
-              value={account}
-              disabled={busy}
-              onChange={(e) => setAccount(e.target.value)}
-            >
-              <option value="">{tr("Konto auswählen")}</option>
-              {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.title} · {a.address}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="segmented" aria-label={tr("Inbox-Ansichten")}>
-          {[
-            ["mail", "Posteingang"],
-            ["drafts", "Entwürfe"],
-            ["calendar", "Kalender"],
-            ["tasks", "Aufgaben"],
-            ["accounts", "Konten"],
-          ].map(([id, title]) => (
-            <button
-              key={id}
-              aria-pressed={view === id}
-              disabled={calendarDirty || taskDirty || busy}
-              onClick={() => setView(id)}
-            >
-              {tr(title)}
-            </button>
-          ))}
-        </div>
-        {view !== "calendar" && view !== "tasks" && (
-          <button
-            className="primary"
-            disabled={!account || busy}
-            onClick={() => {
-              setSelected(null);
-              setView("new");
-            }}
-          >
-            <Plus size={17} />
-            {tr("Neue Nachricht")}
-          </button>
-        )}
-      </div>
+    <div className="inbox-app" data-view={["new","drafts"].includes(view) ? "mail" : view} data-detail={!!message || !!selected || view==="new"}>
+      <header className="li-header"><AppIcon name="inbox" size={32} /><h1>Lumen Inbox</h1></header>
+      <div className="li-shell">
+      <nav className="li-nav" aria-label={tr("Inbox-Bereiche")}>
+        <button className="primary li-new-message" disabled={busy || dirty || !account} onClick={() => { setSelected(null); setView("new"); }}><Plus size={17}/>{tr("Neue Nachricht")}</button>
+        <div className="li-area-links">{[
+          {id:"mail",label:"Post",icon:Mail}, {id:"calendar",label:"Kalender",icon:CalendarDays},
+          {id:"tasks",label:"Aufgaben",icon:ListTodo}, {id:"contacts",label:"Kontakte",icon:ContactRound},
+          {id:"rules",label:"Regeln",icon:ListFilter}, {id:"accounts",label:"Konten",icon:AtSign},
+          {id:"preferences",label:"Einstellungen",icon:Settings2},
+        ].map(({id,label,icon:Icon}) => <button key={id} aria-pressed={(["new","drafts"].includes(view) ? "mail" : view)===id} disabled={busy || dirty} onClick={() => setView(id)}><Icon size={17}/>{tr(label)}</button>)}</div>
+        {["mail","drafts","new"].includes(view) && <div className="li-mailboxes">
+          <label>{tr("Mailkonto")}<select value={account} disabled={busy || dirty} onChange={e => setAccount(e.target.value)}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
+          <button disabled={busy || dirty} aria-pressed={view==="mail"} onClick={() => setView("mail")}><Mail size={16}/>{tr("Posteingang")}</button>
+          <button disabled={busy || dirty} aria-pressed={view==="drafts"} onClick={() => setView("drafts")}><ShieldCheck size={16}/>{tr("Entwürfe")}<small>{drafts.filter(d=>d.state==="pending").length}</small></button>
+        </div>}
+      </nav>
+      <main className="li-stage">
+      {view==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email => { if(!accounts.length){setView("accounts");return;}setCompose({id:crypto.randomUUID(),recipients:email,subject:"",body:""});setView("new"); }}/>}
+      {view==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}
+      {view==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
       {error && (
         <p role="alert" className="error">
           {error}
@@ -504,7 +480,7 @@ export function Inbox({
       )}
       {view === "new" && (
         <section className="panel inbox-compose">
-          <button className="text-button" onClick={() => setView("drafts")}>
+          <button className="text-button" onClick={discardCompose}>
             <ArrowLeft size={16} />
             {tr("Entwürfe")}
           </button>
@@ -596,204 +572,9 @@ export function Inbox({
           </form>
         </section>
       )}
-      {view === "accounts" && (
-        <section className="panel inbox-accounts">
-          <h2>{tr("Mailkonten")}</h2>
-          {accounts.map((a) => (
-            <div className="list-row" key={a.id}>
-              <div>
-                <strong>{a.title}</strong>
-                <p>{a.address}</p>
-              </div>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    confirm(
-                      tr(
-                        "Mailkonto entfernen? Der gespeicherte Zugang wird gelöscht; Mails beim Anbieter bleiben erhalten.",
-                      ),
-                    )
-                  )
-                    void run(async () => {
-                      await api("/inbox/accounts/" + a.id, undefined, "DELETE");
-                      await refresh();
-                      setMessage(null);
-                      setMessages([]);
-                    });
-                }}
-              >
-                {tr("Entfernen")}
-              </button>
-            </div>
-          ))}
-          <details>
-            <summary>{tr("Mailkonto hinzufügen")}</summary>
-            <p>
-              {tr(
-                "Zugangsdaten werden mit dem separaten Serverschlüssel verschlüsselt gespeichert. Der Serverbetreiber kann sie entschlüsseln.",
-              )}
-            </p>
-            <p>
-              {tr(
-                "Für Proton Mail ist eine erreichbare Bridge mit gültigem TLS-Zertifikat nötig.",
-              )}
-            </p>
-            <form
-              className="inbox-account-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const values = Object.fromEntries(new FormData(form));
-                void run(async () => {
-                  await api("/inbox/accounts", {
-                    ...values,
-                    id: crypto.randomUUID(),
-
-                    store_credentials: true,
-                  });
-                  form.reset();
-                  await refresh();
-                });
-              }}
-            >
-              <label>
-                {tr("Name")}
-                <input name="title" required maxLength={100} />
-              </label>
-              <label>
-                {tr("E-Mail-Adresse")}
-                <input name="address" type="email" required maxLength={254} />
-              </label>
-              <label>
-                {tr("Benutzername")}
-                <input
-                  name="username"
-                  required
-                  maxLength={300}
-                  autoComplete="off"
-                />
-              </label>
-              <label>
-                {tr("Passwort / App-Passwort")}
-                <input
-                  name="password"
-                  type="password"
-                  required
-                  maxLength={4000}
-                  autoComplete="new-password"
-                />
-              </label>
-              {["imap", "smtp"].map((protocol) => (
-                <label key={protocol}>
-                  {protocol.toUpperCase()}
-                  <select name={protocol + "_target"} required defaultValue="">
-                    <option value="">
-                      {tr("Freigegebenen Server wählen")}
-                    </option>
-                    {targets
-                      .filter((t) => t.protocol === protocol)
-                      .map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.host}:{t.port} · {t.tls.toUpperCase()}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              ))}
-              <label className="check">
-                <input type="checkbox" required />
-                {tr("Zugang dauerhaft auf diesem Server speichern.")}
-              </label>
-              <button className="primary" disabled={busy}>
-                {tr("Konto speichern")}
-              </button>
-            </form>
-          </details>
-          {admin && (
-            <details>
-              <summary>{tr("Mailserver erlauben · Administration")}</summary>
-              <form
-                className="inbox-account-form"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget;
-                  const values = Object.fromEntries(new FormData(form));
-                  void run(async () => {
-                    await api("/inbox/targets", {
-                      ...values,
-                      port: Number(values.port),
-                    });
-                    form.reset();
-                    await refresh();
-                  });
-                }}
-              >
-                <label>
-                  {tr("Hostname")}
-                  <input name="host" required placeholder="mail.example.org" />
-                </label>
-                <label>
-                  {tr("Port")}
-                  <input
-                    name="port"
-                    required
-                    type="number"
-                    min={1}
-                    max={65535}
-                    defaultValue={993}
-                  />
-                </label>
-                <label>
-                  {tr("Protokoll")}
-                  <select name="protocol">
-                    <option value="imap">IMAP</option>
-                    <option value="smtp">SMTP</option>
-                    <option value="caldav">CalDAV · HTTPS</option>
-                  </select>
-                </label>
-                <label>
-                  TLS
-                  <select name="tls">
-                    <option value="ssl">TLS</option>
-                    <option value="starttls">STARTTLS</option>
-                  </select>
-                </label>
-                <button disabled={busy}>{tr("Mailserver erlauben")}</button>
-              </form>
-              {targets.map((t) => (
-                <div className="list-row" key={t.id}>
-                  <span>
-                    {t.protocol.toUpperCase()} · {t.host}:{t.port} ·{" "}
-                    {t.tls.toUpperCase()}
-                  </span>
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      if (
-                        confirm(
-                          tr("Diesen Mailserver für alle Konten sperren?"),
-                        )
-                      )
-                        void run(async () => {
-                          await api(
-                            "/inbox/targets/" + t.id,
-                            undefined,
-                            "DELETE",
-                          );
-                          await refresh();
-                        });
-                    }}
-                  >
-                    {tr("Sperren")}
-                  </button>
-                </div>
-              ))}
-            </details>
-          )}
-        </section>
-      )}
-    </>
+      {view === "accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty}/>}
+      </main></div>
+    </div>
   );
 }
 
