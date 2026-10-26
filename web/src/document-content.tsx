@@ -37,15 +37,16 @@ export function DocumentContent({id,revision,initialOffset=0}:{id:string;revisio
       .then(v=>{if(!c.signal.aborted)setValue(v);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return ()=>c.abort();
   },[id,revision,offset]);
+  const characters=Array.from(value?.text??"");
   return <section className="lr-document" aria-label={tr("Dokumentinhalt")}>
     <header><strong>{tr("Inhaltsansicht")}</strong><span>{value?.reading?.format.toUpperCase()} · {tr("Abschnitt ab Zeichen")} {offset+1}</span></header>
     {error&&<p role="alert" className="error">{error}</p>}
     {!value&&!error&&<p role="status">{tr("Dokument wird auf dem Server gelesen …")}</p>}
     {value&&<>{value.coverage.pages_without_text?.length ? <p role="status">{tr("Ohne erkannten Text:")} {value.coverage.pages_without_text.join(", ")}</p>:null}
       {value.blocks.some(b=>b.method==="office")&&<p className="lr-reading-note">{tr("Lesefassung des gespeicherten Inhalts. Layout, Diagramme und Formeln werden nicht neu berechnet; Makros werden nicht ausgeführt.")}</p>}
-      {(value.blocks.length?value.blocks:[{start:offset,end:offset+value.text.length,location:{},method:"text"}]).map((b,i)=><article key={i}>
+      {(value.blocks.length?value.blocks:[{start:offset,end:offset+characters.length,location:{},method:"text"}]).map((b,i)=><article key={i}>
         <h3>{locationName(b.location)}{b.method==="ocr"&&<small> · OCR</small>}</h3>
-        {b.method==="office"?<ReadingBlock text={value.text.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset))} block={b}/>:<pre>{value.text.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset))}</pre>}
+        {b.method==="office"?<ReadingBlock text={characters.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset)).join("")} block={b}/>:<pre>{characters.slice(Math.max(0,b.start-offset),Math.max(0,b.end-offset)).join("")}</pre>}
       </article>)}
       <footer><button disabled={!history.length} onClick={()=>{setOffset(history[history.length-1]);setHistory(h=>h.slice(0,-1));}}>{tr("Voriger Abschnitt")}</button><span role="status">{tr(value.next_offset===null?"Ende des Dokuments":"Weiterer Inhalt verfügbar")}</span><button disabled={value.next_offset===null} onClick={()=>{setHistory(h=>[...h,offset]);setOffset(value.next_offset!);}}>{tr("Weiterlesen")}</button></footer>
     </>}
