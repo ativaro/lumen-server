@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Boxes, Clock3, Code2, Plus, Star, Wrench, Workflow } from "lucide-react";
+import { ArrowLeft, ArrowRight, Boxes, Clock3, Code2, Plus, Star, Upload, RefreshCw, Wrench, Workflow } from "lucide-react";
 import { api, states, type Task } from "./api";
 import { tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
@@ -38,7 +38,7 @@ export function CodeLibrary({initialId,initialRun,onSelect,onDirty,openTask,go}:
   const [rows,setRows]=useState<Entry[]>([]),[projects,setProjects]=useState<Project[]>([]),[next,setNext]=useState<number|null>(null),[entry,setEntry]=useState<Entry|null>(null);
   const [error,setError]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[creating,setCreating]=useState(false);
   const [selectedId,setSelectedId]=useState<string|null>(null);
-  const list=useRef<HTMLDivElement>(null),blockDrafts=useRef(new Map<string,BlockDraft>()),codeDrafts=useRef(new Map<string,CodeDraft>()),dirtyReporter=useRef(onDirty);
+  const templateFile=useRef<HTMLInputElement>(null),list=useRef<HTMLDivElement>(null),blockDrafts=useRef(new Map<string,BlockDraft>()),codeDrafts=useRef(new Map<string,CodeDraft>()),dirtyReporter=useRef(onDirty);
   dirtyReporter.current=onDirty;
   const draftDirty=useCallback((value:boolean)=>onDirty(value||blockDrafts.current.size>0||codeDrafts.current.size>0),[onDirty]);
   useEffect(()=>{const warn=(event:BeforeUnloadEvent)=>{if(blockDrafts.current.size||codeDrafts.current.size){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',warn);return()=>{window.removeEventListener('beforeunload',warn);blockDrafts.current.clear();codeDrafts.current.clear();dirtyReporter.current(false);};},[]);
@@ -99,9 +99,9 @@ export function CodeLibrary({initialId,initialRun,onSelect,onDirty,openTask,go}:
       </div>;})}</div></div>
       {selected&&<aside className="lc-selection"><small>{tr(entryName(selected))}</small><h2>{selected.title}</h2><p>{selected.description||tr("Noch keine Beschreibung")}</p><dl><dt>{tr("Projekt")}</dt><dd>{projectName(selected.project_id)}</dd><dt>{tr("Status")}</dt><dd>{tr(entryStatus(selected))}</dd></dl><div className="lc-actions"><button className="primary" onClick={()=>onSelect(selected.id)}>{tr("Öffnen")} <ArrowRight size={16}/></button><button disabled={busy} aria-pressed={selected.favorite} onClick={()=>void action(()=>favorite(selected))}><Star size={16} fill={selected.favorite?"currentColor":"none"}/>{tr(selected.favorite?"Favorit entfernen":"Als Favorit")}</button><CodeTrashAction key={selected.id} entry={selected} changed={()=>setRefresh(v=>v+1)}/></div></aside>}
       </div>
-      <div className="lc-actions">{next!==null&&<button disabled={busy||loading} onClick={()=>void action(async()=>{const controller=request.current;if(!controller||controller.signal.aborted)return;const result=await api<{items:Entry[];next:number|null}>("/code-library?"+filters+"&offset="+next,undefined,undefined,controller.signal);if(!controller.signal.aborted){setRows(old=>[...old,...result.items]);setNext(result.next);}})}>{tr("Weitere laden")}</button>}
-      <label className="lc-import">{tr("Vorlage importieren")}<input type="file" accept=".json" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void action(async()=>{if(file.size>2000000)throw new Error(tr("Vorlage ist zu groß."));const template=JSON.parse(await file.text());if(!template||typeof template!=="object"||Array.isArray(template))throw new Error(tr("Ungültige Lumen-Vorlage."));setImported(template);});}}/></label>
-      <button className="secondary" onClick={()=>setRefresh(v=>v+1)}>{tr("Aktualisieren")}</button></div>
+      <div className="lc-actions lc-collection-actions">{next!==null&&<button disabled={busy||loading} onClick={()=>void action(async()=>{const controller=request.current;if(!controller||controller.signal.aborted)return;const result=await api<{items:Entry[];next:number|null}>("/code-library?"+filters+"&offset="+next,undefined,undefined,controller.signal);if(!controller.signal.aborted){setRows(old=>[...old,...result.items]);setNext(result.next);}})}>{tr("Weitere laden")}</button>}
+      <button disabled={busy} onClick={()=>templateFile.current?.click()}><Upload size={16}/>{tr("Vorlage importieren")}</button><input hidden ref={templateFile} aria-label={tr("Vorlage auswählen")} type="file" accept=".json" disabled={busy} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file)void action(async()=>{if(file.size>2000000)throw new Error(tr("Vorlage ist zu groß."));const template=JSON.parse(await file.text());if(!template||typeof template!=="object"||Array.isArray(template))throw new Error(tr("Ungültige Lumen-Vorlage."));setImported(template);});}}/>
+      <button disabled={busy||loading} onClick={()=>setRefresh(v=>v+1)}><RefreshCw size={16}/>{tr("Aktualisieren")}</button></div>
     </div></div></>}
     {imported&&<TemplateReview value={imported} close={()=>setImported(null)} busy={busy} label={tr("Als eigenen Entwurf übernehmen")} confirm={()=>void action(async()=>{const created=await api<Entry>("/code-library/import",imported);setImported(null);onSelect(created.id);})}/>}
   </section>;

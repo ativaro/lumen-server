@@ -148,3 +148,52 @@ def test_unique_violation_rolls_back_savepoint_and_reconciles_exact_receipt(
     queued, jobs = snapshot(queued_task)
     assert queued is not changed
     assert len(jobs) == 1 and jobs[0]["args"] == args
+
+
+def test_dispatch_allows_async_queue_transaction_to_commit(queued_task, monkeypatch):
+    from contextlib import contextmanager
+    import psycopg
+    from server import routines, device_schedules, document_index, code_block_triggers, photo_previews
+
+    with connection() as db:
+        worker._dispatch_queue.configure_task(
+            "lumen.execute", connection=db, queueing_lock=queued_task["task_id"] + ":1"
+        ).defer(task_id=queued_task["task_id"], generation=1)
+    original_connection = worker.connection
+
+    @contextmanager
+    def bounded_connection():
+        with original_connection() as db:
+            db.execute("SET LOCAL lock_timeout='400ms'")
+            yield db
+
+    class Stopped(Exception):
+        pass
+
+    async def stop(*args):
+        raise Stopped()
+
+    monkeypatch.setattr(worker, "connection", bounded_connection)
+    monkeypatch.setattr(worker, "asyncio", SimpleNamespace(sleep=stop, to_thread=asyncio.to_thread))
+    monkeypatch.setattr(worker, "recover_expired", lambda db: None)
+    for module in (routines, device_schedules, code_block_triggers, photo_previews):
+        monkeypatch.setattr(module, "tick", lambda: None)
+    monkeypatch.setattr(document_index, "enqueue", lambda *args: None)
+
+    async def run():
+        async with await psycopg.AsyncConnection.connect(os.environ["LUMEN_DATABASE_URL"]) as locker:
+            await locker.execute("SELECT id FROM procrastinate_jobs FOR UPDATE")
+
+            async def commit():
+                await asyncio.sleep(0.05)
+                await locker.commit()
+
+            release = asyncio.create_task(commit())
+            try:
+                with pytest.raises(Stopped):
+                    await worker.dispatch()
+            finally:
+                await release
+
+    asyncio.run(run())
+    assert snapshot(queued_task)[0] is True

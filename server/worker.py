@@ -551,38 +551,42 @@ PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t
                 ORDER BY t.created,t.id FOR UPDATE OF o SKIP LOCKED LIMIT 20"""
 
 
+def _dispatch_pending():
+    with connection() as db:
+        db.execute(
+            "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
+            ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
+        )
+        db.execute("INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",('code-events-producer-enabled' if os.getenv('LUMEN_CODE_EVENTS','true')=='true' else 'code-events-producer-paused',))
+        db.execute(
+            "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
+        )
+        pending = db.execute(
+            PENDING_TASKS
+        ).fetchall()
+        for row in pending:
+            _enqueue(db, row)
+        recover_expired(db)
+        from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
+
+        cleanup_vault_unlocks(db)
+        if os.getenv('LUMEN_DOCUMENT_PREPARATION', 'true') == 'true':
+            from .document_index import enqueue
+            enqueue(db, _dispatch_queue)
+
+
 async def dispatch():
     storage_tick = 0
     runtime_cleanup = None
     while True:
-        with connection() as db:
-            db.execute(
-                "INSERT INTO service_health(name) VALUES ('worker'),(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",
-                ('photos-producer-enabled' if os.getenv('LUMEN_PHOTO_PREVIEWS', 'true')=='true' else 'photos-producer-paused',),
-            )
-            db.execute("INSERT INTO service_health(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET seen=now()",('code-events-producer-enabled' if os.getenv('LUMEN_CODE_EVENTS','true')=='true' else 'code-events-producer-paused',))
-            db.execute(
-                "UPDATE tasks SET state='interrupted',error='Die Frist für die Desktop-Übergabe ist abgelaufen.',revision=revision+1 WHERE state='waiting_device' AND expires<now()"
-            )
-            pending = db.execute(
-                PENDING_TASKS
-            ).fetchall()
-            for row in pending:
-                _enqueue(db, row)
-            recover_expired(db)
-            from .vault_remote_unlock import cleanup as cleanup_vault_unlocks
-
-            cleanup_vault_unlocks(db)
-            if os.getenv('LUMEN_DOCUMENT_PREPARATION', 'true') == 'true':
-                from .document_index import enqueue
-                enqueue(db, _dispatch_queue)
+        await asyncio.to_thread(_dispatch_pending)
         try:
             from .routines import tick
 
-            tick()
+            await asyncio.to_thread(tick)
             from .device_schedules import tick as device_tick
 
-            device_tick()
+            await asyncio.to_thread(device_tick)
             from .code_block_triggers import tick as block_tick
 
             await asyncio.to_thread(block_tick)

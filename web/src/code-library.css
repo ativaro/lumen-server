@@ -31,8 +31,7 @@
 .lc-row-meta { min-width:85px;max-width:140px;text-align:right;overflow-wrap:anywhere; }
 .lc-actions { display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-block:16px; }
 .lc-actions button,.lc-run button { padding:9px 12px; }
-.lc-import { display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap; }
-.lc-import input { width:215px;font-size:11px; }
+.lc-collection-actions { justify-content:flex-end; }
 .lc-page .lc-entry-title { font-family:inherit;font-weight:500;font-size:26px;margin-bottom:24px;overflow-wrap:anywhere; }
 .lc-detail-layout { display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,310px);gap:32px; }
 .lc-detail-layout label,.lc-dialog label { display:flex;flex-direction:column;gap:8px;font-size:12px;margin:16px 0; }

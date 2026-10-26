@@ -137,7 +137,7 @@ def dispatch_once(state):
         n
         for n in ast.parse((root / "server/worker.py").read_text()).body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and n.name in ("dispatch", "_enqueue", "_queue_receipt")
+        and n.name in ("dispatch", "_dispatch_pending", "_enqueue", "_queue_receipt")
         or isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id=="PENDING_TASKS" for t in n.targets)
     ]
     package = types.ModuleType("dispatch_audit")
@@ -161,7 +161,7 @@ def dispatch_once(state):
     namespace = dict(
         __name__="dispatch_audit.worker",
         __package__="dispatch_audit",
-        asyncio=types.SimpleNamespace(sleep=stop),
+        asyncio=types.SimpleNamespace(sleep=stop,to_thread=asyncio.to_thread),
         os=types.SimpleNamespace(getenv=lambda name, default=None: default),
         connection=lambda: DB(state),
         execute=Task(state),
