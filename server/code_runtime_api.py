@@ -175,7 +175,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
     lineage = None
 
     def check():
-        with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
+        with authorized(identity, user, kinds=('code','app') if preview else ('code',), lock=request.method != 'GET') as (db, _):
             if lineage is not None:
                 materials(db, identity, user, lineage=lineage)
 
@@ -199,7 +199,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
             with authorized(identity, user):
                 pass
             sessions = runtime(user['id'], identity, 'GET', 'engine/session')
-        with authorized(identity, user, kinds=('code','app') if preview else ('code',)) as (db, _):
+        with authorized(identity, user, kinds=('code','app') if preview else ('code',), lock=request.method != 'GET') as (db, _):
             if path=='engine/session' and request.method=='POST' and db.execute('''SELECT 1 FROM code_native_turns n
                 JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
                 raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
