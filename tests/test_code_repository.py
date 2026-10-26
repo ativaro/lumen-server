@@ -42,11 +42,19 @@ def test_folder_import_cannot_extract_through_a_link(repository, tmp_path):
 @pytest.fixture
 def repository(tmp_path):
     # Only synthetic Git trees run locally; production must provide the isolated runner.
-    def execute(args, cwd, *, adopt=False, env=None):
+    def execute(args, cwd, *, env=None):
         environment = {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG')}
         environment.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_TERMINAL_PROMPT='0')
         return subprocess.run(args, cwd=cwd, env={**environment, **(env or {})}, check=True, capture_output=True).stdout
-    return Repository(tmp_path / 'project', execute=execute)
+    def stream(args,cwd,*,env=None):
+        with subprocess.Popen(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={**os.environ,**(env or {})}) as child:
+            try:
+                while chunk:=child.stdout.read1(65536):yield chunk
+            finally:
+                child.stdout.close()
+                if child.poll() is None:child.terminate()
+                child.wait()
+    return Repository(tmp_path / 'project', execute=execute,stream=stream)
 
 
 def test_real_project_keeps_large_files_assets_and_template_configuration(repository):
@@ -129,7 +137,7 @@ def test_review_contains_untracked_files_and_rejects_a_changed_tree(repository):
     head = repo.head()
     repo.write('new.txt', [b'reviewed\n'], expected=None)
     reviewed = repo.tree()
-    assert '+reviewed' in repo.diff(reviewed)
+    assert '+reviewed' in repo.diff(reviewed)['output']
     repo.write('later.txt', [b'not reviewed\n'], expected=None)
     with pytest.raises(HTTPException) as error:
         repo.apply(head, reviewed)
@@ -174,12 +182,12 @@ def test_database_owned_head_can_fail_without_publishing_a_git_object(repository
     repo = repository
     initial = repo.create()
     repo.write('reviewed.txt', [b'new source'], expected=None)
-    request = Repository(repo.root, execute=repo.execute, saved_head=initial)
+    request = Repository(repo.root, execute=repo.execute, stream=repo.stream,saved_head=initial)
     result = request.apply(initial, request.tree())
     assert result != initial
     assert repo.head() == initial
     assert request.head() == initial
-    published = Repository(repo.root, execute=repo.execute, saved_head=result)
+    published = Repository(repo.root, execute=repo.execute, stream=repo.stream,saved_head=result)
     assert not published.changes()
 
 

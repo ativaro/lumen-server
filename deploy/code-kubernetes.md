@@ -56,3 +56,27 @@ werden nicht als über einen Serverneustart hinweg fortgesetzt dargestellt. Beim
 Archivieren eines Projekts werden dessen Prozesse beendet. Ein Restore muss App-
 Daten und Datenbankschema konsistent wiederherstellen; ein alter Worker darf keine
 neuen nativen Code-Aufträge übernehmen. Die bestehenden Release-/Rückwegregeln gelten.
+
+Prozessausgaben liegen ausschließlich im Projekt-PVC unter `jobs/build` und
+`jobs/plan`, getrennt von Projektdateien und Gesprächsprofilen. Pro Ausführungscontainer
+werden standardmäßig insgesamt 16 MiB Ausgaben/Metadaten vorgehalten. Beim Erreichen
+des Betreiberbudgets werden alte beendete Protokolle entfernt und aktive Ausgaben
+rotiert; der Prozess läuft weiter. Leser erhalten einen ausdrücklichen Hinweis auf
+verworfene ältere Ausgaben. Es entsteht keine zweite Controller-Kopie. Alte beendete
+Protokolle werden nach sieben Tagen entfernt; laufende Prozesse bleiben erhalten.
+`LUMEN_CODE_LOG_BYTES` und `LUMEN_CODE_LOG_RETENTION_DAYS` steuern diese Aufbewahrung.
+Die Liveansicht hält nur das jüngste Fenster im Browser; das aufbewahrte Protokoll
+ist herunterladbar. Projektdateien werden dadurch weder begrenzt noch gekürzt.
+
+`/tmp` ist in Projektpods auf 64 MiB beschränkt; Requests/Limits für
+`ephemeral-storage` gehören in jede Containerressource. Der CSI-Protokollspool ist
+kein Node-Systemspool. Zusätzlich normale Überwachungsjobs und Rolloutreserven im
+Namespacebudget berücksichtigen, nicht nur die momentan laufenden Pods.
+
+Git-Diffs werden in Abschnitten gelesen und können als vollständiger Patch gestreamt
+werden. Es wird kein vollständiger projektbestimmter Diff im Controller gesammelt.
+Git-Vorgänge lassen sich separat abbrechen; Prozessgruppen werden beendet und
+private Dateien bleiben erhalten. `LUMEN_CODE_GIT_MEMORY_BYTES` begrenzt den Heap des
+Git-Kindprozesses (Standard 128 MiB), nicht Dateigröße oder Projektumfang. Die
+Controllerkapazität muss dazu passen; bei großen Rechenaufgaben Betreiberkapazität
+anpassen. Benutzer-/Systemkonfiguration und Hooks werden weiterhin nicht geladen.

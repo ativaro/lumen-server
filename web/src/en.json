@@ -4689,7 +4689,6 @@
   "Blatt": "Sheet",
   "Budget je Nutzer": "Budget per user",
   "Das Original bleibt in Drive. Verweise übernehmen keine zusätzlichen Zugriffsrechte.": "The original stays in Drive. References do not grant additional access.",
-  "Datei": "File",
   "Dateien kopiert.": "files copied.",
   "Datenbankindizes benötigen zusätzlichen Speicher. Originale bleiben unverändert.": "Database indexes need additional space. Originals remain unchanged.",
   "Die PDF ist zu groß.": "The PDF is too large.",
@@ -4767,5 +4766,11 @@
   "Oben (%)": "Top (%)",
   "Breite (%)": "Width (%)",
   "Höhe (%)": "Height (%)",
-  "Bereich schwärzen": "Redact area"
+  "Bereich schwärzen": "Redact area",
+  "Vorheriger Abschnitt": "Previous section",
+  "Nächster Abschnitt": "Next section",
+  "Vollständigen Diff herunterladen": "Download complete diff",
+  "Die Liveansicht zeigt die jüngste Ausgabe.": "The live view shows recent output.",
+  "Aufbewahrtes Protokoll herunterladen": "Download retained log",
+  "Git-Vorgang abbrechen": "Cancel Git operation"
 }

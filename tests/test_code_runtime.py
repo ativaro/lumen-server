@@ -82,6 +82,33 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual((self.repo.working/'heartbeat').read_bytes(),before)
         self.assertIsNone(self.projects.job(self.repo,separate)['process'].poll())
 
+    def test_noisy_output_uses_one_bounded_pvc_spool_and_retains_running_jobs(self):
+        import time
+        from code_workload_client import request
+        previous=os.environ.get('LUMEN_CODE_LOG_BYTES')
+        os.environ['LUMEN_CODE_LOG_BYTES']='65536'
+        try:
+            identity=self.projects.run(self.repo,"python -u -c 'import sys; exec(\"while True: sys.stdout.write(\\\"noise\\\"*2000);sys.stdout.flush()\")'")
+            job=self.projects.job(self.repo,identity);box=job['process'].box
+            deadline=time.monotonic()+5
+            while True:
+                value=request(box,'GET','/jobs/'+identity+'?offset=0')
+                if value['skipped']>0:break
+                if time.monotonic()>deadline:self.fail('Output was not rotated')
+                time.sleep(.05)
+            self.projects.stop(job['process'])
+            files=list((self.repo.root/'jobs'/'build').glob('*.log'))
+            self.assertEqual(files,[job['path']])
+            self.assertLessEqual(sum(path.stat().st_size for path in files),65536)
+            self.assertTrue(job['path'].is_relative_to(self.repo.root))
+            with self.assertRaises(urllib.error.HTTPError) as denied:request(box,'POST','/retention',{'cutoff':time.time()+1})
+            self.assertEqual(denied.exception.code,403);denied.exception.close()
+            request(box,'POST','/retention',{'cutoff':time.time()+1},trusted=True)
+            self.assertFalse(job['path'].exists())
+        finally:
+            if previous is None:os.environ.pop('LUMEN_CODE_LOG_BYTES',None)
+            else:os.environ['LUMEN_CODE_LOG_BYTES']=previous
+
     def test_git_binary_assets_and_apply(self):
         head = self.repo.head()
         self.repo.write('assets/test.bin', [bytes(range(256)) * 4096], expected=None)
@@ -147,6 +174,8 @@ class RuntimeTests(unittest.TestCase):
                 try:
                     with urllib.request.urlopen(urllib.request.Request(url, headers={'Authorization': 'Bearer ' + server.token}), timeout=2) as response:
                         self.assertEqual(response.read(), b'Complete API fixture')
+                    from code_workload_client import request
+                    self.assertTrue(request(self.projects.workload(self.repo),'GET','/ready?port='+str(ports['API_PORT']))['ready'])
                     break
                 except urllib.error.HTTPError:
                     if time.monotonic() > deadline: raise

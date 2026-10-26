@@ -26,6 +26,7 @@ def main():
     try:
         while True:
             value=request('GET',path+'?offset='+str(offset));offset=value['offset']
+            if value['skipped']:sys.stdout.buffer.write(b'[Older process output rotated by the storage budget.]\n')
             sys.stdout.buffer.write(base64.b64decode(value['output']));sys.stdout.buffer.flush()
             if value['exit_code'] is not None and not value['more']:return value['exit_code']
             time.sleep(.1)

@@ -25,7 +25,7 @@ def request(owner, identity, method, path, value=None):
     try:
         with client() as http:
             headers = {}
-            if path != 'create':
+            if path not in ('create','cancel-git'):
                 from .db import connection
                 with connection(owner) as db:
                     project = db.execute('SELECT head FROM code_native_projects WHERE entry_id=%s', (identity,)).fetchone()

@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 import urllib.request
-from urllib.error import URLError
+from urllib.error import HTTPError
 
 
 def request(box, method, path, value=None, *, trusted=False):
@@ -27,15 +27,26 @@ class Process:
     def poll(self):
         with self.lock:
             if self.code is not None:return self.code
-            value=request(self.box,'GET','/jobs/'+self.identity+'?offset='+str(self.offset))
-            self.more=value['more'];self.offset=value['offset'];self.log.write(base64.b64decode(value['output']));self.log.flush()
+            query='?status=1' if self.log is None else '?offset='+str(self.offset)
+            try:value=request(self.box,'GET','/jobs/'+self.identity+query)
+            except HTTPError as error:
+                if error.code not in (404,410):raise
+                error.close();self.code=0;return self.code
+            self.more=value['more'];self.offset=value['offset']
+            if self.log is not None:
+                if value['skipped']:self.log.write(b'[Older process output rotated by the storage budget.]\n')
+                self.log.write(base64.b64decode(value['output']));self.log.flush()
             if not value['more']:
                 self.code=value['exit_code']
-                if self.code is not None and self.close_log:self.log.close()
+                if self.code is not None and self.close_log and self.log is not None:self.log.close()
             return self.code
 
     def terminate(self):
-        request(self.box,'DELETE','/jobs/'+self.identity)
+        if self.code is not None:return
+        try:request(self.box,'DELETE','/jobs/'+self.identity)
+        except HTTPError as error:
+            if error.code not in (404,410):raise
+            error.close();self.code=0
 
     kill=terminate
 

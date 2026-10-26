@@ -64,7 +64,7 @@ class Containers:
     def labels(self, root):
         import hashlib
         return {'app.kubernetes.io/managed-by': 'lumen-code', 'lumen-installation': self.owner,
-                'lumen-project': hashlib.sha256(str(root).encode()).hexdigest()[:32]}
+                'lumen-project': hashlib.sha256((self.owner+'\0'+str(root)).encode()).hexdigest()[:32]}
 
     def cleanup(self, root=None):
         labels=self.labels(root) if root is not None else {'app.kubernetes.io/managed-by':'lumen-code','lumen-installation':self.owner}
@@ -111,7 +111,7 @@ class Containers:
         root = Path(root)
         if not root.resolve().is_relative_to(self.root):raise ValueError('Foreign project root')
         items = [(root/'working', mode == 'plan')]
-        items += [(Path(profile), False)] if profile is not None else [(root/'shell-home', False), (root/'shell-tmp', False)]
+        items += [(Path(profile), False)] if profile is not None else [(root/'shell-home', False), (root/'shell-tmp', False),(root/'jobs'/mode,False)]
         result = []
         for path, read_only in items:
             if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
@@ -140,8 +140,8 @@ class Containers:
             spec = dict(Image=self.image, User='10001:10001', WorkingDir=str(Path(root)/'working'),
                 Entrypoint=args, Cmd=[], Env=[key+'='+str(value) for key,value in env.items()], Labels=labels,
                 HostConfig=dict(NetworkMode=network, ReadonlyRootfs=True, CapDrop=['ALL'],
-                    SecurityOpt=['no-new-privileges:true'], Init=True, PidsLimit=int(os.environ.get('LUMEN_CODE_PIDS','4096')),
-                    Tmpfs={'/tmp': 'rw,nosuid,nodev,mode=1777'}, Mounts=[]))
+                    SecurityOpt=['no-new-privileges:true'], Init=True, LogConfig={'Type':'json-file','Config':{'max-size':'10m','max-file':'2'}}, PidsLimit=int(os.environ.get('LUMEN_CODE_PIDS','4096')),
+                    Tmpfs={'/tmp': 'rw,nosuid,nodev,mode=1777,size=64m'}, Mounts=[]))
             for target, subpath, read_only in mounts:
                 mount = dict(Type='volume' if self.volume else 'bind', Source=self.volume or str(Path(self.storage)/Path(target).relative_to(self.storage_root)), Target=target, ReadOnly=read_only)
                 if self.volume:mount['VolumeOptions'] = {'Subpath': subpath, 'NoCopy': True}
@@ -165,7 +165,10 @@ class Containers:
                     'securityContext':{'allowPrivilegeEscalation':False,'readOnlyRootFilesystem':True,'capabilities':{'drop':['ALL']}},
                     'resources':json.loads(os.environ.get('LUMEN_CODE_RESOURCES','{}')).get('engine' if profile is not None else mode,{}),
                     'volumeMounts':[{'name':'projects','mountPath':target,'subPath':subpath,'readOnly':read_only} for target,subpath,read_only in mounts]+[{'name':'tmp','mountPath':'/tmp'}]}],
-                'volumes':[{'name':'projects','persistentVolumeClaim':{'claimName':os.environ['LUMEN_CODE_PVC']}},{'name':'tmp','emptyDir':{}}]}}
+                'volumes':[{'name':'projects','persistentVolumeClaim':{'claimName':os.environ['LUMEN_CODE_PVC']}},{'name':'tmp','emptyDir':{'sizeLimit':'64Mi'}}]}}
+            resources=spec['spec']['containers'][0]['resources']
+            resources.setdefault('requests',{}).setdefault('ephemeral-storage','16Mi')
+            resources.setdefault('limits',{}).setdefault('ephemeral-storage','128Mi')
             if secret := os.environ.get('LUMEN_CODE_IMAGE_PULL_SECRET'):spec['spec']['imagePullSecrets']=[{'name':secret}]
             if node := os.environ.get('LUMEN_CODE_NODE_NAME'):
                 spec['spec']['affinity']={'nodeAffinity':{'requiredDuringSchedulingIgnoredDuringExecution':{'nodeSelectorTerms':[{'matchFields':[{'key':'metadata.name','operator':'In','values':[node]}]}]}}}

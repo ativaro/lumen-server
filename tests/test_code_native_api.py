@@ -28,6 +28,8 @@ def test_complete_project_edit_session_and_explicit_apply(isolated_database):
     foreign, _ = account()
     entry = client.post('/api/code-library', json={'kind': 'code', 'title': 'Synthetic native app'}).json()
     base = '/api/code-library/' + entry['id'] + '/runtime'
+    assert foreign.post(base+'/cancel-git',json={}).status_code in (403,404)
+    assert client.post(base+'/cancel-git',json={}).status_code==200
     response = client.post(base + '/create', json={'entry_revision': entry['revision']})
     assert response.status_code == 200, response.text
     original = response.json()['head']
@@ -43,6 +45,8 @@ def test_complete_project_edit_session_and_explicit_apply(isolated_database):
     assert client.get(base + '/status').json()['head'] == original
     diff = client.get(base + '/diff').json()
     assert diff['head'] == original and '.env.example' in diff['output']
+    patch=client.get(base+'/patch',params={'tree':diff['tree'],'head':diff['head']})
+    assert patch.status_code==200 and patch.text==diff['output']
     applied = client.post(base + '/apply', json={'head': original, 'tree': diff['tree']})
     assert applied.status_code == 200, applied.text
     assert applied.json()['head'] != original

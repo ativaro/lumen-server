@@ -24,11 +24,12 @@ def relative(value):
 
 
 class Repository:
-    def __init__(self, root, *, execute, saved_head=None):
+    def __init__(self, root, *, execute, stream, saved_head=None):
         self.root = Path(root)
         self.saved = self.root / 'saved'
         self.working = self.root / 'working'
         self.execute = execute
+        self.stream = stream
         self.saved_head = saved_head
 
     @contextmanager
@@ -44,11 +45,11 @@ class Repository:
         finally:
             os.close(descriptor)
 
-    def git(self, folder, *args, adopt=False, index=None):
+    def git(self, folder, *args, index=None):
         return self.execute(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
                              '-c', 'user.name=Lumen', '-c', 'user.email=code@lumen.invalid',
                              '--git-dir=' + str(self.saved), '--work-tree=' + str(self.working),
-                             *args], folder, adopt=True, **({'env': {'GIT_INDEX_FILE': str(index)}} if index else {}))
+                             *args], folder, **({'env': {'GIT_INDEX_FILE': str(index)}} if index else {}))
 
     def create(self, remote=None, *, archive=None):
         if remote:
@@ -75,10 +76,10 @@ class Repository:
                 folder.mkdir(mode=0o700)
             if remote:
                 self.execute(['git', '-c', 'core.hooksPath=/dev/null', 'clone', '--', remote, str(self.working)],
-                             self.root, adopt=True)
+                             self.root)
             if archive is not None:
                 self.unpack(archive)
-            self.execute(['git', 'init', '--bare', '--initial-branch=lumen', str(self.saved)], self.root, adopt=True)
+            self.execute(['git', 'init', '--bare', '--initial-branch=lumen', str(self.saved)], self.root)
             self.git(self.working, 'read-tree', '--empty')
             self.git(self.working, 'add', '--all')
             tree = self.git(self.working, 'write-tree').decode().strip()
@@ -247,12 +248,28 @@ class Repository:
             temporary.unlink(missing_ok=True)
 
     def changes(self):
-        return self.git(self.working, 'diff', '--name-status', self.head(), self.tree(), '--').decode()
+        saved_tree=self.git(self.saved,'rev-parse',self.head()+'^{tree}').decode().strip()
+        return saved_tree!=self.tree()
 
-    def diff(self, tree):
-        if not isinstance(tree, str) or not __import__('re').fullmatch('[0-9a-f]{40,64}', tree):
-            raise HTTPException(422, 'Ungültige Prüffassung.')
-        return self.git(self.working, 'diff', '--no-ext-diff', '--no-textconv', self.head(), tree, '--').decode(errors='replace')
+    def diff_stream(self,tree):
+        if not isinstance(tree,str) or not __import__('re').fullmatch('[0-9a-f]{40,64}',tree):
+            raise HTTPException(422,'Ungültige Prüffassung.')
+        return self.stream(['git','--git-dir='+str(self.saved),'--work-tree='+str(self.working),
+            'diff','--no-ext-diff','--no-textconv',self.head(),tree,'--'],self.working)
+
+    def diff(self,tree,*,offset=0):
+        if offset<0:raise HTTPException(422,'Ungültige Diff-Position.')
+        stream=self.diff_stream(tree);position=0;output=bytearray();limit=65536
+        try:
+            for chunk in stream:
+                following=position+len(chunk)
+                if following>offset:output.extend(chunk[max(0,offset-position):])
+                position=following
+                if len(output)>limit:break
+            more=len(output)>limit
+            return dict(output=bytes(output[:limit]).decode(errors='replace'),offset=offset,
+                next=offset+limit if more else None)
+        finally:stream.close()
 
     def apply(self, expected_head, expected_tree=None):
         with self.locked():

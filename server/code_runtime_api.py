@@ -52,6 +52,11 @@ def create(identity: UUID, body: Create, user=Depends(principal)):
         return result
 
 
+@router.post('/{identity}/runtime/cancel-git')
+def cancel_git(identity:UUID,user=Depends(principal)):
+    with authorized(identity,user):return runtime(user['id'],identity,'POST','cancel-git',{})
+
+
 @router.post('/{identity}/runtime/open')
 def open_project(identity: UUID, body: Open, user=Depends(principal)):
     with authorized(identity, user):
@@ -113,7 +118,7 @@ def apply(identity: UUID, body: Apply, user=Depends(principal)):
 async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(principal)):
     root = path.split('/')[0]
     preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
-    if root not in ('tree', 'file', 'status', 'diff', 'engine', 'jobs', 'ports', 'export') and not preview:
+    if root not in ('tree', 'file', 'status', 'diff', 'patch', 'engine', 'jobs', 'ports', 'export') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
     session = None
     if root == 'engine':

@@ -6,9 +6,11 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import threading
+from code_job_output import Output
 
 
 class Jobs:
@@ -16,9 +18,10 @@ class Jobs:
         self.items = {}
         self.lock = threading.RLock()
         self.policy=json.loads(os.environ['LUMEN_CODE_WORKLOAD_POLICY'])
-        self.logs = Path('/tmp/lumen-jobs');self.logs.mkdir(mode=0o700, exist_ok=True)
+        self.logs=Path(os.environ['LUMEN_CODE_LOG_DIRECTORY'])
+        self.output=Output(self.logs,os.environ.get('LUMEN_CODE_LOG_BYTES','16777216'),self.items,self.lock)
 
-    def start(self, command, directory, *, stream=False):
+    def start(self, command, directory, *, stream=False, exposed=False):
         root = Path(os.environ['LUMEN_CODE_DIRECTORY']).resolve(strict=True)
         cwd = Path(directory).resolve(strict=True)
         if not cwd.is_relative_to(root):raise ValueError('Foreign command directory')
@@ -29,23 +32,34 @@ class Jobs:
         env = dict(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
             LUMEN_CODE_DIRECTORY=str(root), LUMEN_CODE_MODE=os.environ['LUMEN_CODE_MODE'],
             LUMEN_CODE_PORTS=json.dumps(ports), LUMEN_CODE_CONNECT_PORTS=json.dumps(connect), PORT=str(ports['PORT']))
-        with self.lock, path.open('wb', buffering=0) as log:
-            process = subprocess.Popen([sys.executable, '/runner/code_job.py', '-c', command],
-                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if stream else log, stderr=log, start_new_session=True)
-            self.items[identity] = dict(command=command, process=process, path=None if stream else path)
+        metadata=len(command.encode())+256
+        self.output.reserve(metadata)
+        with self.lock:
+            path=path.with_suffix('.log');path.touch(mode=0o600)
+            try:
+                process=subprocess.Popen([sys.executable,'/runner/code_job.py','-c',command],cwd=cwd,env=env,
+                    stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE if stream else subprocess.STDOUT,start_new_session=True)
+            except BaseException:
+                self.output.metadata-=metadata;path.unlink(missing_ok=True);raise
+            self.items[identity]=dict(command=command,process=process,path=path,stream=stream,
+                stored=0,total=0,base=0,metadata=metadata,exposed=exposed)
+            pipe=process.stderr if stream else process.stdout
+            pump=threading.Thread(target=self.output.pump,args=(identity,pipe),daemon=True)
+            self.items[identity]['pump']=pump;pump.start()
         return identity
 
     def stop(self, identity):
         value = self.items[identity]
         process = value['process']
-        if process.poll() is not None:return
+        if process.poll() is not None:
+            value['pump'].join();return
         process.terminate()
         try:process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             try:os.killpg(process.pid,signal.SIGKILL)
             except ProcessLookupError:pass
             process.wait()
-
+        value['pump'].join()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -63,10 +77,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not trusted:self.send_error(403);return
                 self.server.jobs.policy=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 value=dict(ready=True)
+            elif parts==['retention'] and self.command=='POST':
+                if not trusted:self.send_error(403);return
+                payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                self.server.jobs.output.prune(payload['cutoff']);value=dict(ready=True)
             elif len(parts)>=2 and parts[0]=='preview':
                 from code_preview_runtime import serve
                 from urllib.parse import urlsplit
-                return serve(self,None,urlsplit(self.path),local_port=int(parts[1]))
+                port=int(parts[1])
+                if port not in self.server.jobs.policy['ports'].values():self.send_error(404);return
+                return serve(self,None,urlsplit(self.path),local_port=port)
             if parts == ['stream'] and self.command=='POST':
                 payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 identity=self.server.jobs.start(payload['command'],payload['directory'],stream=True)
@@ -79,11 +99,20 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     process.stdout.close();self.server.jobs.stop(identity)
                 return
-            if parts==['policy'] and trusted:pass
+            if parts in (['policy'],['retention']) and trusted:pass
+            elif parts==['ready']:
+                from urllib.parse import urlsplit,parse_qs
+                port=int(parse_qs(urlsplit(self.path).query)['port'][0])
+                if port not in self.server.jobs.policy['ports'].values():self.send_error(404);return
+                with socket.socket() as probe:
+                    probe.settimeout(1);value=dict(ready=probe.connect_ex(('127.0.0.1',port))==0)
             elif parts == ['health']:value = dict(ready=True)
+            elif parts==['jobs'] and self.command=='GET':
+                with self.server.jobs.lock:
+                    value=dict(items=[dict(id=identity,command=v['command'],exit_code=v['process'].poll()) for identity,v in self.server.jobs.items.items() if v['exposed']])
             elif parts == ['jobs'] and self.command == 'POST':
                 payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                identity = self.server.jobs.start(payload['command'],payload['directory'])
+                identity = self.server.jobs.start(payload['command'],payload['directory'],exposed=trusted)
                 value = dict(id=identity)
             elif len(parts)==2 and parts[0]=='jobs' and parts[1] in self.server.jobs.items:
                 identity=parts[1];job=self.server.jobs.items[identity]
@@ -91,15 +120,16 @@ class Handler(BaseHTTPRequestHandler):
                 from urllib.parse import parse_qs, urlsplit
                 offset=int(parse_qs(urlsplit(self.path).query).get('offset',['0'])[0])
                 if offset<0:raise ValueError('Negative offset')
-                if job['path'] is None:
-                    value=dict(id=identity,exit_code=job['process'].poll(),output='',offset=0,more=False)
-                else:
-                    with job['path'].open('rb') as log:
-                        log.seek(offset);output=log.read(65536)
-                        value=dict(id=identity,exit_code=job['process'].poll(),output=base64.b64encode(output).decode(),offset=log.tell(),more=log.tell()<os.fstat(log.fileno()).st_size)
+                status_only='status' in parse_qs(urlsplit(self.path).query)
+                data,following,more,skipped=(b'',offset,False,0) if status_only else self.server.jobs.output.read(identity,offset)
+                code=job['process'].poll()
+                if code is not None and job['pump'].is_alive() and not status_only:more=True
+                value=dict(id=identity,exit_code=code,output=base64.b64encode(data).decode(),offset=following,more=more,skipped=skipped)
             else:self.send_error(404);return
             raw=json.dumps(value).encode();self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
-        except (KeyError,ValueError,TypeError):self.send_error(422)
+        except KeyError:self.send_error(410,'Process output is no longer retained')
+        except (ValueError,TypeError):self.send_error(422)
+        except RuntimeError:self.send_error(503,'Process output capacity is occupied')
 
     def chunks(self):
         if self.headers.get('Transfer-Encoding','').lower()=='chunked':

@@ -23,11 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
+    from . import code_git
     from .code_repository import Repository
     from .code_containers import Containers
     from .code_workload_client import Process, Relay, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
+    import code_git
     from code_repository import Repository
     from code_containers import Containers
     from code_workload_client import Process, Relay, request as workload_request
@@ -54,6 +56,8 @@ class Projects:
         self.lock = threading.RLock()
         self.boxes = {}
         self.control = None
+        self.git_processes={}
+        self.last_output_cleanup=0
 
     def containers(self):
         if self.control is None:self.control = Containers(self.root)
@@ -67,12 +71,13 @@ class Projects:
         controller_token=secrets.token_urlsafe(32)
         environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8',
             'LUMEN_CODE_DIRECTORY':str(repo.working),'LUMEN_CODE_MODE':mode,
+            'LUMEN_CODE_LOG_DIRECTORY':str(repo.root/'jobs'/mode),'LUMEN_CODE_LOG_BYTES':os.environ.get('LUMEN_CODE_LOG_BYTES','16777216'),
             'LUMEN_CODE_WORKLOAD_TOKEN':token,'LUMEN_CODE_WORKLOAD_CONTROLLER_TOKEN':controller_token,
             'LUMEN_CODE_CONNECT_PORTS':json.dumps(self.scope(repo)['connect_ports']),
             'LUMEN_CODE_WORKLOAD_POLICY':json.dumps(dict(ports=self.scope(repo)['ports'],connect=self.scope(repo)['connect_ports']))}
         container=self.containers().create(repo.root,
             ['/usr/local/bin/python','/runner/code_workload.py'],environment,mode=mode)
-        box=dict(container=container,token=token,controller_token=controller_token)
+        box=dict(container=container,token=token,controller_token=controller_token,mode=mode)
         self.boxes[key]=box
         deadline=time.monotonic()+30
         while container.poll() is None and time.monotonic()<deadline:
@@ -136,9 +141,10 @@ class Projects:
     def reconcile(self, stop):
         stopped = {str(self.project(actor, identity).root) for actor,identity in stop}
         with self.lock:
-            for root in set(self.engines) | set(self.jobs) | set(self.scopes) | {key[0] for key in self.boxes}:
+            for root in set(self.engines) | set(self.jobs) | set(self.scopes) | {key[0] for key in self.boxes} | set(self.git_processes):
                 if root not in stopped:
                     continue
+                self.cancel_git(root)
                 if engine := self.engines.pop(root, None):
                     self.stop_engine(engine)
                     self.allocated_ports.discard(engine['port'])
@@ -210,19 +216,17 @@ class Projects:
             raise HTTPException(409, 'Das Projektverzeichnis wurde ersetzt.')
         if saved_head is not None and not __import__('re').fullmatch('[0-9a-f]{40,64}', saved_head):
             raise HTTPException(422, 'Ungültige gespeicherte Fassung.')
-        return Repository(folder, execute=self.execute, saved_head=saved_head)
+        return Repository(folder, execute=self.execute, stream=self.git_stream, saved_head=saved_head)
 
-    def execute(self, args, cwd, *, adopt=False, env=None):
-        # Only controller-authored Git commands use the private bare store. User .git
-        # configuration is never loaded; project commands run in workload containers.
-        environment={'PATH':'/usr/local/bin:/usr/bin:/bin','LANG':'C.UTF-8','HOME':'/nonexistent',
-            'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':'/dev/null','GIT_TERMINAL_PROMPT':'0',
-            **(env or {})}
-        process=subprocess.run([args[0],'-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false',
-            '-c','protocol.allow=never','-c','protocol.https.allow=always',*args[1:]],cwd=cwd,
-            env=environment,stdin=subprocess.DEVNULL,capture_output=True)
-        if process.returncode:raise HTTPException(409,'Der Git-Vorgang wurde nicht abgeschlossen.')
-        return process.stdout
+    def execute(self,args,cwd,*,env=None):
+        return code_git.execute(self,args,cwd,env=env)
+
+    def git_stream(self,args,cwd,*,env=None):
+        return code_git.stream(self,args,cwd,env=env)
+
+    def cancel_git(self,root):
+        with self.lock:
+            for child in list(self.git_processes.get(str(root),())):code_git.stop(child)
 
     def stop_engine(self, engine):
         engine['process'].terminate()
@@ -357,22 +361,17 @@ class Projects:
         engine = self.scope(repo)
         if engine['mode'] != 'build':
             raise HTTPException(403, 'Zum Ausführen von Projektbefehlen bitte Bauen wählen.')
-        for current in self.jobs.get(str(repo.root), {}).values():
-            if current['command'] == command and current['process'].poll() is None:
-                return current['id']
-        identity = secrets.token_hex(16)
-        logs = repo.root / 'jobs'
-        logs.mkdir(mode=0o700, exist_ok=True)
-        path = logs / (identity + '.log')
-        log=path.open('ab',buffering=0)
         box=self.workload(repo)
-        try:
-            value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working),
-                ports=engine['ports'],connect=engine['connect_ports']))
-            process=Process(box,value['id'],log,close_log=True)
-        except BaseException:log.close();raise
-        value = dict(id=identity, command=command, process=process, path=path)
-        self.jobs.setdefault(str(repo.root), {})[identity] = value
+        listing=workload_request(box,'GET','/jobs')['items']
+        retained={v['id'] for v in listing}
+        cached=self.jobs.setdefault(str(repo.root),{})
+        for identity in list(cached):
+            if identity not in retained:del cached[identity]
+        for current in listing:
+            if current['command']==command and current['exit_code'] is None:return current['id']
+        value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working)),trusted=True)
+        identity=value['id']
+        cached[identity]=dict(id=identity,process=Process(box,identity,None),path=repo.root/'jobs'/'build'/(identity+'.log'))
         return identity
 
     def job(self, repo, identity):
@@ -456,11 +455,21 @@ class Handler(BaseHTTPRequestHandler):
             self.server.projects.reconcile(json.loads(b''.join(self.chunks()))['stop'])
             return self.json(200, dict(ready=True))
         if parts == ['health']:
+            projects=self.server.projects
+            if time.monotonic()-projects.last_output_cleanup>3600:
+                projects.last_output_cleanup=time.monotonic()
+                cutoff=time.time()-int(os.environ.get('LUMEN_CODE_LOG_RETENTION_DAYS','7'))*86400
+                for box in list(projects.boxes.values()):
+                    if box['container'].poll() is None:workload_request(box,'POST','/retention',dict(cutoff=cutoff),trusted=True)
+                for path in projects.root.glob('*/*/jobs/*/*.log'):
+                    if path.stat().st_mtime<cutoff and (str(path.parents[2]),path.parent.name) not in projects.boxes:path.unlink(missing_ok=True)
             return self.json(200, dict(ready=True, isolated_projects=True))
         if len(parts) < 4 or parts[0] != 'projects':
             return self.json(404, dict(detail='Projekt nicht gefunden.'))
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
+        if action=='cancel-git' and self.command=='POST':
+            self.server.projects.cancel_git(repo.root);return self.json(200,dict(cancelled=True))
         query = urllib.parse.parse_qs(url.query)
         if (action=='file' and self.command=='PUT' or action in ('ports','apply') and self.command=='POST') and self.server.projects.scope(repo)['mode']=='plan':
             raise HTTPException(403,'Zum Ändern von Projektdateien oder Verbindungen bitte Bauen wählen.')
@@ -486,9 +495,8 @@ class Handler(BaseHTTPRequestHandler):
             if payload.get('command'):
                 return self.json(200, dict(id=self.server.projects.run(repo, payload['command'])))
             scope = self.server.projects.scope(repo)
-            with socket.socket() as handle:
-                if handle.connect_ex((self.server.projects.address(repo), scope['preview_port'])) == 0:
-                    return self.json(200, dict(ready=True))
+            if workload_request(self.server.projects.workload(repo),'GET','/ready?port='+str(scope['preview_port']))['ready']:
+                return self.json(200,dict(ready=True))
             if (repo.working / 'index.html').is_file() and not (repo.working / 'package.json').exists():
                 return self.json(200, dict(id=self.server.projects.run(repo, 'python -m http.server "$PORT" --bind 0.0.0.0')))
             raise HTTPException(409, 'Bitte zuerst den Entwicklungsserver über Prozesse auf $PORT starten.')
@@ -550,27 +558,38 @@ class Handler(BaseHTTPRequestHandler):
             scope = self.server.projects.scope(repo)
             return self.json(200, dict(head=repo.head(), changes=repo.changes(),
                                       mode=scope['mode'], ports=scope['ports'],connect_ports=scope['connect_ports'], preview_port=scope['preview_port']))
-        if action == 'diff' and self.command == 'GET':
-            tree = repo.tree()
-            return self.json(200, dict(output=repo.diff(tree), tree=tree, head=repo.head()))
+        if action in ('diff','patch') and self.command=='GET':
+            tree=query.get('tree',[None])[0] or repo.tree()
+            if query.get('head',[repo.head()])[0]!=repo.head():raise HTTPException(409,'Die gespeicherte Fassung wurde geändert. Bitte erneut prüfen.')
+            if action=='patch':
+                stream=repo.diff_stream(tree)
+                self.streaming=True;self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8')
+                self.send_header('Content-Disposition','attachment; filename="lumen-project.patch"')
+                self.send_header('Connection','close');self.end_headers()
+                try:
+                    for chunk in stream:self.wfile.write(chunk);self.wfile.flush()
+                finally:stream.close()
+                return
+            try:offset=int(query.get('offset',['0'])[0])
+            except ValueError:raise HTTPException(422,'Ungültige Diff-Position.')
+            return self.json(200,dict(**repo.diff(tree,offset=offset),tree=tree,head=repo.head()))
         if action == 'jobs':
             if self.command == 'POST' and len(parts) == 4:
                 return self.json(200, dict(id=self.server.projects.run(repo, json.loads(body)['command'])))
             if len(parts) == 4:
-                return self.json(200, dict(items=[dict(id=v['id'], command=v['command'], exit_code=v['process'].poll())
-                    for v in self.server.projects.jobs.get(str(repo.root), {}).values()]))
+                return self.json(200, workload_request(self.server.projects.workload(repo),'GET','/jobs'))
             job = self.server.projects.job(repo, parts[4])
             if self.command == 'DELETE':
                 self.server.projects.stop(job['process'])
+            if len(parts)==6 and parts[5]=='log' and self.command=='GET':
+                with job['path'].open('rb') as source:return self.stream(source)
             offset = int(query.get('offset', ['0'])[0])
             if offset < 0:
                 raise HTTPException(422, 'Ungültige Ausgabeposition.')
-            job['process'].poll()
-            with job['path'].open('rb') as log:
-                log.seek(offset)
-                output = log.read(65536)
-                return self.json(200, dict(id=job['id'], output=output.decode(errors='replace'),
-                    offset=log.tell(), exit_code=job['process'].poll(), more=log.tell() < os.fstat(log.fileno()).st_size))
+            value=workload_request(job['process'].box,'GET','/jobs/'+job['process'].identity+'?offset='+str(offset))
+            output=base64.b64decode(value['output']).decode(errors='replace')
+            if value['skipped']:output='[Ältere Prozessausgabe wurde nach dem Speicherbudget verworfen.]\n'+output
+            return self.json(200,{**value,'output':output})
         if action == 'apply' and self.command == 'POST':
             payload = json.loads(body)
             return self.json(200, dict(head=repo.apply(payload['head'], payload['tree'])))
@@ -648,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         except FileNotFoundError:
             if not getattr(self,'streaming',False):self.json(404, dict(detail='Projektdatei noch nicht vorhanden.'))
         except urllib.error.HTTPError as error:
-            if not getattr(self,'streaming',False):self.json(error.code, dict(detail='OpenCode hat die Anfrage abgewiesen.'))
+            if not getattr(self,'streaming',False):self.json(error.code, dict(detail='Diese Prozessausgabe wird nicht mehr aufbewahrt.' if error.code==410 else 'Die Projektlaufzeit hat die Anfrage abgewiesen.'))
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
@@ -673,6 +692,8 @@ def main():
     server.projects.containers().cleanup()
     import signal
     def shutdown(*_):
+        for processes in list(server.projects.git_processes.values()):
+            for child in list(processes):code_git.stop(child)
         for engine in list(server.projects.engines.values()):server.projects.stop_engine(engine)
         for box in list(server.projects.boxes.values()):box['container'].terminate()
         server.projects.containers().cleanup()

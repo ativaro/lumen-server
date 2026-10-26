@@ -58,12 +58,12 @@ def test_kubernetes_regular_pod_has_no_credentials_or_host_exceptions(control,tm
     assert created['metadata']['ownerReferences'][0]['uid']=='synthetic-controller-uid'
     assert pod['securityContext']['seccompProfile']=={'type':'RuntimeDefault'}
     container=pod['containers'][0]
-    assert container['resources']=={'limits':{'memory':'512Mi'}}
+    assert container['resources']=={'limits':{'memory':'512Mi','ephemeral-storage':'128Mi'},'requests':{'ephemeral-storage':'16Mi'}}
     assert container['securityContext']['capabilities']=={'drop':['ALL']}
     assert not container['securityContext']['allowPrivilegeEscalation']
     assert pod['imagePullSecrets']==[{'name':'private-registry'}]
     assert [(m['mountPath'],m['readOnly']) for m in container['volumeMounts'] if m['name']=='projects']==[
-        (str(root/'working'),False),(str(root/'shell-home'),False),(str(root/'shell-tmp'),False)]
+        (str(root/'working'),False),(str(root/'shell-home'),False),(str(root/'shell-tmp'),False),(str(root/'jobs'/'build'),False)]
     assert all('secret' not in volume and 'hostPath' not in volume for volume in pod['volumes'])
     policy=next(v['spec'] for m,p,v in calls if m=='POST' and p.endswith('/networkpolicies'))
     assert policy['policyTypes']==['Ingress','Egress']
@@ -90,3 +90,37 @@ def test_project_git_config_cannot_run_a_controller_command(tmp_path):
     repo.apply(repo.head())
     assert not (tmp_path/'unexpected').exists()
     assert repo.read('real.txt')==b'project file'
+
+
+def test_large_diff_is_paged_and_git_can_be_cancelled_without_a_file_size_rule(tmp_path):
+    import threading,time
+    from server.code_runner import Projects
+    from uuid import uuid4
+    projects=Projects(tmp_path)
+    repo=projects.project(str(uuid4()),str(uuid4()));repo.create()
+    repo.write('large.txt',[b'x'*1048576 for _ in range(12)],expected=None)
+    tree=repo.tree()
+    page=repo.diff(tree)
+    assert len(page['output'])<=65536 and page['next']==65536
+    assert repo.diff(tree,offset=page['next'])['output']
+    length=0
+    for chunk in repo.diff_stream(tree):
+        assert len(chunk)<=65536;length+=len(chunk)
+    assert length>12*1048576 and repo.read('large.txt')==b'x'*(12*1048576)
+    errors=[]
+    def slow():
+        try:projects.execute(['git','-c','alias.waiting=!sleep 60','waiting'],repo.working)
+        except HTTPException as error:errors.append(error.status_code)
+    thread=threading.Thread(target=slow);thread.start()
+    deadline=time.monotonic()+5
+    while not projects.git_processes.get(str(repo.root)) and time.monotonic()<deadline:time.sleep(.01)
+    projects.cancel_git(repo.root);thread.join(timeout=5)
+    assert not thread.is_alive() and errors==[409]
+    assert repo.head() and not projects.git_processes.get(str(repo.root))
+
+
+def test_two_installations_never_share_a_project_network(control,tmp_path):
+    root=tmp_path/'same-actor/same-entry'
+    first=control.labels(root)['lumen-project']
+    control.owner='second-installation'
+    assert control.labels(root)['lumen-project']!=first

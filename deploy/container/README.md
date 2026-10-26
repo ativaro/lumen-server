@@ -16,6 +16,12 @@ Projektdateien. Weder Projekte noch Controller erhalten DB-/Anbieter-/Serverhaup
 Der interne Controller-Schlüssel liegt unter app/code-runtime, Projektdateien unter
 app/code-projects. Beide gehören zur App-Datensicherung. Es werden weder verschachtelte
 Container noch Bubblewrap, Unconfined-Profile oder Host-Sysctl-Ausnahmen benötigt.
+Prozessprotokolle rotieren im Projekt-Datenordner (standardmäßig16MiB je
+Ausführungscontainer, siebenTage für beendete Protokolle); sie füllen keine
+Systemdisk und werden nicht im Controller verdoppelt. LOG_BYTES/RETENTION_DAYS
+werden mit LUMEN_CODE_ vorangestellt konfiguriert. Große Diffs werden abschnittsweise
+gelesen oder vollständig als Patch heruntergeladen; Git lässt sich abbrechen.
+
 Die Betreiberwerte LUMEN_CODE_MEMORY_BYTES, LUMEN_CODE_CPUS und LUMEN_CODE_PIDS
 bestimmen die Kapazität pro Ausführungscontainer. Sie sind keine Datei-/Projektgrößenlimits.
 
