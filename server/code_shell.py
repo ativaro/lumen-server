@@ -1,5 +1,5 @@
 #!/usr/local/bin/python
-"""OpenCode's shell runs in the project workload container, outside its profile."""
+"""OpenCode's shell delegates only to the explicitly configured external target."""
 import base64
 import json
 import os
@@ -18,6 +18,9 @@ def request(method,path,value=None):
 
 def main():
     if len(sys.argv)!=3 or sys.argv[1]!='-c':raise ValueError('Expected shell command')
+    if not os.environ.get('LUMEN_CODE_WORKLOAD_URL'):
+        print('Kein Build- und Testziel eingerichtet. Projektdateien können weiter bearbeitet werden.',file=sys.stderr)
+        return 126
     def interrupted(*_):raise KeyboardInterrupt()
     signal.signal(signal.SIGTERM,interrupted)
     value=request('POST','/jobs',dict(command=sys.argv[2],directory=os.getcwd(),

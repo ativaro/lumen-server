@@ -1,9 +1,6 @@
-"""Controller-side process handles and project-local broker relays."""
+"""Process handles for the authenticated external execution broker."""
 import base64
 import json
-import select
-import socket
-import socketserver
 import subprocess
 import threading
 import time
@@ -12,7 +9,7 @@ from urllib.error import HTTPError
 
 
 def request(box, method, path, value=None, *, trusted=False):
-    req=urllib.request.Request('http://'+box['container'].address+':'+str(box.get('port',8034))+path,
+    req=urllib.request.Request('http://'+box['service'].address+':'+str(box['port'])+path,
         method=method,data=json.dumps(value).encode() if value is not None else None,
         headers={'Authorization':'Bearer '+box['controller_token' if trusted else 'token'],'Content-Type':'application/json'})
     with urllib.request.urlopen(req, timeout=30) as response:return json.load(response)
@@ -56,25 +53,3 @@ class Process:
             if time.monotonic()>deadline:raise subprocess.TimeoutExpired(self.identity,timeout)
             if not self.more:time.sleep(.1)
         return code
-
-
-class Relay(socketserver.ThreadingTCPServer):
-    allow_reuse_address=True
-    daemon_threads=True
-
-    def __init__(self,address,target):
-        class Handler(socketserver.BaseRequestHandler):
-            def handle(handler):
-                with socket.create_connection(target) as upstream:
-                    sockets=[handler.request,upstream]
-                    while True:
-                        ready,_,_=select.select(sockets,[],[],1)
-                        for source in ready:
-                            data=source.recv(65536)
-                            if not data:return
-                            sockets[1 if source is sockets[0] else 0].sendall(data)
-        super().__init__(address,Handler)
-        threading.Thread(target=self.serve_forever,daemon=True).start()
-
-    def close(self):
-        self.shutdown();self.server_close()

@@ -6,6 +6,29 @@ import subprocess
 import sys
 
 
+def test_code_engine_pipes_do_not_grant_metadata_or_other_process_access(tmp_path):
+    own=tmp_path/'own';own.mkdir()
+    foreign=tmp_path/'foreign';foreign.write_text('private');foreign.chmod(0o600)
+    script='''
+import os,socket,sys
+from pathlib import Path
+from server.sandbox import restrict
+own,foreign,parent=sys.argv[1:]
+restrict(own,sys.executable,19284,native_pipes=True)
+a,b=socket.socketpair();a.send(b'ok');assert b.recv(2)==b'ok';a.close();b.close()
+for action in (lambda:Path(foreign).read_text(),lambda:os.chmod(foreign,0o777),
+               lambda:Path('/proc',parent,'environ').read_text(),lambda:os.kill(int(parent),0),
+               lambda:socket.socketpair(type=socket.SOCK_DGRAM)):
+ try:action()
+ except PermissionError:pass
+ else:raise AssertionError('Isolation bypass')
+'''
+    result=subprocess.run([sys.executable,'-c',script,str(own),str(foreign),str(os.getpid())],
+        cwd=Path(__file__).parents[1],capture_output=True,text=True,timeout=20)
+    assert result.returncode==0,result.stderr
+    assert foreign.stat().st_mode&0o777==0o600
+
+
 def test_engine_process_cannot_read_other_context_or_use_its_ports(tmp_path):
     own = tmp_path / "own"
     own.mkdir()

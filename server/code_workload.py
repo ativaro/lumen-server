@@ -1,14 +1,12 @@
 """One project's builds and dev servers. Contains no container or Lumen credentials."""
 import base64
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
 import secrets
 import signal
-import socket
 import subprocess
-import sys
 import threading
 try:
     from .code_job_output import Output
@@ -17,8 +15,8 @@ except ImportError:
 
 
 class Jobs:
-    def __init__(self, *, settings=None, launch=None):
-        self.settings = os.environ if settings is None else settings
+    def __init__(self, *, settings, launch):
+        self.settings = settings
         self.launch = launch
         self.items = {}
         self.lock = threading.RLock()
@@ -43,8 +41,7 @@ class Jobs:
         with self.lock:
             path=path.with_suffix('.log');path.touch(mode=0o600)
             try:
-                process=self.launch(command,cwd,env,stream) if self.launch else subprocess.Popen([sys.executable,'/runner/code_job.py','-c',command],cwd=cwd,env=env,
-                    stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE if stream else subprocess.STDOUT,start_new_session=True)
+                process=self.launch(command,cwd,env,stream)
             except BaseException:
                 self.output.metadata-=metadata;path.unlink(missing_ok=True);raise
             self.items[identity]=dict(command=command,process=process,path=path,stream=stream,
@@ -87,12 +84,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not trusted:self.send_error(403);return
                 payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 self.server.jobs.output.prune(payload['cutoff']);value=dict(ready=True)
-            elif len(parts)>=2 and parts[0]=='preview':
-                from code_preview_runtime import serve
-                from urllib.parse import urlsplit
-                port=int(parts[1])
-                if port not in self.server.jobs.policy['ports'].values():self.send_error(404);return
-                return serve(self,None,urlsplit(self.path),local_port=port)
             if parts == ['stream'] and self.command=='POST':
                 payload=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 identity=self.server.jobs.start(payload['command'],payload['directory'],stream=True)
@@ -157,14 +148,3 @@ class Handler(BaseHTTPRequestHandler):
                 size-=len(chunk);yield chunk
 
     do_GET=do_POST=do_DELETE=do_HEAD=do_PUT=do_PATCH=do_OPTIONS=route
-
-
-if __name__ == '__main__':
-    os.umask(0o077)
-    server=ThreadingHTTPServer(('0.0.0.0',8034),Handler)
-    server.token=os.environ['LUMEN_CODE_WORKLOAD_TOKEN'];server.controller_token=os.environ['LUMEN_CODE_WORKLOAD_CONTROLLER_TOKEN'];server.jobs=Jobs()
-    def stop(*_):
-        for identity in list(server.jobs.items):server.jobs.stop(identity)
-        sys.exit(0)
-    signal.signal(signal.SIGTERM,stop)
-    server.serve_forever()

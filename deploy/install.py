@@ -51,6 +51,5 @@ if not env.exists():
 else:
     print("Vorhandene .env wird beibehalten.")
 if not a.prepare_only:
-    os.environ['LUMEN_DOCKER_GID'] = str(Path('/var/run/docker.sock').stat().st_gid)
     subprocess.run(["docker", "compose", "up", "-d", "--build"], check=True)
 print("Webadresse: " + a.origin)

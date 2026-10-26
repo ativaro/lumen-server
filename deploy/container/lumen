@@ -29,7 +29,7 @@ endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
 case ${DOCKER_HOST:-$endpoint} in unix://*) ;; *) echo 'Lumen: Für diese Installation den lokalen Docker-Host verwenden.' >&2;exit 1;; esac
 case $(docker info --format '{{json .SecurityOptions}}') in *rootless*) echo 'Lumen: Dieses erste Paket benötigt Docker mit den normalen Benutzerzuordnungen; Rootless wird noch nicht unterstützt.' >&2;exit 1;; esac
 engine() {
- env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" LUMEN_DOCKER_GID="${LUMEN_DOCKER_GID:-}" LUMEN_DOCKER_SOCKET="${LUMEN_DOCKER_SOCKET:-}" docker "$@"
+ env -i PATH="$PATH" HOME="$HOME" DOCKER_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}" DOCKER_HOST="${DOCKER_HOST:-$endpoint}" docker "$@"
 }
 case $(engine info --format '{{.Architecture}}') in x86_64|amd64) ;; *) echo 'Lumen: Dieses Paket ist für Linux x86_64 qualifiziert.' >&2;exit 1;; esac
 if [ "$action" = install ] && [ ! -e "$directory/.env" ] && [ "$interactive" = true ] && [ -t 0 ]; then
@@ -48,11 +48,6 @@ helper() {
   --security-opt=no-new-privileges --mount "type=bind,src=$directory,dst=/install$mount_mode" \
   --env "LUMEN_USED_NETWORKS=${LUMEN_USED_NETWORKS:-}" --env "LUMEN_HOST_ROUTES=${LUMEN_HOST_ROUTES:-}" --entrypoint python "$LUMEN_API_IMAGE" -B -m server.container_install "$@"
 }
-socket_path=${DOCKER_HOST:-$endpoint}
-socket_path=${socket_path#unix://}
-LUMEN_DOCKER_SOCKET=$socket_path
-LUMEN_DOCKER_GID=$(stat -c %g -- "$socket_path")
-export LUMEN_DOCKER_GID LUMEN_DOCKER_SOCKET
 compose() {
  if [ -e "$directory/compose.override.yaml" ]; then
   [ -f "$directory/compose.override.yaml" ] && [ ! -L "$directory/compose.override.yaml" ] || { echo 'Lumen: Ungültige Betreiber-Konfiguration.' >&2;exit 1; }

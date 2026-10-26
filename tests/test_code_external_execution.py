@@ -115,12 +115,12 @@ def test_selected_external_target_never_creates_local_workload(tmp_path, monkeyp
 
     repo = project(tmp_path, monkeypatch)
     projects = Projects(tmp_path)
-    with patch.object(projects, "containers", side_effect=AssertionError("Local workload created")):
+    with patch("server.code_runner.subprocess.Popen", side_effect=AssertionError("Local workload created")):
         box = projects.workload(repo)
         try:
             assert box["target"] == "builder"
         finally:
-            box["container"].terminate()
+            box["service"].terminate()
 
 
 def test_revoked_target_never_falls_back_to_local(tmp_path, monkeypatch):
@@ -129,7 +129,7 @@ def test_revoked_target_never_falls_back_to_local(tmp_path, monkeypatch):
 
     repo = project(tmp_path, monkeypatch)
     Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text("{}")
-    with patch.object(Projects, "containers", side_effect=AssertionError("Local fallback")):
+    with patch("server.code_runner.subprocess.Popen", side_effect=AssertionError("Local fallback")):
         with pytest.raises(HTTPException) as denied:
             Projects(tmp_path).workload(repo)
     assert denied.value.status_code == 409
@@ -140,7 +140,7 @@ def test_target_list_exposes_only_delegated_metadata(tmp_path, monkeypatch):
 
     repo = project(tmp_path, monkeypatch)
     value = Projects(tmp_path).execution(repo)
-    assert value["items"][1] == dict(id="builder", kind="ssh", title="Test builder")
+    assert value["items"][0] == dict(id="builder", kind="ssh", title="Test builder")
     assert code_ssh.targets(str(uuid4())) == {}
     assert "ssh.conf" not in json.dumps(value)
 
@@ -249,18 +249,17 @@ def test_real_ssh_through_normal_project_job_api_without_container(ssh_target):
 
     projects = Projects(ssh_target.root.parents[1])
     (ssh_target.root / ".ready").write_text("fixture")
-    with patch.object(projects, "containers", side_effect=AssertionError("Local build container created")):
-        identity = projects.run(ssh_target, "printf api-live; printf artifact > build.bin; exit 3")
-        box = projects.job(ssh_target, identity)["process"].box
-        output = io.BytesIO()
-        try:
-            assert Process(box, identity, output).wait(timeout=20) == 3
-            assert output.getvalue() == b"api-live"
-            assert (ssh_target.working / "build.bin").read_bytes() == b"artifact"
-            assert request(box, "GET", "/jobs")["items"][0]["exit_code"] == 3
-        finally:
-            box["container"].terminate()
-
+    assert not hasattr(projects,"containers")
+    identity = projects.run(ssh_target, "printf api-live; printf artifact > build.bin; exit 3")
+    box = projects.job(ssh_target, identity)["process"].box
+    output = io.BytesIO()
+    try:
+        assert Process(box, identity, output).wait(timeout=20) == 3
+        assert output.getvalue() == b"api-live"
+        assert (ssh_target.working / "build.bin").read_bytes() == b"artifact"
+        assert request(box, "GET", "/jobs")["items"][0]["exit_code"] == 3
+    finally:
+        box["service"].terminate()
 
 def test_plan_mode_cannot_execute_remote_commands(ssh_target):
     from server.code_runner import Projects
@@ -275,7 +274,7 @@ def test_plan_mode_cannot_execute_remote_commands(ssh_target):
         assert denied.value.code == 422
         assert not (ssh_target.working / "BAD").exists()
     finally:
-        box["container"].terminate()
+        box["service"].terminate()
 
 
 def test_revocation_stops_running_ssh_job(ssh_target):
@@ -289,13 +288,13 @@ def test_revocation_stops_running_ssh_job(ssh_target):
     Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text("{}")
     deadline = time.monotonic() + 8
     try:
-        while not box["container"].stopped and time.monotonic() < deadline:
+        while not box["service"].stopped and time.monotonic() < deadline:
             time.sleep(0.1)
-        assert box["container"].stopped
-        assert job["process"].box["container"].poll() == 0
+        assert box["service"].stopped
+        assert job["process"].box["service"].poll() == 0
         deadline = time.monotonic() + 3
         while not (ssh_target.working / "output").exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert (ssh_target.working / "output").read_text() == "partial"
     finally:
-        box["container"].terminate()
+        box["service"].terminate()

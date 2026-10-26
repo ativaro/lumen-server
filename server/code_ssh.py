@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import socket
 import struct
 import subprocess
 import sys
@@ -48,19 +47,13 @@ def targets(owner):
 
 def selected(repo):
     path = repo.root / ".execution.json"
-    identity = json.loads(path.read_text())["target"] if path.exists() else "local"
-    if identity == "local":
-        return identity, None
+    identity = json.loads(path.read_text())["target"] if path.exists() else ""
+    if identity in ("", "local"):
+        return "", None
     value = targets(repo.root.parent.name).get(identity)
     if value is None:
         raise ValueError("SSH target is no longer available for this account")
     return identity, value
-
-
-def gateway():
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-        route.connect(("1.1.1.1", 443))
-        return route.getsockname()[0]
 
 
 def serve(repo, scope, mode, token, controller_token):
@@ -98,7 +91,7 @@ def serve(repo, scope, mode, token, controller_token):
             start_new_session=True,
         )
 
-    server = ThreadingHTTPServer((gateway(), 0), Handler)
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     server.token, server.controller_token = token, controller_token
     server.jobs = Jobs(settings=settings, launch=launch)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -134,7 +127,7 @@ def serve(repo, scope, mode, token, controller_token):
 
     threading.Thread(target=revoke, daemon=True).start()
     return dict(
-        container=service,
+        service=service,
         port=server.server_address[1],
         token=token,
         controller_token=controller_token,

@@ -430,16 +430,15 @@ working='/code-projects/'+sys.argv[1]+'/'+sys.argv[2]+'/working'
 index=Path(working).parent/'.sessions.json'
 if len(sys.argv)==3:
  print(hashlib.sha256(index.read_bytes()).hexdigest());sys.exit()
-from code_containers import Containers
-from urllib.parse import urlencode
-control=Containers('/code-projects')
-labels=control.labels(Path(working).parent)
-query=urlencode({'all':'true','filters':json.dumps({'label':[k+'='+v for k,v in labels.items()]})})
-for item in control.api('GET','/containers/json?'+query):
- info=control.api('GET','/containers/'+item['Id']+'/json')
- env=dict(v.split('=',1) for v in info['Config']['Env'])
- if 'OPENCODE_SERVER_PASSWORD' not in env:continue
- port=int(info['Config']['Entrypoint'][3]);address=next(iter(info['NetworkSettings']['Networks'].values()))['IPAddress']
+for candidate in Path('/proc').iterdir():
+ if not candidate.name.isdecimal():continue
+ try:
+  env=dict(v.split('=',1) for v in (candidate/'environ').read_text().split(chr(0)) if '=' in v)
+  if env.get('LUMEN_CODE_DIRECTORY')!=working or 'OPENCODE_SERVER_PASSWORD' not in env:continue
+  args=(candidate/'cmdline').read_text().split(chr(0))
+  if '--port' not in args:continue
+ except (OSError,ValueError):continue
+ port=int(args[args.index('--port')+1]);address='127.0.0.1'
  auth=base64.b64encode(('opencode:'+env['OPENCODE_SERVER_PASSWORD']).encode()).decode()
  request=urllib.request.Request('http://'+address+':'+str(port)+'/session',data=json.dumps({'parentID':sys.argv[3],'title':'Native child'}).encode(),headers={'Authorization':'Basic '+auth,'Content-Type':'application/json'})
  with urllib.request.urlopen(request) as response:child=json.load(response)

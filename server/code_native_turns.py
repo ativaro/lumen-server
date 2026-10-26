@@ -123,7 +123,14 @@ def process(task, check, progress):
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
         execution=runtime(task['actor_id'],turn['entry_id'],'GET','execution')
-        if execution['target']!='local':
+        if not execution['available']:
+            options['permission']['bash']='deny'
+            options['agent']['lumen-code']['prompt'] += (
+                ' No build or test execution target is configured or available. '
+                'Continue creating and editing actual project files with normal file tools. '
+                'Do not run shell commands or claim executed tests, builds or a running preview. '
+                'Offer the real files for review/download and explain that running commands needs an explicitly configured external target.')
+        else:
             options['agent']['lumen-code']['prompt'] += (
                 ' Shell commands run on the explicitly selected external SSH build machine. '
                 'Use paths relative to the shell working directory; absolute paths from file tools refer to the server copy. '
