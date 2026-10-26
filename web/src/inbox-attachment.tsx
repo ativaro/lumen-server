@@ -23,7 +23,7 @@ export function InboxAttachment({message,name,part,close}:{message:string;name:s
     {error&&<p role="alert" className="error">{error}</p>}
     <button className="primary" disabled={busy||(target==="project"&&!project)} onClick={async()=>{
       if(pending.current)return;pending.current=true;setBusy(true);setError("");
-      try{setResult(await api("/inbox/messages/"+message+"/attachments/"+part+"/copy",{operation_id:intent.current,target,...(target==="project"?{project_id:project,project_revision:projects.find(p=>p.id===project)?.revision}:{})}));}
+      try{const saved=await api<{url:string;mode:string}>("/inbox/messages/"+message+"/attachments/"+part+"/copy",{operation_id:intent.current,target,...(target==="project"?{project_id:project,project_revision:projects.find(p=>p.id===project)?.revision}:{})});setResult(saved);if(target==="reader")setReading(new URL(saved.url).searchParams.get("file"));}
       catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}
     }}>{target==="reader"?<BookOpen size={16}/>:<FolderInput size={16}/>} {tr(busy?"Anhang wird übernommen …":"Kopie speichern und öffnen")}</button></>}</>}
   </dialog>;

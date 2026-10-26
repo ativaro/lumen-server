@@ -27,7 +27,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
   const [weekStart, setWeekStart] = useState<"monday" | "sunday">("monday");
   const [davDirty, setDavDirty] = useState(false);
   const generation = useRef(0), initialized = useRef(false), editor = useRef<HTMLDivElement>(null);
-  const dirty = pane === "event" || pane === "calendar";
+  const dirty = (pane === "event" && writeable(calendar || undefined) && canCreate) || pane === "calendar";
   useEffect(() => { onDirty(dirty || davDirty); return () => onDirty(false); }, [dirty, davDirty, onDirty]);
   useEffect(() => { if (pane) editor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [pane]);
   async function run(fn: () => Promise<void>) {
@@ -107,7 +107,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
           {calendar && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Kalender entfernen")}</button>}</div>
         {confirmDelete && calendar && <div className="li-notice"><p>{tr("Kalender und Freigaben ausblenden? Die gespeicherten Termine bleiben erhalten.")}</p><button type="button" disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + calendar.id, { title: calendar.title, revision: calendar.revision, archived: true }, "PUT"); await refresh(); close(); })}>{tr("Kalender ausblenden")}</button></div>}
       </form></section>
-    : pane === "event" && editing && calendar ? <section className="li-editor">{back}<h2>{tr(editing.revision ? "Termin bearbeiten" : "Neuer Termin")}</h2>{!writeable(calendar) && <p className="li-notice">{tr("Dieser Kalender ist nur zum Ansehen freigegeben.")}</p>}
+    : pane === "event" && editing && calendar ? <section className="li-editor">{back}<h2>{tr(!writeable(calendar) ? "Termin ansehen" : editing.revision ? "Termin bearbeiten" : "Neuer Termin")}</h2>{!writeable(calendar) && <p className="li-notice">{tr("Dieser Kalender ist nur zum Ansehen freigegeben.")}</p>}
       <form onSubmit={e => { e.preventDefault(); void run(async () => {
         const body = { id: editing.id, revision: Math.max(editing.revision, 1), title: editing.title, start: allDay ? editing.start : new Date(editing.start).toISOString(), end: allDay ? shiftDay(editing.end,1) : new Date(editing.end).toISOString(), description: editing.description, location: editing.location, source_id: editing.source_id || null, repeat:editing.repeat||"none",timezone:editing.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:editing.reminder_minutes||0,attendees:(editing.attendees||[]).filter(Boolean) };
         await api("/calendar/local/" + calendar.id + "/events" + (editing.revision ? "/" + editing.id : ""), body, editing.revision ? "PUT" : "POST");
@@ -123,7 +123,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
           <label className="check"><input type="checkbox" checked={allDay} onChange={e => { setAllDay(e.target.checked); setEditing({ ...editing, start: e.target.checked ? editing.start.slice(0, 10) : editing.start + "T09:00", end: e.target.checked ? editing.start.slice(0,10) : editing.end + "T09:30" }); }} />{tr("Ganztägig")}</label>
           <div className="li-fields"><label>{tr("Beginn")}<input required type={allDay ? "date" : "datetime-local"} value={editing.start} onChange={e => setEditing({ ...editing, start: e.target.value })} /></label><label>{tr(allDay ? "Letzter Tag" : "Ende")}<input required type={allDay ? "date" : "datetime-local"} value={editing.end} onChange={e => setEditing({ ...editing, end: e.target.value })} /></label></div>
           <label>{tr("Ort oder Besprechungslink")}<input maxLength={500} value={editing.location} onChange={e => setEditing({ ...editing, location: e.target.value })} /></label><label>{tr("Notiz")}<textarea rows={5} maxLength={12000} value={editing.description} onChange={e => setEditing({ ...editing, description: e.target.value })} /></label>
-          <div className="inline-actions"><button className="primary">{tr("Termin speichern")}</button>{editing.revision > 0 && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Termin löschen")}</button>}</div>
+          {writeable(calendar) && <div className="inline-actions"><button className="primary">{tr("Termin speichern")}</button>{editing.revision > 0 && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Termin löschen")}</button>}</div>}
           {confirmDelete && <div className="li-notice"><p>{tr("Diesen Termin aus dem Kalender löschen?")}</p><button type="button" onClick={() => void run(async () => { await api("/calendar/local/" + calendar.id + "/events/" + editing.id + "?revision=" + editing.revision, undefined, "DELETE"); close(); refreshEvents(); setNotice(tr("Termin gelöscht.")); })}>{tr("Löschen bestätigen")}</button></div>}
         </fieldset>
       </form></section>

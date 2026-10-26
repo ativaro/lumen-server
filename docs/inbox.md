@@ -82,11 +82,54 @@ Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
 
 ## Grenzen und Anschluss
 
-Google und Microsoft verwenden derzeit die vorhandenen IMAP-/SMTP- beziehungsweise
-CalDAV-Verbindungen, sofern der Anbieter diese für das Konto unterstützt.
-Ein direkter OAuth-Anmeldeweg ist nicht enthalten. Proton benötigt eine vom Server
+Google und Microsoft bieten eine direkte Anmeldung unter Konten. Inbox öffnet den
+Systembrowser; nach der Anmeldung wird die erkannte E-Mail-Adresse in der ursprünglichen
+Inbox-Sitzung ausdrücklich bestätigt. Passwortanmeldung und CalDAV bleiben für andere
+Anbieter verfügbar. Die direkte Anmeldung verbindet zunächst das Mailkonto;
+native private/gemeinsame Lumen-Kalender sind unabhängig davon verfügbar.
+Proton benötigt eine vom Server
 erreichbare, vertrauenswürdig abgesicherte Proton Bridge; die persönliche
 Desktop-Bridge wird nicht automatisch exponiert.
+
+### Google-/Microsoft-Anwendung registrieren
+
+Die Serververwaltung registriert eine vertrauliche **Web-Anwendung** beim jeweiligen
+Anbieter. Die genauen Rücksprungadressen zeigt Inbox unter „Servereinrichtung“:
+`<LUMEN_ORIGIN>/api/inbox/oauth/callback/google` und entsprechend `/microsoft`.
+Produktion und Staging benötigen jeweils ihre exakte registrierte HTTPS-Adresse.
+Client-ID und Client-Secret gehören in die geschützte Serverkonfiguration, niemals
+in Web-/Mobile-Bundles oder Git. Compose reicht folgende Werte an API und Worker weiter;
+bei Kubernetes werden sie aus einem geschützten Secret als Umgebungsvariablen eingebunden:
+
+* `LUMEN_INBOX_GOOGLE_CLIENT_ID`, `LUMEN_INBOX_GOOGLE_CLIENT_SECRET`
+* `LUMEN_INBOX_MICROSOFT_CLIENT_ID`, `LUMEN_INBOX_MICROSOFT_CLIENT_SECRET`
+* `LUMEN_INBOX_MICROSOFT_TENANT`: `common` (Standard), `organizations`, `consumers`
+  oder die konkrete Tenant-UUID.
+
+Google benötigt `openid email https://mail.google.com/` und Offline-Zugriff.
+Der Mail-Scope ist für IMAP/SMTP erforderlich und unterliegt Googles Anforderungen
+an eingeschränkte Berechtigungen und gegebenenfalls Verifizierung/Testnutzer.
+Microsoft benötigt delegiert `openid email profile offline_access`,
+`https://outlook.office.com/IMAP.AccessAsUser.All` und
+`https://outlook.office.com/SMTP.Send`. IMAP/SMTP AUTH müssen für das Postfach
+und den Tenant erlaubt sein. Ein erfolgreiches OAuth-Login ersetzt diese Anbieterfreigaben nicht.
+
+Der Server verwendet Code-Austausch mit PKCE/S256, einmaligen Zustand, signierte
+OIDC-Identität und Nonce. Der zehn Minuten gültige Vorgang ist an die ursprüngliche
+Lumen-Sitzung gebunden; ein Browser-Callback allein legt kein Konto an. Fremde
+Identitäten, andere Clients/Tenants, Wiederholungen und doppelte Kontoverbindungen
+werden abgewiesen. Zugangstokens und erneuerbare Tokens bleiben mit dem separaten
+Serverschlüssel verschlüsselt; erneuerte Tokens werden atomar ersetzt. Bei dieser Anmeldung werden keine Anbieterpasswörter
+gespeichert. Mail-Ziele sind auf die Anbieter-Server festgelegt.
+Reverse-Proxy-Zugriffslogs dürfen die Query der Callback-Adressen nicht aufzeichnen;
+die API entfernt sie vor ihrem eigenen Zugriffslog und liefert eine statische Seite
+ohne Ressourcen, Referrer oder Drittanbieter-Skripte.
+
+„Wiederverbinden“ in den Kontoeinstellungen erhält Identität, Signatur, Regeln und
+Nachrichtenbezüge. Bereits freigegebene, noch wartende Nachrichten müssen danach
+erneut geprüft werden. Entfernen löscht die lokalen Anbieter-Tokens und stoppt
+wartende Nachrichten; die Anbieterfreigabe kann zusätzlich beim Anbieter widerrufen
+werden. Ein IMAP-/Passwortkonto wird nicht stillschweigend konvertiert.
 
 Native und externe Kalender sind im [Kalendervertrag](calendar-contract.md)
 beschrieben. Private Konten, Kontakte, Einstellungen und Mailreferenzen erhalten
@@ -97,4 +140,7 @@ verschoben oder neu zugeordnet.
 Quellen: [Python IMAP](https://docs.python.org/3/library/imaplib.html),
 [Python SMTP](https://docs.python.org/3/library/smtplib.html),
 [IMAPClient](https://imapclient.readthedocs.io/),
+[Google OAuth](https://developers.google.com/identity/protocols/oauth2/web-server),
+[Google XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol),
+[Microsoft OAuth für IMAP/SMTP](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth),
 [Proton Bridge](https://proton.me/support/imap-smtp-and-pop3-setup).

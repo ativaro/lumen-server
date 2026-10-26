@@ -1,0 +1,67 @@
+import { useEffect, useState } from "react";
+import { ExternalLink, KeyRound } from "lucide-react";
+import { api } from "./api";
+import { tr } from "./i18n";
+import type { InboxAccount } from "./inbox-accounts";
+
+type Provider = { id: "google" | "microsoft"; configured: boolean; redirect_uri: string };
+type Flow = { id: string; provider: string; state: string; address: string; account_id: string | null };
+const savedFlow = "lumen-inbox-oauth-flow";
+
+export function InboxOAuth({ account, onConnected, admin }: { account?: InboxAccount; onConnected: () => Promise<void>; admin: boolean }) {
+  const [providers, setProviders] = useState<Provider[]>([]);
+  const [identity, setIdentity] = useState<string | null>(() => sessionStorage.getItem(savedFlow));
+  const [flow, setFlow] = useState<Flow | null>(null), [launch, setLaunch] = useState("");
+  const [title, setTitle] = useState(account?.title || ""), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  useEffect(() => { const abort = new AbortController(); void api<Provider[]>("/inbox/oauth/providers", undefined, undefined, abort.signal).then(setProviders).catch(e => { if (!abort.signal.aborted) setError(e.message); }); return () => abort.abort(); }, []);
+  useEffect(() => {
+    if (!identity) { setFlow(null); return; }
+    let stopped = false, timer: ReturnType<typeof setTimeout>;
+    const abort = new AbortController();
+    async function poll() {
+      try {
+        const result = await api<Flow>("/inbox/oauth/flows/" + identity, undefined, undefined, abort.signal);
+        if (stopped) return;
+        setFlow(result);
+        if (["pending", "launched"].includes(result.state)) timer = setTimeout(poll, 3000);
+      } catch (e) {
+        if (stopped) return;
+        setError((e as Error).message);
+        if ([404, 410].includes((e as { status: number }).status)) clear();
+        else timer = setTimeout(poll, 10000);
+      }
+    }
+    void poll();
+    return () => { stopped = true; clearTimeout(timer); abort.abort(); };
+  }, [identity]);
+  function clear() { sessionStorage.removeItem(savedFlow); setIdentity(null); setLaunch(""); setFlow(null); }
+  async function run(fn: () => Promise<void>) { if (busy) return; setBusy(true); setError(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
+  async function begin(provider: string) {
+    const result = await api<{ id: string; launch_url: string }>("/inbox/oauth/" + provider + "/start", { account_id: account?.id || null });
+    sessionStorage.setItem(savedFlow, result.id); setLaunch(result.launch_url); setIdentity(result.id);
+  }
+  const native = ["desktop", "mobile"].includes(new URLSearchParams(location.search).get("presentation") || "");
+  const matching = flow?.account_id === (account?.id || null);
+  return <div className="li-form-section">
+    <h3><KeyRound size={18} /> {tr(account ? "Anbieterzugang erneuern" : "Direkt beim Anbieter anmelden")}</h3>
+    <p className="muted">{tr("Google oder Microsoft öffnet sich im Browser. Dein Passwort bleibt beim Anbieter. Anschließend bestätigst du das erkannte Konto hier in Inbox.")}</p>
+    {error && <p className="error" role="alert">{error}</p>}
+    {!identity ? <div className="inline-actions">{providers.filter(p => !account || p.id === account.auth_provider).map(p => <div key={p.id}>
+      <button type="button" disabled={busy || !p.configured} onClick={() => void run(() => begin(p.id))}>{tr(p.id === "google" ? "Mit Google anmelden" : "Mit Microsoft anmelden")}</button>
+      {!p.configured && <p className="muted">{tr("Anbieter-Anwendung noch nicht eingerichtet.")}</p>}
+      {admin && !p.configured && <details><summary>{tr("Servereinrichtung")}</summary><p>{tr("Web-Anwendung beim Anbieter registrieren. Client-ID und Client-Secret in der geschützten Serverkonfiguration hinterlegen.")}</p><p><code>LUMEN_INBOX_{p.id.toUpperCase()}_CLIENT_ID</code><br /><code>LUMEN_INBOX_{p.id.toUpperCase()}_CLIENT_SECRET</code></p><p>{tr("Rücksprungadresse")}: <code>{p.redirect_uri}</code></p></details>}
+    </div>)}</div> : <div className="li-notice">
+      {(!flow || ["pending", "launched"].includes(flow.state)) && <><p role="status">{tr("Warte auf die Anmeldung beim Anbieter. Danach hier fortfahren.")}</p>{launch && flow?.state !== "launched" && <a className="button secondary" href={launch} target={native ? undefined : "_blank"} rel="noopener noreferrer"><ExternalLink size={16} />{tr("Anmeldung im Browser öffnen")}</a>}{!launch && flow?.state === "pending" && <p>{tr("Der Browser-Link ist nicht mehr verfügbar. Diese Anmeldung abbrechen und erneut beginnen.")}</p>}</>}
+      {flow?.state === "ready" && !matching && <p>{tr("Diese Anmeldung gehört zu einem anderen Konto. Öffne dessen Einstellungen oder brich diese Anmeldung ab.")}</p>}
+      {flow?.state === "ready" && matching && <form onSubmit={e => { e.preventDefault(); void run(async () => { await api("/inbox/oauth/flows/" + identity + "/confirm", { title, store_credentials: true }); clear(); await onConnected(); }); }}>
+        <h4>{flow.address}</h4><p>{tr(account ? "Die Verbindung wird für dieses Konto erneuert. Signatur, Regeln und Nachrichtenbezüge bleiben erhalten." : "Dieses Konto mit Inbox verbinden?")}</p>
+        <label>{tr("Kontoname")}<input required maxLength={100} value={title} readOnly={!!account} onChange={e => setTitle(e.target.value)} /></label>
+        <label className="check"><input type="checkbox" required />{tr("Anbieterzugang verschlüsselt auf diesem Server speichern. Der Serverbetreiber kann ihn entschlüsseln.")}</label>
+        <button className="primary" disabled={busy}>{tr(account ? "Verbindung erneuern" : "Konto verbinden")}</button>
+      </form>}
+      {flow && ["failed", "cancelled"].includes(flow.state) && <p role="status">{tr("Anmeldung nicht abgeschlossen. Bitte erneut beginnen.")}</p>}
+      {flow?.state === "complete" && <><p role="status">{tr("Konto verbunden.")}</p><button type="button" onClick={() => void run(async () => { clear(); await onConnected(); })}>{tr("Konten aktualisieren")}</button></>}
+      {flow?.state !== "complete" && <button type="button" disabled={busy} onClick={() => void run(async () => { await api("/inbox/oauth/flows/" + identity + "/cancel", {}); clear(); })}>{tr("Anmeldung abbrechen")}</button>}
+    </div>}
+  </div>;
+}

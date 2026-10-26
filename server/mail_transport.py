@@ -19,6 +19,10 @@ MAX_MAIL = 2 * 1024**2
 DEADLINE = 30
 
 
+def oauth_options(cfg):
+    return {"oauth": cfg} if cfg.get("auth_provider") else {}
+
+
 class BoundedIMAP(imaplib.IMAP4):
     def __init__(self, target, sock):
         self.prepared_socket = sock
@@ -43,7 +47,12 @@ class BoundedIMAP(imaplib.IMAP4):
 
 
 @contextmanager
-def mail_client(target, username, password, *, deadline=DEADLINE):
+def mail_client(target, username, password, *, deadline=DEADLINE, oauth=None):
+    if oauth:
+        from .inbox_oauth import access_token
+
+        password = access_token(oauth["id"], oauth["user_id"], oauth["auth_provider"], target)
+    sasl = "user=" + username + "\x01auth=Bearer " + password + "\x01\x01" if oauth else None
     host, port = target["host"], target["port"]
     ip = resolve(SimpleNamespace(hostname=host, port=port))
     sock = socket.create_connection((ip, port), timeout=10)
@@ -70,7 +79,10 @@ def mail_client(target, username, password, *, deadline=DEADLINE):
             client = BoundedIMAP(target, sock)
             if target["tls"] == "starttls":
                 client.starttls(context)
-            client.login(username, password)
+            if sasl:
+                client.authenticate("XOAUTH2", lambda challenge: sasl.encode() if not challenge else b"")
+            else:
+                client.login(username, password)
         else:
             client = smtplib.SMTP(timeout=10)
             client._host = host
@@ -82,7 +94,10 @@ def mail_client(target, username, password, *, deadline=DEADLINE):
             if target["tls"] == "starttls":
                 client.starttls(context=context)
                 client.ehlo()
-            client.login(username, password)
+            if sasl:
+                client.auth("XOAUTH2", lambda challenge=None: sasl if challenge is None else "")
+            else:
+                client.login(username, password)
         yield client
         if expired.is_set():
             raise TimeoutError("Mail request deadline")
@@ -219,7 +234,7 @@ def inbox(
     search="",
 ):
     selected_folder = folder_name(folder)
-    with mail_client(target, cfg["username"], cfg["password"]) as client:
+    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         if listing:
             return mailbox_folders(client)
         status, _ = client.select(selected_folder, readonly=True)
@@ -297,7 +312,7 @@ def send(target, cfg, draft, address):
 
     size, chunks = prepare(draft, address)
     with mail_client(
-        target, cfg["username"], cfg["password"], deadline=None if draft.get("_attachments") else DEADLINE
+        target, cfg["username"], cfg["password"], **oauth_options(cfg), deadline=None if draft.get("_attachments") else DEADLINE
     ) as client:
         advertised = client.esmtp_features.get("size")
         if advertised and advertised.isdigit() and int(advertised) > 0 and size > int(advertised):
@@ -359,7 +374,7 @@ def change(target, cfg, folder, validity, uids, action, destination=None):
     if action == "move" and destination == folder:
         raise HTTPException(400, "Quell- und Zielordner sind gleich.")
     sequence = ",".join(map(str, selected))
-    with mail_client(target, cfg["username"], cfg["password"]) as client:
+    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         status, _ = client.select(source, readonly=False)
         if status != "OK":
             raise ValueError("Mailbox unavailable")
@@ -399,7 +414,7 @@ def change(target, cfg, folder, validity, uids, action, destination=None):
 
 
 def verify_smtp(target, cfg):
-    with mail_client(target, cfg["username"], cfg["password"]) as client:
+    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         code, _ = client.noop()
         if code != 250:
             raise ValueError("SMTP check refused")
@@ -407,7 +422,7 @@ def verify_smtp(target, cfg):
 
 def arrivals(target, cfg, after, validity=None, limit=30):
     """Read oldest new headers first so bounded worker batches never skip arrivals."""
-    with mail_client(target, cfg["username"], cfg["password"]) as client:
+    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         if client.select(folder_name("INBOX"), readonly=True)[0] != "OK":
             raise ValueError("Mailbox unavailable")
         versions = client.response("UIDVALIDITY")[1]
@@ -459,7 +474,7 @@ def arrivals(target, cfg, after, validity=None, limit=30):
 def stream_attachment(target, cfg, uid, validity, folder, spec, check):
     from .mail_parts import stream
 
-    with mail_client(target, cfg["username"], cfg["password"], deadline=None) as client:
+    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg), deadline=None) as client:
         if client.select(folder_name(folder), readonly=True)[0] != "OK":
             raise ValueError("Mailbox unavailable")
         versions = client.response("UIDVALIDITY")[1]

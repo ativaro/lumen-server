@@ -2,6 +2,8 @@
 
 ROUTES = {
     "GET": {
+        "/api/inbox/oauth/providers",
+        "/api/inbox/oauth/flows/{identity}",
         "/api/inbox/destinations",
         "/api/inbox/projects",
         "/api/inbox/targets",
@@ -38,6 +40,9 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares",
     },
     "POST": {
+        "/api/inbox/oauth/{provider}/start",
+        "/api/inbox/oauth/flows/{identity}/confirm",
+        "/api/inbox/oauth/flows/{identity}/cancel",
         "/api/inbox/drafts/{identity}/source-attachments/{part}",
         "/api/inbox/messages/{identity}/attachments/{part}/copy",
         "/api/inbox/drafts/{identity}/attachments/{attachment_id}",

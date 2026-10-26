@@ -423,6 +423,7 @@ def public(row):
             "revision",
             "checked_at",
             "connection_error",
+            "auth_provider",
         )
     }
 
@@ -439,6 +440,8 @@ def credentials(row):
         for k in ("id", "user_id", "data_owner", "imap_target", "smtp_target", "address")
     ):
         raise HTTPException(409, "Die Zuordnung dieses Mailkontos ist ungültig.")
+    if cfg.get("auth_provider", "") != row.get("auth_provider", ""):
+        raise HTTPException(409, "Ungültige Anmeldemethode des Mailkontos.")
     return cfg
 
 
@@ -515,6 +518,7 @@ def revoke(identity: UUID, user=Depends(current_user)):
         )
         owned(db, identity, user)
         db.execute("UPDATE mail_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
+        db.execute("DELETE FROM inbox_oauth_tokens WHERE account_id=%s", (identity,))
         db.execute(
             "UPDATE mail_drafts SET state='declined',approved_revision=NULL,scheduled_at=NULL,revision=revision+1,detail='Mailkonto entfernt. Diese Nachricht wird nicht versendet.' WHERE account_id=%s AND state IN ('pending','queued','scheduled')",
             (identity,),

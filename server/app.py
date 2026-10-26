@@ -111,6 +111,7 @@ from .inbox_messages import router as inbox_messages_router
 from .inbox_actions import router as inbox_actions_router
 from .inbox_rules import router as inbox_rules_router
 from .inbox_accounts import router as inbox_accounts_router
+from .inbox_oauth import router as inbox_oauth_router
 from .inbox_drafts import router as inbox_drafts_router
 from .inbox_analysis import router as inbox_analysis_router
 from .inbox_handoffs import router as inbox_handoffs_router
@@ -301,6 +302,7 @@ app.include_router(inbox_messages_router)
 app.include_router(inbox_actions_router)
 app.include_router(inbox_rules_router)
 app.include_router(inbox_accounts_router)
+app.include_router(inbox_oauth_router)
 app.include_router(inbox_drafts_router)
 
 app.include_router(inbox_analysis_router)

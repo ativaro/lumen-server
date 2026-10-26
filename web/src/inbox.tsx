@@ -70,7 +70,7 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
           {id:"spam",label:"Spam",icon:Mail}, {id:"trash",label:"Papierkorb",icon:Trash2},
         ].map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setMessageRef(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
       </div>}
-    </nav><main className="li-stage">
+    </nav><section className="li-stage">
       {error && <p role="alert" className="error">{error}</p>}
       {area==="mail" && (drafting
         ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
@@ -81,7 +81,7 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
       {area==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}
       {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
-    </main></div>
+    </section></div>
   </div>;
 }
 

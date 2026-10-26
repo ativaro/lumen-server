@@ -49,6 +49,8 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
         if row["revision"] != body.revision:
             raise HTTPException(409, "Konto inzwischen geändert. Bitte neu laden.")
         cfg = credentials(row)
+        if row["auth_provider"] and any(value is not None for value in (body.username, body.password, body.imap_target, body.smtp_target)):
+            raise HTTPException(422, "Anbieterzugang über Wiederverbinden erneuern. Mailserver und Benutzer bleiben beim Anbieter.")
         new_imap, new_smtp = body.imap_target or row["imap_target"], body.smtp_target or row["smtp_target"]
         username = body.username if body.username is not None else cfg["username"]
         if new_imap != row["imap_target"] or new_smtp != row["smtp_target"] or username != cfg["username"]:

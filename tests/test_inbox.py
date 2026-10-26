@@ -231,7 +231,8 @@ def test_mail_folder_names_are_opaque_bounded_and_quoted():
         assert error.value.status_code == 400
 
 
-def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_path):
+@pytest.mark.parametrize("oauth_login", [False, True])
+def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_path, oauth_login):
     from datetime import datetime, timedelta, timezone
     import socketserver
     import ssl
@@ -340,6 +341,11 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                             + data
                             + b")\r\n"
                         )
+                    elif command.startswith(b"AUTHENTICATE XOAUTH2"):
+                        assert isinstance(self.request, ssl.SSLSocket)
+                        self.out(b"+ \r\n")
+                        proof=base64.b64decode(self.rfile.readline(10000).strip())
+                        assert proof==b"user=synthetic-user\x01auth=Bearer synthetic-oauth-access\x01\x01"
                     elif command.startswith(b"LOGIN"):
                         assert isinstance(self.request, ssl.SSLSocket)
                         assert SECRET.encode() in command
@@ -361,6 +367,11 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
                         self.request = ctx.wrap_socket(self.request, server_side=True)
                         self.rfile = self.request.makefile("rb")
                         self.wfile = self.request.makefile("wb")
+                    elif command.startswith(b"AUTH XOAUTH2"):
+                        assert isinstance(self.request, ssl.SSLSocket)
+                        proof=base64.b64decode(command.split()[-1])
+                        assert proof==b"user=synthetic-user\x01auth=Bearer synthetic-oauth-access\x01\x01"
+                        self.out(b"235 authenticated\r\n")
                     elif command.startswith(b"AUTH PLAIN"):
                         assert isinstance(self.request, ssl.SSLSocket)
                         assert base64.b64decode(command.split()[-1]).endswith(SECRET.encode())
@@ -384,6 +395,10 @@ def test_verified_tls_imap_uid_and_smtp_for_ssl_and_starttls(monkeypatch, tmp_pa
             pass  # Expected rejected TLS handshake in hostname test.
 
     cfg = dict(username="synthetic-user", password=SECRET)
+    if oauth_login:
+        from server import inbox_oauth
+        monkeypatch.setattr(inbox_oauth,"access_token",lambda *args:"synthetic-oauth-access")
+        cfg.update(id=str(uuid4()),user_id=str(uuid4()),auth_provider="google")
     for protocol in ("imap", "smtp"):
         for tls in ("ssl", "starttls"):
             server = Server(("127.0.0.1", 0), Handler)
