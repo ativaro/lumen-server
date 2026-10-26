@@ -2,6 +2,8 @@ FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226
 FROM git.example.com/lumen/server-api@sha256:1cf23fafa0e8546cff6416674ad7338cb9401b59ea0173528aa984f458cbf84b
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client && rm -rf /var/lib/apt/lists/*
+COPY requirements-hashed.txt /tmp/lumen-code-requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/lumen-code-requirements.txt && pip check && rm /tmp/lumen-code-requirements.txt
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
