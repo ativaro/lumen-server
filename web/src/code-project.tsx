@@ -21,7 +21,7 @@ type Status={execution?:Execution;head:string;changes:boolean;preview_port:numbe
 type Job={id:string;command:string;exit_code:number|null};
 type Log={output:string;offset:number;more:boolean;exit_code:number|null;skipped?:number};
 type Row={name:string;directory:boolean;symlink:boolean;size:number};
-type Host={importFolder:(entry:string)=>void;cloneGit?:(entry:string,remote:string)=>void};
+type Host={openPreview:(entry:string)=>void;importFolder:(entry:string)=>void;cloneGit?:(entry:string,remote:string)=>void};
 declare global {interface Window {lumenCodeHost?:Host}}
 const finished=(state:string)=>['completed','failed','cancelled','interrupted'].includes(state);
 const tabs=[['files','Dateien'],['changes','Änderungen'],['terminal','Prozesse'],['lumen','Lumen']] as const;
