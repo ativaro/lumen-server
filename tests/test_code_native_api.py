@@ -432,3 +432,57 @@ else:raise RuntimeError('Own synthetic engine not found')
     assert task_publication_snapshot(user)==before and client.get(grant).json()==access
     assert subprocess.check_output(command,text=True,timeout=20).strip()==child['index']
     assert [v['id'] for v in native.get(base+'/engine/session').json()]==[root]
+
+
+def test_api_cancel_bypasses_clone_writer_lock_and_ends_real_git_before_binding(isolated_database,monkeypatch,tmp_path):
+    import json,threading,time
+    from contextlib import contextmanager
+    from concurrent.futures import ThreadPoolExecutor
+    from http.server import ThreadingHTTPServer
+    import httpx
+    from server import code_runtime_client
+    from server.code_runner import Projects,Handler
+    class SlowClone(Projects):
+        def execute(self,args,cwd,*,env=None):
+            if 'clone' in args:
+                # A real Git subprocess stands in for the stalled remote transport.
+                args=['git','-c','alias.delayed=!sleep 60','delayed']
+            return super().execute(args,cwd,env=env)
+    projects=SlowClone(tmp_path/'projects')
+    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    server.projects,server.token=projects,'synthetic-concurrent-cancel-runtime-capability'
+    listener=threading.Thread(target=server.serve_forever,daemon=True);listener.start()
+    @contextmanager
+    def local_runtime():
+        with httpx.Client(base_url='http://127.0.0.1:'+str(server.server_port),timeout=None,
+                headers={'Authorization':'Bearer '+server.token}) as client:yield client
+    monkeypatch.setattr(code_runtime_client,'client',local_runtime)
+    client,user=account();foreign,_=account()
+    project=client.post('/api/project-collections',json={'id':str(uuid4()),'title':'Cancellation association'}).json()
+    entry=client.post('/api/code-library',json={'kind':'code','title':'Slow clone cancellation','project_id':project['id']}).json()
+    base='/api/code-library/'+entry['id']+'/runtime'
+    repo=projects.project(str(user['id']),entry['id']);pool=ThreadPoolExecutor(max_workers=2)
+    future=pool.submit(client.post,base+'/create',json={'entry_revision':1,'remote':'https://example.invalid/slow.git'})
+    try:
+        deadline=time.monotonic()+5
+        while not projects.git_processes.get(str(repo.root)) and time.monotonic()<deadline:time.sleep(.01)
+        assert projects.git_processes.get(str(repo.root)), 'Create did not enter the real Git process'
+        with connection() as db:
+            # The normal create path still holds its writer lock.
+            row=db.execute("SELECT count(*) count FROM pg_locks WHERE relation='code_library'::regclass AND mode='RowShareLock'").fetchone()
+            assert row['count']>0
+        assert foreign.post(base+'/cancel-git',json={}).status_code in (403,404)
+        started=time.monotonic()
+        cancelled=pool.submit(client.post,base+'/cancel-git',json={}).result(timeout=3)
+        assert cancelled.status_code==200,cancelled.text
+        assert time.monotonic()-started<3
+        result=future.result(timeout=3)
+        assert result.status_code==409,result.text
+        with connection() as db:
+            assert db.execute('SELECT count(*) count FROM code_native_projects WHERE entry_id=%s',(entry['id'],)).fetchone()['count']==0
+        assert client.get('/api/code-library/'+entry['id']).json()['revision']==1
+        assert not projects.git_processes
+    finally:
+        projects.cancel_git(repo.root)
+        pool.shutdown(wait=True,cancel_futures=True)
+        server.shutdown();server.server_close();listener.join(timeout=5)

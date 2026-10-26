@@ -124,3 +124,35 @@ def test_two_installations_never_share_a_project_network(control,tmp_path):
     first=control.labels(root)['lumen-project']
     control.owner='second-installation'
     assert control.labels(root)['lumen-project']!=first
+
+
+@pytest.mark.parametrize('timeout',[False,True])
+def test_git_stop_tolerates_an_already_exited_process_group(monkeypatch,timeout):
+    import subprocess
+    from types import SimpleNamespace
+    from server import code_git
+    waits=[]
+    def wait(timeout=None):
+        waits.append(timeout)
+        if timeout and len(waits)==1 and delayed:raise subprocess.TimeoutExpired('git',timeout)
+        return 0
+    delayed=timeout
+    monkeypatch.setattr(code_git.os,'killpg',lambda *_:(_ for _ in ()).throw(ProcessLookupError()))
+    code_git.stop(SimpleNamespace(pid=123,poll=lambda:None,wait=wait))
+    assert waits==([5,None] if timeout else [5])
+
+
+def test_git_registry_is_released_even_if_abort_cleanup_fails(monkeypatch,tmp_path):
+    import io,threading
+    from types import SimpleNamespace
+    from server import code_git
+    class Child:
+        stdout=io.BytesIO()
+    child=Child()
+    monkeypatch.setattr(code_git.subprocess,'Popen',lambda *a,**k:child)
+    monkeypatch.setattr(code_git,'stop',lambda *_:(_ for _ in ()).throw(OSError('synthetic abort failure')))
+    projects=SimpleNamespace(root=tmp_path,lock=threading.RLock(),git_processes={})
+    root=tmp_path/'actor/project';root.mkdir(parents=True)
+    with pytest.raises(OSError):
+        with code_git.process(projects,['git','status'],root):pass
+    assert not projects.git_processes and child.stdout.closed

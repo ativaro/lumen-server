@@ -21,19 +21,24 @@ def process(projects,args,cwd,env=None):
     with projects.lock:projects.git_processes.setdefault(str(root),set()).add(child)
     try:yield child
     finally:
-        child.stdout.close()
-        stop(child)
-        with projects.lock:
-            active=projects.git_processes[str(root)];active.discard(child)
-            if not active:del projects.git_processes[str(root)]
+        try:
+            try:child.stdout.close()
+            finally:stop(child)
+        finally:
+            with projects.lock:
+                active=projects.git_processes[str(root)];active.discard(child)
+                if not active:del projects.git_processes[str(root)]
 
 
 def stop(child):
     if child.poll() is None:
-        os.killpg(child.pid,signal.SIGTERM)
+        try:os.killpg(child.pid,signal.SIGTERM)
+        except ProcessLookupError:pass
         try:child.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            os.killpg(child.pid,signal.SIGKILL);child.wait()
+            try:os.killpg(child.pid,signal.SIGKILL)
+            except ProcessLookupError:pass
+            child.wait()
 
 
 def stream(projects,args,cwd,*,env=None):

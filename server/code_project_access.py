@@ -110,10 +110,10 @@ def project_access(db, identity):
 
 
 @contextmanager
-def authorized(identity, user, *, revision=None, kinds=('code',)):
+def authorized(identity, user, *, revision=None, kinds=('code',), lock=True):
     with connection(user['id']) as db:
         current_reader(db, user, result=True)
-        item = entry(db, identity, user, kinds=kinds)
+        item = entry(db, identity, user, kinds=kinds, lock=lock)
         if revision is not None and item['revision'] != revision:
             raise HTTPException(409, 'Code-Projekt inzwischen geändert. Bitte neu laden.')
         yield db, item

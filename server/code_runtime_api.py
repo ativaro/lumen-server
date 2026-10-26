@@ -54,7 +54,7 @@ def create(identity: UUID, body: Create, user=Depends(principal)):
 
 @router.post('/{identity}/runtime/cancel-git')
 def cancel_git(identity:UUID,user=Depends(principal)):
-    with authorized(identity,user):return runtime(user['id'],identity,'POST','cancel-git',{})
+    with authorized(identity,user,lock=False):return runtime(user['id'],identity,'POST','cancel-git',{})
 
 
 @router.post('/{identity}/runtime/open')
