@@ -19,6 +19,10 @@ Do not automatically copy, merge or replace local Desktop memories. A deliberate
 local/offline request keeps that explicit destination; identify it in the result.
 Shared manual memory operations do not establish that automatic learning or
 retrieval has already synchronized across clients.
+Paired Desktop conversation recall reads the live account store and revalidates
+its revision before submission. Do not correct an account memory by creating a
+local Desktop copy. After the user approves a server proposal, use its current
+server ID and revision; pending proposals are not active memories.
 
 1. Search confirmed memories using `lumen_memory_list`. Use a concise query in the user’s language;
    browse or paginate if the search is empty. Do not ask for an ID you can discover.

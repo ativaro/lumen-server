@@ -1,9 +1,34 @@
 # Persönlicher Gedächtnisabgleich v2
 
 Separater Gerätevertrag mit Antwort `protocol=2`, Opt-in-Fähigkeit `memory_sync`.
-Die bisherige Fähigkeit `memory` bleibt ausschließlich der bestätigte Lesespiegel.
+Die Fähigkeit `memory` erlaubt den aktuellen kontoweiten Lesezugriff; sie erteilt
+weder eine Schreib- noch eine Übernahmefreigabe.
 Das persönliche Konto wird aus dem Geräteschlüssel abgeleitet, nie aus
 Clientparametern. Es gibt keine Arbeitsraumauswahl; lokale Projektpfade sind ausgeschlossen.
+
+## Gemeinsamer Gesprächskontext
+
+`GET /bridge/memories/context?q=…` verwendet die normale Server-Gedächtnissuche,
+Bestätigung und Kontoeinstellungen. Es liefert maximal sechs begrenzte Auszüge mit
+Original-ID/-Revision und einen inhaltsfreien Versionshash. Private Inhalte anderer
+Konten bleiben durch RLS ausgeschlossen. `POST /bridge/memories/context/validate`
+prüft diesen Hash einschließlich aktueller Freigaben und Einstellungen erneut.
+Korrektur, Vergessen, Entzug oder Kontowechsel machen alte Ergebnisse ungültig.
+
+Ein gekoppelter Desktop liest diesen Bestand vor jedem Gesprächsschritt statt
+des periodischen Lesespiegels. Er prüft ihn vor dem Absenden erneut und beginnt
+bei geändertem Bestand eine frische Engine-Sitzung, damit zurückgezogene Inhalte
+nicht aus alten Modellnachrichten wiederkehren. Nicht erreichbarer Server führt
+zu einer sichtbaren Meldung, keinem stillen lokalen Ersatz. Bestehende lokale
+Erinnerungen bleiben unverändert und nach bewusstem Trennen lokal nutzbar.
+Explizit lokale Werkzeuge bleiben erreichbar und als solche beschrieben.
+„Server-Gedächtnis“ und Kontextquellen öffnen den gemeinsamen Servereditor.
+
+Manuelle Speicher-/Korrekturaufträge nutzen die vorhandenen Serverwerkzeuge und
+deren exakte Freigabevorschau. Automatisches Lernen ist ein separates Arbeitspaket:
+der gekoppelte Leseweg startet keinen zweiten lokalen Lerner. Der freiwillige
+Replikationsvertrag unten bleibt für vorhandene Offlinekopien und offene
+Quittungen erhalten; er ist nicht der Gesprächskontext und wird nicht neu aktiviert.
 
 - `GET /bridge/memories?after=0`: maximal 100 geänderte Einträge, `cursor`, `more`,
   `protocol=2`, `user_id` (kein `workspace_id`). Cursor ist die Server-Ereignisnummer;

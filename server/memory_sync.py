@@ -37,6 +37,47 @@ class Change(BaseModel):
     metadata: Metadata = Field(default_factory=Metadata)
 
 
+def context_stamp(db, user):
+    from .memory_preferences import load
+    import json
+
+    rows = db.execute(
+        "SELECT id,revision FROM documents WHERE kind='memory' AND confirmed AND NOT deleted ORDER BY id LIMIT 5001"
+    ).fetchall()
+    if len(rows) > 5000:
+        raise HTTPException(413, "Gedächtnissuche ist auf 5000 aktive Erinnerungen begrenzt.")
+    return hashlib.sha256(json.dumps(
+        [rows, load(db), str(user['id']), user['permissions_revision']], default=str, sort_keys=True
+    ).encode()).hexdigest()
+
+
+@router.get('/context')
+def context(q: str = Query('', max_length=200), user=Depends(device_user)):
+    """Live account context uses the same retrieval and AI consent as native conversations."""
+    require(user, 'memory')
+    from .memory_retrieval import memories
+
+    with connection(user['id']) as db:
+        before = context_stamp(db, user)
+        rows = memories(db, q, limit=6, browse=not q.strip())
+        if before != context_stamp(db, user):
+            raise HTTPException(409, 'Gedächtnis inzwischen geändert. Bitte erneut laden.')
+        return dict(stamp=before, items=[dict(id=str(r['id']), title=r['title'],
+                    text=r.get('excerpt', r['body'])[:1800], revision=r['revision']) for r in rows])
+
+
+class ContextRevision(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    stamp: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
+@router.post('/context/validate')
+def validate_context(body: ContextRevision, user=Depends(device_user)):
+    require(user, 'memory')
+    with connection(user['id']) as db:
+        return dict(valid=body.stamp == context_stamp(db, user))
+
+
 def current(db, user, identity):
     return db.execute(
         "SELECT " + FIELDS + " FROM documents WHERE id=%s AND data_owner=%s AND kind='memory'",

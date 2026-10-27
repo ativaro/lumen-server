@@ -3,7 +3,7 @@
 Desktop und Server können berechtigte Erinnerungen suchen/auflisten, aktuell lesen,
 neue Einträge oder Korrekturen vorschlagen und Vergessen zur Prüfung vorlegen.
 Korrekturen verwenden dieselbe ID und die gelesene Revision; Vergessen wird erst
-in der nativen Wissen- bzw. Web-Auftragsvorschau angewendet. Werkzeuge können weder
+in der lokalen Gedächtnis- bzw. Web-Auftragsvorschau angewendet. Werkzeuge können weder
 das Gedächtnis aktivieren noch ihre eigenen Vorschläge bestätigen.
 
 Desktop-Projektgrenzen stammen vom Arbeitsverzeichnis des gestarteten MCP-Prozesses.
@@ -49,11 +49,12 @@ persönlicher Erinnerungen; die vorhandene explizite Notizfreigabe bleibt maßge
 
 ## Kontextquellen im Gespräch
 
-Die aktuelle Desktop-Anfrage zeigt nach dem Absenden ihre Kontextquellen. Öffnen
-führt in den bestehenden Lumen-Wissen-Editor; Vergessen verwendet dieselbe
-Revisionsprüfung und Löschmarker wie dort. Beim Gesprächswechsel wird die Liste
-geleert. Der alte Server-Lesespiegel wird vor dem Öffnen an den aktuellen
-Verbindungs-/Inhaltsstand gebunden.
+Die aktuelle Desktop-Anfrage zeigt nach dem Absenden ihre Kontextquellen.
+Kontoweite Quellen öffnen den gemeinsamen Servereditor, bewusst lokale Quellen
+den lokalen Gedächtniseditor. Vergessen verwendet die jeweilige Revisionsprüfung
+und Freigabe. Beim Gesprächswechsel wird die Liste geleert. Der gekoppelte Abruf
+verwendet den aktuellen Serverbestand und validiert ihn vor dem Absenden erneut;
+der alte periodische Lesespiegel wird nicht als Gesprächskontext verwendet.
 
 Der Server speichert ab Migration 075 nur ID/Revision des vorbereiteten Kontexts
 am Auftrag. Native Werkzeugquellen ergänzen diese Liste aus den vorhandenen

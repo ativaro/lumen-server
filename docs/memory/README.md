@@ -11,8 +11,10 @@ nach aktuellen Konto-, Ressourcen- und Empfängerrechten gefiltert. Indizes blei
 pro Konto und Inhaltsart getrennt. Das Suchmodell ersetzt weder das generative
 Antwortmodell noch Einwilligungen. Bei fehlendem oder ausgelastetem Dienst bleibt
 Textsuche verfügbar. Status und Installationsgrenzen: [Einrichtung](installation.md).
-Der Desktop verwendet die gemeinsam gehaltenen Suchmodule mit seinem lokalen
-Prozess; dies ist kein Beleg vollständiger Desktop-/Server-Abrufparität.
+Der gekoppelte Desktop verwendet denselben aktuellen Serverbestand und dessen
+Suchdienst. Ohne Kopplung verwendet er die gemeinsam gehaltenen Suchmodule mit
+seinem lokalen Prozess. Bestehende lokale Inhalte werden dabei nicht übertragen.
+Vertrag und Grenzen: [Gemeinsamer Gesprächskontext](sync.md).
 
 ## Historische Vergleichsmessung und erste Integration (08.10.2026)
 
