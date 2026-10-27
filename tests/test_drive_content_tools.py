@@ -34,7 +34,7 @@ def drive_storage(isolated_database, monkeypatch, tmp_path):
             (cipher().encrypt(b'{"root":"synthetic-drive"}').decode(),),
         )
         db.execute(
-            "INSERT INTO storage_classes VALUES('data','synthetic-drive') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id"
+            "INSERT INTO storage_classes VALUES('data','synthetic-drive'),('app_data','synthetic-drive') ON CONFLICT(name) DO UPDATE SET target_id=excluded.target_id"
         )
     return root
 
@@ -84,6 +84,38 @@ def test_found_pdf_is_readable_without_attaching_it():
     assert result["evidence"]["version"] == file["version"] and result["evidence"]["sha256"] == file["sha256"]
     assert result["open_url"] == found[0]["open_url"]
     assert task["attachments"] == [], "Reading must not forge a user attachment"
+
+
+@pytest.mark.parametrize("revocation", ["drive", "artifacts", "file"])
+def test_desktop_mcp_and_server_tools_read_same_pdf_and_recheck_access(revocation):
+    from server import mcp
+    from server.devices import token_user
+
+    client, user = account()
+    other, foreign = account()
+    file, hidden = stored(user), stored(foreign)
+    capabilities = ["tasks", "artifacts", "drive"]
+    device = client.post("/api/devices", json={"name": "Parity fixture", "capabilities": capabilities}).json()
+    task = dict(task_for(user), tool_device_id=device["id"])
+    args = {"id": str(file["id"])}
+    token = mcp.caller.set(token_user(device["token"]))
+    try:
+        assert "lumen_files_read" in {row["name"] for row in mcp.lumen_server_tools()}
+        expected = tools.invoke(task, "lumen_files_read", args, uuid4())
+        assert mcp.lumen_server_read("lumen_files_read", args)["result"] == expected
+        assert "Synthetic Drive evidence 37" in expected["text"]
+        with pytest.raises(HTTPException):
+            mcp.lumen_server_read("lumen_files_read", {"id": str(hidden["id"])})
+        if revocation == "file":
+            client.patch("/api/files/" + str(file["id"]), json=dict(name=file["name"], revision=file["revision"], trashed=True)).raise_for_status()
+        else:
+            client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": [c for c in capabilities if c != revocation]}).raise_for_status()
+        for read in (lambda: tools.invoke(task, "lumen_files_read", args, uuid4()),
+                     lambda: mcp.lumen_server_read("lumen_files_read", args)):
+            with pytest.raises(HTTPException):
+                read()
+    finally:
+        mcp.caller.reset(token)
 
 
 def test_large_text_continuation_keeps_version_and_checks_current_access():

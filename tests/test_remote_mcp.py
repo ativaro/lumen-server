@@ -159,7 +159,8 @@ def test_forbidden_address_revision_disabled_and_empty_default(monkeypatch):
 def test_learning_project_nonpersonal_and_device_capability_never_inherit_remote_authority():
     from server import remote_mcp
     owner,user,body=setup();save(owner,body);task=running(owner,user);cfg=remote_mcp.configuration(task)
-    for extra in (dict(_memory_learning=True),dict(_native={"learning":True}),dict(project_run=True),dict(_coding_scope=True)):
+    for extra in (dict(_memory_learning=True),dict(_native={"learning":True}),dict(project_run=True),
+                  dict(_code_project=True),dict(_project_chat={"id":str(uuid4())})):
         restricted={**task,**extra};assert remote_mcp.configuration(restricted)==dict(entries={},refs=[],ports=[])
         with pytest.raises(HTTPException):remote_mcp.check(restricted,cfg["refs"])
     device=owner.post("/api/devices",json=dict(name="Lumen synthetic",capabilities=["tasks"])).json()

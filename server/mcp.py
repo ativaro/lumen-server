@@ -889,7 +889,7 @@ def lumen_server_tools() -> list:
 
 @server.tool()
 def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
-    """Call a read-only tool discovered via lumen_server_tools with the paired account. Never accepts a filesystem path, identity override or write action. Reading file content requires an explicit attachment through a task."""
+    """Call a read-only tool discovered via lumen_server_tools with the paired account. Discover Drive files and read their IDs directly; no attachment is required. Current device grants, file permissions and versions are checked on every call, including continued reads. Never accepts a filesystem path, identity override or write action."""
     from .assistant_tools import TOOLS, invoke
     from .content import personal_owner
     from .devices import require

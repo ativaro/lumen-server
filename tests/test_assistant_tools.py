@@ -11,7 +11,7 @@ def task_for(user):
     )
 
 
-def test_notes_exclude_blocked_and_other_workspaces():
+def test_notes_exclude_blocked_and_other_accounts():
     client, user = account()
     other, stranger = account()
 
@@ -237,6 +237,33 @@ def test_mcp_uses_same_scopes_and_cannot_mutate():
             mcp.lumen_server_read("lumen_memory_propose", {"title": "No", "body": "No"})
         with pytest.raises(HTTPException):
             mcp.lumen_server_read("lumen_notes_search")
+    finally:
+        mcp.caller.reset(token)
+
+
+def test_desktop_mcp_and_server_tools_read_same_note_and_project():
+    from server import mcp
+    from server.devices import token_user
+    from test_project_collections import create
+
+    client, user = account()
+    note = client.post("/api/documents", json=dict(title="Shared tool path", body="Synthetic evidence 37", ai_allowed=True)).json()
+    project = create(client)
+    device = client.post("/api/devices", json={"name": "Parity fixture", "capabilities": ["tasks", "memory", "projects"]}).json()
+    task = dict(task_for(user), tool_device_id=device["id"])
+    token = mcp.caller.set(token_user(device["token"]))
+    cases = [("lumen_notes_read", {"id": note["id"]}), ("lumen_project_read", {"project_id": project["id"]})]
+    try:
+        for name, args in cases:
+            assert mcp.lumen_server_read(name, args)["result"] == tools.invoke(task, name, args, uuid4())
+        client.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["tasks"]}).raise_for_status()
+        names = {row["name"] for row in mcp.lumen_server_tools()}
+        for name, args in cases:
+            assert name not in names
+            with pytest.raises(HTTPException):
+                mcp.lumen_server_read(name, args)
+            with pytest.raises(HTTPException):
+                tools.invoke(task, name, args, uuid4())
     finally:
         mcp.caller.reset(token)
 
