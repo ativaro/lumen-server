@@ -35,6 +35,10 @@ def test_code_grant_is_exact_build_only_and_uses_secret_free_relay():
     client,user,body=setup(); saved=save(client,body)
     entries=[client.post('/api/code-library',json=dict(kind='code',title=title)).json() for title in ('Selected','Other')]
     task=code_task(client,user,entries[0]); other=code_task(client,user,entries[1]); plan=code_task(client,user,entries[0],'plan')
+    from server.assistant_tools import catalogue
+    from server.code_native_tools import NAMES
+    assert {row['name'] for row in catalogue({**task,'_code_project':True,'_code_mode':'build'})} == NAMES | {'lumen_wait'}
+    assert {row['name'] for row in catalogue({**plan,'_code_project':True,'_code_mode':'plan'})} == {'lumen_code_material_read','lumen_code_process_status'}
     assert not remote_mcp.configuration(task)['entries']
     response=grant(client,saved,'code',[entries[0]['id']]);assert response.status_code==200,response.text
     saved=response.json();cfg=remote_mcp.configuration(task)

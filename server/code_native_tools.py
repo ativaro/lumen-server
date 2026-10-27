@@ -8,7 +8,7 @@ NAMES = {'lumen_code_material_read', 'lumen_code_ports', 'lumen_code_process_sta
 
 def scope(task, name):
     native = task.get('_code_project') is True
-    if (name in NAMES) != native:
+    if name != 'lumen_wait' and (name in NAMES) != native:
         raise HTTPException(403, 'Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.')
     if native and task.get('_code_mode') == 'plan' and name not in ('lumen_code_material_read', 'lumen_code_process_status'):
         raise HTTPException(403, 'Planen liest nur Projektdateien und ausgewählte Lumen-Materialien.')

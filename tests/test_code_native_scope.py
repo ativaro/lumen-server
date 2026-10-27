@@ -16,6 +16,13 @@ def test_project_tools_do_not_leak_into_ordinary_conversations():
             scope({}, name)
 
 
+def test_bounded_wait_is_shared_with_build_but_not_read_only_plan():
+    scope({}, 'lumen_wait')
+    scope({'_code_project': True, '_code_mode': 'build'}, 'lumen_wait')
+    with pytest.raises(HTTPException):
+        scope({'_code_project': True, '_code_mode': 'plan'}, 'lumen_wait')
+
+
 def test_plan_reads_selected_material_but_cannot_start_or_stop_commands():
     plan = {'_code_project': True, '_code_mode': 'plan'}
     scope(plan, 'lumen_code_material_read')
