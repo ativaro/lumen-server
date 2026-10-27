@@ -364,13 +364,15 @@ def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
 
 
 @pytest.mark.parametrize('valid', [True, False])
-def test_native_routine_preserves_structured_findings_after_service_tools(monkeypatch, valid):
+@pytest.mark.parametrize('finish', ['stop', 'tool-calls'])
+def test_native_routine_preserves_structured_findings_after_service_tools(monkeypatch, valid, finish):
     from server import engine
     from server.findings import Evaluation
     monkeypatch.setattr(engine, 'engine', lambda *args, **kwargs: ('http://engine', 'synthetic'))
     monkeypatch.setattr(engine, 'load_config', lambda *args: {'model': 'test/model'})
     monkeypatch.setattr(engine, 'connection', MagicMock())
     monkeypatch.setattr(engine, 'record_native_trace', lambda *args: None)
+    monkeypatch.setattr(engine.time, 'sleep', lambda _: None)
     sync, asynchronous = httpx.Client, httpx.AsyncClient
     def handle(request):
         path = request.url.path
@@ -384,7 +386,7 @@ def test_native_routine_preserves_structured_findings_after_service_tools(monkey
         payload = json.loads(request.content)
         assert payload['format']['schema'] == Evaluation.model_json_schema()
         assert payload['agent'] == 'lumen-native' and 'explicitly delegated' in payload['system']
-        return httpx.Response(200, json={'info': {'role': 'assistant', 'finish': 'stop', 'time': {'completed': 1},
+        return httpx.Response(200, json={'info': {'role': 'assistant', 'finish': finish, 'time': {'completed': 1},
             'structured': {'summary': 'Service checked', 'findings': []} if valid else None},
             'parts': [{'type': 'text', 'text': 'Ordinary text is not the validated result'}]})
     monkeypatch.setattr(engine.httpx, 'Client', lambda **kw: sync(transport=httpx.MockTransport(handle), **kw))

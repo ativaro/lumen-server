@@ -638,12 +638,12 @@ def respond(task, context, check, progress=None):
                         previous = text
                     if isinstance(info.get("time"), dict) and info["time"].get("completed"):
                         if native:
-                            # Tool steps can contain completed text; only an idle session with a final finish is an answer.
+                            # StructuredOutput may end with a tool finish; ordinary tool text is not final.
                             status = client.get("/session/status")
                             status.raise_for_status()
                             check()
                             if (
-                                info.get("finish") in (None, "tool-calls", "unknown")
+                                (not structured and info.get("finish") in (None, "tool-calls", "unknown"))
                                 or status.json().get(session, {}).get("type", "idle") != "idle"
                             ):
                                 break
