@@ -22,7 +22,7 @@ def test_result_retains_purpose_selection_and_becomes_project_source(isolated_da
     assert ('lumen_web_read' in names)==(purpose=='research')
     for name in ('lumen_files_read','lumen_notes_search','lumen_vault_entries'):
         with pytest.raises(HTTPException):project_chat.guard(task,name)
-    monkeypatch.setattr(worker,'respond',lambda *args:'{"action":"answer","text":"Comparison of the selected source, version 1."}')
+    monkeypatch.setattr('server.engine.respond',lambda *args:'Comparison of the selected source, version 1.')
     worker.execute(first['id'])
     saved=client.get('/api/tasks/'+first['id']).json();assert saved['state']=='completed',saved.get('error')
     detail=client.get(root).json()

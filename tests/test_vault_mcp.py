@@ -93,6 +93,30 @@ def test_connector_ticket_is_task_bound_not_a_credential_or_general_proxy(monkey
     with connection() as db:db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
     assert client.head(f"/api/internal/vault-mcp/{row['id']}",headers={'Authorization':'Bearer '+ticket}).status_code in (403,409)
 
+
+def test_project_delegation_requires_fresh_vault_approval_and_survives_renewal(monkeypatch):
+    from server import vault_mcp
+    from test_project_collections import create
+    from test_remote_mcp import project_task
+
+    client,user,_,entry=setup(monkeypatch)
+    proposal=propose(client,user,entry)
+    approve(client,proposal).raise_for_status()
+    identity=proposal['action']['connection_id']
+    selected,other=create(client,'Selected'),create(client,'Other')
+    row=client.get('/api/services/mcp').json()[0]
+    changed=client.put(f'/api/services/mcp/{identity}/projects',json=dict(revision=row['revision'],project_ids=[selected['id']],allow_tools=True))
+    assert changed.status_code==200,changed.text
+    assert changed.json()['grant_expires'] is None
+    renewed=client.post(f'/api/services/mcp/{identity}/renew',json={}).json()
+    approve(client,renewed).raise_for_status()
+    saved=client.get('/api/services/mcp').json()[0]
+    assert saved['project_ids']==[selected['id']] and saved['grant_expires']
+    for project,expected in [(selected,204),(other,403)]:
+        task=project_task(client,project)
+        ticket=vault_mcp.ticket(task,dict(id=str(identity),revision=saved['revision']))
+        assert client.head(f'/api/internal/vault-mcp/{identity}',headers={'Authorization':'Bearer '+ticket}).status_code==expected
+
 def test_task_tools_expose_proposal_and_status_but_no_secret_or_approval(monkeypatch):
     client,user,_,entry=setup(monkeypatch);task=running(client,user)
     names={r['name'] for r in assistant_tools.catalogue(task)}
@@ -122,7 +146,6 @@ def test_expiry_prunes_without_access_and_old_failure_cannot_delete_new_grant(mo
 
 
 def test_mobile_consent_does_not_override_opted_out_services(monkeypatch):
-    from server import vault_mcp
     from test_vault_remote_unlock import mobile
     client,user,_,entry=setup(monkeypatch);p=propose(client,user,entry)
     phone=mobile(user)
@@ -144,7 +167,7 @@ def test_mobile_consent_does_not_override_opted_out_services(monkeypatch):
 
 
 def test_mobile_uses_browser_approved_vault_mcp_with_current_services_grant(monkeypatch):
-    from server import assistant_tools, vault_mcp
+    from server import assistant_tools
     import httpx
     from urllib.parse import urlsplit
     from test_vault_remote_unlock import mobile

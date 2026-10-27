@@ -126,8 +126,8 @@ def approve(identity, value, user):
             valid_entry(db, row)
             secret = envelope(value, row, action)
             old = db.execute('SELECT * FROM service_access WHERE id=%s FOR UPDATE', (action.connection_id,)).fetchone()
+            previous = broker.config(old) if old else {}
             if old:
-                previous = broker.config(old)
                 if (old['revoked'] or old['revision'] != action.revision or not previous.get('vault_ref')
                         or previous['vault_ref']['entry_id'] != row['entry_id'] or old['origin'] != row['origin']):
                     raise HTTPException(409, 'Diese Verbindung wurde inzwischen geändert.')
@@ -142,12 +142,12 @@ def approve(identity, value, user):
             cfg = dict(kind='remote_mcp', id=str(action.connection_id), user_id=str(user['id']),
                        data_owner=str(remote_mcp.personal_owner(user)), revision=action.revision+1,
                        origin=row['origin'], enabled=True, allow_tools=True, allow_plaintext=False,
-                       headers={}, url='', path=action.path,
+                       headers={}, url='', path=action.path, project_ids=previous.get('project_ids', []),
                        vault_ref=dict(scope=row['scope'], entry_id=row['entry_id'], version_id=str(row['version_id'])))
             saved = db.execute('''INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
                 config_cipher=excluded.config_cipher,revision=excluded.revision RETURNING *''',
-                (action.connection_id, user['id'], cfg['data_owner'], action.title, row['origin'],
+                (action.connection_id, user['id'], remote_mcp.personal_owner(user), action.title, row['origin'],
                  broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), cfg['revision'])).fetchone()
             # Bind to the existing authentication session; never persist a reusable session secret here.
             with connection() as auth:
@@ -272,12 +272,13 @@ def authorized(identity, token):
         task = db.execute('SELECT * FROM tasks WHERE id=%s', (task_id,)).fetchone()
         if not task or task['generation'] != value['generation']:
             raise HTTPException(409, 'Dieser Auftrag ist beendet oder wurde ersetzt.')
-        remote_mcp.authority(db, task)
+        user = remote_mcp.authority(db, task)
         row = db.execute('SELECT * FROM service_access WHERE id=%s AND user_id=%s', (identity, owner)).fetchone()
         if not row or row['revision'] != value['revision'] or row['data_owner'] != task['data_owner']:
             raise HTTPException(409, 'Diese Verbindung wurde geändert oder widerrufen.')
         cfg = broker.config(row)
-        if cfg.get('kind') != 'remote_mcp' or not cfg.get('vault_ref') or cfg['allow_tools'] is not True:
+        if (cfg.get('kind') != 'remote_mcp' or not cfg.get('vault_ref') or cfg['allow_tools'] is not True
+                or not remote_mcp.project_allowed(cfg, user)):
             raise HTTPException(403, 'Keine Vault-MCP-Freigabe.')
     grant = live(row, cfg)
     from .vault_mcp_transport import task_keys, forget_tasks

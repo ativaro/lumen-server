@@ -25,10 +25,16 @@ gelten zusätzlich die aktuellen Quellbereichsfreigaben des ausführenden Gerät
 Berechtigung eines anderen Geräts wird nicht geerbt. Normale Browser und gespeicherte
 historische Antworten bleiben unverändert; es gibt keine neue Mobile-Projekt-Route.
 
-Der Worker lässt ausschließlich `lumen_project_read` für dieses Projekt und
-`lumen_project_source_read` für dessen gespeicherte Quellen zu. Katalog und Invoke
-prüfen dies unabhängig von der Modellantwort. Allgemeine Notes-/Gedächtnissuche,
-Web-, Vault-, Schreib- und native Enginewerkzeuge stehen dort nicht zur Verfügung.
+Der Worker nutzt denselben nativen OpenCode-Werkzeugweg wie gewöhnliche Gespräche.
+Der Lumen-Katalog bleibt auf `lumen_project_read`, `lumen_project_source_read`,
+`lumen_project_source_describe`, `lumen_project_tasks`, `lumen_project_task_read`
+und das begrenzte `lumen_wait` beschränkt. Nur der Zweck „Recherche“ erlaubt
+zusätzlich `lumen_web_search` und `lumen_web_read` für öffentliche Quellen.
+Katalog und Invoke prüfen die Projektbindung unabhängig
+von der Modellantwort. Allgemeine Notes-/Gedächtnissuche, Vault-, Schreib-, Shell-
+und Dateisystemwerkzeuge bleiben ausgeschlossen. Persönliche Remote-MCP-Dienste
+sind ausschließlich nach ausdrücklicher Freigabe für dieses Projekt nutzbar
+(siehe [Remote MCP](remote-mcp.md)); Projektmitglieder erben keine Zugangswerte.
 Automatisches globales Gedächtnislernen bleibt aus; reine Textdiktate bleiben
 erhalten. Es gibt keine sprach- oder schlüsselwortabhängigen Sonderantworten.
 

@@ -20,8 +20,17 @@ Dienstzugänge entschlüsseln. Ein eingeschränktes Dienstkonto ist angemessen.
 `server/remote_mcp.py` verwendet die vorhandene Dienstablage und RLS. Die echte
 laufende Aufgabe, Generation, persönliche Zuordnung, Geräteberechtigungen,
 Revision und Zielzulassung werden vor Start und während der Ausführung geprüft.
-Gebundene Projekt-/Code-Aufgaben, Lernläufe und Routinen bekommen diese privaten
-Verbindungen nicht. `server/native_tools.py` bindet die geprüfte Konfiguration;
+Projektgespräche erhalten nur ausdrücklich unter **Projektfreigaben** ausgewählte
+Verbindungen. Die Freigabe gilt pro Verbindung und Projekt ausschließlich für
+die eigenen Gespräche; andere Projektmitglieder erben keinen Dienstzugang.
+Aktuelle Bearbeitungsrechte, ein aktives Projekt und bei Geräten zusätzlich
+`projects` werden vor und während der Ausführung geprüft. Eine Änderung der
+Projektfreigaben erhöht die Verbindungsrevision und beendet laufenden Zugriff.
+Bei Vault-Verbindungen ist danach eine neue Sitzungsfreigabe erforderlich;
+erneute Freigaben erhalten die ausgewählten Projekte. Die IDs stehen in der
+vorhandenen verschlüsselten Verbindungskonfiguration, ohne neue Datenmigration.
+Code-Aufgaben, Lernläufe und Routinen bekommen diese privaten Verbindungen
+weiterhin nicht. `server/native_tools.py` bindet die geprüfte Konfiguration;
 `server/engine.py` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben
 gesperrt. `lumen-service-access` befähigt das Modell zu Ermittlung, Aktion und

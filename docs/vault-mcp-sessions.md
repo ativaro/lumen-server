@@ -68,5 +68,9 @@ A browser conversation continued on a phone binds the new turn to that phone.
 It neither inherits the browser's authority nor loses tools when the phone has
 the necessary grants. Device revocation, logout, expiry, and service opt-out are
 checked during execution. Mobile cannot administer devices or stored MCP
-credentials through this grant. Learning, project and background restrictions
+credentials through this grant. Project conversations additionally require the
+connection's explicit project selection, current project editing rights and the
+device's `projects` grant. Changing the selection invalidates the existing Vault
+session approval; renewing it retains the selected project IDs. Other project
+members never inherit the connection. Learning, Code and background restrictions
 are unchanged.

@@ -1,5 +1,4 @@
 """Personal remote connections; all transport resolution is synthetic in these tests."""
-import json
 from uuid import uuid4
 
 import pytest
@@ -35,6 +34,102 @@ def save(owner, body):
     assert "private-secret-path" not in response.text and "synthetic-url-secret" not in response.text
     assert HEADER not in response.text
     return response.json()
+
+
+def project_task(client, project):
+    from test_project_chat import start
+
+    response = start(client, project)
+    assert response.status_code == 200, response.text
+    with connection() as db:
+        return db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '1 minute' WHERE id=%s RETURNING *",
+                          (response.json()['task']['id'],)).fetchone()
+
+
+def test_project_mcp_requires_explicit_project_grant_and_rechecks_revocation():
+    from server import remote_mcp
+    from test_project_collections import create
+
+    owner, user, body = setup()
+    saved = save(owner, body)
+    selected, other = create(owner, 'Selected'), create(owner, 'Other')
+    task, outside = project_task(owner, selected), project_task(owner, other)
+    assert not remote_mcp.configuration(task)['entries']
+    path = '/api/services/mcp/' + saved['id'] + '/projects'
+    granted = owner.put(path, json=dict(revision=saved['revision'], project_ids=[selected['id']], allow_tools=True))
+    assert granted.status_code == 200, granted.text
+    assert granted.json()['project_ids'] == [selected['id']]
+    cfg = remote_mcp.configuration(task)
+    assert cfg['entries'] and not remote_mcp.configuration(outside)['entries']
+    assert remote_mcp.configuration(running(owner, user))['entries'], 'Personal access stays personal'
+    owner.put(path, json=dict(revision=granted.json()['revision'], project_ids=[])).raise_for_status()
+    assert not remote_mcp.configuration(task)['entries']
+    with pytest.raises(HTTPException):
+        remote_mcp.check(task, cfg['refs'])
+
+
+@pytest.mark.parametrize('blocked', ['no_consent', 'foreign', 'reader', 'archived', 'stale', 'duplicates'])
+def test_project_delegation_never_infers_authority(blocked):
+    from test_project_collections import create
+
+    owner, user, body = setup()
+    saved = save(owner, body)
+    stranger, person = account()
+    project = create(stranger if blocked == 'foreign' else owner)
+    if blocked == 'reader':
+        with connection() as db:
+            db.execute('UPDATE project_collections SET owner_id=%s WHERE id=%s', (person['id'], project['id']))
+            db.execute("INSERT INTO project_collection_members VALUES(%s,%s,'reader')", (project['id'], user['id']))
+    if blocked == 'archived':
+        owner.put('/api/project-collections/' + project['id'], json=dict(revision=project['revision'], title=project['title'], archived=True)).raise_for_status()
+    request = dict(revision=saved['revision'] + (blocked == 'stale'), project_ids=[project['id']], allow_tools=blocked != 'no_consent')
+    if blocked == 'duplicates':
+        request['project_ids'] *= 2
+    response = owner.put('/api/services/mcp/' + saved['id'] + '/projects', json=request)
+    assert response.status_code in (400, 403, 404, 409, 422), response.text
+    assert owner.get('/api/services/mcp').json()[0]['revision'] == saved['revision']
+
+
+@pytest.mark.parametrize('loss', ['archive', 'membership', 'device'])
+def test_project_mcp_rechecks_live_project_and_device_rights(loss):
+    from server import remote_mcp
+    from test_project_collections import create
+
+    owner,user,body=setup()
+    saved=save(owner,body)
+    selected=create(owner)
+    path='/api/services/mcp/'+saved['id']+'/projects'
+    owner.put(path,json=dict(revision=saved['revision'],project_ids=[selected['id']],allow_tools=True)).raise_for_status()
+    task=project_task(owner,selected)
+    if loss=='device':
+        device=owner.post('/api/devices',json=dict(name='Project service fixture',capabilities=['tasks','services','projects'])).json()
+        task['tool_device_id']=device['id']
+        with connection() as db:db.execute('UPDATE tasks SET tool_device_id=%s WHERE id=%s',(device['id'],task['id']))
+    cfg=remote_mcp.configuration(task)
+    assert cfg['entries']
+    if loss=='archive':
+        current=owner.get('/api/project-collections/'+selected['id']).json()['project']
+        owner.put('/api/project-collections/'+selected['id'],json=dict(revision=current['revision'],title=current['title'],archived=True)).raise_for_status()
+    elif loss=='membership':
+        _,other=account()
+        with connection() as db:db.execute('UPDATE project_collections SET owner_id=%s WHERE id=%s',(other['id'],selected['id']))
+    else:
+        owner.put('/api/devices/'+device['id']+'/permissions',json=dict(capabilities=['tasks','services'])).raise_for_status()
+    assert not remote_mcp.configuration(task)['entries']
+    with pytest.raises(HTTPException):remote_mcp.check(task,cfg['refs'])
+
+
+def test_project_grants_are_owner_only_and_preserved_by_ordinary_connection_edits():
+    from test_project_collections import create
+
+    owner,_,body=setup();saved=save(owner,body);selected=create(owner)
+    path='/api/services/mcp/'+saved['id']+'/projects'
+    updated=owner.put(path,json=dict(revision=saved['revision'],project_ids=[selected['id']],allow_tools=True)).json()
+    saved=save(owner,dict(id=body['id'],revision=updated['revision'],title='Renamed',allow_tools=True))
+    assert saved['project_ids']==[selected['id']]
+    stranger,_=account();foreign=create(stranger)
+    denied=stranger.put(path,json=dict(revision=saved['revision'],project_ids=[foreign['id']],allow_tools=True))
+    assert denied.status_code==404
 
 
 def test_metadata_cipher_edit_revision_revoke_and_fixed_operation_separation():

@@ -31,7 +31,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     assert first['project_context']['id']==p['id'] and first['attachments']==[]
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
     task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
-    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read'}
+    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait'}
     listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]
@@ -103,7 +103,7 @@ def test_reference_derived_answer_is_rechecked_before_followup_without_tool_rece
     ref=dict(id=note['id'],kind='note',revision=1,mode='reference')
     child=client.post('/api/tasks',json=dict(prompt='Read the attached project source',parent_id=first['id'],attachments=[ref],idempotency_key=str(uuid4())))
     assert child.status_code==200,child.text
-    monkeypatch.setattr(worker,'respond',lambda task,context,*args:calls.append(context) or '{"action":"answer","text":"Measured value37 from the reference"}')
+    monkeypatch.setattr('server.engine.respond',lambda task,context,*args:calls.append(context) or 'Measured value37 from the reference')
     worker.execute(child.json()['id'])
     assert client.get('/api/tasks/'+child.json()['id']).json()['state']=='completed'
     assert len(calls)==1 and note['id'] in calls[0] and 'Explicitly attached context' in calls[0]
@@ -191,26 +191,31 @@ def test_read_receipts_reject_changed_or_removed_source_before_history_use(isola
 
 
 @pytest.mark.parametrize('question',['Welche Quellen sind verfügbar?','What is the measured value?','¿Qué información puedes usar?'])
-def test_worker_uses_only_project_tools_not_global_retrieval_or_native_tools(isolated_database,monkeypatch,question):
-    import json
-    from server import worker
+def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isolated_database,monkeypatch,question):
+    from server import worker, engine
+    from test_native_tools import rpc
     client,user,p,note=setup();job=start(client,p,question).json()['task'];calls=[]
     def forbidden(*args,**kwargs):raise AssertionError('Global retrieval/native/learning escaped project scope')
     monkeypatch.setattr('server.memory_retrieval.memories',forbidden)
     monkeypatch.setattr('server.memory_retrieval.notes',forbidden)
     monkeypatch.setattr('server.memory_learner.learn',forbidden)
-    monkeypatch.setattr('server.native_tools.run',forbidden)
+    monkeypatch.setattr(worker,'respond',forbidden)
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','true')
-    decisions=[dict(action='tool',tool='lumen_project_read',arguments=dict(project_id=p['id'])),dict(action='tool',tool='lumen_project_source_read',arguments=dict(id=note['id'],kind='note',revision=1)),dict(action='answer',text='Project source: measured value 37')]
     def respond(task,context,check,progress):
         check();calls.append(context)
         assert 'Only this project' in context
-        return json.dumps(decisions[len(calls)-1])
-    monkeypatch.setattr(worker,'respond',respond)
+        native = task['_native']
+        names = {row['name'] for row in rpc(native,'tools/list').json()['result']['tools']}
+        assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait'}
+        for name,args in [('lumen_project_read',dict(project_id=p['id'])),('lumen_project_source_read',dict(id=note['id'],kind='note',revision=1))]:
+            result=rpc(native,'tools/call',dict(name=name,arguments=args),identity=name).json()['result']
+            assert not result.get('isError'),result
+        return 'Project source: measured value 37'
+    monkeypatch.setattr(engine,'respond',respond)
     worker.execute(job['id'])
     saved=client.get('/api/tasks/'+job['id']).json()
     assert saved['state']=='completed',saved.get('error')
-    assert len(calls)==3 and saved['result']=='Project source: measured value 37'
+    assert len(calls)==1 and saved['result']=='Project source: measured value 37'
     with connection() as db:
         receipt=db.execute("SELECT source_revisions FROM assistant_tool_calls WHERE task_id=%s AND name='lumen_project_source_read'",(job['id'],)).fetchone()
         assert receipt['source_revisions']['project-source:note:'+note['id']]==1
@@ -219,4 +224,4 @@ def test_worker_uses_only_project_tools_not_global_retrieval_or_native_tools(iso
     assert second.status_code==200,second.text
     worker.execute(second.json()['id'])
     assert client.get('/api/tasks/'+second.json()['id']).json()['state']=='failed'
-    assert len(calls)==3
+    assert len(calls)==1

@@ -66,7 +66,7 @@ def execute(task_id, generation=1):
 
     from . import project_chat
     project_scope=project_chat.bound(task)
-    native = native_tools.enabled(task) and not project_scope
+    native = native_tools.enabled(task)
 
     source_task_ids = [str(task["id"])]
 

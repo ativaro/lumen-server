@@ -48,6 +48,13 @@ Existing user, device, project, source and connection permissions still apply.
 
 ## Connecting a saved MCP token
 
+Project conversations load only services explicitly delegated to that project
+by the current user under Settings → Service connections → Project permissions.
+Project membership or a source mentioning a service is not consent. Use the
+available native MCP tools normally; if a connection is absent, explain the
+specific missing project grant instead of exporting credentials or claiming the
+whole service is unsupported. Project sources remain confined to this project.
+
 Use `lumen_vault_mcp_status` before proposing a duplicate connection. For an
 unconnected personal Bearer entry, `lumen_vault_mcp_propose` creates a visible
 Vault review. Use the saved endpoint or a documented origin-relative Streamable

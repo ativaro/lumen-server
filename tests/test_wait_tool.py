@@ -83,10 +83,11 @@ def test_wait_rejects_nonfinite_unbounded_or_coerced_input(seconds):
 
 
 def test_wait_uses_only_the_existing_mobile_task_grant_and_rechecks_revocation(monkeypatch):
-    from server import code_project_agent, devices, mobile_devices, project_chat
+    from server import code_native_tools, devices, mobile_devices, project_chat
+    from server.data_ownership import DataOwner
 
     assert mobile_devices.tool_areas("lumen_wait") == ("tasks",)
-    monkeypatch.setattr(code_project_agent, "scope", lambda *a: None)
+    monkeypatch.setattr(code_native_tools, "scope", lambda *a: None)
     monkeypatch.setattr(project_chat, "guard", lambda *a: None)
     monkeypatch.setattr(tools, "access", lambda *a: None)
     grants, checked = {"tasks"}, []
@@ -98,7 +99,7 @@ def test_wait_uses_only_the_existing_mobile_task_grant_and_rechecks_revocation(m
 
     monkeypatch.setattr(devices, "require", require)
     user = dict(id=uuid4(), device_id=uuid4(), device_kind="mobile")
-    task = dict(actor_id=user["id"], workspace_id=uuid4())
+    task = dict(actor_id=user["id"], data_owner=DataOwner(user["id"]))
     tools.permitted(task, tools.TOOLS["lumen_wait"], user)
     assert checked == ["tasks"]
     grants.clear()
