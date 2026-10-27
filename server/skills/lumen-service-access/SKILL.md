@@ -8,6 +8,15 @@ description: Use the connected service tools to discover actual objects, inspect
 Lumen extends OpenCode with application tools and protected credentials. Use the
 actual tools and their current schemas; a tool may have its MCP connection prefix.
 Existing user, device, project, source and connection permissions still apply.
+This same skill is used by server conversations and paired desktops; it grants no
+permissions and does not replace OpenCode's ordinary tools.
+
+On a paired desktop, `lumen_server_tools` discovers the actual server tool schemas.
+Call a read-only server tool through `lumen_server_read(name, arguments)`; server
+changes use `lumen_server_submit` and the normal durable review. These wrappers
+are not names of remote service tools. Use a connected service's own tools directly
+when present. For native Desktop Vault HTTP sessions, load `lumen-vault-http` if
+available; that separate skill describes the real local tools, not a server route.
 
 1. Understand the requested outcome. When a configured MCP connection already
    publishes suitable tools, use those tools directly. Discover the service's
@@ -45,6 +54,20 @@ Existing user, device, project, source and connection permissions still apply.
    tool work into manual script creation merely because the task has several
    steps. A genuinely absent tool or ambiguous target is a specific limitation,
    not evidence that every route or the entire service is unavailable.
+
+## Diagnose the actual route
+
+A missing tool does not prove missing credentials or a missing service. Use the
+engine's reported MCP connection state: `needs_auth` requires authentication,
+`disabled` requires enabling the connection, and `failed`/`unavailable` needs a
+connection check. Link Settings → Service connections (`?app=settings&section=connections`)
+on the connected server. Never claim a context grant is missing solely because
+an already configured connection failed to connect. Expired Vault access requires
+renewing its review in Vault, not another credential or a duplicate connection.
+For app prerequisites use `lumen_app_diagnose` (through the desktop read wrapper
+when needed). Report its actual state, message and setup URL; `configured` and
+`not_checked` are not successful inference or network probes. Private diagnostic
+metadata must not be copied into a shared project.
 
 ## Connecting a saved MCP token
 
