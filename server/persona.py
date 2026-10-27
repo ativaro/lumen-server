@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from psycopg.types.json import Jsonb
 from .auth import current_user
 from .db import connection
+from .mobile_devices import lock as lock_mobile
 
 PRESETS = {
     "guide": (
@@ -201,6 +202,7 @@ def load(db, user_id, choice=""):
 @router.get("")
 def read(user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db,user,'tasks')
         row = db.execute(
             "SELECT profile,revision FROM persona_preferences WHERE user_id=%s", (user["id"],)
         ).fetchone()
@@ -231,6 +233,7 @@ def read(user=Depends(current_user)):
 @router.put("")
 def save(body: SaveProfile, user=Depends(current_user)):
     with connection(user["id"]) as db:
+        lock_mobile(db,user,'tasks')
         values = (Jsonb(body.profile.model_dump()), user["id"])
         if body.revision == 0:
             row = db.execute(

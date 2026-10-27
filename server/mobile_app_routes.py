@@ -28,6 +28,7 @@ permit('notes', 'POST', '/api/notes/{identity}/restore')
 permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
        '/api/memory/review', '/api/memory/learning-status')
 permit('memory_sync', 'POST', '/api/memory/permissions')
+permit('tasks', 'GET PUT', '/api/persona')
 permit('drive', 'GET', '/api/drive/documents/status', '/api/drive/documents/search', '/api/drive/documents/{identity}/content', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
        '/api/drive/shares/{kind}/{identity}', '/api/drive/uploads/{key}')
 permit('drive', 'POST', '/api/file-folders',
