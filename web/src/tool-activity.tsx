@@ -24,7 +24,7 @@ const names: Record<string, string> = {
   lumen_media_list: "Aufnahmen suchen", lumen_inbox_draft: "Mailentwurf vorbereiten",
   lumen_calendars_list: "Kalender suchen", lumen_calendar_propose: "Termin vorschlagen",
   lumen_vault_entries: "Tresoreinträge prüfen", lumen_vault_mcp_propose: "Dienstverbindung anfragen",
-  lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
+  lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_search: "Im Web suchen", lumen_files_describe: "Bild auswerten", lumen_project_source_describe: "Projektbild auswerten", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
   skill: "Anleitung verwenden",
 };
 type Step = { id: string; name: string; state: string; error: string | null; source?: string };

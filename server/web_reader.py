@@ -102,9 +102,13 @@ class ArticleText(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.stack = []
+        self.links = []
         self.parts = {"body": [], "main": [], "article": [], "title": []}
 
     def handle_starttag(self, tag, attrs):
+        if tag=='a' and not any(value in self.ignored for value in self.stack):
+            href=dict(attrs).get('href')
+            if href and len(href)<=2048 and len(self.links)<200:self.links.append(href)
         if tag in self.blocks:
             self.handle_data("\n")
         if tag in ("td", "th"):
@@ -181,10 +185,18 @@ def read(url, offset=0):
             charset = re.search(r'charset=["\']?([\w-]+)', content_type)
             text = payload.decode(charset[1] if charset else "utf-8", errors="replace")
             title = ""
+            links = []
             if media != "text/plain":
                 parser = ArticleText()
                 parser.feed(text)
                 title, text = parser.extract()
+                budget=0
+                for href in parser.links:
+                    try: link=normalize(urljoin(target,href))
+                    except ValueError: continue
+                    if link in links or budget+len(link)>8000:continue
+                    links.append(link);budget+=len(link)
+                    if len(links)>=20:break
             text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text).strip()
             limited = len(text) > MAX_TEXT
             text = text[:MAX_TEXT]
@@ -200,6 +212,7 @@ def read(url, offset=0):
             end = min(offset + 5000, len(text))
             return dict(
                 url=target,
+                links=links,
                 requested_url=requested,
                 title=title,
                 text=text[offset:end],

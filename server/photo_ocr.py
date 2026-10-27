@@ -1,4 +1,4 @@
-"""Explicit local photo text extraction and a separately confirmed Wissen copy."""
+"""Explicit local photo text extraction and a separately confirmed Notes copy."""
 
 from pathlib import Path
 import os

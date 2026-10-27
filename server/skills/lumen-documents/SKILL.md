@@ -39,8 +39,8 @@ Use the user's language. A filename or inventory is not document content.
    text. Inspect ambiguous numbers, broken characters, charts or image-only
    documents by reading the same PDF/image with `page=1` (or another page),
    `offset=0`, and the same revision. This returns an actual MCP image alongside
-   provenance, not just a URL. Raster images have page 1. Visual inspection needs
-   an image-capable configured model. Do not claim to see pixels if the provider
+   provenance, not just a URL. Raster images have page 1. A text-only conversation model should call `lumen_files_describe` with the source ID, revision, page and a concrete visual question. In a project conversation use `lumen_project_source_describe` instead. These tools use the separately configured image expert, retain the same source grants, and return derived interpretation with provenance. Never claim that an OCR failure makes a photo unreadable. Direct image content still needs
+   an image-capable configured conversation model. Do not claim to see pixels if the provider
    did not receive/accept an image. Use OCR when available and state uncertainty.
 5. Cite the returned file link and page, paragraph/table row or sheet/cell.
    Preserve units, dates and decimal separators. Describe uncertainty instead of

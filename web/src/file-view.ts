@@ -4,7 +4,7 @@ export type ViewKind = "pdf" | "image" | "markdown" | "text" | "document" | "aud
 export function viewKind(file: Pick<ViewFile, "name" | "mime">): ViewKind {
   if (file.mime === "application/pdf") return "pdf";
   if (/\.(docx|docm|xlsx|xlsm|pptx|pptm|odt|ods|odp)$/i.test(file.name) || /^application\/vnd\.(openxmlformats-officedocument\.|oasis\.opendocument\.|ms-(word|excel|powerpoint)\.)/i.test(file.mime)) return "document";
-  if (/^image\/(png|jpeg|webp|gif)$/.test(file.mime)) return "image";
+  if (/^image\/(png|jpeg|webp|gif|heic|heif|avif|tiff|bmp|jxl)$/.test(file.mime) || /\.(heic|heif|avif|tiff?|bmp|jxl)$/i.test(file.name)) return "image";
   if (/^audio\/(mpeg|wav|x-wav|ogg|webm|mp4|flac)$/.test(file.mime)) return "audio";
   if (/^video\/(mp4|webm|ogg)$/.test(file.mime)) return "video";
   if (file.mime === "text/markdown" || /\.(md|markdown)$/i.test(file.name)) return "markdown";

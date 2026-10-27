@@ -48,7 +48,7 @@ export type Profile = {
   can_create: boolean;
 };
 export type Task = {
-  project_context?: {id:string;title:string;revision:number}|null;
+  project_context?: {id:string;title:string;revision:number;purpose?:"conversation"|"analysis"|"research"}|null;
   actor_id?: string;
   can_write?: boolean;
   updated?: string;

@@ -330,11 +330,13 @@ def search(
 
 @router.get("/{identity}/content")
 def content(
-    identity: UUID, revision: int = Query(ge=1), offset: int = Query(0, ge=0), user=Depends(current_user)
+    identity: UUID, revision: int = Query(ge=1), offset: int = Query(0, ge=0), page: int | None = Query(None, ge=1, le=2000), user=Depends(current_user)
 ):
     from .files import file_record, user_file
     from .context import read, mobile_source_access
 
+    if page is not None and offset:
+        raise HTTPException(422, "Eine Bildansicht beginnt am Seitenanfang.")
     row = file_record(identity, user)
     user_file(row)
     if not row["current"] or row["trashed"]:
@@ -344,7 +346,7 @@ def content(
         mobile_lock(db, user)
         ref = dict(kind="file", id=str(identity), revision=revision, mode="reference")
         mobile_source_access(db, user, ref)
-        value = read(db, dict(kind="file", id=identity, revision=revision, mode="reference"), offset=offset)
+        value = read(db, dict(kind="file", id=identity, revision=revision, mode="reference"), offset=offset, page=page)
         mobile_source_access(db, user, ref)
         mobile_lock(db, user)
         if value.get("content_status") == "metadata_only":

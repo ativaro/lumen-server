@@ -12,6 +12,20 @@ import { viewKind, TEXT_LIMIT, type ViewFile } from "./file-view";
 import "./reader.css";
 const PDFReader = lazy(() => import("./pdf-reader"));
 
+function ImageContent({file,zoom}:{file:ViewFile;zoom:number}) {
+  const direct=/^image\/(png|jpeg|webp|gif)$/.test(file.mime);
+  const [source,setSource]=useState(""),[error,setError]=useState(""),[retry,setRetry]=useState(0);
+  useEffect(()=>{
+    const c=new AbortController();setSource("");setError("");
+    if(direct){setSource(`/api/files/${file.id}/content?preview=true`);return;}
+    api<{_image?:{mime_type:string;data:string}}>(`/drive/documents/${file.id}/content?revision=${file.version}&page=1`,undefined,undefined,c.signal)
+      .then(value=>{if(c.signal.aborted)return;if(value._image?.mime_type!=="image/jpeg"||!value._image.data)throw Error(tr("Dieses Bild konnte nicht dargestellt werden."));setSource("data:image/jpeg;base64,"+value._image.data);})
+      .catch(e=>{if(!c.signal.aborted)setError(e.message);});
+    return()=>c.abort();
+  },[file.id,file.version,direct,retry]);
+  return <div className="lr-image">{error?<div><p role="alert" className="error">{error}</p><button onClick={()=>setRetry(n=>n+1)}>{tr("Erneut versuchen")}</button></div>:source?<img src={source} alt={file.name} style={{width:zoom>1?`${zoom*100}%`:undefined,maxWidth:zoom>1?"none":`${zoom*100}%`}} onError={()=>setError(tr("Dieses Bild konnte nicht dargestellt werden."))}/>:<p role="status">{tr("Bildvorschau wird vorbereitet …")}</p>}</div>;
+}
+
 export default function Reader({ canCreate, initialId, back, backLabel, fixed=false }: {
   backLabel?: string; fixed?:boolean;
   canCreate: boolean; initialId?: string; back?: (id?: string) => void;
@@ -70,7 +84,7 @@ export default function Reader({ canCreate, initialId, back, backLabel, fixed=fa
       {kind === "pdf" && <Suspense fallback={<p role="status">{tr("PDF wird geladen …")}</p>}><PDFReader key={chosen.id} initialId={chosen.id} initialPage={sourcePage} embedded/></Suspense>}
       {kind === "markdown" && <article className="lr-paper"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ img: ({alt}) => <span className="lr-image-note">[{tr("Bild")}: {alt}]</span>, a: ({href, children}) => <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> }}>{content || tr("Diese Datei ist leer.")}</ReactMarkdown></article>}
       {["text","document"].includes(kind!) && <DocumentContent key={chosen.id} id={chosen.id} revision={chosen.version} initialOffset={sourceOffset}/>}
-      {kind === "image" && <div className="lr-image"><img src={contentUrl + "?preview=true"} alt={chosen.name} style={{width:zoom > 1 ? `${zoom * 100}%` : undefined,maxWidth:zoom > 1 ? "none" : `${zoom * 100}%`}} onError={() => setError(tr("Dieses Bild konnte nicht dargestellt werden."))}/></div>}
+      {kind === "image" && <ImageContent key={chosen.id} file={chosen} zoom={zoom}/>}
       {kind === "audio" && <div className="lr-media"><FileText size={42}/><h2>{chosen.name}</h2><audio controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
       {kind === "video" && <div className="lr-media"><video controls preload="metadata" src={contentUrl + "?preview=true"} onError={() => setError(tr("Dieses Medienformat kann der Browser nicht abspielen."))}/></div>}
       {kind === "download" && <DocumentContent key={chosen.id} id={chosen.id} revision={chosen.version} initialOffset={sourceOffset}/>}

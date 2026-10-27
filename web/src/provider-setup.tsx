@@ -9,10 +9,12 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "./api";
+import {VisionSetup} from "./vision-setup";
 
 type Connection = {
   provider: string;
   model: string;
+  vision_model?: string;
   model_name: string;
   base_url: string;
   has_key: boolean;
@@ -548,6 +550,7 @@ export function ProviderSetup({
           )}
         </small>
       </form>
+      {saved?.configured&&<VisionSetup connection={saved} changed={model=>setSaved(value=>value?{...value,vision_model:model}:value)}/>}
     </section>
   );
 }

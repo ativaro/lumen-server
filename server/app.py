@@ -39,6 +39,7 @@ from .drive_sync import router as drive_sync_router, web_router as drive_web_rou
 from .jobs import router as jobs_router
 from .task_control import router as task_control_router
 from .engine import router as engine_router
+from .vision import router as vision_router
 from .devices import router as devices_router, bridge
 from .note_sync import router as note_sync_router
 from .native_conversations import router as native_conversations_router
@@ -219,6 +220,7 @@ app.include_router(jobs_router)
 app.include_router(task_control_router)
 
 app.include_router(engine_router)
+app.include_router(vision_router)
 
 app.include_router(devices_router)
 app.include_router(bridge)

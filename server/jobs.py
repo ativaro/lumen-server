@@ -415,7 +415,7 @@ TASK_SELECT = """SELECT t.*,r.name AS routine_name,r.enabled AS routine_enabled,
     i.title AS project_item_title,i.kind AS project_kind,
     lumen_data_role(t.data_owner) IN ('manager','editor') AS can_write,
     root.title AS conversation_title,
-    CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title') END AS project_context
+    CASE WHEN pc.task_id IS NULL THEN NULL ELSE jsonb_build_object('id',pc.project_id,'revision',pc.project_revision,'title',pc.metadata->>'title','purpose',coalesce(pc.metadata->>'purpose','conversation')) END AS project_context
     FROM tasks t LEFT JOIN tasks root ON root.id=t.conversation_id AND root.data_owner=t.data_owner
     LEFT JOIN routines r ON r.id=t.routine_id
     LEFT JOIN project_runs p ON p.task_id=t.id

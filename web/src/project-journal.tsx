@@ -1,4 +1,5 @@
 import { ArrowUp, FileText, Link, MessageSquare, X } from "lucide-react";
+import {states} from "./api";
 import { tr, locale } from "./i18n";
 import type { Project, ProjectReference, ResourceKind } from "./project-collections";
 import {isDesktopPresentation} from "./app-routes";
@@ -12,29 +13,29 @@ export const assignable: Record<JournalView, ResourceKind[]> = {
   journal: ["file","note","conversation","task","project_task","folder","url"], material: ["file","note","folder","url"],
   conversations: ["conversation"], results: ["project_task","task"], tasks: [],
 };
-const analysis = (r:ProjectReference) => r.available && ["task","project_task"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
+const analysis = (r:ProjectReference) => r.available && ["task","project_task","conversation"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
 const stamp = (value?:string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}) : "";
 
-export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,archive,pick,open,unlink,more,initialTask,onTasksDirty,tasksChanged,members}: {
+export function ProjectJournal({project,links,hasMore,busy,editable,question,setQuestion,view,setView,ask,edit,archive,pick,open,unlink,more,initialTask,onTasksDirty,tasksChanged,members,startAnalysis}: {
   project:Project;links:ProjectReference[];hasMore:boolean;busy:boolean;editable:boolean;
   question:string;setQuestion:(value:string)=>void;ask:()=>void;edit:()=>void;archive:()=>void;
   view:JournalView;setView:(value:JournalView)=>void;
   pick:(kind?:ResourceKind)=>void;open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
   initialTask?:string;onTasksDirty:(value:boolean)=>void;tasksChanged:()=>void;
-  members:()=>void;
+  members:()=>void;startAnalysis:(purpose:"analysis"|"research")=>void;
 }) {
   const embedded=isDesktopPresentation();
   const available=links.filter(r=>r.available);
   const tasks=available.filter(r=>r.kind==='project_task'&&r.resource?.kind==='manual');
   const pending=tasks.filter(r=>!r.resource?.done&&!r.resource?.archived);
-  const shown=links.filter(r=>view==="journal" || view==="material"&&["file","note","folder","url"].includes(r.kind) || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
+  const shown=links.filter(r=>view==="journal" || view==="material"&&(["file","note","folder","url"].includes(r.kind)||analysis(r)&&r.resource?.state==="completed") || view==="conversations"&&r.kind==="conversation" || view==="results"&&analysis(r) || view==="tasks"&&["task","project_task"].includes(r.kind));
   function entry(ref:ProjectReference,timeline=false) {
     const type=ref.resource?.kind==="manual"?"Aufgabe":ref.resource?.kind==="research"?"Recherche":analysis(ref)?"Analyse":labels[ref.kind];
     return <div className={timeline?"lpj-entry":"lpc-reference"} key={ref.kind+ref.resource_id}>
       {timeline&&<time dateTime={ref.created}>{stamp(ref.created)}</time>}
       <div className={timeline?"lpj-entry-body":"lpj-resource-body"}>
         {timeline&&<small className="lpj-eyebrow">{tr(type)} · {tr("Zugeordnet")}</small>}
-        {ref.kind==="url"&&ref.available&&/^https?:\/\//.test(ref.resource?.url||"")?<a className="lp-resource" href={ref.resource!.url} target="_blank" rel="noopener noreferrer"><span><strong>{ref.resource!.title}</strong><small>{tr("Weblink · Inhalt nicht automatisch gelesen")}</small></span></a>:<button className="lp-resource" disabled={!ref.available||busy||embedded&&!["project_task","conversation"].includes(ref.kind)} title={embedded&&!["project_task","conversation"].includes(ref.kind)?tr("Das Öffnen dieses Inhalts ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>}
+        {ref.kind==="url"&&ref.available&&/^https?:\/\//.test(ref.resource?.url||"")?<a className="lp-resource" href={ref.resource!.url} target="_blank" rel="noopener noreferrer"><span><strong>{ref.resource!.title}</strong><small>{tr("Weblink · Inhalt nicht automatisch gelesen")}</small></span></a>:<button className="lp-resource" disabled={!ref.available||busy||embedded&&!["project_task","conversation"].includes(ref.kind)} title={embedded&&!["project_task","conversation"].includes(ref.kind)?tr("Das Öffnen dieses Inhalts ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={()=>open(ref)}><span><strong>{ref.resource?.title||tr("Inhalt nicht mehr verfügbar")}</strong><small>{ref.available ? [tr(type), ref.resource?.done?tr("Erledigt"):ref.resource?.state?tr(states[ref.resource.state]||ref.resource.state):""].filter(Boolean).join(" · "):tr("Quelle fehlt oder Zugriff wurde entzogen")}</small></span></button>}
         {editable&&<button className="lpj-unlink" disabled={busy} aria-label={tr("Zuordnung entfernen")} title={tr("Nur diese Zuordnung entfernen; Original behalten")} onClick={()=>unlink(ref)}><X size={14}/></button>}
       </div>
     </div>;
@@ -51,7 +52,7 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
           <div className="lpj-counts"><span>{links.length}{hasMore?"+":""} {tr("zugeordnete Inhalte")}</span><span>{tasks.length} {tr("geladene Aufgaben")}</span><span>{available.filter(analysis).length} {tr("Analysen & Recherchen")}</span></div>
         </div>}
         <div className="lpj-section-heading"><h3>{tr(view==="journal"?"Zugeordnete Inhalte":tabs.find(([key])=>key===view)![1])}</h3>{editable&&<button disabled={busy} onClick={()=>pick(view==="material"?"file":view==="conversations"?"conversation":view==="results"?"project_task":undefined)}><Link size={15}/>{tr("Inhalt zuordnen")}</button>}</div>
-        {view==="results"&&<p className="muted">{tr("Vorhandene Analysen und Recherchen bleiben mit ihren Aufgaben und Ergebnissen verbunden.")}</p>}
+        {view==="results"&&<><p className="muted">{tr("Recherchiere ein Thema oder vergleiche Projektquellen. Ergebnisse bleiben hier und werden als Projektquelle nutzbar.")}</p>{editable&&<div className="lpj-result-actions"><button className="primary" disabled={busy} onClick={()=>startAnalysis('research')}>{tr('Recherche starten')}</button><button disabled={busy} onClick={()=>startAnalysis('analysis')}>{tr('Quellen analysieren oder vergleichen')}</button></div>}</>}
         {shown.slice().sort((a,b)=>(b.created||"").localeCompare(a.created||"")).map(ref=>entry(ref,view==="journal"))}
         {!shown.length&&<p className="muted">{tr("Noch nichts zugeordnet.")}</p>}
         {hasMore&&<button disabled={busy} onClick={more}>{tr("Weitere Inhalte")}</button>}

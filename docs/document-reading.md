@@ -44,3 +44,9 @@ Bei fehlender Isolation wird kein ungeschützter Ersatzprozess gestartet.
 Originaldateien werden nicht verändert. Der Reader erzeugt dadurch keine neue
 durchsuchbare PDF-Datei und keine layoutgetreue Übersetzung. Der Browser-Reader
 behält seine eigenen Anzeigegrenzen; dieser Vertrag beschreibt die KI-Werkzeuge.
+
+### Bildvorschau und Bildverständnis
+
+Die Drive-Vorschau zeigt HEIC/HEIF und weitere Rasterformate über denselben geschützten Decoder wie das Quellenwerkzeug. Eine fehlende OCR-Textebene verhindert die Bildansicht nicht. Das Original bleibt unverändert.
+
+Unter Einstellungen → KI-Anbindung → Bildverständnis lässt sich ein separates bildfähiges Modell beim bestehenden kompatiblen HTTPS-Anbieter prüfen und speichern. Das Gesprächsmodell bleibt erhalten. Die Prüfung nutzt ausschließlich ein künstliches Testbild. Erst ein ausdrücklich aufgerufenes Bildwerkzeug überträgt eine begrenzte JPEG-Seitenansicht an denselben Anbieter. Das Ergebnis ist als abgeleitete Analyse gekennzeichnet; Originalquelle, Version und Rechte werden vor und nach der Auswertung geprüft. In Projektgesprächen gilt derselbe Weg ausschließlich für Projektquellen.

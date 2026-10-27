@@ -69,6 +69,8 @@ Die Antwort hängt vom eingerichteten Modell ab. Der Assistent bekommt keinen pa
 
 Ein Projekt bringt ausgewählte Notizen, Dateien, Gespräche und Aufgaben zu einem Vorhaben zusammen. Du kannst manuelle Aufgaben abhaken, Notizen und Fälligkeiten ergänzen, persönliche Erinnerungen setzen und bei Bedarf vorhandene Code-Aktionen ausdrücklich starten. Verknüpfte Quellen und Ergebnisse bleiben beim Projekt erreichbar.
 
+Unter **Analysen & Recherchen** startest du einen Auftrag in eigenen Worten. Vergleiche alle freigegebenen Projektquellen oder wähle bis zu 20 gezielt aus. Das laufende Ergebnis öffnet sich als Projektgespräch; abgeschlossene Ergebnisse sind auch unter Quellen verfügbar. Recherche darf zusätzlich öffentliche Webseiten suchen und lesen. Die Websuche nutzt derzeit die vorhandene Ollama-Cloud-Anbindung; bekannte HTTPS-Quellen bleiben unabhängig davon lesbar.
+
 Projekte können mit anderen Konten geteilt werden. Originale behalten ihre eigenen Freigaben: Wer ein Projekt sehen darf, bekommt damit nicht automatisch Zugriff auf jede verknüpfte private Datei. Ein Projekt wählt auch keinen globalen Arbeitsbereich für andere Apps aus. [Projekte und Aufgaben](docs/projects.md).
 
 ### Lumen Notes – Gedanken festhalten und gezielt wiederverwenden

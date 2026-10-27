@@ -98,6 +98,17 @@ def test_redirect_to_metadata_is_rejected_before_second_socket(monkeypatch):
     assert calls == ["example.test"]
 
 
+def test_observed_links_are_bounded_and_never_fetched_automatically(monkeypatch):
+    calls=[]
+    html='<nav><a href="/menu">Menu</a></nav><main><p>Article</p><a href="/source#part">Source</a><a href="javascript:alert(1)">Bad</a><a href="http://example.test">HTTP</a>'+''.join(f'<a href="/more/{i}">More</a>' for i in range(100))+'</main>'
+    def request(*a,**kw):calls.append(a);return 200,{'content-type':'text/html'},html.encode()
+    monkeypatch.setattr(web,'https_request',request)
+    value=web.read('https://example.test/article')
+    assert len(calls)==1 and len(value['links'])==20
+    assert value['links'][0]=='https://example.test/source'
+    assert not any('menu' in link or link.startswith(('http:','javascript:')) for link in value['links'])
+
+
 def test_pagination_is_complete_bounded_and_does_not_hide_truncation(monkeypatch):
     payload = ("0123456789 " * 1100).encode()
     monkeypatch.setattr(web, "https_request", lambda *a, **kw: (200, {"content-type": "text/plain"}, payload))

@@ -111,3 +111,10 @@
 .lpj-chat .lpj-composer textarea { font-size:14px;line-height:22px; }
 .lpj-chat .lpj-composer textarea::placeholder { color:var(--muted);opacity:1; }
 .lpj-chat .lpj-composer button { font-size:14px;min-height:40px;padding:8px 12px; }
+
+.lpj-result-actions { display:flex;flex-wrap:wrap;gap:12px;margin:20px 0 24px; }
+.lpj-result-actions button { white-space:normal;text-align:left; }
+.lp-analysis-sources { display:grid;gap:12px;border:0;padding:0;margin:0;min-width:0; }
+.lp-analysis-sources legend { margin-bottom:12px; }
+.lp-analysis-sources .lp-check { display:flex;align-items:flex-start;gap:10px;overflow-wrap:anywhere; }
+.lp-analysis-sources input { flex:none;margin-top:5px; }

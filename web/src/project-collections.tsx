@@ -9,6 +9,7 @@ import { ProjectJournal, assignable, resultKinds, type JournalView } from "./pro
 import { ProjectMembers } from "./project-members";
 import { ProjectTrash } from "./project-trash";
 import {ProjectConversation} from "./project-conversation";
+import {ProjectAnalysis} from "./project-analysis";
 import {isDesktopPresentation} from "./app-routes";
 
 export type Project = { id: string; title: string; notes: string; archived: boolean; revision: number; role: string; updated?: string };
@@ -26,6 +27,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   openResource: (kind: ResourceKind, id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
+  const [analysisPurpose,setAnalysisPurpose]=useState<"analysis"|"research"|null>(null),[analysisDirty,setAnalysisDirty]=useState(false);
   const [chat,setChat]=useState<Task|null>(null),[chatDirty,setChatDirty]=useState(false);
   const updateChat=useCallback((next:Task)=>setChat(current=>current?.id===next.id&&current.revision>next.revision?current:next),[]);
   const questionRequest = useRef<{project:string;question:string;id:string}|null>(null);
@@ -52,7 +54,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   const editable = writable && !data?.project.archived;
 
   useEffect(() => { setSelected(initialId || ""); }, [initialId]);
-  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || membersDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, membersDirty, picking, kind, webLink, onDirty]);
+  useEffect(() => { onDirty(Boolean(draft || tasksDirty || chatDirty || question.trim() || membersDirty || analysisDirty || picking&&kind==="url"&&(webLink.title||webLink.url))); return () => onDirty(false); }, [draft, tasksDirty, chatDirty, question, membersDirty,analysisDirty, picking, kind, webLink, onDirty]);
   useEffect(() => { setQuestion(""); setChat(null); setView(initialTask?"tasks":"journal"); setTaskFocus(initialTask); setTrash(null); setFolder(null); setPicking(false); setWebLink({id:crypto.randomUUID(),title:"",url:""}); }, [selected,initialTask]);
   useEffect(()=>{
     if(!folder){folderDialog.current?.close();return;}
@@ -157,7 +159,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   function openReference(ref: ProjectReference) {
     if(ref.kind==="project_task"&&ref.resource?.kind==="manual"){if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setTaskFocus(ref.resource_id);setView("tasks");return;}
     if (!ref.available || !ref.resource || embedded&&!["project_task","conversation"].includes(ref.kind)) return;
-    if(embedded&&ref.kind==="conversation") { void action(async()=>setChat(await api<Task>("/conversations/"+ref.resource_id))); }
+    if(ref.kind==="conversation"&&(embedded||["analysis","research"].includes(ref.resource.kind||""))) { void action(async()=>setChat(await api<Task>("/conversations/"+ref.resource_id))); }
     else if (ref.kind === "folder") setFolder(ref.resource);
     else if (ref.kind !== "url") {
       const id = ref.kind === "file" ? ref.resource.id : ref.resource_id;
@@ -221,7 +223,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
           {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
             busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={next=>{if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
-            members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={()=>{const request=detailRequest.current;void api<Detail>("/project-collections/"+data.project.id).then(fresh=>{if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);}).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});}}
+            startAnalysis={setAnalysisPurpose} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={()=>{const request=detailRequest.current;void api<Detail>("/project-collections/"+data.project.id).then(fresh=>{if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);}).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});}}
             ask={() => void sendQuestion()}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
@@ -233,6 +235,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       </article>
     </div>}
     {members && <ProjectMembers projectId={selected} close={()=>setMembers(false)} changed={()=>setRefresh(x=>x+1)} onDirty={setMembersDirty}/>}
+    {analysisPurpose&&data&&<ProjectAnalysis project={data.project} purpose={analysisPurpose} dirty={setAnalysisDirty} close={()=>setAnalysisPurpose(null)} started={task=>{setAnalysisPurpose(null);setAnalysisDirty(false);setChat(task);setView("results");}}/>}
     <dialog ref={editor} className="lp-editor" aria-label={tr(creating ? "Neues Projekt" : "Projekt bearbeiten")} onCancel={e => { e.preventDefault(); closeEditor(); }}>
       {draft && <form onSubmit={e => { e.preventDefault(); void action(save); }}><header><h2>{tr(creating ? "Neues Projekt" : "Projekt bearbeiten")}</h2></header>
         <label>{tr("Name")}<input autoFocus required maxLength={160} value={draft.title} disabled={busy} onChange={e => setDraft({ ...draft, title:e.target.value })}/></label>

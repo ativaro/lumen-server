@@ -168,7 +168,10 @@ def resource(db, kind, identity):
     if kind == 'url':
         return db.execute('SELECT id,title,url,revision FROM project_web_links WHERE id=%s',(identity,)).fetchone()
     if kind == "conversation":
-        return db.execute("SELECT id,conversation_id,title,state,revision FROM tasks WHERE conversation_id=%s AND kind='assistant' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 1", (identity,)).fetchone()
+        return db.execute("""SELECT id,conversation_id,title,state,revision,
+            coalesce((SELECT CASE WHEN metadata->>'purpose' IN ('analysis','research') THEN metadata->>'purpose' ELSE 'assistant' END
+            FROM project_chat_contexts WHERE task_id=tasks.id),'assistant') AS kind
+            FROM tasks WHERE conversation_id=%s AND kind='assistant' AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 1""", (identity,)).fetchone()
     if kind == "task":
         return db.execute("SELECT id,title,kind,state,revision FROM tasks WHERE id=%s AND kind!='assistant' AND NOT dismissed", (identity,)).fetchone()
     if kind != 'project_task':
@@ -522,6 +525,7 @@ class Question(BaseModel):
     question: str = Field(min_length=1, max_length=12000)
     sources: list[QuestionSource] = Field(default_factory=list, max_length=20)
     project_chat: bool = False
+    purpose: Literal['conversation','analysis','research'] = 'conversation'
 
 
 class Capture(BaseModel):
@@ -701,13 +705,17 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
               "Benenne fehlende Belege. "
               "Ohne Quellen darfst du keine projektbezogenen Tatsachen behaupten. "
               "Starte oder ändere keine weiteren Aufgaben.\n" + "\n".join(citations))
+    if body.purpose!='conversation' and not body.project_chat:
+        raise HTTPException(422,'Analysen und Recherchen benötigen einen Projektkontext.')
     if body.project_chat:
-        prompt = body.question.strip()
+        prompt = (('Analyse: ' if body.purpose=='analysis' else 'Recherche: ') if body.purpose!='conversation' else '') + body.question.strip()
     from .project_app_access import request as app_request,bind as app_bind
     with connection(user["id"]) as db,app_request(db,user) as actor:
         # One lock order for project mutations; task/link creation commits atomically.
         current = project(db, identity)
         writable = current["role"] in ("manager", "editor") and not current["archived"]
+        if body.purpose!='conversation' and not writable:
+            raise HTTPException(403,'Neue Projektergebnisse benötigen Bearbeitungsrecht.')
         if writable:
             current = project(db, identity, write=True)
         key = ("project-chat:" if body.project_chat else "project-question:") + str(identity) + ":" + str(body.request_id)
@@ -733,7 +741,7 @@ def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
         chat_scope = None
         if body.project_chat:
             from .project_chat import bind
-            chat_scope=bind(db,task,actor,identity,[ref.model_dump(mode='json') for ref in body.sources] or None)
+            chat_scope=bind(db,task,actor,identity,[ref.model_dump(mode='json') for ref in body.sources] or None,purpose=body.purpose)
         app_bind(db,task,actor)
         linked = False
         if writable:

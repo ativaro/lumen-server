@@ -1,0 +1,56 @@
+import {useRef} from 'react';
+import {createRoot} from 'react-dom/client';
+import {CodeProject,type CodeDraft} from '../src/code-project';
+import type {CodeMessage} from '../src/code-chat';
+import type {Entry} from '../src/code-library';
+import {LanguageSwitch,useLanguage} from '../src/i18n';
+import '@fontsource/dm-sans/latin.css';
+import '../src/style.css';
+import '../src/appearance.css';
+import '../src/panorama.css';
+
+if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin))throw Error('Local synthetic fixture only');
+const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Vier gewinnt weiterentwickeln',description:'Synthetische Chatprüfung',definition:{},revision:1} as Entry;
+const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Date.now(),updated:Date.now()}};
+let messages:CodeMessage[]=Array.from({length:8},(_,i)=>({info:{id:'msg_history'+i,role:i%2?'assistant':'user',parentID:i%2?'msg_history'+(i-1):undefined,time:{created:Date.now()-600000+i*1000}},parts:[{id:'prt_history'+i,type:'text',text:i%2?'Die Änderung ist vorbereitet.\n\n'+('Ein gut lesbarer Absatz mit dem Ergebnis.\n\n').repeat(6):'Bitte verbessere das Spiel, Schritt '+(i/2+1)+'.'}]}));
+let task:any=null,questions:any[]=[],failures=0,configured=false;
+const execution=()=>({target:'',available:false,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
+const fetchOriginal=window.fetch.bind(window);
+window.fetch=async(input,init={})=>{
+ const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
+ if(!path.startsWith('/api/'))return fetchOriginal(input,init);
+ if(path==='/api/code-library')return Response.json({items:[entry],next:null});
+ if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
+ if(path.endsWith('/runtime/execution'))return Response.json(execution());
+ if(path.endsWith('/runtime/open'))return Response.json({ready:true});
+ if(path.endsWith('/engine/session'))return Response.json(method==='POST'?session:[session]);
+ if(path.endsWith('/message')){if(failures){failures--;return Response.json({detail:'Simulierte Verbindungsunterbrechung'},{status:503});}return Response.json(messages);}
+ if(path.endsWith('/engine/permission'))return Response.json([]);
+ if(path.endsWith('/engine/question'))return Response.json(questions);
+ if(path.endsWith('/question/que_fixture/reply')||path.endsWith('/question/que_fixture/reject')){questions=[];task.state='running';return Response.json(true);}
+ if(path.endsWith('/runtime/turns')){
+  if(method==='GET')return Response.json({items:task?[task]:[]});
+  const body=JSON.parse(String(init.body));task={id:'task_fixture',session_id:session.id,prompt:body.prompt,state:'running',title:entry.title};
+  setTimeout(()=>{messages.push({info:{id:'msg_new_user',role:'user',time:{created:Date.now()}},parts:[{id:'prt_new_user',type:'text',text:body.prompt}]});},1200);
+  return Response.json(task);
+ }
+ if(path==='/api/tasks/task_fixture')return Response.json(task);
+ if(path==='/api/tasks/task_fixture/cancel'){task.state='cancelled';return Response.json(task);}
+ if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
+ if(path.endsWith('/runtime/file'))return new Response('<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:'b'.repeat(64)}});
+ if(path==='/api/code-library/'+entry.id+'/applications')return Response.json({items:[]});
+ if(path.endsWith('/runtime/mode'))return Response.json({mode:'build'});
+ if(path.endsWith('/runtime/jobs'))return Response.json({items:[]});
+ return Response.json({detail:'Unexpected fixture request: '+path},{status:404});
+};
+function stream(){
+ if(!task)return;
+ const id='msg_new_assistant';let message=messages.find(m=>m.info.id===id);
+ if(!message){message={info:{id,role:'assistant',parentID:'msg_new_user',time:{created:Date.now()}},parts:[{id:'prt_read',type:'tool',tool:'read',state:{status:'completed',input:{path:'index.html'},output:'Synthetischer Quelltext'}},{id:'prt_answer',type:'text',text:'Ich ergänze die Zuganzeige.\n\n'}]};messages.push(message);}
+ message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);
+}
+function Fixture(){
+ useLanguage();const drafts=useRef(new Map<string,CodeDraft>());
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16}}><strong>Isolierte UI-Prüfung</strong><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/></main>;
+}
+createRoot(document.getElementById('root')!).render(<Fixture/>);

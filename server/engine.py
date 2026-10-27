@@ -264,6 +264,7 @@ def provider(user=Depends(current_user)):
     return {
         "provider": cfg.get("provider", "opencode"),
         "model": cfg.get("model", ""),
+        "vision_model": cfg.get("vision_model", ""),
         "has_key": bool(cfg.get("api_key")),
         "base_url": cfg.get("base_url", ""),
         "model_name": cfg.get("model_name", ""),
@@ -307,6 +308,8 @@ def provider_config(body, previous):
         and previous.get("base_url", "").rstrip("/") == cfg["base_url"]
     ):
         cfg["api_key"] = previous.get("api_key", "")
+    if all(cfg.get(key)==previous.get(key) for key in ("provider","base_url","api_key")):
+        cfg["vision_model"]=previous.get("vision_model","")
     return cfg
 
 
