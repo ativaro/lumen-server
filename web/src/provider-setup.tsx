@@ -9,12 +9,13 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "./api";
-import {VisionSetup} from "./vision-setup";
+import {VisionSetup, type ImageConnection} from "./vision-setup";
+import {providers} from "./provider-options";
 
 type Connection = {
   provider: string;
   model: string;
-  vision_model?: string;
+  vision: ImageConnection;
   model_name: string;
   base_url: string;
   has_key: boolean;
@@ -22,14 +23,6 @@ type Connection = {
   verified_at: string | null;
 };
 type Model = { id: string; name: string };
-const providers = [
-  { id: "ollama", name: "Ollama Cloud", url: "https://ollama.com/v1" },
-  { id: "anthropic", name: "Anthropic · Claude", url: "" },
-  { id: "openai", name: "OpenAI", url: "" },
-  { id: "google", name: "Google · Gemini", url: "" },
-  { id: "openrouter", name: "OpenRouter", url: "" },
-  { id: "opencode", name: "OpenCode Zen", url: "" },
-];
 export function ProviderSetup({
   admin = false,
   onVerified,
@@ -550,7 +543,7 @@ export function ProviderSetup({
           )}
         </small>
       </form>
-      {saved?.configured&&<VisionSetup connection={saved} changed={model=>setSaved(value=>value?{...value,vision_model:model}:value)}/>}
+      {saved&&<VisionSetup connection={saved} changed={vision=>setSaved(value=>value?{...value,vision}:value)}/>}
     </section>
   );
 }

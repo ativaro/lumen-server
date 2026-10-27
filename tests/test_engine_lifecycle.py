@@ -48,7 +48,7 @@ class Process:
 
 @pytest.fixture
 def engines(monkeypatch, tmp_path):
-    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200)
+    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, configs=[])
     binary = tmp_path / 'synthetic-engine'
     binary.touch()
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
@@ -58,6 +58,8 @@ def engines(monkeypatch, tmp_path):
     monkeypatch.setattr(e, '_lock', threading.Lock())
 
     def spawn(command, **kwargs):
+        import json
+        state.configs.append(json.loads(kwargs['env']['OPENCODE_CONFIG_CONTENT']))
         child = Process(command[2])
         assert Path(kwargs['env']['HOME']) == child.root == kwargs['cwd']
         state.children.append(child)
@@ -336,3 +338,21 @@ def test_opt_in_checker_does_not_release_another_setup_check_lock(engines):
         assert not engines.children and e._setup_lock.locked()
     finally:
         e._setup_lock.release()
+
+
+def test_image_engine_isolated_from_chat_and_setup_and_uses_stock_provider(engines):
+    e.engine('synthetic', candidate={'provider': 'opencode', 'model': 'opencode/free'})
+    e.engine('synthetic', candidate={'provider': 'google', 'model': 'google/gemini', 'api_key': 'image-secret', 'base_url': ''}, profile='vision')
+    assert len(e._processes) == 2 and all(p.alive for p in engines.children)
+    assert engines.children[1].root.parts[-2:] == ('account', 'vision')
+    cfg = engines.configs[1]
+    assert cfg['provider']['google']['options'] == {'apiKey': 'image-secret'}
+    assert 'npm' not in cfg['provider']['google'] and cfg['enabled_providers'] == ['google']
+    assert cfg['permission'] == {'*': 'deny'} and 'mcp' not in cfg
+    assert cfg['provider']['google']['models']['gemini']['modalities']['input'] == ['text', 'image']
+    assert e._setup_lock.acquire(blocking=False)
+    e.finish_setup('synthetic')
+    assert len(e._processes) == 1 and engines.children[1].alive
+    assert e._setup_lock.acquire(blocking=False)
+    e.finish_setup('synthetic', profile='vision')
+    assert not e._processes and not engines.children[1].alive and not e._setup_lock.locked()
