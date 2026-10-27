@@ -1,9 +1,9 @@
 # Gemeinsame Text- und Bedeutungssuche
 
 Die unterstützten Serverimages enthalten das gepinnte mehrsprachige Suchmodell
-und seine getrennte Laufzeit. `server/memory_service.py` hält es nach API-Start
-in einem eigenen Prozess bereit; API und Worker verwenden denselben privaten
-Unix-Socket. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
+und seine getrennte Laufzeit. `server/memory_service.py` hält es nach Worker-Start
+in einem eigenen Prozess im Worker-Speicherbudget bereit; API und Worker verwenden
+denselben privaten Unix-Socket. Es wird nicht für jede Antwort neu geladen. Rund 500 MiB RAM sind
 geteilte Serverkapazität, nicht pro Konto zu rechnen.
 
 Bestätigte Erinnerungen und für KI freigegebene Notizen werden vor dem Ranking

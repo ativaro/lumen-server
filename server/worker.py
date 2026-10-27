@@ -628,47 +628,52 @@ async def dispatch():
 
 async def main():
     migrate()
-    async with queue.open_async():
-        with connection() as db:
-            exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
-        if not exists:
-            await queue.schema_manager.apply_schema_async()
-        running = [
-            asyncio.create_task(dispatch()),
-            asyncio.create_task(
-                queue.run_worker_async(
-                    queues=["default"],
-                    concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
-                )
-            ),
-            asyncio.create_task(
-                queue.run_worker_async(
-                    queues=["inbox"], concurrency=1, install_signal_handlers=False, delete_jobs="always"
-                )
-            ),
-            asyncio.create_task(
-                queue.run_worker_async(
-                    queues=["photo-previews"], concurrency=1, install_signal_handlers=False
-                )
-            ),
-            asyncio.create_task(
-                queue.run_worker_async(
-                    queues=["document-previews"],
-                    concurrency=1,
-                    install_signal_handlers=False,
-                    delete_jobs="always",
-                )
-            ),
-        ]
-        try:
-            # One signal owner; cancelling the sibling worker waits for its graceful stop.
-            done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-        finally:
-            for task in running:
-                task.cancel()
-            await asyncio.gather(*running, return_exceptions=True)
+    from .memory_retrieval import home
+    from .memory_service import resident
+
+    # Keep the shared encoder in the processing budget, outside the API cgroup.
+    with resident(home()):
+        async with queue.open_async():
+            with connection() as db:
+                exists = db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()["found"]
+            if not exists:
+                await queue.schema_manager.apply_schema_async()
+            running = [
+                asyncio.create_task(dispatch()),
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["default"],
+                        concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
+                    )
+                ),
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["inbox"], concurrency=1, install_signal_handlers=False, delete_jobs="always"
+                    )
+                ),
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["photo-previews"], concurrency=1, install_signal_handlers=False
+                    )
+                ),
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["document-previews"],
+                        concurrency=1,
+                        install_signal_handlers=False,
+                        delete_jobs="always",
+                    )
+                ),
+            ]
+            try:
+                # One signal owner; cancelling the sibling worker waits for its graceful stop.
+                done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                for task in running:
+                    task.cancel()
+                await asyncio.gather(*running, return_exceptions=True)
 
 
 if __name__ == "__main__":

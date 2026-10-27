@@ -81,10 +81,11 @@ es werden nicht zusätzlich pauschal die letzten 30 Einträge vorangestellt.
 Die Werkzeuge verwenden `server/memory_retrieval.py`: begrenzte Textsuche mit
 Seitennavigation und lokalem Bedeutungsmodell. Unterstützte Serverpakete liefern
 das geprüfte Modell samt getrennter Laufzeit bereits unter `/opt/lumen-memory` mit;
-beim API-Start wird ein gemeinsamer lokaler Modellprozess gestartet und überwacht.
+beim Worker-Start wird ein gemeinsamer lokaler Modellprozess im Worker-Speicherbudget
+gestartet und überwacht.
 Es gibt dabei keinen Download. Das Modell bleibt zwischen Anfragen geladen;
 API und Worker nutzen denselben privaten Unix-Socket unter dem Datenverzeichnis.
-Bei Prozessausfall startet die API-Aufsicht das Modell erneut.
+Bei Prozessausfall startet die Worker-Aufsicht das Modell erneut.
 Eigene vollständige Suchumgebungen unter dem Datenverzeichnis und explizites
 `LUMEN_MEMORY_HOME` behalten Vorrang. Der Modell-Lock liegt bei Nutzung des Pakets
 auf dem gemeinsamen Datenvolume; API und Worker laden zusammen höchstens ein

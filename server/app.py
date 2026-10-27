@@ -129,11 +129,8 @@ async def lifespan(app):
     prepare()
     from .drive_uploads import reconcile
     await asyncio.to_thread(reconcile)
-    from .memory_retrieval import home
-    from .memory_service import resident
-    with resident(home()):
-        async with use_request_hints(), transport.router.lifespan_context(transport):
-            yield
+    async with use_request_hints(), transport.router.lifespan_context(transport):
+        yield
 
 
 app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
