@@ -588,3 +588,30 @@ def test_finished_snapshot_does_not_evict_concurrently_created_live_task():
     with pytest.raises(transport._Reject):transport._session((grant,'old-task'),old)
     assert transport._session((grant,'new-task'),new)=='new-upstream'
     transport.forget(grant)
+
+
+@pytest.mark.parametrize('allowed', [True, False])
+def test_slow_authority_check_finishes_before_any_request_is_forwarded(h, monkeypatch, allowed):
+    monkeypatch.setattr(transport, 'POLL', .01)
+    async def run():
+        confirmed = False
+        async def check():
+            nonlocal confirmed
+            if not confirmed:
+                assert not h.calls
+                await asyncio.sleep(.03)
+                if not allowed:raise HTTPException(409, 'revoked')
+                confirmed = True
+        response = await h.relay(check=check)
+        assert response.status_code == (200 if allowed else 409)
+        assert len(h.calls) == (1 if allowed else 0)
+    asyncio.run(run())
+
+
+def test_stalled_authority_check_times_out_without_outbound_request(h, monkeypatch):
+    monkeypatch.setattr(transport, 'CHECK_TIMEOUT', .03, raising=False)
+    async def run():
+        async def check():await asyncio.Event().wait()
+        response = await h.relay(check=check)
+        assert response.status_code == 504 and not h.calls
+    asyncio.run(run())

@@ -28,6 +28,8 @@ from .vault_http import contains_secret
 LIMIT = 1024 * 1024
 LIFETIME = 120.0
 POLL = 0.5
+# Database-backed consent checks can take longer than one polling interval.
+CHECK_TIMEOUT = 5.0
 SESSION_TTL = 3600.0
 SESSION_LIMIT = 512
 SESSIONS_PER_GRANT = 16
@@ -208,7 +210,9 @@ class _Watch:
                 raise _Reject(504)
             if now >= self.next_check:
                 try:
-                    await asyncio.wait_for(self.check(), timeout=min(POLL, self.deadline - now))
+                    await asyncio.wait_for(self.check(), timeout=min(CHECK_TIMEOUT, self.deadline - now))
+                except TimeoutError:
+                    raise _Reject(504) from None
                 except HTTPException as exc:
                     raise _Reject(exc.status_code if exc.status_code in (401, 403, 409, 410, 429) else 403) from None
                 self.next_check = time.monotonic() + POLL

@@ -31,9 +31,14 @@ remote mutation. Configuration authorization is not evidence of remote success.
 
 This first Vault-reference mode supports personal Bearer tokens, HTTPS and MCP
 Streamable HTTP. Legacy SSE endpoint discovery, shared Vault delegation, OAuth,
-local stdio and unattended/background grants are excluded. Existing manually
+local stdio and automatic background unlock are excluded. Existing manually
 configured MCP connections keep their previous supported transports and encrypted
 configuration; they are not silently converted or copied from the Vault.
+
+Authorization is polled every 0.5 seconds. A database-backed check has its own
+five-second budget within the request's 120-second lifetime. No outbound request
+starts before its initial check succeeds; streaming pauses during revalidation.
+A stalled check returns 504 without automatically replaying the request.
 
 Deployment: API and worker share the service-key volume. Kubernetes uses its
 existing pod loopback. Compose sets `LUMEN_VAULT_CONNECTOR_URL=http://api:8000` on
