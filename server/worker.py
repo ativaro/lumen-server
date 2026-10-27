@@ -32,6 +32,27 @@ def prepare_document(file_id, offset=0):
     prepare(file_id, offset)
 
 
+@queue.task(name="lumen.memory.learn")
+def memory_learn(task_id, generation=1):
+    from .memory_learner import learn
+    with connection() as db:
+        task = db.execute(
+            "UPDATE tasks SET state='completed',updated=now() WHERE id=%s AND generation=%s AND state='queued' AND target='server' AND kind='memory_learning' RETURNING *",
+            (task_id, generation),
+        ).fetchone()
+    if not task:
+        return
+    state = 'skipped'
+    try:
+        learn(task)
+    except Exception as error:
+        logging.warning('memory.learning.failed: %s', type(error).__name__)
+        state = 'failed'
+    finally:
+        with connection() as db:
+            db.execute("UPDATE tasks SET memory_learning=%s WHERE id=%s AND generation=%s AND memory_learning=''", (state, task_id, generation))
+
+
 def _app_denied(db, task_id, generation):
     row = db.execute(
         "UPDATE tasks SET state='cancelled',error='Die App-Sitzung oder Auftragsfreigabe wurde entzogen.',lease_until=NULL,updated=now(),revision=revision+1 WHERE id=%s AND generation=%s AND state IN ('queued','running') RETURNING data_owner",
@@ -47,7 +68,7 @@ def execute(task_id, generation=1):
         with connection() as db:
             desktop_app_tasks.worker_lock(db, task_id)
             task = db.execute(
-                "UPDATE tasks SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=%s AND state='queued' AND target='server' AND generation=%s RETURNING *",
+                "UPDATE tasks SET state='running',updated=now(),lease_until=now()+interval '60 seconds' WHERE id=%s AND state='queued' AND target='server' AND generation=%s AND kind!='memory_learning' RETURNING *",
                 (task_id, generation),
             ).fetchone()
             if task and task.get("routine_id"):
@@ -484,7 +505,7 @@ def recover_expired(db):
     cleanup_finished(db)
 
 
-def _queue_receipt(db, task_id, generation, queue_name="default"):
+def _queue_receipt(db, task_id, generation, queue_name="default", task_name="lumen.execute"):
     key = f"{task_id}:{generation}"
     matched = False
     for job in db.execute(
@@ -494,7 +515,7 @@ def _queue_receipt(db, task_id, generation, queue_name="default"):
     ).fetchall():
         args = job["args"]
         known = (
-            job["task_name"] == "lumen.execute"
+            job["task_name"] == task_name
             and job.get("queue_name", "default") == queue_name
             and isinstance(args, dict)
             and args.get("task_id") == task_id
@@ -515,21 +536,23 @@ def _enqueue(db, row):
     try:
         desktop_app_tasks.worker_lock(db, task_id)
         with db.transaction():
-            task = db.execute("SELECT 1,photo_background FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
+            task = db.execute("SELECT kind,actor_id,photo_background FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
             if not task:
                 return
             queue_name = "photo-previews" if task.get("photo_background") else "default"
-            receipt = _queue_receipt(db, task_id, generation, queue_name)
+            task_name = 'lumen.memory.learn' if task.get('kind') == 'memory_learning' else 'lumen.execute'
+            receipt = _queue_receipt(db, task_id, generation, queue_name, task_name)
             if receipt is None:
                 try:
                     # Queue INSERT and outbox ACK must commit together; isolate a racing unique violation.
                     with db.transaction():
                         _dispatch_queue.configure_task(
-                            "lumen.execute", connection=db, queue=queue_name, queueing_lock=f"{task_id}:{generation}"
+                            task_name, connection=db, queue=queue_name, queueing_lock=f"{task_id}:{generation}",
+                            lock='memory:'+str(task['actor_id']) if task_name == 'lumen.memory.learn' else None,
                         ).defer(task_id=task_id, generation=generation)
                     receipt = True
                 except procrastinate.exceptions.AlreadyEnqueued:
-                    receipt = _queue_receipt(db, task_id, generation, queue_name)
+                    receipt = _queue_receipt(db, task_id, generation, queue_name, task_name)
             if receipt is not True:
                 logging.warning(
                     "Queue receipt mismatch for task %s generation %s; outbox remains pending", task_id, generation

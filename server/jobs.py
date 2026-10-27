@@ -430,10 +430,10 @@ def tasks(
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ):
     mobile = user.get("device_kind") == "mobile"
-    hidden_kinds = []
+    hidden_kinds = ['memory_learning']
     if mobile and 'media' not in user['capabilities']:
         from .mobile_devices import AUDIO_KINDS
-        hidden_kinds = list(AUDIO_KINDS)
+        hidden_kinds += list(AUDIO_KINDS)
     with connection(user["id"]) as db:
         from . import desktop_app_tasks
         desktop_app_tasks.check_reader(db, user)

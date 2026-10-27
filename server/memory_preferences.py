@@ -62,7 +62,7 @@ def learning_status(user=Depends(current_user)):
     with connection(user["id"]) as db:
         lock_mobile(db, user, 'memory_sync')
         row = db.execute(
-            "SELECT id AS task_id,memory_learning AS state,updated FROM tasks WHERE actor_id=%s AND memory_learning!='' ORDER BY updated DESC LIMIT 1",
+            "SELECT id AS task_id,coalesce(nullif(memory_learning,''),CASE WHEN state IN ('queued','completed') THEN 'queued' ELSE 'skipped' END) AS state,updated FROM tasks WHERE actor_id=%s AND (memory_learning!='' OR kind='memory_learning') ORDER BY updated DESC LIMIT 1",
             (user["id"],),
         ).fetchone()
         if row:

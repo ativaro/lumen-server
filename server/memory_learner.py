@@ -6,24 +6,50 @@ from uuid import UUID
 from .memory_preferences import load
 from .memory_learning import validated_items
 from .memory_agent import LearningSession, PROMPT
+import json
+
+
+def device_revision(db, task, expected=None):
+    if not task.get('tool_device_id'):
+        return None
+    from psycopg.errors import InsufficientPrivilege
+    # Existing capability locks keep revocation atomic with the RLS-protected save.
+    with connection() as authority:
+        row = authority.execute('SELECT kind FROM devices WHERE id=%s AND user_id=%s',
+                                (task['tool_device_id'], task['actor_id'])).fetchone()
+        if not row:
+            raise RuntimeError('Memory device unavailable')
+        try:
+            for area in ('tasks', 'memory'):
+                function = 'lumen_lock_mobile' if row['kind'] == 'mobile' else 'lumen_lock_desktop_device'
+                db.execute('SELECT '+function+'(%s,%s)', (task['tool_device_id'], area))
+        except InsufficientPrivilege:
+            raise RuntimeError('Memory device consent changed') from None
+        row = authority.execute('SELECT permissions_revision FROM devices WHERE id=%s AND user_id=%s',
+                                (task['tool_device_id'], task['actor_id'])).fetchone()
+    if expected is not None and expected != row['permissions_revision']:
+        raise RuntimeError('Memory device consent changed')
+    return row['permissions_revision']
 
 
 def learn(task):
-    if task["kind"] != "assistant" or task.get("routine_id") or task.get("_ephemeral") or task.get("_memory_learning"):
+    if task["kind"] not in ("assistant", "memory_learning") or task.get("routine_id") or task.get("_ephemeral") or task.get("_memory_learning"):
         return
-    from .mobile_devices import task_scope, lock as mobile_lock
-    if task.get('tool_device_id'):
-        scopes = task_scope(task)
-        if scopes is None or 'memory' not in scopes:
-            return  # Paired desktops learn locally; mobile additionally needs memory consent.
     if not 1 <= len(task["prompt"].strip()) <= 6000:
         return
     user = dict(id=task["actor_id"])
+    receipt = task['kind'] == 'memory_learning'
+    checkpoint = json.loads(task['checkpoint']) if receipt else {}
     with connection(user["id"]) as db:
         settings = load(db)
-        if not settings["enabled"] or not settings["learn"]:
+        if (not settings["enabled"] or not settings["learn"]
+                or receipt and settings['revision'] != checkpoint.get('memory_preferences_revision')):
             return
         if task['data_owner'] != DataOwner(UUID(str(user['id']))):
+            return
+        try:
+            device_version = device_revision(db, task, checkpoint.get('memory_device_revision'))
+        except RuntimeError:
             return
         db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
         if not db.execute(
@@ -38,12 +64,12 @@ def learn(task):
             rows = [row for row in rows if row["memory_meta"].get("kind") != "solution"]
         from .jobs import history
 
-        previous = history(db, task["id"])[:-1]
+        previous = history(db, task["id"])[:-1] if not receipt else []
         prior = previous[-1] if previous and previous[-1]["state"] == "completed" else None
         context = (
             dict(id=str(prior["id"]), answer=prior["result"])
             if prior and 1 <= len(prior["result"] or "") <= 8000
-            else {}
+            else checkpoint.get('previous_answer', {})
         )
     candidates = [
         dict(path=str(r["id"]), title=r["title"], text=r["body"][:1600], memory=r["memory_meta"])
@@ -51,9 +77,8 @@ def learn(task):
     ]
 
     def check():
-        if task.get('tool_device_id'):
-            task_scope(task)
         with connection(user["id"]) as db:
+            device_revision(db, task, device_version)
             db.execute('SELECT lumen_lock_data_owner(%s,true)', (task['data_owner'],))
             if load(db) != settings:
                 raise RuntimeError("Memory consent changed")
@@ -84,6 +109,7 @@ def learn(task):
         check()
         request = dict(
             task,
+            kind='assistant',
             prompt=PROMPT,
             _memory_learning=True,
             tools_enabled=False,
@@ -120,8 +146,7 @@ def learn(task):
                 continue
             check()
             with connection(user["id"]) as db:
-                if task.get('tool_device_id'):
-                    mobile_lock(db, dict(user, device_id=task['tool_device_id'], device_kind='mobile'), 'memory')
+                device_revision(db, task, device_version)
                 db.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                     ("memory-preferences:" + str(user["id"]),),

@@ -228,7 +228,7 @@ def disconnect_self(request: Request):
 @bridge.get("/me")
 def identity(user=Depends(device_user)):
     from .auth import me
-    return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_context_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
+    return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_context_v1", "memory_learning_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
 @bridge.get("/sync")

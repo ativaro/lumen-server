@@ -62,7 +62,8 @@ def context(q: str = Query('', max_length=200), user=Depends(device_user)):
         rows = memories(db, q, limit=6, browse=not q.strip())
         if before != context_stamp(db, user):
             raise HTTPException(409, 'Gedächtnis inzwischen geändert. Bitte erneut laden.')
-        return dict(stamp=before, items=[dict(id=str(r['id']), title=r['title'],
+        from .memory_preferences import load
+        return dict(stamp=before, preferences=load(db), items=[dict(id=str(r['id']), title=r['title'],
                     text=r.get('excerpt', r['body'])[:1800], revision=r['revision']) for r in rows])
 
 

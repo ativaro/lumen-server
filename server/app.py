@@ -103,6 +103,7 @@ from .notification_actions import router as notification_action_router
 from .notification_delivery import router as notification_delivery_router
 from .memory_retrieval import router as memory_search_router
 from .memory_sync import router as memory_sync_router
+from .memory_events import router as memory_events_router
 from .memory_preferences import router as memory_preferences_router
 from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
@@ -227,6 +228,7 @@ app.include_router(note_sync_router)
 app.include_router(desktop_app_session_router)
 app.include_router(desktop_app_session_bridge)
 app.include_router(memory_sync_router)
+app.include_router(memory_events_router)
 app.include_router(memory_preferences_router)
 app.include_router(native_conversations_router)
 app.include_router(vault_sync_router)
