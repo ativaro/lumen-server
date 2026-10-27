@@ -104,7 +104,9 @@ def listening(application, *, cert=None, key=None, sni=None):
             assert not thread.is_alive(), "Disposable server did not stop"
 
 
-def test_real_sdk_to_tls_service_through_native_and_api_then_revoke(monkeypatch, tmp_path):
+@pytest.mark.parametrize('ending', ['revoke', 'logout', 'expiry'])
+def test_real_sdk_to_tls_service_across_mobile_followups_then_end_grant(monkeypatch, tmp_path, ending):
+    from test_vault_remote_unlock import mobile
     ca, cert, key = certificates(tmp_path)
     monkeypatch.setenv("SSL_CERT_FILE", str(ca))
     token = "synthetic-bearer-" + uuid4().hex
@@ -157,6 +159,8 @@ def test_real_sdk_to_tls_service_through_native_and_api_then_revoke(monkeypatch,
             task = db.execute("UPDATE tasks SET lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *",
                               (task["id"],)).fetchone()
         identity = str(proposal["action"]["connection_id"])
+        grant = vault_mcp._grants[identity]
+        lease = (grant['nonce'], grant['deadline'], grant['expires'])
 
         with native_tools.binding(task, lambda: None) as native:
             assert native["remote_ports"] == []
@@ -173,7 +177,7 @@ def test_real_sdk_to_tls_service_through_native_and_api_then_revoke(monkeypatch,
             async def received(response):
                 wire.append((response.status_code, response.headers.get("content-type", "").split(";", 1)[0]))
 
-            async def exercise():
+            async def exercise(expected=1):
                 async with httpx2.AsyncClient(headers=remote["headers"], trust_env=False, timeout=20,
                                              event_hooks={"response": [received]}) as http:
                     async with streamable_http_client(remote["url"], http_client=http, terminate_on_close=False) as streams:
@@ -182,7 +186,7 @@ def test_real_sdk_to_tls_service_through_native_and_api_then_revoke(monkeypatch,
                             listed = await session.list_tools()
                             assert [item.name for item in listed.tools] == ["increment"]
                             result = await session.call_tool("increment", {})
-                            assert not result.is_error and json.loads(result.content[0].text) == {"value": 1}
+                            assert not result.is_error and json.loads(result.content[0].text) == {"value": expected}
 
             try:
                 asyncio.run(exercise())
@@ -218,9 +222,30 @@ def test_real_sdk_to_tls_service_through_native_and_api_then_revoke(monkeypatch,
                     assert counter == 1
                 finally:
                     engine.finish_native(task, native["id"])
-            client.delete(f"/api/services/mcp/{identity}/grant").raise_for_status()
-            blocked = httpx.post(remote["url"], headers={**remote["headers"], "Accept": "application/json, text/event-stream"},
-                json={"jsonrpc": "2.0", "id": 99, "method": "tools/call", "params": {"name": "increment", "arguments": {}}},
-                trust_env=False, timeout=10)
-            assert blocked.status_code in (403, 409)
-            assert counter == 1 and calls == ["increment"]
+        phone = mobile(user)
+        for index, requester in enumerate((phone, client), start=2):
+            with connection() as db:
+                db.execute("UPDATE tasks SET state='completed' WHERE id=%s", (task['id'],))
+            response = requester.post('/api/tasks', json=dict(prompt='Again', parent_id=str(task['id']),
+                                                              idempotency_key=str(uuid4())))
+            response.raise_for_status()
+            with connection() as db:
+                task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '5 minutes' WHERE id=%s RETURNING *",
+                                  (response.json()['id'],)).fetchone()
+            with native_tools.binding(task, lambda: None) as native:
+                remote = native['remote_mcp'][remote_mcp.alias(UUID(identity))]
+                asyncio.run(exercise(index))
+                assert (grant['nonce'], grant['deadline'], grant['expires']) == lease
+                assert len(client.get('/api/services/mcp').json()) == 1
+                if index == 3:
+                    if ending == 'revoke':
+                        client.delete(f'/api/services/mcp/{identity}/grant').raise_for_status()
+                    elif ending == 'logout':
+                        client.post('/api/auth/logout', json={}).raise_for_status()
+                    else:
+                        grant['deadline'] = 0
+                    blocked = httpx.post(remote['url'], headers={**remote['headers'], 'Accept': 'application/json, text/event-stream'},
+                        json={'jsonrpc': '2.0', 'id': 99, 'method': 'tools/call', 'params': {'name': 'increment', 'arguments': {}}},
+                        trust_env=False, timeout=10)
+                    assert blocked.status_code in (403, 409)
+                    assert counter == 3 and calls == ['increment'] * 3

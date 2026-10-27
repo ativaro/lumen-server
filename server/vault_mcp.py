@@ -209,6 +209,11 @@ def live(row, cfg):
     except HTTPException:
         discard(identity, grant["nonce"])
         raise
+    with _lock:
+        # Authority checks do IO; expiry or renewal can end this lease meanwhile.
+        if _grants.get(identity) is not grant or grant['deadline'] <= time.monotonic():
+            discard(identity, grant['nonce'])
+            raise HTTPException(409, 'Die Vault-Sitzungsfreigabe ist beendet oder wurde ersetzt.')
     return grant
 
 

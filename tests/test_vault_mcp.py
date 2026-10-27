@@ -145,6 +145,33 @@ def test_expiry_prunes_without_access_and_old_failure_cannot_delete_new_grant(mo
     assert identity not in vault_mcp._grants
 
 
+@pytest.mark.parametrize('change', ['expiry', 'revoke', 'renewal'])
+def test_grant_ending_during_authority_check_never_returns_old_credentials(monkeypatch, change):
+    from server import vault_mcp
+    client,user,_,entry=setup(monkeypatch)
+    proposal=propose(client,user,entry);approve(client,proposal).raise_for_status()
+    identity=str(proposal['action']['connection_id'])
+    with connection(user['id']) as db:
+        row=db.execute('SELECT * FROM service_access WHERE id=%s',(identity,)).fetchone()
+    cfg=vault_catalogue.service_access.config(row)
+    grant=vault_mcp._grants[identity]
+    replacement={**grant,'nonce':str(uuid4()),'revision':grant['revision']+1}
+    original=vault_mcp.broker.origin
+
+    def end_grant(*args, **kwargs):
+        result=original(*args, **kwargs)
+        with vault_mcp._lock:
+            if change=='expiry':grant['deadline']=0
+            elif change=='revoke':vault_mcp.discard(identity)
+            else:vault_mcp._grants[identity]=replacement
+        return result
+
+    monkeypatch.setattr(vault_mcp.broker,'origin',end_grant)
+    with pytest.raises(HTTPException,match='Sitzungsfreigabe'):
+        vault_mcp.live(row,cfg)
+    assert vault_mcp._grants.get(identity) is (replacement if change=='renewal' else None)
+
+
 def test_mobile_consent_does_not_override_opted_out_services(monkeypatch):
     from test_vault_remote_unlock import mobile
     client,user,_,entry=setup(monkeypatch);p=propose(client,user,entry)
@@ -202,6 +229,12 @@ def test_desktop_approver_keeps_exact_vault_session_revision(monkeypatch):
     with connection(user['id']) as db:row=db.execute('SELECT * FROM service_access WHERE id=%s',(p['action']['connection_id'],)).fetchone()
     cfg=vault_catalogue.service_access.config(row)
     assert vault_mcp.live(row,cfg)['token_secret']==SECRET
+    grant=vault_mcp._grants[str(row['id'])]
+    lease=(grant['nonce'],grant['deadline'],grant['expires'])
+    renewal=native.post('/bridge/apps/session-renew',json=dict(app='vault',session_hash=grant['session_hash']))
+    renewal.raise_for_status()
+    assert vault_mcp.live(row,cfg) is grant
+    assert (grant['nonce'],grant['deadline'],grant['expires'])==lease
     with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
     with pytest.raises(HTTPException):vault_mcp.live(row,cfg)
 
