@@ -659,7 +659,7 @@ def lumen_wait(task, user, call_id, seconds: Annotated[float, Field(ge=0, le=30,
 
 @tool(private=True)
 def lumen_app_diagnose(task, user, call_id, app: DiagnosticApp):
-    """Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Discover schemas before separate repair actions."""
+    """Diagnose one authorized server app: current caller, database, worker heartbeat, storage assignment/budget, own text-engine configuration and optional audio models. Read-only metadata; no content, secrets, network/inference tests or repairs. configured/not_checked is not proof of readiness. Missing components include the actual reason and a setup_url on this server; give that link instead of a blanket refusal. Discover schemas before separate repair actions."""
     from .app_diagnostics import diagnose
     return diagnose(app, user)
 

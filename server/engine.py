@@ -536,7 +536,8 @@ def respond(task, context, check, progress=None):
                 payload["system"] += (
                     "\nUnavailable remote MCP connections: " + json.dumps(unavailable_remote) + ". "
                     "Their tools are unavailable. Continue with the available tools when they support the user's task; "
-                    "explain the unavailable connection if it prevents the requested action. Never claim an unavailable action succeeded."
+                    "explain the reported state and link Settings → Service connections (?app=settings&section=connections) if it prevents the requested action. "
+                    "A failed connection does not prove a missing context grant. Never claim an unavailable action succeeded."
                 )
             if native.get("learning"):
                 from .memory_agent import PROMPT

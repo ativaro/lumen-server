@@ -35,6 +35,10 @@ def test_audio_missing_and_ready_are_facts_not_inference(monkeypatch, isolated_d
     assert rows['speech_output']['state'] == 'ready'
     assert rows['text_engine']['state'] == 'configured'
     assert rows['text_engine']['inference'] == 'not_tested'
+    assert rows['worker']['setup_url'] == 'http://testserver/?app=settings&section=administration'
+    assert rows['speech_recognition']['setup_url'] == 'http://testserver/?app=audio'
+    assert rows['speech_recognition']['message']
+    assert 'setup_url' not in rows['speech_output']
     assert all(r['state'] == 'not_configured' for r in before['checks'] if r['component'] == 'storage')
     assert not any(secret in json.dumps(before, default=str) for secret in ('must-not-leak', 'private.example', 'secret-model'))
     with connection() as db:
@@ -88,6 +92,8 @@ def test_mcp_discovery_uses_same_scoped_tool_and_own_provider_only():
         assert not spec['writes']
         result = mcp.lumen_server_read('lumen_app_diagnose', dict(app='notes'))['result']
         assert checks(result)['text_engine']['state'] == 'not_configured'
+        assert checks(result)['text_engine']['setup_url'] == 'http://testserver/?app=settings&section=provider'
+        assert checks(result)['text_engine']['message']
         assert 'foreign-' not in json.dumps(result, default=str)
         with pytest.raises(HTTPException): mcp.lumen_server_read('lumen_app_diagnose', dict(app='audio'))
     finally:

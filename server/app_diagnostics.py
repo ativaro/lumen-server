@@ -1,4 +1,5 @@
 """Read-only app prerequisites. No content, credentials, network probes or repairs."""
+import os
 from typing import Literal
 from .db import connection
 
@@ -47,4 +48,26 @@ def diagnose(app: App, user):
                 state, evidence = 'unavailable', 'model_not_accessible'
             checks.append(dict(component=component, state=state, evidence=evidence, local=True,
                                inference='not_tested', integrity='not_checked'))
+    for check in checks:
+        if check['state'] not in ('not_configured', 'unavailable'):
+            continue
+        component = check['component']
+        if component == 'text_engine':
+            check.update(message='Für dein Konto ist noch kein Textmodell ausgewählt.',
+                         setup_url='?app=settings&section=provider')
+        elif component == 'worker':
+            check.update(message='Der Server-Worker meldet sich gerade nicht. Die Serververwaltung kann seinen Zustand prüfen.',
+                         setup_url='?app=settings&section=administration')
+        elif component == 'storage':
+            check.update(message=('Für diesen Datenbereich ist kein Speicherziel zugewiesen.'
+                                  if check['state'] == 'not_configured' else 'Das zugewiesene Speicherbudget ist ausgeschöpft.')
+                         + ' Die Serververwaltung kann den Speicher einrichten.',
+                         setup_url='?app=settings&section=storage')
+        elif component in ('speech_recognition', 'speech_output'):
+            check.update(message=('Die lokale Spracherkennung ist nicht bereit.' if component == 'speech_recognition'
+                                  else 'Die lokale Sprachausgabe ist nicht bereit.')
+                         + ' Die Serververwaltung kann die fehlenden Komponenten in Audio Studio prüfen.',
+                         setup_url='?app=audio')
+        if 'setup_url' in check:
+            check['setup_url'] = os.getenv('LUMEN_ORIGIN', '').rstrip('/') + '/' + check['setup_url']
     return dict(scope='server', app=app, checked_at=checked, checks=checks)

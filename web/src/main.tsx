@@ -1154,7 +1154,7 @@ function App() {
           {(page === "settings" || page === "devices") && (
             <SettingsPage
               key={page}
-              initialSection={page === "devices" ? "devices" : undefined}
+              initialSection={page === "devices" ? "devices" : new URLSearchParams(location.search).get("section") ?? undefined}
               navigate={go}
               profile={profile}
               action={action}
