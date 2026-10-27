@@ -80,6 +80,7 @@ def test_routine_needs_separate_background_grant_and_current_revision():
 
 
 def test_stored_code_mcp_crosses_real_native_relay_without_exporting_or_accepting_credentials(monkeypatch):
+    monkeypatch.setattr('server.code_native_tools.runtime',lambda *args,**kwargs:dict(names=[],fingerprint='unused'))
     import httpx
     from test_vault_mcp_transport import Harness
     client,user,body=setup();saved=save(client,body)

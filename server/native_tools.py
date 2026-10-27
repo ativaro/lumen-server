@@ -1,7 +1,7 @@
 """Native MCP transport bound to one server-owned task, never model-supplied identity."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from copy import deepcopy
 import json
 import secrets
@@ -37,6 +37,12 @@ def binding(task, check, *, learning=None, provider=None):
         from . import remote_mcp
         remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
+    stdio = None
+    stdio_transports = {}
+    if task.get('_code_project') and task.get('_code_mode') == 'build':
+        from .code_native_tools import runtime
+        stdio = runtime(task, 'GET', 'stdio')
+    stdio_checked = 0
     relay_routes = {"/remote/"+entry["url"].split(':',1)[1]:entry["url"].split(':',1)[0]
                     for entry in remote["entries"].values() if entry["url"].startswith(("vault-mcp:","remote-mcp:"))}
     failure = []
@@ -44,11 +50,17 @@ def binding(task, check, *, learning=None, provider=None):
     active = True
 
     def validate():
+        nonlocal stdio_checked
         if not active or failure:
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
         if learning is None:
             remote_mcp.check(task, remote["refs"])
+        if stdio and stdio['names'] and time.monotonic() - stdio_checked > 5:
+            current = runtime(task, 'POST', 'stdio/'+str(identity)+'/keepalive', {'fingerprint':stdio['fingerprint']})
+            if current != stdio:
+                raise RuntimeError('Das freigegebene MCP-Ausführungsziel wurde geändert.')
+            stdio_checked = time.monotonic()
 
     validate()
 
@@ -141,8 +153,39 @@ def binding(task, check, *, learning=None, provider=None):
     transport = server.streamable_http_app(
         stateless_http=True, json_response=True, max_request_body_size=65536
     )
+    if stdio:
+        from .code_stdio import METHODS
+        handlers = {'on_list_tools':'tools/list', 'on_call_tool':'tools/call',
+                    'on_list_resources':'resources/list', 'on_list_resource_templates':'resources/templates/list',
+                    'on_read_resource':'resources/read', 'on_list_prompts':'prompts/list', 'on_get_prompt':'prompts/get'}
+        def callback(name, method):
+            async def forward(ctx, params):
+                await anyio.to_thread.run_sync(validate)
+                payload = dict(fingerprint=stdio['fingerprint'], method=method,
+                               params=params.model_dump(mode='json',by_alias=True,exclude_none=True) if params else {})
+                result = await anyio.to_thread.run_sync(runtime,task,'POST','stdio/'+str(identity)+'/'+name,payload)
+                await anyio.to_thread.run_sync(validate)
+                return METHODS[method][1].model_validate(result)
+            return forward
+        for name in stdio['names']:
+            relay = Server(name, **{key:callback(name,method) for key,method in handlers.items()})
+            stdio_transports['/stdio/'+name] = relay.streamable_http_app(
+                stateless_http=True,json_response=True,streamable_http_path='/stdio/'+name,max_request_body_size=65536)
+
+    @asynccontextmanager
+    async def lifespan(application):
+        async with AsyncExitStack() as stack:
+            for child in [transport, *stdio_transports.values()]:
+                await stack.enter_async_context(child.router.lifespan_context(child))
+            yield
+
+    from starlette.applications import Starlette
+    lifecycle = Starlette(lifespan=lifespan)
 
     async def app(scope, receive, send):
+        if scope['type'] == 'lifespan':
+            await lifecycle(scope,receive,send)
+            return
         if scope["type"] == "http":
             headers = dict(scope["headers"])
             authorized = secrets.compare_digest(headers.get(b"authorization", b""), ("Bearer " + token).encode())
@@ -151,6 +194,13 @@ def binding(task, check, *, learning=None, provider=None):
                                   for name in (b'x-api-key', b'api-key', b'x-goog-api-key'))
             if not active or not authorized:
                 await Response(status_code=401)(scope, receive, send)
+                return
+            if scope['path'] in stdio_transports:
+                try:
+                    await anyio.to_thread.run_sync(validate)
+                    await stdio_transports[scope['path']](scope, receive, send)
+                except Exception:
+                    await Response(status_code=403)(scope,receive,send)
                 return
             if scope['path'].startswith('/model/') and provider is not None:
                 from .code_model_proxy import forward
@@ -180,6 +230,9 @@ def binding(task, check, *, learning=None, provider=None):
             if entry["url"].startswith(("vault-mcp:","remote-mcp:")):
                 entry["url"] = f"http://127.0.0.1:{port}/remote/"+entry["url"].split(':',1)[1]
                 entry["headers"] = {"Authorization":"Bearer "+token}
+        for path in stdio_transports:
+            remote['entries']['s_'+path.rsplit('/',1)[1]] = dict(type='remote',url=f'http://127.0.0.1:{port}'+path,
+                headers={'Authorization':'Bearer '+token},enabled=True,oauth=False)
         listener = uvicorn.Server(
             uvicorn.Config(app, log_level="critical", access_log=False, timeout_graceful_shutdown=5)
         )
@@ -197,6 +250,12 @@ def binding(task, check, *, learning=None, provider=None):
             )
         finally:
             active = False
+            if stdio and stdio['names']:
+                try:
+                    runtime(task,'DELETE','stdio/'+str(identity))
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).warning('MCP cleanup unavailable; the short task lease will expire.')
             listener.should_exit = True
             thread.join(timeout=10)
             from .vault_mcp_transport import forget_tasks

@@ -32,6 +32,7 @@ class RemoteConnection(BaseModel):
     enabled: StrictBool = True
     allow_plaintext: StrictBool | None = None
     allow_tools: StrictBool
+    oauth: StrictBool | None = None
 
 
 class ConnectionMetadata(BaseModel):
@@ -49,6 +50,8 @@ class ConnectionMetadata(BaseModel):
     project_ids: list[UUID] = Field(default_factory=list)
     code_ids: list[UUID] = Field(default_factory=list)
     routine_ids: list[UUID] = Field(default_factory=list)
+    oauth: bool = False
+    oauth_ready: bool = False
 
 
 class ProjectDelegation(BaseModel):
@@ -107,6 +110,7 @@ def metadata(row, cfg):
             "grant_expires": expires(row,cfg) if cfg.get("vault_ref") else None,
             "project_ids": cfg.get("project_ids", []),
             "code_ids": cfg.get("code_ids", []), "routine_ids": cfg.get("routine_ids", []),
+            "oauth": cfg.get('oauth',False), "oauth_ready": bool(cfg.get('oauth_data',{}).get('tokens')),
             "target_approval_required": row["origin"] not in broker.allowed_origins()}
 
 
@@ -154,6 +158,9 @@ def save(body: RemoteConnection, user=Depends(current_user)):
             if old and target != old["origin"] and body.headers is None and previous["headers"]:
                 raise HTTPException(400, "Bei geändertem Dienstziel bitte die Authentifizierungsheader erneut angeben.")
             headers = header_values(body.headers) if body.headers is not None else previous.get("headers", {})
+            oauth = body.oauth if body.oauth is not None else previous.get('oauth',False)
+            if oauth and (headers or plaintext):
+                raise HTTPException(400,'OAuth benötigt HTTPS ohne eigene Authentifizierungsheader.')
             rows = db.execute("SELECT * FROM service_access WHERE user_id=%s AND NOT revoked AND id!=%s",
                               (user["id"], body.id)).fetchall()
             remote = [r for r in rows if broker.config(r).get("kind") == "remote_mcp"]
@@ -164,6 +171,8 @@ def save(body: RemoteConnection, user=Depends(current_user)):
             cfg = dict(kind="remote_mcp", id=str(body.id), user_id=str(user["id"]), data_owner=str(storage),
                        revision=body.revision + 1, origin=target, url=url, headers=headers, enabled=body.enabled,
                        allow_tools=True, allow_plaintext=plaintext,
+                       oauth=oauth,
+                       oauth_data=previous.get('oauth_data',{}) if oauth and previous.get('url')==url else {},
                        **{key: previous.get(key, []) for key in ("project_ids", "code_ids", "routine_ids")})
             encrypted = broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode()
             row = db.execute("""INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
@@ -346,7 +355,9 @@ def configuration(task):
                     raise HTTPException(409, "Die Vault-Sitzungsfreigabe dieser Routine ist abgelaufen oder fehlt.")
                 continue
             entry = dict(type="remote", url="vault-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
-        elif user.get("_mcp_code_id") or user.get("_mcp_routine_id"):
+        elif user.get("_mcp_code_id") or user.get("_mcp_routine_id") or cfg.get('oauth'):
+            if cfg.get('oauth') and not cfg.get('oauth_data',{}).get('tokens'):
+                continue
             entry = dict(type="remote", url="remote-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
         else:
             ports.add(port)
@@ -390,12 +401,16 @@ async def forward(request, task, ref, validate):
                 raise HTTPException(403, "Diese Verbindung benötigt den Vault-Connector.")
         return dict(url=cfg["url"], headers=cfg["headers"], allow_plaintext=cfg["allow_plaintext"],
                     grant_id="stored:"+ref["id"]+":"+str(ref["revision"]),
-                    task_key=str(task["id"])+":"+str(task["generation"]), secrets=[])
+                    task_key=str(task["id"])+":"+str(task["generation"]), secrets=[], oauth=cfg.get('oauth',False))
 
     async def check_live():
         await run_in_threadpool(validate)
 
     value = await run_in_threadpool(credential)
+    if value.pop('oauth'):
+        from .mcp_oauth import headers
+        value['headers']=await headers(ref['id'],{'id':task['actor_id']},ref['revision'])
+        await check_live()
     return await relay(request, {**value, "check": check_live})
 
 

@@ -65,8 +65,24 @@ sein. HTTP erfordert ausdrückliche Einwilligung; es verschlüsselt Inhalte nich
 SDK 1.32.0 verhindert die bekannte Weitergabe von Headern/Sitzungen/Inhalten
 an fremde Redirect-Ursprünge. OpenCode behält seinen üblichen Transport.
 
-Unterstützt sind Remote-MCP-Endpunkte ohne interaktiven OAuth-Flow. Lokale
-MCP-Kommandos werden nicht gestartet. Maximal 16 aktive Verbindungen und 50
+Remote-MCP unterstützt gespeicherte Header sowie eine normale interaktive OAuth-Anmeldung.
+Unter Dienstverbindungen „Beim Dienst anmelden (OAuth)“ wählen, speichern und
+den Anmeldelink öffnen. Das gepinnte Python-MCP-SDK übernimmt Discovery,
+Registrierung, PKCE, State-/Issuer-Prüfung und Tokenaustausch. Tokens und Clientdaten
+liegen verschlüsselt im bestehenden persönlichen Dienstzugang; Ablauf und
+Erneuerungsendpunkt bleiben über Prozessneustarts erhalten. Auch entdeckte
+OAuth-Ursprünge benötigen die administrative Zielzulassung.
+
+Die Anmeldeantwort gehört zur ursprünglichen, weiterhin gültigen Browsersitzung.
+Abmeldung, Ablauf, andere Sitzung, geänderte Verbindung oder Widerruf verhindern
+den Abschluss. Die Bearbeitungsansicht und das Modell erhalten keine Tokens.
+Eine erneute Anmeldung ist sichtbar; unklare Werkzeug-Schreibaufrufe werden nicht
+automatisch erneut gesendet. Diese Integration wurde mit einem repräsentativen
+OAuth-Dienst geprüft und behauptet nicht Unterstützung jedes Anbieterverfahrens.
+
+Lokale Programme werden nicht auf API/Worker gestartet. Für ausdrücklich
+ausgewählte SSH-stdio-Programme im Code-Projekt gilt [die Ausführungsanleitung](../deploy/code-execution.md).
+Maximal 16 aktive Verbindungen und 50
 Dienstzugänge; unveränderte Bearbeitung lässt geheime Werte durch Auslassen
 bestehen. Bestehende HTTP-Dienste und Vault-Freigaben bleiben eigene Routen.
 Es ist keine allgemeine Zusage, dass sämtliche Desktop-Systemwerkzeuge oder

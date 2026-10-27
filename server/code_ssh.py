@@ -7,11 +7,13 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
 import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 try:
@@ -41,6 +43,13 @@ def targets(owner):
             or not 1 <= len(value["title"]) <= 100
         ):
             raise ValueError("Invalid SSH target configuration")
+        for name, command in value.get('mcp', {}).items():
+            if (not re.fullmatch('[a-z][a-z0-9-]{0,39}', name)
+                    or set(command) != {'title', 'command'} or not isinstance(command['title'], str)
+                    or not 1 <= len(command['title']) <= 100 or not isinstance(command['command'], list)
+                    or not 1 <= len(command['command']) <= 32
+                    or any(not isinstance(arg, str) or not arg or '\0' in arg or len(arg)>4096 for arg in command['command'])):
+                raise ValueError('Invalid SSH MCP command')
         result[identity] = value
     return result
 
@@ -54,6 +63,12 @@ def selected(repo):
     if value is None:
         raise ValueError("SSH target is no longer available for this account")
     return identity, value
+
+
+def arguments(target):
+    return ['-T', '-F', target['config'], '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
+            '-oForwardAgent=no', '-oClearAllForwardings=yes', '-oPermitLocalCommand=no',
+            '-oConnectTimeout=15', '-oServerAliveInterval=10', '-oServerAliveCountMax=3', '--', target['host']]
 
 
 def serve(repo, scope, mode, token, controller_token):
@@ -98,7 +113,10 @@ def serve(repo, scope, mode, token, controller_token):
 
     class Service:
         address = server.server_address[0]
-        stopped = False
+        def __init__(self):
+            self.stopped = False
+            self.tunnels = {}
+            self.tunnel_lock = threading.Lock()
 
         def poll(self):
             return 0 if self.stopped else None
@@ -107,10 +125,39 @@ def serve(repo, scope, mode, token, controller_token):
             if self.stopped:
                 return
             self.stopped = True
+            for process,_ in self.tunnels.values():
+                process.terminate()
+                try:process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill();process.wait()
             for job in list(server.jobs.items):
                 server.jobs.stop(job)
             server.shutdown()
             server.server_close()
+
+        def preview(self, port):
+            if self.stopped or port not in server.jobs.policy['ports'].values():
+                raise ValueError('Preview port is no longer granted')
+            if not any(job['process'].poll() is None for job in server.jobs.items.values()):
+                raise ValueError('Start the application server before opening its preview')
+            with self.tunnel_lock:
+                process,local=self.tunnels.get(port,(None,None))
+                if process is None or process.poll() is not None:
+                    with socket.socket() as available:
+                        available.bind(('127.0.0.1',0));local=available.getsockname()[1]
+                    options=[item for item in arguments(target)[:-2] if item!='-oClearAllForwardings=yes']
+                    process=subprocess.Popen(['ssh',*options,'-N','-oExitOnForwardFailure=yes',
+                        '-L',f'127.0.0.1:{local}:127.0.0.1:{port}','--',target['host']],
+                        stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                        env=dict(PATH='/usr/bin:/bin',HOME='/nonexistent',LANG='C.UTF-8'))
+                    self.tunnels[port]=(process,local)
+                    deadline=time.monotonic()+5
+                    while time.monotonic()<deadline and process.poll() is None:
+                        with socket.socket() as probe:
+                            if probe.connect_ex(('127.0.0.1',local))==0:return local
+                        time.sleep(.05)
+                    raise ValueError('Private SSH preview forwarding failed')
+            return local
 
     service = Service()
 
@@ -133,6 +180,7 @@ def serve(repo, scope, mode, token, controller_token):
         controller_token=controller_token,
         mode=mode,
         target=identity,
+        preview=service.preview,
     )
 
 
@@ -163,23 +211,7 @@ def command():
     )
     import shlex
 
-    args = [
-        "ssh",
-        "-T",
-        "-F",
-        target["config"],
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oForwardAgent=no",
-        "-oClearAllForwardings=yes",
-        "-oPermitLocalCommand=no",
-        "-oConnectTimeout=15",
-        "-oServerAliveInterval=10",
-        "-oServerAliveCountMax=3",
-        "--",
-        target["host"],
-        shlex.join(["python3", "-u", "-c", bootstrap]),
-    ]
+    args = ['ssh', *arguments(target), shlex.join(["python3", "-u", "-c", bootstrap])]
     header = dict(
         root=target["root"],
         command=sys.argv[2],

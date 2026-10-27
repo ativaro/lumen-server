@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_ssh
+    from . import code_git, code_ssh, code_stdio
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_ssh
+    import code_git, code_ssh, code_stdio
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -57,6 +57,7 @@ class Projects:
         self.boxes = {}
         self.git_processes={}
         self.last_output_cleanup=0
+        self.stdio = code_stdio.Sessions()
 
     def workload(self, repo, *, mode='build'):
         try:
@@ -77,13 +78,16 @@ class Projects:
             box['settings']=fingerprint;self.boxes[key]=box
             return box
 
-    def execution(self, repo, target=None):
+    def execution(self, repo, target=None, mcp=None):
         with self.lock:
             allowed=code_ssh.targets(repo.root.parent.name)
             if target is not None:
                 if not (repo.root/'.ready').is_file():raise HTTPException(409,'Bitte zuerst einen Projektordner anlegen oder importieren.')
                 if target and target not in allowed:
                     raise HTTPException(403,'Dieses Ausführungsziel ist nicht freigegeben.')
+                mcp = mcp or []
+                if len(mcp)!=len(set(mcp)) or any(name not in allowed.get(target,{}).get('mcp',{}) for name in mcp):
+                    raise HTTPException(403,'Dieses MCP-Programm ist auf dem Ziel nicht freigegeben.')
                 if any(v['process'].poll() is None for v in self.jobs.get(str(repo.root),{}).values()):
                     raise HTTPException(409,'Bitte laufende Projektprozesse zuerst beenden.')
                 if (engine:=self.engines.get(str(repo.root))) and engine.get('busy'):
@@ -93,15 +97,18 @@ class Projects:
                         listing=workload_request(box,'GET','/jobs')['items']
                         if any(v['exit_code'] is None for v in listing):raise HTTPException(409,'Bitte laufende Projektprozesse zuerst beenden.')
                 if engine:self.stop_engine(engine);self.engines.pop(str(repo.root),None)
+                self.stdio.close(repo.root)
                 for key in list(self.boxes):
                     if key[0]==str(repo.root):self.boxes.pop(key)['service'].terminate()
                 temporary=repo.root/('.execution-'+secrets.token_hex(16))
-                temporary.write_text(json.dumps(dict(target=target)));temporary.replace(repo.root/'.execution.json')
+                temporary.write_text(json.dumps(dict(target=target,mcp=mcp)));temporary.replace(repo.root/'.execution.json')
             path=repo.root/'.execution.json'
             current=json.loads(path.read_text())['target'] if path.exists() else ''
             if current=='local':current='' # Retired execution settings never select a local process.
             return dict(target=current,available=bool(current and current in allowed),
-                items=[dict(id=k,title=v['title'],kind='ssh') for k,v in allowed.items()])
+                mcp=json.loads(path.read_text()).get('mcp',[]) if path.exists() else [],
+                items=[dict(id=k,title=v['title'],kind='ssh',mcp=[dict(id=n,title=c['title'])
+                    for n,c in v.get('mcp',{}).items()]) for k,v in allowed.items()])
 
     def scope(self, repo):
         with self.lock:
@@ -157,6 +164,7 @@ class Projects:
                 if root not in stopped:
                     continue
                 self.cancel_git(root)
+                self.stdio.close(root)
                 if engine := self.engines.pop(root, None):
                     self.stop_engine(engine)
                     self.allocated_ports.discard(engine['port'])
@@ -445,8 +453,23 @@ class Handler(BaseHTTPRequestHandler):
         action = parts[3]
         if action=='execution' and self.command in ('GET','POST'):
             payload=json.loads(b''.join(self.chunks()) or b'{}') if self.command=='POST' else {}
-            if set(payload)-{'target'}:raise HTTPException(422,'Ungültiges Ausführungsziel.')
-            return self.json(200,self.server.projects.execution(repo,payload.get('target')))
+            if set(payload)-{'target','mcp'}:raise HTTPException(422,'Ungültiges Ausführungsziel.')
+            return self.json(200,self.server.projects.execution(repo,payload.get('target'),payload.get('mcp')))
+        if action=='stdio':
+            config, _, _ = code_stdio.configuration(repo)
+            if len(parts)==4 and self.command=='GET':return self.json(200,config)
+            binding=str(UUID(parts[4]))
+            sessions=self.server.projects.stdio
+            if self.command=='DELETE':
+                sessions.close(repo.root,binding);return self.json(200,{})
+            payload=json.loads(b''.join(self.chunks()))
+            if parts[5]=='keepalive':
+                sessions.current(repo,payload['fingerprint'])
+                with sessions.lock:
+                    for key,item in sessions.items.items():
+                        if key[:2]==(str(repo.root),binding):item['touched']=time.monotonic()
+                return self.json(200,config)
+            return self.json(200,sessions.call(repo,binding,parts[5],payload['fingerprint'],payload['method'],payload['params']))
         if action=='cancel-git' and self.command=='POST':
             self.server.projects.cancel_git(repo.root);return self.json(200,dict(cancelled=True))
         query = urllib.parse.parse_qs(url.query)
@@ -487,6 +510,31 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(b''.join(self.chunks()))
             target = self.server.projects.project(parts[1], payload['app_id'])
             return self.json(200, self.server.projects.publish(repo, target, payload))
+        if action == 'preview-live':
+            box=self.server.projects.workload(repo)
+            port=box['preview'](self.server.projects.scope(repo)['ports']['PORT'])
+            path='/'.join(url.path.split('/')[5:])
+            target='http://127.0.0.1:'+str(port)+'/'+path+('?' + url.query if url.query else '')
+            headers={key:value for key,value in self.headers.items() if key.lower() in
+                ('accept','accept-language','content-type','range','if-none-match','if-modified-since','cookie','origin')}
+            headers['Host']=self.headers.get('X-Lumen-Preview-Host','localhost')
+            body=b''.join(self.chunks()) if self.command not in ('GET','HEAD') else None
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,*_):return None
+            try:upstream=urllib.request.build_opener(urllib.request.ProxyHandler({}),NoRedirect()).open(
+                urllib.request.Request(target,data=body,method=self.command,headers=headers),timeout=30)
+            except urllib.error.HTTPError as response:upstream=response
+            except (urllib.error.URLError,ConnectionError,TimeoutError):
+                raise HTTPException(503,'Der App-Server ist noch nicht erreichbar. Prüfe den laufenden Prozess.') from None
+            self.streaming=True
+            self.send_response(upstream.status)
+            for key,value in upstream.headers.items():
+                if key.lower() in ('content-type','content-length','content-range','accept-ranges','etag','location','set-cookie'):
+                    self.send_header(key,value)
+            self.send_header('Connection','close');self.end_headers()
+            with upstream:
+                while chunk:=upstream.read(65536):self.wfile.write(chunk)
+            return
         if action == 'preview':
             path=urllib.parse.unquote('/'.join(url.path.split('/')[5:])) or 'index.html'
             with repo.source(path) as source:

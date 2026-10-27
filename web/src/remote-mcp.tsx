@@ -5,6 +5,7 @@ import { locale, tr } from "./i18n";
 import type { VaultUseRequest } from "./vault-assistant";
 import { MCPContextGrants, grantLabels, type MCPContext } from "./remote-mcp-contexts";
 import "./remote-mcp.css";
+import {MCPLogin} from './mcp-login';
 
 type Connection = {
   id: string;
@@ -22,6 +23,8 @@ type Connection = {
   project_ids?: string[];
   code_ids?: string[];
   routine_ids?: string[];
+  oauth?: boolean;
+  oauth_ready?: boolean;
 };
 const grantFields = { projects: "project_ids", code: "code_ids", routines: "routine_ids" } as const;
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
@@ -32,6 +35,8 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   const [contextEditor, setContextEditor] = useState<{connection:Connection; kind:MCPContext} | null>(null);
   const grantTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  const [oauth,setOAuth] = useState(false);
+  useEffect(()=>{setOAuth(editor !== 'new' && !!editor?.oauth);},[editor]);
   useEffect(() => { if (!contextEditor && !busy) grantTrigger.current?.focus(); }, [contextEditor, busy]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -107,6 +112,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         <small>{vault ? tr(!metadataFresh ? "Status nicht verfügbar" : active ? "Für diese Sitzung freigegeben" : "Freigabe im Tresor erforderlich") : tr(item.enabled ? "Werkzeugzugriff aktiviert" : "Werkzeugzugriff deaktiviert")}
           {active && <> · {tr("Bis")} {new Date(expires).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" })}</>}
           {!vault && item.has_headers && <> · {tr("Authentifizierungsheader hinterlegt")}</>}
+          {item.oauth&&<> · {tr(item.oauth_ready?'Beim Dienst angemeldet':'Anmeldung beim Dienst erforderlich')}</>}
           {item.target_approval_required && <> · {tr("Zielzulassung erforderlich")}</>}
         </small>
         {(Object.keys(grantFields) as MCPContext[]).map(kind => !!item[grantFields[kind]]?.length && <small key={kind}>{tr(grantLabels[kind])}: {item[grantFields[kind]]!.length}</small>)}
@@ -128,7 +134,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         if (window.confirm(tr("Diese Remote-MCP-Verbindung widerrufen? Laufende Aufträge verlieren den Zugriff.")))
           void run(() => api("/services/" + item.id, undefined, "DELETE"));
       }}>{tr("Widerrufen")}</button></div>
-    </div>{contextEditor?.connection.id === item.id && <MCPContextGrants key={contextEditor.connection.id+contextEditor.kind}
+    </div>{item.oauth&&<MCPLogin identity={item.id} ready={!!item.oauth_ready} disabled={busy} refresh={refresh}/>}{contextEditor?.connection.id === item.id && <MCPContextGrants key={contextEditor.connection.id+contextEditor.kind}
       kind={contextEditor.kind} selected={contextEditor.connection[grantFields[contextEditor.kind]] ?? []} vault={contextEditor.connection.credential_source === "vault"} busy={busy}
       onClose={() => setContextEditor(null)} onSave={ids => run(async () => {
         await api(`/services/mcp/${contextEditor.connection.id}/${contextEditor.kind}`, { revision: contextEditor.connection.revision,
@@ -160,9 +166,9 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         await api("/services/mcp", {
           id: current?.id ?? crypto.randomUUID(), revision: current?.revision ?? 0,
           title: String(data.get("title") ?? ""),
-          ...(url ? { url } : {}), ...(headers !== undefined ? { headers } : {}),
+          ...(url ? { url } : {}), ...(oauth ? {headers:{}} : headers !== undefined ? { headers } : {}), oauth,
           enabled: data.has("enabled"), allow_tools: data.has("allow_tools"),
-          allow_plaintext: data.has("allow_plaintext"),
+          allow_plaintext: !oauth && data.has("allow_plaintext"),
         });
         setEditor(null);
       });
@@ -171,12 +177,14 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
       <label>{tr("Name")}<input name="title" required maxLength={100} defaultValue={current?.title ?? ""} autoComplete="off" disabled={busy} /></label>
       <label>{tr("Geheimer Endpunkt")}<input name="endpoint" type="password" required={!current} maxLength={4096} autoComplete="new-password" spellCheck={false} disabled={busy}
         placeholder={tr(current ? "Leer lassen, um den hinterlegten Endpunkt zu behalten" : "Vollständige HTTPS-Adresse des Remote-MCP-Dienstes")} /></label>
-      <label>{tr("Geheime Authentifizierungsheader (JSON, optional)")}<input name="headers" type="password" maxLength={66000} autoComplete="new-password" spellCheck={false} disabled={busy}
+      <label>{tr('Anmeldemethode')}<select value={oauth?'oauth':'headers'} disabled={busy} onChange={event=>setOAuth(event.target.value==='oauth')}><option value="headers">{tr('Gespeicherter Zugang / Header')}</option><option value="oauth">{tr('Beim Dienst anmelden (OAuth)')}</option></select></label>
+      {!oauth&&<label>{tr("Geheime Authentifizierungsheader (JSON, optional)")}<input name="headers" type="password" maxLength={66000} autoComplete="new-password" spellCheck={false} disabled={busy}
         placeholder={tr(current ? "Leer lassen, um hinterlegte Header zu behalten" : "Optionales JSON-Objekt mit Headernamen und Werten")} /></label>
-      {current?.has_headers && <label className="checkbox-label"><input name="clear_headers" type="checkbox" disabled={busy} />{tr("Hinterlegte Header entfernen")}</label>}
+      }
+      {!oauth&&current?.has_headers && <label className="checkbox-label"><input name="clear_headers" type="checkbox" disabled={busy} />{tr("Hinterlegte Header entfernen")}</label>}
       <p className="muted">{tr("Das Dienstziel muss von der Serververwaltung zugelassen sein. Es werden nur Remote-Verbindungen unterstützt; lokale Programme werden nicht gestartet.")}</p>
       <p className="muted">{tr("Endpunkt und Header bleiben vor dem KI-Modell verborgen. Hinterlegte Zugänge werden verschlüsselt gespeichert und können von der Serververwaltung entschlüsselt werden.")}</p>
-      <label className="checkbox-label"><input name="allow_plaintext" type="checkbox" defaultChecked={current?.allow_plaintext ?? false} disabled={busy} />{tr("HTTP ohne Transportverschlüsselung ausdrücklich erlauben; Endpunkt, Header und Dienstinhalte können mitgelesen werden.")}</label>
+      {!oauth&&<label className="checkbox-label"><input name="allow_plaintext" type="checkbox" defaultChecked={current?.allow_plaintext ?? false} disabled={busy} />{tr("HTTP ohne Transportverschlüsselung ausdrücklich erlauben; Endpunkt, Header und Dienstinhalte können mitgelesen werden.")}</label>}
       <label className="checkbox-label"><input name="enabled" type="checkbox" defaultChecked={current?.enabled ?? true} disabled={busy} />{tr("Werkzeugzugriff aktivieren")}</label>
       <label className="checkbox-label"><input name="allow_tools" type="checkbox" required disabled={busy} />{tr("Ich erlaube Lumen dauerhaft, alle Werkzeuge dieses Dienstes für meine persönlichen Aufträge zu verwenden, einschließlich Änderungen.")}</label>
       {error && <p role="alert">{error}</p>}

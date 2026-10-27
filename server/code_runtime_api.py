@@ -53,6 +53,7 @@ class Open(BaseModel):
 class Execution(BaseModel):
     model_config = ConfigDict(extra='forbid')
     target: str = Field(pattern=r'^([a-z][a-z0-9-]{0,39})?$')
+    mcp: list[str] = Field(default_factory=list, max_length=16)
 
 
 @router.get('/{identity}/runtime/execution')

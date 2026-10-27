@@ -25,8 +25,8 @@ unverändert. Keine Datenmigration.
 Statische HTML-/JavaScript-Apps werden über den vorhandenen isolierten Desktop-
 Vorschaubereich direkt als Dateien gelesen, ohne Startbefehl oder Buildziel. Eine
 CSP-Sandbox sperrt Serverzugriffe, Formulare und fremde Netzverbindungen. Apps mit
-eigenem Server benötigen weiterhin ein externes Ziel; ein entsprechender
-Vorschautunnel ist noch nicht eingerichtet.
+eigenem Server verwenden das gewählte SSH-Ziel und einen privaten SSH-Tunnel.
+Die Browser-Vorschau wird auf einer getrennten HTTPS-Adresse geöffnet (Einrichtung unten).
 
 Prozessausgaben externer Jobs liegen unter jobs/build bzw. jobs/plan, getrennt von
 Projektdateien und Gesprächsprofilen. LUMEN_CODE_LOG_BYTES (Standard16MiB) und
@@ -104,10 +104,60 @@ Daemonprozesse sind Aufgabe der begrenzten Buildumgebung des Betreibers.
 Pro Transfer gelten 512 MiB reguläre Dateibytes und 100.000 Archiveinträge;
 Überschreitungen brechen ausdrücklich ab. Temporäre Übertragungsdateien liegen
 im Code-Datenspeicher bzw. dem entfernten Build-Ordner, nicht auf der Systemdisk.
-Es gibt noch keinen inkrementellen Paketcache. Das SSH-Ziel ist für Builds und
-Tests; die integrierte App-Vorschau bleibt dort ausdrücklich nicht verfügbar.
+Es gibt noch keinen inkrementellen Paketcache. Ein laufender HTTP-App-Server
+bindet auf `127.0.0.1:$PORT`; nur die ausdrücklich zugewiesenen Projektports werden
+über SSH zur privaten Vorschau weitergeleitet. Der SSH-Benutzer benötigt TCP-Forwarding.
+Keine zusätzlichen `LocalForward`-/`RemoteForward`-Einträge in dieser dedizierten SSH-Konfiguration verwenden.
 Gespeicherte Apps ändern ihr Ausführungsziel dadurch nicht automatisch.
 
 Ein beliebiger MCP ist noch kein Ausführungsziel. Er muss verifizierbaren
 Dateitransfer, Prozessstart/-abbruch, Ausgabe und Rückgabecodes anbieten. Der
 SSH-Weg behauptet keine generelle MCP-Kompatibilität.
+
+
+## MCP-Programme auf dem SSH-Ziel
+
+Eine Zieldefinition darf zusätzlich einen `mcp`-Katalog enthalten, zum Beispiel:
+
+```json
+"mcp": {
+  "project-tools": {
+    "title": "Meine Projektwerkzeuge",
+    "command": ["/opt/mcp/bin/project-tools", "--stdio"]
+  }
+}
+```
+
+Dies ist ein Ausschnitt innerhalb der Zieldefinition. Keine Zugangsdaten in
+Argumente schreiben. Die Programme liegen auf dem Buildrechner und benutzen dort
+ihre geschützte Konfiguration. Der Nutzer wählt sie unter **Build & Test** einzeln
+für dieses Code-Projekt aus. Die Auswahl eines Rechners aktiviert keine Programme.
+
+Im Bauen-Modus erhält OpenCode die normalen MCP-Werkzeuge, Ressourcen und Prompts.
+Die SSH-Prozesse laufen nur auf dem ausgewählten Ziel, nie auf API/Worker. Ihre
+Lebensdauer ist an den aktuellen Auftrag gebunden; verlorene Worker-Verbindungen
+werden nach spätestens 120 Sekunden ohne Lebenszeichen geschlossen. Entzug oder
+Änderung des Ziels beendet bestehende Verbindungen. MCP-Sampling, Elicitation und
+Subscriptions sind in dieser Brücke nicht freigegeben; sie werden nicht vorgetäuscht.
+
+## Private Browser-Vorschau
+
+Die Serververwaltung setzt `LUMEN_CODE_PREVIEW_ORIGIN=https://preview.example.invalid`
+auf API/Worker. Für `*.preview.example.invalid` sind DNS, ein gültiges TLS-Zertifikat
+und ein ausschließlich zum Lumen-API-Dienst leitender Reverse Proxy erforderlich.
+Diese Adresse darf nicht die Anmeldeadresse sein. Sie wird nicht zur Lumen-Webseite
+weitergeleitet. Idealerweise verwendet die Vorschau eine eigene registrierte Domain.
+
+Jedes geöffnete Vorschaufenster bekommt einen zufälligen eigenen Hostnamen. Deshalb
+teilen zwei Projekte weder Origin noch Cookies. Ein einmaliger Startlink gilt 60
+Sekunden; die anschließende HttpOnly-/Secure-Host-Cookie-Freigabe höchstens 15 Minuten.
+Jede Anfrage prüft zusätzlich die ursprüngliche Lumen-Sitzung, das Konto und die
+aktuellen Projekt-/Geräterechte. Abmelden, Archivieren oder Rechteentzug beendet den
+Zugriff. Lumen-Cookies, Runtime-Zugang und SSH-Schlüssel werden nicht zur App geleitet.
+
+**Statische Dateien** öffnet `index.html` und relative Assets aus der Prüffassung.
+**Laufender App-Server** leitet HTTP über das gewählte SSH-Ziel weiter. Startbefehl
+zuvor im Code-Chat oder Terminal ausführen. WebSockets/HMR und externe CDN-Ressourcen
+sind hier nicht freigegeben; gebaute lokale Assets und normales HTTP funktionieren.
+Ohne diese Betreiber-Einrichtung zeigt die Oberfläche die fehlende Voraussetzung;
+sie verwendet keinen unsicheren Ersatz auf der Lumen-Anmeldeadresse.

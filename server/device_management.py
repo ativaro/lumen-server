@@ -68,6 +68,7 @@ def managed(user=Depends(current_user)):
     with connection() as db:
         return db.execute(
             """SELECT d.id,d.name,d.last_seen,d.inventory,d.user_id=%s AS owned,
+          coalesce(d.last_seen>clock_timestamp()-interval '90 seconds',false) AS recently_seen,
           CASE WHEN d.user_id=%s THEN CASE WHEN 'manage'=ANY(d.capabilities) THEN %s::text[] ELSE ARRAY['services','update-check'] END ELSE g.operations END AS operations
           FROM devices d JOIN users u ON u.id=d.user_id
           LEFT JOIN device_management_grants g ON g.device_id=d.id AND g.delegate_id=%s

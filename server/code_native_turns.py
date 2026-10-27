@@ -136,7 +136,7 @@ def process(task, check, progress):
                 ' Shell commands run on the explicitly selected external SSH build machine. '
                 'Use paths relative to the shell working directory; absolute paths from file tools refer to the server copy. '
                 'Each command receives the current files and returns changed files after it ends. '
-                'Do not claim build success without a successful real exit code. The integrated app preview is not available on this target.')
+                'Do not claim build success without a successful real exit code. An HTTP app must listen on 127.0.0.1:$PORT; the user can open its separate browser preview.')
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',
                 dict(configuration=options, mode=turn['mode'], broker_port=native['port'], session_id=turn['session_id']))
         parts = [{'type': 'text', 'text': task['prompt']}]

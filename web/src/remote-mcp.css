@@ -19,3 +19,5 @@
   .remote-mcp .remote-mcp-actions { margin-left: 28px; }
   .remote-mcp .list-row button { font-size: 14px; min-height: 36px; }
 }
+
+.remote-mcp-login{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-block:12px}.remote-mcp-login p{width:100%;margin:0}

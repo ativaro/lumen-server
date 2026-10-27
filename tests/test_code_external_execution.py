@@ -140,7 +140,7 @@ def test_target_list_exposes_only_delegated_metadata(tmp_path, monkeypatch):
 
     repo = project(tmp_path, monkeypatch)
     value = Projects(tmp_path).execution(repo)
-    assert value["items"][0] == dict(id="builder", kind="ssh", title="Test builder")
+    assert value["items"][0] == dict(id="builder", kind="ssh", title="Test builder", mcp=[])
     assert code_ssh.targets(str(uuid4())) == {}
     assert "ssh.conf" not in json.dumps(value)
 

@@ -69,6 +69,14 @@ when needed). Report its actual state, message and setup URL; `configured` and
 `not_checked` are not successful inference or network probes. Private diagnostic
 metadata must not be copied into a shared project.
 
+For a user's desktop, discover authorized devices with `lumen_devices_list` and
+select the requested device from those results. `lumen_desktop_diagnose` requests
+a fresh system snapshot through that device's existing outbound connection;
+read completion with `lumen_desktop_diagnostic_result`. Pending is not a measured
+result: report the returned state and measurement time. An unreachable device
+does not authorize running a command on Lumen Server or selecting another device.
+Remote device control and the target's system-read permission must remain granted.
+
 ## Connecting a saved MCP token
 
 Project conversations load only services explicitly delegated to that project
@@ -98,3 +106,15 @@ Renew an existing connection_id instead of creating duplicates. Missing, expired
 or revoked access is a specific pending consent, not reason to export credentials
 or claim every service capability is unavailable. This Vault mode is currently
 HTTPS/Bearer/Streamable HTTP only; existing manual MCP configuration is unchanged.
+
+
+For an OAuth MCP service, choose “Sign in with the service” in the connection
+settings, save the explicit tool consent, and complete the provider's normal
+browser sign-in. Do not ask for a pasted access token or authorization code.
+After authentication, the same personal/project/Code/routine grants apply.
+A login failure or expired refresh token requires the real sign-in link; do not
+replace it with another credential or retry an uncertain remote write.
+
+In Code build mode, explicitly selected SSH MCP programs appear as ordinary MCP
+connections. Discover their actual tools. Planning mode does not start them.
+An unavailable SSH target is not permission to execute on the API or worker host.

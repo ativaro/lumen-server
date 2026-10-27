@@ -53,6 +53,7 @@ from .code_library import router as code_library_router
 from .code_authoring import router as code_authoring_router
 from .code_runtime_api import router as code_runtime_router, bridge as code_runtime_bridge
 from .code_preview_api import router as code_preview_router
+from .code_browser_preview import router as code_browser_preview_router
 from .code_native_results import router as code_native_results_router, bridge as code_native_results_bridge
 from .code_native_apps import router as code_native_apps_router, bridge as code_native_apps_bridge
 from .code_block_runs import router as code_block_runs_router
@@ -87,6 +88,7 @@ from .compose_pdf_jobs import router as compose_pdf_router
 from .reader import router as reader_router
 from .service_access import router as services_router
 from .remote_mcp import router as remote_mcp_router
+from .mcp_oauth import router as mcp_oauth_router
 from .vault_mcp import router as vault_mcp_router
 from .inbox import router as inbox_router
 from .calendar import router as calendar_router
@@ -152,6 +154,9 @@ async def invalid_request(request: Request, error: RequestValidationError):
 
 @app.middleware("http")
 async def boundaries(request: Request, call_next):
+    from .code_browser_preview import matches,handle
+    if matches(request):
+        return await handle(request)
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
         service_event = re.fullmatch(r'/api/code-library/service-events/[0-9a-fA-F-]{36}', request.url.path) and request.method == 'POST' and request.headers.get('Authorization', '').startswith('Bearer ')
         if not service_event and request.headers.get("Origin") != os.environ.get("LUMEN_ORIGIN", "https://localhost:18443"):
@@ -244,6 +249,7 @@ app.include_router(code_native_results_router)
 app.include_router(code_native_results_bridge)
 app.include_router(code_native_apps_router)
 app.include_router(code_native_apps_bridge)
+app.include_router(code_browser_preview_router)
 app.include_router(code_runtime_router)
 app.include_router(code_runtime_bridge)
 app.include_router(code_preview_router)
@@ -291,6 +297,7 @@ app.include_router(compose_pdf_router)
 app.include_router(reader_router)
 
 app.include_router(remote_mcp_router)
+app.include_router(mcp_oauth_router)
 app.include_router(vault_mcp_router)
 app.include_router(services_router)
 

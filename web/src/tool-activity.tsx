@@ -18,6 +18,7 @@ const names: Record<string, string> = {
   lumen_routine_history: "Routineverlauf prüfen", lumen_system_status: "Serverstatus prüfen",
   lumen_devices_list: "Geräte prüfen", lumen_desktop_check: "Desktopprüfung anfragen",
   lumen_desktop_result: "Desktop-Ergebnis lesen", lumen_desktop_wake: "Gerät aufwecken",
+  lumen_desktop_diagnose: "Gerätediagnose anfragen", lumen_desktop_diagnostic_result: "Diagnoseergebnis lesen",
   lumen_backups_status: "Sicherungen prüfen", lumen_vault_status: "Tresorabgleich prüfen",
   lumen_household_list: "Haushalt lesen", lumen_storage_usage: "Speicherbelegung prüfen",
   lumen_inbox_accounts: "Mailkonten prüfen", lumen_calendar_accounts: "Kalenderkonten prüfen",
