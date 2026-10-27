@@ -33,11 +33,12 @@ def source_content(name, result):
 def binding(task, check, *, learning=None, provider=None):
     task = deepcopy(task)
     remote = dict(entries={}, refs=[], ports=[])
-    if learning is None and task.get('_code_project') is not True:
+    if learning is None:
         from . import remote_mcp
         remote = deepcopy(remote_mcp.configuration(task))
     identity, token = uuid4(), secrets.token_urlsafe(32)
-    vault_routes = {"/remote/"+entry["url"][10:] for entry in remote["entries"].values() if entry["url"].startswith("vault-mcp:")}
+    relay_routes = {"/remote/"+entry["url"].split(':',1)[1]:entry["url"].split(':',1)[0]
+                    for entry in remote["entries"].values() if entry["url"].startswith(("vault-mcp:","remote-mcp:"))}
     failure = []
     lock = asyncio.Lock()
     active = True
@@ -46,7 +47,7 @@ def binding(task, check, *, learning=None, provider=None):
         if not active or failure:
             raise RuntimeError("Native Werkzeugverbindung ist beendet oder fehlgeschlagen.")
         check()
-        if learning is None and task.get('_code_project') is not True:
+        if learning is None:
             remote_mcp.check(task, remote["refs"])
 
     validate()
@@ -158,11 +159,12 @@ def binding(task, check, *, learning=None, provider=None):
                 return
             if scope["path"].startswith("/remote/"):
                 ref = next((r for r in remote["refs"] if scope["path"] == "/remote/"+r["id"]
-                            and scope["path"] in vault_routes), None)
+                            and scope["path"] in relay_routes), None)
                 if ref is None:
                     await Response(status_code=403)(scope, receive, send)
                     return
-                from .vault_mcp import forward
+                from . import vault_mcp, remote_mcp
+                forward = vault_mcp.forward if relay_routes[scope['path']] == 'vault-mcp' else remote_mcp.forward
                 try:
                     response = await forward(Request(scope,receive), task, ref, validate)
                 except HTTPException as exc:
@@ -175,8 +177,8 @@ def binding(task, check, *, learning=None, provider=None):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         for entry in remote["entries"].values():
-            if entry["url"].startswith("vault-mcp:"):
-                entry["url"] = f"http://127.0.0.1:{port}/remote/"+entry["url"][10:]
+            if entry["url"].startswith(("vault-mcp:","remote-mcp:")):
+                entry["url"] = f"http://127.0.0.1:{port}/remote/"+entry["url"].split(':',1)[1]
                 entry["headers"] = {"Authorization":"Bearer "+token}
         listener = uvicorn.Server(
             uvicorn.Config(app, log_level="critical", access_log=False, timeout_graceful_shutdown=5)
@@ -197,11 +199,18 @@ def binding(task, check, *, learning=None, provider=None):
             active = False
             listener.should_exit = True
             thread.join(timeout=10)
+            from .vault_mcp_transport import forget_tasks
+            for ref in remote['refs']:
+                if relay_routes.get('/remote/'+ref['id']) == 'remote-mcp':
+                    forget_tasks('stored:'+ref['id']+':'+str(ref['revision']), {str(task['id'])+':'+str(task['generation'])})
 
 
 def enabled(task):
     import os
 
+    if task.get('routine_id'):
+        from .remote_mcp import routine_delegated
+        return os.getenv('LUMEN_NATIVE_MEMORY_TOOLS','true') == 'true' and routine_delegated(task)
     return (
         os.getenv("LUMEN_NATIVE_MEMORY_TOOLS", "true") == "true"
         and task.get("tools_enabled")

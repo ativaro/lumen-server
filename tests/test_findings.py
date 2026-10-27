@@ -113,6 +113,10 @@ def test_proactive_worker_emits_one_finding_and_reports_invalid_output(
             )
         monkeypatch.setattr("server.worker.respond", lambda *args: output)
         execute(task["id"])
+        if output != "invalid model output":
+            with connection() as db:
+                result = db.execute('SELECT state,error FROM tasks WHERE id=%s', (task['id'],)).fetchone()
+                assert result['state'] == 'completed', result
     with connection() as db:
         notices = db.execute("SELECT kind,task_id FROM notifications WHERE user_id=%s ORDER BY kind", (user['id'],)).fetchall()
         assert [row['kind'] for row in notices] == ['problem','suggestion']

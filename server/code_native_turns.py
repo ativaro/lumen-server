@@ -3,7 +3,7 @@ from .code_runtime_auth import token as runtime_token
 import asyncio
 import json
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from .context import ContextRef
@@ -114,10 +114,12 @@ def process(task, check, progress):
             'model': model, 'provider': {provider_id: {'npm': npm, 'options': {'baseURL': url,
                 'apiKey': native['token']}, 'models': {model_id: {'name': model_id}}}},
             'mcp': {'lumen': {'type': 'remote', 'url': native['url'], 'enabled': True, 'oauth': False,
-                            'headers': {'Authorization': 'Bearer ' + native['token']}}},
+                            'headers': {'Authorization': 'Bearer ' + native['token']}}, **native['remote_mcp']},
             'agent': {'lumen-code': {'mode': 'primary', 'description': 'Lumen Code', 'prompt':
                 'Build and maintain real applications using the project files and normal OpenCode tools. '
                 'Work only in this private working copy. Only the user applies reviewed changes. '
+                'Use explicitly delegated remote MCP tools for requested service actions. Discover actual targets and verify outcomes. '
+                'If a needed service is absent, its owner can select this Code project under Settings, Service connections, Code permissions. '
                 'Use the project PORT environment variable for a development server. '
                 'Read explicitly selected Lumen materials with lumen_code_material_read and follow every next_offset. '
                 'Use lumen_code_process_start for development servers that must survive conversation turns. '
@@ -144,7 +146,6 @@ def process(task, check, progress):
                 'Do not claim build success without a successful real exit code. The integrated app preview is not available on this target.')
         runtime(task['actor_id'], turn['entry_id'], 'POST', 'open',
                 dict(configuration=options, mode=turn['mode'], broker_port=native['port'], session_id=turn['session_id']))
-        session = 'engine/session/' + turn['session_id']
         parts = [{'type': 'text', 'text': task['prompt']}]
         if materials:
             parts.append({'type': 'text', 'synthetic': True,

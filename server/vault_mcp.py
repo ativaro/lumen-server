@@ -142,7 +142,8 @@ def approve(identity, value, user):
             cfg = dict(kind='remote_mcp', id=str(action.connection_id), user_id=str(user['id']),
                        data_owner=str(remote_mcp.personal_owner(user)), revision=action.revision+1,
                        origin=row['origin'], enabled=True, allow_tools=True, allow_plaintext=False,
-                       headers={}, url='', path=action.path, project_ids=previous.get('project_ids', []),
+                       headers={}, url='', path=action.path,
+                       **{key:previous.get(key,[]) for key in ('project_ids','code_ids','routine_ids')},
                        vault_ref=dict(scope=row['scope'], entry_id=row['entry_id'], version_id=str(row['version_id'])))
             saved = db.execute('''INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
@@ -278,7 +279,7 @@ def authorized(identity, token):
             raise HTTPException(409, 'Diese Verbindung wurde geändert oder widerrufen.')
         cfg = broker.config(row)
         if (cfg.get('kind') != 'remote_mcp' or not cfg.get('vault_ref') or cfg['allow_tools'] is not True
-                or not remote_mcp.project_allowed(cfg, user)):
+                or not remote_mcp.context_allowed(cfg, user)):
             raise HTTPException(403, 'Keine Vault-MCP-Freigabe.')
     grant = live(row, cfg)
     from .vault_mcp_transport import task_keys, forget_tasks

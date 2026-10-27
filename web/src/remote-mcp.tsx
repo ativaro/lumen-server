@@ -3,7 +3,7 @@ import { Cable, Plus } from "lucide-react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type { VaultUseRequest } from "./vault-assistant";
-import { MCPProjectGrants } from "./remote-mcp-projects";
+import { MCPContextGrants, grantLabels, type MCPContext } from "./remote-mcp-contexts";
 import "./remote-mcp.css";
 
 type Connection = {
@@ -20,14 +20,19 @@ type Connection = {
   grant_expires?: string | null;
   vault_entry_title?: string;
   project_ids?: string[];
+  code_ids?: string[];
+  routine_ids?: string[];
 };
+const grantFields = { projects: "project_ids", code: "code_ids", routines: "routine_ids" } as const;
 type Action = (fn: () => Promise<unknown>) => Promise<void>;
 
 export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshKey?: number }) {
   const [items, setItems] = useState<Connection[]>([]);
   const [editor, setEditor] = useState<Connection | "new" | null>(null);
-  const [projectEditor, setProjectEditor] = useState<Connection | null>(null);
+  const [contextEditor, setContextEditor] = useState<{connection:Connection; kind:MCPContext} | null>(null);
+  const grantTrigger = useRef<HTMLButtonElement | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!contextEditor && !busy) grantTrigger.current?.focus(); }, [contextEditor, busy]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -41,7 +46,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
       const rows = await api<Connection[]>("/services/mcp", undefined, undefined, signal);
       if (signal?.aborted || revision !== refreshRevision.current) return;
       setItems(rows); setNow(Date.now()); setMetadataFresh(true);
-      setProjectEditor(previous => previous && !rows.some(row => row.id === previous.id) ? null : previous);
+      setContextEditor(previous => previous && !rows.some(row => row.id === previous.connection.id) ? null : previous);
       setPending(previous => previous && rows.some(row => row.id === (previous.action.kind === "mcp" ? previous.action.connection_id : "") && row.grant_expires && Date.parse(row.grant_expires) > Date.now()) ? null : previous);
       setLoaded(true);
     } catch(cause) { if (!signal?.aborted && revision === refreshRevision.current) setMetadataFresh(false); throw cause; }
@@ -80,11 +85,11 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
         <h3 id="remote-mcp-heading"><Cable size={18} /> {tr("Remote-MCP-Verbindungen")}</h3>
         <p>{tr("Verbinde einen Dienst, dessen Werkzeuge Lumen für deine persönlichen Aufträge verwenden darf.")}</p>
       </div>
-      <button className="secondary" disabled={busy || editor !== null || projectEditor !== null} onClick={() => setEditor("new")}>
+      <button className="secondary" disabled={busy || editor !== null || contextEditor !== null} onClick={() => setEditor("new")}>
         <Plus size={16} /> {tr("Verbindung hinzufügen")}
       </button>
     </div>
-    <p className="muted">{tr("Hinterlegte Zugänge sind dauerhaft freigegeben. Zugänge aus Lumen Vault benötigen eine Sitzungsfreigabe von höchstens einer Stunde. Beide erlauben alle Dienstwerkzeuge, einschließlich Änderungen auf deinen Auftrag hin. Projekte benötigen eine eigene Projektfreigabe. Code, Routinen und Lernsitzungen erhalten diesen Zugriff nicht automatisch.")}</p>
+    <p className="muted">{tr("Hinterlegte Zugänge sind dauerhaft freigegeben. Zugänge aus Lumen Vault benötigen eine Sitzungsfreigabe von höchstens einer Stunde. Beide erlauben alle Dienstwerkzeuge, einschließlich Änderungen auf deinen Auftrag hin. Projekte, Code und Routinen benötigen jeweils eine eigene Freigabe. Lernsitzungen erhalten keinen Dienstzugriff.")}</p>
     {pending && <div className="vault-notice remote-mcp-pending" role="status">
       <p>{tr("Die Anfrage ist in Lumen Vault bereit. Entsperre deinen persönlichen Tresor und prüfe dort die Sitzungsfreigabe.")}</p>
       <a href="?app=vault">{tr("Lumen Vault öffnen")}</a>
@@ -104,26 +109,31 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
           {!vault && item.has_headers && <> · {tr("Authentifizierungsheader hinterlegt")}</>}
           {item.target_approval_required && <> · {tr("Zielzulassung erforderlich")}</>}
         </small>
-        {!!item.project_ids?.length && <small>{tr("Für eigene Gespräche in Projekten freigegeben")}: {item.project_ids.length}</small>}
+        {(Object.keys(grantFields) as MCPContext[]).map(kind => !!item[grantFields[kind]]?.length && <small key={kind}>{tr(grantLabels[kind])}: {item[grantFields[kind]]!.length}</small>)}
       </span>
-      <div className="remote-mcp-actions">{vault ? mayHaveGrant ? <button className="secondary" disabled={busy || editor !== null || projectEditor !== null} onClick={() => void run(() => api(`/services/mcp/${item.id}/grant`, undefined, "DELETE"))}>{tr("Freigabe beenden")}</button>
-        : <button className="secondary" disabled={busy || editor !== null || projectEditor !== null} onClick={() => void run(async () => {
+      <div className="remote-mcp-actions">{vault ? mayHaveGrant ? <button className="secondary" disabled={busy || editor !== null || contextEditor !== null} onClick={() => void run(() => api(`/services/mcp/${item.id}/grant`, undefined, "DELETE"))}>{tr("Freigabe beenden")}</button>
+        : <button className="secondary" disabled={busy || editor !== null || contextEditor !== null} onClick={() => void run(async () => {
           const request = await api<VaultUseRequest>(`/services/mcp/${item.id}/renew`, {});
           if (request.action.kind !== "mcp" || request.action.connection_id !== item.id || request.scope !== "personal" || request.state !== "pending" || request.expired)
             throw Error(tr("Diese Anfrage ist nicht mehr verfügbar."));
           setPending(request);
         })}>{tr("Erneut freigeben")}</button>
-        : <button className="secondary" disabled={busy || editor !== null || projectEditor !== null} onClick={() => setEditor(item)}>{tr("Bearbeiten")}</button>}
-      <button className="secondary" disabled={busy || editor !== null || projectEditor !== null} onClick={() => setProjectEditor(item)}>{tr("Projektfreigaben")}</button>
-      <button className="danger" disabled={busy || editor !== null || projectEditor !== null} onClick={() => {
+        : <button className="secondary" disabled={busy || editor !== null || contextEditor !== null} onClick={() => setEditor(item)}>{tr("Bearbeiten")}</button>}
+      {(Object.keys(grantFields) as MCPContext[]).map(kind => {
+        const expanded = contextEditor?.connection.id === item.id && contextEditor.kind === kind;
+        return <button key={kind} className="secondary" aria-expanded={expanded} disabled={busy || editor !== null || (contextEditor !== null && !expanded)}
+          onClick={event => { grantTrigger.current=event.currentTarget; setContextEditor(expanded ? null : {connection:item,kind}); }}>{tr(grantLabels[kind])}</button>;
+      })}
+      <button className="danger" disabled={busy || editor !== null || contextEditor !== null} onClick={() => {
         if (window.confirm(tr("Diese Remote-MCP-Verbindung widerrufen? Laufende Aufträge verlieren den Zugriff.")))
           void run(() => api("/services/" + item.id, undefined, "DELETE"));
       }}>{tr("Widerrufen")}</button></div>
-    </div>{projectEditor?.id === item.id && <MCPProjectGrants key={projectEditor.id}
-      selected={projectEditor.project_ids ?? []} vault={projectEditor.credential_source === "vault"} busy={busy}
-      onClose={() => setProjectEditor(null)} onSave={project_ids => run(async () => {
-        await api(`/services/mcp/${projectEditor.id}/projects`, { revision: projectEditor.revision, project_ids, allow_tools: project_ids.length > 0 }, "PUT");
-        setProjectEditor(null);
+    </div>{contextEditor?.connection.id === item.id && <MCPContextGrants key={contextEditor.connection.id+contextEditor.kind}
+      kind={contextEditor.kind} selected={contextEditor.connection[grantFields[contextEditor.kind]] ?? []} vault={contextEditor.connection.credential_source === "vault"} busy={busy}
+      onClose={() => setContextEditor(null)} onSave={ids => run(async () => {
+        await api(`/services/mcp/${contextEditor.connection.id}/${contextEditor.kind}`, { revision: contextEditor.connection.revision,
+          ...(contextEditor.kind === "projects" ? {project_ids:ids} : {ids}), allow_tools: ids.length > 0 }, "PUT");
+        setContextEditor(null);
       })} />}</div>;})}
     {editor !== null && <form className="service-form" key={current?.id ?? "new"} onSubmit={event => {
       event.preventDefault();

@@ -29,8 +29,30 @@ Projektfreigaben erhöht die Verbindungsrevision und beendet laufenden Zugriff.
 Bei Vault-Verbindungen ist danach eine neue Sitzungsfreigabe erforderlich;
 erneute Freigaben erhalten die ausgewählten Projekte. Die IDs stehen in der
 vorhandenen verschlüsselten Verbindungskonfiguration, ohne neue Datenmigration.
-Code-Aufgaben, Lernläufe und Routinen bekommen diese privaten Verbindungen
-weiterhin nicht. `server/native_tools.py` bindet die geprüfte Konfiguration;
+Eigene Code-Projekte erhalten nur die unter **Codefreigaben** ausdrücklich
+ausgewählten Verbindungen. Die gespeicherte Code-Auftragsbindung und deren
+aktuelle Rechte entscheiden; Projektmitgliedschaft allein erteilt keine Freigabe.
+Im Modus **Planen** werden keine externen MCP-Dienste geladen. In **Bauen** erhält
+OpenCode nur einen kurzlebigen lokalen Auftragszugang. Auch dauerhaft hinterlegte
+Endpunkte und Header bleiben im Connector; die vorhandene Vault-MCP-Transportgrenze
+prüft jedes Ziel, begrenzt Anfragen/Streams und gibt keine echten Zugangswerte zurück.
+Die Code-Sandbox braucht dafür ausschließlich ihren bereits freigegebenen Brokerport.
+
+**Hintergrundfreigaben** wählen eigene KI-Routinen ausdrücklich für Dienstaufrufe
+ohne offenen Chat aus, einschließlich angeforderter Änderungen. Der bestehende
+native OpenCode-Weg erhält dabei nur die delegierten MCP-Dienste und `lumen_wait`;
+ausgewählte Notizquellen und das strukturierte Ergebnis-/Mitteilungssystem bleiben
+erhalten. Revision, Aktivierung beziehungsweise expliziter manueller Lauf, Konto
+und ursprüngliche Gerätefreigaben werden weiter geprüft. Routinen mit festen
+HTTP-Dienstquellen, Projektwächter und projektgebundene Ausführungen behalten ihren
+bisherigen Weg; diese Auswahl erweitert sie nicht stillschweigend. Vault verlangt
+auch hier eine gültige Sitzungsfreigabe: Ablauf stoppt den Dienstzugriff, erneuert
+oder entsperrt aber nichts automatisch. Gewählte Kontext-IDs bleiben beim Erneuern
+erhalten. Ein angenommener Code-/Routine-Auftrag ist weiterhin dauerhaft und wird
+durch Browser-Schließen oder Browser-Logout nicht allein abgebrochen. Ein Logout
+der freigebenden Vault-Sitzung beendet dagegen deren geheimen Connector-Zugang.
+
+Lernläufe erhalten keine privaten Dienstverbindungen. `server/native_tools.py` bindet die geprüfte Konfiguration;
 `server/engine.py` übergibt sie an den normalen OpenCode-MCP-Client. Seine
 Alias-Werkzeuge sind gezielt erlaubt, eingebaute Shell-/Dateiwerkzeuge bleiben
 gesperrt. `lumen-service-access` befähigt das Modell zu Ermittlung, Aktion und

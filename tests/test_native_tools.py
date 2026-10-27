@@ -51,7 +51,7 @@ def test_native_is_default_with_explicit_opt_out_and_existing_route_exclusions(m
 
 
 def test_native_uses_entire_current_authorized_catalogue_and_real_system_adapter(isolated_database):
-    from server.code_project_agent import NAMES as FILE_TOOLS
+    from server.code_native_tools import NAMES as CODE_TOOLS
 
     client, user = account()
     task = running(client, user)
@@ -62,7 +62,7 @@ def test_native_uses_entire_current_authorized_catalogue_and_real_system_adapter
         assert [{key: row[key] for key in ("name", "description", "inputSchema")} for row in listing] == expected
         names = {row["name"] for row in listing}
         assert {"lumen_system_status", "lumen_routine_preview", "lumen_vault_http_request"} <= names
-        assert not names & FILE_TOOLS
+        assert not names & CODE_TOOLS
         assert "lumen_project_source_read" not in names
         assert all(row["inputSchema"]["additionalProperties"] is False for row in listing)
         assert all(not {"actor_id", "workspace_id", "task", "user"} & row["inputSchema"]["properties"].keys() for row in listing)
@@ -114,7 +114,8 @@ def test_native_project_catalogue_keeps_stored_project_boundary(isolated_databas
         task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *", (queued["id"],)).fetchone()
     with native_tools.binding(task, lambda: None) as native:
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
-        assert names == {"lumen_project_read", "lumen_project_source_read", "lumen_project_tasks", "lumen_project_task_read"}
+        assert names == {"lumen_project_read", "lumen_project_source_read", "lumen_project_source_describe",
+                         "lumen_project_tasks", "lumen_project_task_read", "lumen_wait"}
         result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
         assert result["isError"]
     assert assistant_tools.history(task) == []

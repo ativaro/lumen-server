@@ -47,12 +47,21 @@ class ConnectionMetadata(BaseModel):
     credential_source: str = "stored"
     grant_expires: str | None = None
     project_ids: list[UUID] = Field(default_factory=list)
+    code_ids: list[UUID] = Field(default_factory=list)
+    routine_ids: list[UUID] = Field(default_factory=list)
 
 
 class ProjectDelegation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: StrictInt = Field(ge=1)
     project_ids: list[UUID] = Field(max_length=100)
+    allow_tools: StrictBool = False
+
+
+class ContextDelegation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: StrictInt = Field(ge=1)
+    ids: list[UUID] = Field(max_length=100)
     allow_tools: StrictBool = False
 
 
@@ -97,6 +106,7 @@ def metadata(row, cfg):
             "credential_source": "vault" if cfg.get("vault_ref") else "stored",
             "grant_expires": expires(row,cfg) if cfg.get("vault_ref") else None,
             "project_ids": cfg.get("project_ids", []),
+            "code_ids": cfg.get("code_ids", []), "routine_ids": cfg.get("routine_ids", []),
             "target_approval_required": row["origin"] not in broker.allowed_origins()}
 
 
@@ -153,7 +163,8 @@ def save(body: RemoteConnection, user=Depends(current_user)):
                 raise HTTPException(429, "Maximal 16 aktive Remote-MCP-Verbindungen und 50 Dienstzugänge.")
             cfg = dict(kind="remote_mcp", id=str(body.id), user_id=str(user["id"]), data_owner=str(storage),
                        revision=body.revision + 1, origin=target, url=url, headers=headers, enabled=body.enabled,
-                       allow_tools=True, allow_plaintext=plaintext, project_ids=previous.get("project_ids", []))
+                       allow_tools=True, allow_plaintext=plaintext,
+                       **{key: previous.get(key, []) for key in ("project_ids", "code_ids", "routine_ids")})
             encrypted = broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode()
             row = db.execute("""INSERT INTO service_access(id,user_id,data_owner,title,origin,config_cipher,revision)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(id) DO UPDATE SET title=excluded.title,
@@ -166,21 +177,45 @@ def save(body: RemoteConnection, user=Depends(current_user)):
 
 @router.put("/{identity}/projects", response_model=ConnectionMetadata)
 def delegate_projects(identity: UUID, body: ProjectDelegation, user=Depends(current_user)):
+    return delegate(identity, body.revision, body.project_ids, body.allow_tools, user, "projects")
+
+
+@router.put("/{identity}/code", response_model=ConnectionMetadata)
+def delegate_code(identity: UUID, body: ContextDelegation, user=Depends(current_user)):
+    return delegate(identity, body.revision, body.ids, body.allow_tools, user, "code")
+
+
+@router.put("/{identity}/routines", response_model=ConnectionMetadata)
+def delegate_routines(identity: UUID, body: ContextDelegation, user=Depends(current_user)):
+    return delegate(identity, body.revision, body.ids, body.allow_tools, user, "routines")
+
+
+def delegate(identity, revision, identities, allow_tools, user, area):
     device_access(user)
-    if body.project_ids and not body.allow_tools:
-        raise HTTPException(400, "Bitte die Dienstwerkzeuge für die gewählten Projekte ausdrücklich freigeben.")
-    if len(set(body.project_ids)) != len(body.project_ids):
-        raise HTTPException(400, "Jedes Projekt nur einmal auswählen.")
+    if identities and not allow_tools:
+        raise HTTPException(400, "Bitte die Dienstwerkzeuge für den gewählten Kontext ausdrücklich freigeben.")
+    if len(set(identities)) != len(identities):
+        raise HTTPException(400, "Jeden Eintrag nur einmal auswählen.")
     if user.get("device_id"):
         from .devices import require
-        require(user, "projects")
+        require(user, "projects" if area == "projects" else "code")
     from .project_collections import project
-    selected = sorted(str(identity) for identity in body.project_ids)
+    selected = sorted(str(value) for value in identities)
+    field = {"projects": "project_ids", "code": "code_ids", "routines": "routine_ids"}[area]
     with connection(user["id"]) as db:
-        # Lock projects before the connection, as the executing task does.
-        for project_id in selected:
-            if project(db, project_id, write=True)["archived"]:
-                raise HTTPException(409, "Archivierte Projekte erhalten keinen Dienstzugriff.")
+        # Context locks precede connection locks, as in the executing task.
+        for context_id in selected:
+            if area == "projects":
+                if project(db, context_id, write=True)["archived"]:
+                    raise HTTPException(409, "Archivierte Projekte erhalten keinen Dienstzugriff.")
+            elif area == "code":
+                from .code_project_access import entry
+                entry(db, context_id, user)
+            else:
+                row = db.execute("SELECT * FROM routines WHERE id=%s AND user_id=%s FOR UPDATE", (context_id,user["id"])).fetchone()
+                if (not row or row["data_owner"] != personal_owner(user) or row["kind"] != "assistant"
+                        or row["project_item_id"] or row["watch_project"] or row["service_refs"]):
+                    raise HTTPException(403, "Bitte eine eigene KI-Routine ohne feste HTTP-Dienstquellen auswählen.")
         row = db.execute("SELECT * FROM service_access WHERE id=%s AND user_id=%s AND NOT revoked FOR UPDATE",
                          (identity, user["id"])).fetchone()
         if not row:
@@ -188,11 +223,11 @@ def delegate_projects(identity: UUID, body: ProjectDelegation, user=Depends(curr
         cfg = broker.config(row)
         if cfg.get("kind") != "remote_mcp" or row["data_owner"] != personal_owner(user):
             raise HTTPException(403, "Diese Verbindung gehört nicht zum persönlichen Dienstzugang.")
-        if row["revision"] != body.revision:
+        if row["revision"] != revision:
             raise HTTPException(409, "Diese Verbindung wurde inzwischen geändert.")
-        changed = selected != cfg.get("project_ids", [])
+        changed = selected != cfg.get(field, [])
         if changed:
-            cfg.update(project_ids=selected, revision=row["revision"] + 1)
+            cfg.update({field: selected, "revision": row["revision"] + 1})
             row = db.execute("UPDATE service_access SET config_cipher=%s,revision=%s WHERE id=%s RETURNING *",
                              (broker.service_cipher().encrypt(json.dumps(cfg).encode()).decode(), cfg["revision"], identity)).fetchone()
     if changed:
@@ -203,12 +238,14 @@ def delegate_projects(identity: UUID, body: ProjectDelegation, user=Depends(curr
 
 def eligible(task):
     return not (task.get("_memory_learning") or (task.get("_native") or {}).get("learning")
-                or task.get("project_run") or task.get("_code_project"))
+                or task.get("project_run"))
 
 
-def project_allowed(cfg, user):
-    project_id = user.get("_mcp_project_id")
-    return project_id is None or project_id in cfg.get("project_ids", [])
+def context_allowed(cfg, user):
+    for field, context in (("project_ids", "_mcp_project_id"), ("code_ids", "_mcp_code_id"), ("routine_ids", "_mcp_routine_id")):
+        if context in user and user[context] not in cfg.get(field, []):
+            return False
+    return True
 
 
 def authority(db, task):
@@ -217,17 +254,34 @@ def authority(db, task):
         raise HTTPException(403, "Remote-MCP-Verbindungen sind für diesen Auftrag nicht freigegeben.")
     user = {"id": task["actor_id"]}
     current = guard(db, task["id"], user, task["generation"], ("running",))
-    if (current["kind"] != "assistant" or current["target"] != "server" or not current["tools_enabled"]
-            or current.get("routine_id") or current.get("service_refs")
+    if (current["kind"] != "assistant" or current["target"] != "server"
+            or not (current["tools_enabled"] or current.get("routine_id")) or current.get("service_refs")
             or any(str(current.get(k)) != str(task.get(k)) for k in ("actor_id", "data_owner", "tool_device_id"))
             or current["data_owner"] != personal_owner(user)
-            or db.execute("""SELECT 1 FROM project_runs WHERE task_id=%s UNION ALL
-                SELECT 1 FROM code_native_turns WHERE task_id=%s LIMIT 1""", (current["id"],) * 2).fetchone()):
+            or db.execute("SELECT 1 FROM project_runs WHERE task_id=%s", (current["id"],)).fetchone()):
         raise HTTPException(403, "Remote-MCP-Verbindungen sind nur für persönliche Aufträge freigegeben.")
     db.execute('SELECT lumen_lock_data_owner(%s,true)', (current['data_owner'],))
+    code = db.execute("SELECT entry_id,mode FROM code_native_turns WHERE task_id=%s", (current["id"],)).fetchone()
+    if code:
+        from .code_project_access import task_origin
+        if code["mode"] != "build" or not task_origin(db, current["id"]):
+            raise HTTPException(403, "Planen erteilt keinen externen Dienstzugriff.")
+        user["_mcp_code_id"] = str(code["entry_id"])
+    elif task.get("_code_project"):
+        raise HTTPException(403, "Die gespeicherte Code-Auftragsbindung fehlt.")
+    if current.get("routine_id"):
+        from .code_routine_runs import guard as routine_guard
+        routine_guard(db, current)
+        routine = db.execute("SELECT * FROM routines WHERE id=%s AND user_id=%s FOR SHARE", (current["routine_id"],user["id"])).fetchone()
+        if (code or not routine or routine["kind"] != "assistant" or routine["data_owner"] != current["data_owner"]
+                or routine["project_item_id"] or routine["watch_project"] or routine["service_refs"]):
+            raise HTTPException(403, "Dieser Hintergrundkontext ist nicht für MCP freigegeben.")
+        user["_mcp_routine_id"] = str(routine["id"])
     from . import project_chat
     scope = project_chat.lookup(db, current["id"])
     if scope:
+        if code or current.get("routine_id"):
+            raise HTTPException(403, "Widersprüchliche Auftragskontexte.")
         try:
             project = project_chat.current(db, scope)
         except HTTPException as error:
@@ -242,7 +296,7 @@ def authority(db, task):
     if current.get("tool_device_id"):
         from .devices import require
         user["device_id"] = current["tool_device_id"]
-        require(user, "tasks")
+        require(user, "code" if code else "tasks")
         require(user, "services")
         if scope:
             require(user, "projects")
@@ -280,7 +334,7 @@ def configuration(task):
         cfg = broker.config(row)
         if cfg.get("kind") != "remote_mcp" or not cfg["enabled"]:
             continue
-        if not project_allowed(cfg, user):
+        if not context_allowed(cfg, user):
             continue
         if row["data_owner"] != task["data_owner"] or alias(row["id"]) in result["entries"]:
             raise HTTPException(409, "Die persönliche Remote-MCP-Zuordnung ist ungültig.")
@@ -288,8 +342,12 @@ def configuration(task):
         port = checked(row, cfg)
         if cfg.get("vault_ref"):
             if not ready(task, ref):
+                if user.get("_mcp_routine_id"):
+                    raise HTTPException(409, "Die Vault-Sitzungsfreigabe dieser Routine ist abgelaufen oder fehlt.")
                 continue
             entry = dict(type="remote", url="vault-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
+        elif user.get("_mcp_code_id") or user.get("_mcp_routine_id"):
+            entry = dict(type="remote", url="remote-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
         else:
             ports.add(port)
             entry = dict(type="remote", url=cfg["url"], headers=cfg["headers"], enabled=True, oauth=False)
@@ -299,6 +357,46 @@ def configuration(task):
         raise HTTPException(409, "Zu viele aktive Remote-MCP-Verbindungen.")
     result["ports"] = sorted(ports)
     return result
+
+
+def routine_delegated(task):
+    if (not task.get("routine_id") or not task.get("actor_id") or not task.get("id")
+            or task.get("generation") is None or task.get("service_refs") or not eligible(task)):
+        return False
+    with connection(task["actor_id"]) as db:
+        try:
+            user = authority(db, task)
+        except HTTPException:
+            return False
+        rows = db.execute("SELECT * FROM service_access WHERE user_id=%s AND NOT revoked", (user["id"],)).fetchall()
+        return any((cfg := broker.config(row)).get("kind") == "remote_mcp" and cfg.get("enabled")
+                   and context_allowed(cfg, user) for row in rows)
+
+
+async def forward(request, task, ref, validate):
+    """Reuse the credential-hiding transport for a task's stored connection."""
+    from starlette.concurrency import run_in_threadpool
+    from .vault_mcp_transport import relay
+
+    def credential():
+        validate()
+        with connection(task["actor_id"]) as db:
+            row = db.execute("SELECT * FROM service_access WHERE id=%s AND user_id=%s", (ref["id"],task["actor_id"])).fetchone()
+            if not row or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]:
+                raise HTTPException(409, "Diese Dienstverbindung wurde inzwischen geändert.")
+            cfg = broker.config(row)
+            checked(row, cfg)
+            if cfg.get("vault_ref"):
+                raise HTTPException(403, "Diese Verbindung benötigt den Vault-Connector.")
+        return dict(url=cfg["url"], headers=cfg["headers"], allow_plaintext=cfg["allow_plaintext"],
+                    grant_id="stored:"+ref["id"]+":"+str(ref["revision"]),
+                    task_key=str(task["id"])+":"+str(task["generation"]), secrets=[])
+
+    async def check_live():
+        await run_in_threadpool(validate)
+
+    value = await run_in_threadpool(credential)
+    return await relay(request, {**value, "check": check_live})
 
 
 def check(task, refs):
@@ -325,7 +423,7 @@ def check(task, refs):
                     or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]):
                 raise HTTPException(409, "Remote-MCP-Verbindung inzwischen geändert oder widerrufen.")
             cfg = broker.config(row)
-            if not project_allowed(cfg, user):
+            if not context_allowed(cfg, user):
                 raise HTTPException(409, "Dieser Dienst ist für das aktuelle Projekt nicht mehr freigegeben.")
             checked(row, cfg)
             if cfg.get("vault_ref"):

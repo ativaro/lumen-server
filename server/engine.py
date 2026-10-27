@@ -570,7 +570,7 @@ def respond(task, context, check, progress=None):
             else:
                 from .findings import Evaluation, instruction
 
-            payload["system"] += instruction()
+            payload["system"] += instruction() if task.get("watch_snapshot") else instruction(delegated_services=bool(native and native.get("remote_mcp")))
             payload["format"] = {"type": "json_schema", "schema": Evaluation.model_json_schema()}
         if not learning:payload["system"] += persona_instruction(persona)
         if task.get("_service_protocol"):

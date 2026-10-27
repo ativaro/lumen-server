@@ -106,6 +106,8 @@ def principal(task):
 
 
 def permitted(task, spec, user):
+    if task.get('routine_id') and not task.get('tools_enabled') and spec['fn'].__name__ != 'lumen_wait':
+        raise HTTPException(403, 'Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.')
     from .code_native_tools import NAMES as CODE_TOOLS, scope as code_scope
     if task.get('_code_project') is True or spec['fn'].__name__ in CODE_TOOLS:
         code_scope(task, spec['fn'].__name__)

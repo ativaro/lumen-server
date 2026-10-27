@@ -72,5 +72,12 @@ credentials through this grant. Project conversations additionally require the
 connection's explicit project selection, current project editing rights and the
 device's `projects` grant. Changing the selection invalidates the existing Vault
 session approval; renewing it retains the selected project IDs. Other project
-members never inherit the connection. Learning, Code and background restrictions
-are unchanged.
+members never inherit the connection. Code projects additionally require their
+own explicit selection and a current durable Code task in build mode; plan mode
+receives no remote services. Selected personal AI routines require explicit
+background consent, their current routine revision and original device rights.
+They stop service access when the Vault session expires; no automatic unlock or
+renewal occurs. Renewing a connection retains all three context selections.
+Learning and project-watcher restrictions are unchanged. Stored credentials use
+the same credential-hiding transport in Code and routines, without placing their
+endpoint paths or headers in an engine configuration.
