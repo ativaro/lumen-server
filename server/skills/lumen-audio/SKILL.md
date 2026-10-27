@@ -8,8 +8,10 @@ description: Create a meeting summary, radio script, transcription or spoken aud
 Use the available Lumen tools; their names may have an MCP server prefix.
 
 This skill concerns the connected Lumen Server account and its current sources.
-On a paired Desktop, discover actual schemas with `lumen_server_tools`; call a
-read-only server operation through `lumen_server_read(name, arguments)`. For a
+On a paired Desktop, call `lumen_server_tools()` for the compact overview, then
+`lumen_server_tools(names=["exact_tool_name"])` for the complete schemas of the
+needed tools (up to eight per call). Call a read-only server operation through
+`lumen_server_read(name, arguments)`. For a
 requested change, submit a durable `lumen_server_submit` task with the real source
 references and the user's instruction, then report its actual result/review state.
 When native server tools are directly exposed, use them directly. Similar names

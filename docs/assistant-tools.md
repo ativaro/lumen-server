@@ -29,7 +29,11 @@ server-specific operating instructions. Desktop Python/Qt modules are not copied
 | Weather | Resolve a requested place, then read current conditions and a 1–7 day forecast from Open-Meteo, with local data time, units and source |
 
 The exact current catalogue is `GET /api/assistant/tools`.
-Connected desktops can discover it with `lumen_server_tools` and call its read-only
+Connected desktops use `lumen_server_tools()` for a compact, permission-filtered
+overview and `lumen_server_tools(names=["lumen_app_diagnose"])` for the complete
+schemas of up to eight selected tools. The overview intentionally omits schemas
+so the MCP client can read it without truncation or local spill-file searches.
+Both discovery calls check current device rights. They can call its read-only
 subset with `lumen_server_read`. Mutating requests use the durable assistant task
 path and its activity history; MCP cannot impersonate another user or select another account.
 

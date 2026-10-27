@@ -874,17 +874,23 @@ def lumen_desktop_request_status(request_id: str) -> dict:
 
 
 @server.tool()
-def lumen_server_tools() -> list:
-    """Discover server-native tools allowed for this device. Read-only tools can be called with lumen_server_read; changes belong in a durable server task."""
+def lumen_server_tools(names: list[str] | None = None) -> list:
+    """Discover allowed server tools. Without names return a compact overview; then request up to 8 exact names for their full inputSchema before calling them. Unknown or forbidden names return no entry. Use lumen_server_read for reads and a durable server task for changes. Discovery grants no access."""
     from .assistant_tools import catalogue
     from .content import personal_owner
     from .devices import require
 
     user = caller.get()
     require(user, "tasks")
-    return catalogue(
+    if names is not None and (len(names) > 8 or any(not isinstance(name, str) or len(name) > 100 for name in names)):
+        raise ValueError('Request at most 8 exact tool names.')
+    rows = catalogue(
         dict(actor_id=user["id"], data_owner=personal_owner(user), tool_device_id=user["device_id"])
     )
+    if names is not None:
+        return [row for row in rows if row['name'] in names]
+    return [dict(name=row['name'], description=(row['description'] or '').split('. ', 1)[0][:220],
+                 writes=row['writes']) for row in rows]
 
 
 @server.tool()

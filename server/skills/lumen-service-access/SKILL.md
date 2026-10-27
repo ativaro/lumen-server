@@ -11,7 +11,9 @@ Existing user, device, project, source and connection permissions still apply.
 This same skill is used by server conversations and paired desktops; it grants no
 permissions and does not replace OpenCode's ordinary tools.
 
-On a paired desktop, `lumen_server_tools` discovers the actual server tool schemas.
+On a paired desktop, `lumen_server_tools()` lists the allowed tool names compactly;
+`lumen_server_tools(names=["exact_tool_name"])` returns their complete schemas
+(up to eight per call). Request the needed schemas before calling a tool.
 Call a read-only server tool through `lumen_server_read(name, arguments)`; server
 changes use `lumen_server_submit` and the normal durable review. These wrappers
 are not names of remote service tools. Use a connected service's own tools directly
