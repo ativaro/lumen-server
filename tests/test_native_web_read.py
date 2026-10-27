@@ -91,3 +91,40 @@ def test_native_learning_keeps_its_separate_tool_inventory():
         listing = rpc(native, "tools/list").json()["result"]["tools"]
         assert {row["name"] for row in listing} == {row["name"] for row in TOOLS}
         assert "lumen_web_read" not in {row["name"] for row in listing}
+
+
+def test_native_public_search_has_no_model_dependency_and_rechecks_cancellation(isolated_database, monkeypatch):
+    from server import engine, web_search
+    from server.service_tasks import guard
+
+    client, user = account()
+    task = running(client, user)
+    calls = []
+    monkeypatch.setattr(engine, "load_config", lambda *a: pytest.fail("Search must not read model credentials"))
+
+    def check():
+        with connection(user["id"]) as db:
+            guard(db, task["id"], {"id": user["id"]}, task["generation"], ("running",))
+
+    def request(parsed, method, path, body, headers, **kw):
+        query = json.loads(body)["params"]["arguments"]["query"]
+        calls.append(query)
+        if len(calls) == 2:
+            with connection() as db:
+                db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s", (task["id"],))
+        value = dict(jsonrpc="2.0", id=1, result=dict(content=[dict(type="text", text="Public evidence https://example.test/source")]))
+        return 200, {"content-type": "application/json"}, json.dumps(value).encode()
+
+    monkeypatch.setattr(web_search, "https_request", request)
+    with native_tools.binding(task, check) as native:
+        listing = rpc(native, "tools/list").json()["result"]["tools"]
+        item = next(row for row in listing if row["name"] == "lumen_web_search")
+        assert set(item["inputSchema"]["properties"]) == {"query", "max_results"}
+        assert "ollama" not in item["description"].lower()
+        for identity in (1, 2, 3):
+            result = rpc(native, "tools/call", dict(name="lumen_web_search", arguments=dict(query="public synthetic topic")), identity).json()["result"]
+            assert bool(result.get("isError")) == (identity > 1)
+    assert calls == ["public synthetic topic"] * 2
+    history = assistant_tools.history(task)
+    # Both attempted reads keep their audit receipts; the cancelled result was not returned to the model.
+    assert len(history) == 2 and all(row["result"]["provider"] == "exa" for row in history)
