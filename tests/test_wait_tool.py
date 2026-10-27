@@ -16,7 +16,7 @@ from server import assistant_tools as tools, code_app_access, service_tasks
 def allowed(monkeypatch):
     state = SimpleNamespace(active=0, guards=0, permissions=0, workflow_checks=0,
                             cancelled=False, denied=False, workflow_revoked=False)
-    task = dict(id=uuid4(), actor_id=uuid4(), workspace_id=uuid4(), generation=7)
+    task = dict(id=uuid4(), actor_id=uuid4(), generation=7)
 
     @contextmanager
     def connection(actor):
