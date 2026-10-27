@@ -7,6 +7,15 @@ description: Read and cite project or Drive PDFs, scans, office documents and im
 
 Use the user's language. A filename or inventory is not document content.
 
+This skill concerns the connected Lumen Server account and its current sources.
+On a paired Desktop, discover actual schemas with `lumen_server_tools`; call a
+read-only server operation through `lumen_server_read(name, arguments)`. For a
+requested change, submit a durable `lumen_server_submit` task with the real source
+references and the user's instruction, then report its actual result/review state.
+When native server tools are directly exposed, use them directly. Similar names
+of local Desktop tools do not make local paths or IDs into server references.
+Use only the current allowed tool catalogue; loading this skill grants no access.
+
 1. In a project conversation, discover sources with `lumen_project_read` and read
    them with `lumen_project_source_read`. Keep the stored project boundary. In a
    normal conversation, discover Drive IDs with `lumen_files_search` or

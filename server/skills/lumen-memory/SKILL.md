@@ -7,6 +7,19 @@ description: Remember, recall or correct the user's durable facts and preference
 
 Use the available Lumen memory tools. Tool names may have the MCP server prefix.
 
+This skill concerns the connected Lumen Server account and its current sources.
+On a paired Desktop, discover actual schemas with `lumen_server_tools`; call a
+read-only server operation through `lumen_server_read(name, arguments)`. For a
+requested change, submit a durable `lumen_server_submit` task with the real source
+references and the user's instruction, then report its actual result/review state.
+When native server tools are directly exposed, use them directly. Similar names
+of local Desktop tools do not make local paths or IDs into server references.
+Use only the current allowed tool catalogue; loading this skill grants no access.
+Do not automatically copy, merge or replace local Desktop memories. A deliberately
+local/offline request keeps that explicit destination; identify it in the result.
+Shared manual memory operations do not establish that automatic learning or
+retrieval has already synchronized across clients.
+
 1. Search confirmed memories using `lumen_memory_list`. Use a concise query in the user’s language;
    browse or paginate if the search is empty. Do not ask for an ID you can discover.
 2. Read selected memories with `lumen_memory_read`. Answer from current returned
