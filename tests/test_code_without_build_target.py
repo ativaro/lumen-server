@@ -110,3 +110,39 @@ def test_replacing_an_engine_does_not_wait_for_its_retired_broker(project):
             with patch('server.code_runner.subprocess.Popen',return_value=SimpleNamespace(poll=lambda:None)):
                 with patch.object(projects,'engine_request',return_value=io.BytesIO()):
                     projects.start(repo,{},new_profile=True)
+
+
+@pytest.mark.parametrize('mode', ['plan', 'build'])
+def test_native_code_uses_normal_shared_skills_without_execution_grants(monkeypatch, mode):
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock
+    from server import engine, native_tools, code_native_turns as turns
+    seen = {}
+    class Opened(Exception): pass
+    turn = dict(entry_id=uuid4(), mode=mode, session_id='ses_skilltest')
+    db = MagicMock()
+    db.__enter__.return_value.execute.return_value.fetchone.return_value = turn
+    monkeypatch.setattr(turns, 'connection', lambda *a: db)
+    monkeypatch.setattr(turns, 'task_origin', lambda *a: None)
+    monkeypatch.setattr(turns, 'session_materials', lambda *a, **k: [])
+    monkeypatch.setattr(engine, 'load_config', lambda *a: dict(model='test/model', base_url='https://provider.test/v1'))
+    @contextmanager
+    def binding(*a, **k):
+        yield dict(port=1234, url='http://127.0.0.1:1234/mcp', token='synthetic', remote_mcp={})
+    monkeypatch.setattr(native_tools, 'binding', binding)
+    def runtime(actor, entry, method, action, payload=None):
+        if action == 'execution': return dict(available=False, target='', items=[])
+        assert action == 'open'
+        seen.update(payload['configuration'])
+        raise Opened()
+    monkeypatch.setattr(turns, 'runtime', runtime)
+    with pytest.raises(Opened):
+        turns.process(dict(id=uuid4(), actor_id=uuid4(), attachments=[], prompt='Edit the real file'), lambda: None, lambda *a: None)
+    assert seen['skills']['paths'] == ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access']
+    for path in seen['skills']['paths']:
+        name=path.rsplit('/', 1)[1]
+        assert (Path('server/skills') / name / 'SKILL.md').is_file()
+    assert seen['permission']['bash'] == 'deny'
+    assert seen['permission']['external_directory'] == 'deny'
+    if mode == 'plan': assert seen['permission']['edit'] == 'deny'
+    assert 'lumen-code' in seen['agent']['lumen-code']['prompt']

@@ -110,7 +110,8 @@ def process(task, check, progress):
     bound = {**task, '_code_project': True, '_code_mode': turn['mode']}
     with native_tools.binding(bound, check, provider=provider) as native:
         url = 'http://127.0.0.1:' + str(native['port']) + '/model'
-        options = {'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'allow'},
+        options = {'skills': {'paths': ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access']},
+            'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'allow'},
             'model': model, 'provider': {provider_id: {'npm': npm, 'options': {'baseURL': url,
                 'apiKey': native['token']}, 'models': {model_id: {'name': model_id}}}},
             'mcp': {'lumen': {'type': 'remote', 'url': native['url'], 'enabled': True, 'oauth': False,
@@ -118,16 +119,8 @@ def process(task, check, progress):
             'agent': {'lumen-code': {'mode': 'primary', 'description': 'Lumen Code', 'prompt':
                 'Build and maintain real applications using the project files and normal OpenCode tools. '
                 'Work only in this private working copy. Only the user applies reviewed changes. '
-                'Use explicitly delegated remote MCP tools for requested service actions. Discover actual targets and verify outcomes. '
-                'If a needed service is absent, its owner can select this Code project under Settings, Service connections, Code permissions. '
-                'Use the project PORT environment variable for a development server. '
-                'Read explicitly selected Lumen materials with lumen_code_material_read and follow every next_offset. '
-                'Use lumen_code_process_start for development servers that must survive conversation turns. '
-                'Offer real output files/folders with lumen_code_result. '
-                'Running apps in Lumen Desktop can offer user-generated text with window.lumen.proposeNote({title,body}) '
-                'or window.lumen.proposeTask({title,body}). Listen for lumen-ready before enabling these actions. '
-                'These offers appear for review in the Lumen Code window; they never save automatically. '
-                'A Lumen note, task or app is only saved after the human reviews and confirms it in the Lumen UI. Never claim a review offer was saved.'}}}
+                'Load lumen-code for the project workflow and use other applicable skills. '
+                'Use only tools exposed in this session and verify their actual results.'}}}
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
         execution=runtime(task['actor_id'],turn['entry_id'],'GET','execution')
