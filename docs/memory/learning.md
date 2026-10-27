@@ -11,6 +11,27 @@ automatisch übernehmen. Alte Desktop-Einstellungen behalten ihr Verhalten; neue
 Server-Lernfunktionen beginnen ausgeschaltet und mit Vorschau statt Autoübernahme.
 Server-Einstellungen sind pro Konto, revisionsgebunden und ändern keine Syncrechte.
 
+## Gekoppelter Desktop · 27.10.2026
+
+Ein abgeschlossener nativer Desktopbeitrag kann dieselbe private Lern-Skill-Sitzung
+wie Web und Mobile anstoßen. `/bridge/memory-learning` nimmt eine neue Aussage,
+optional die vorherige Antwort und die erwartete Kontofreigabe entgegen. Der
+vorhandene Outbox-/Workerweg führt ausschließlich `lumen.memory.learn` aus, niemals
+den Desktopauftrag erneut. Bestehende lokale Erinnerungen oder Kandidaten werden
+nicht übertragen; Idempotenz bindet die Ereignis-ID an den exakten Inhalt.
+
+Gerät braucht `tasks` und `memory`; Konto und Desktop müssen Lernen ausdrücklich
+erlauben. Die lokale Richtlinie „nur lokales Modell“ verhindert diese Übertragung.
+Ändern sich Konto- oder Gerätefreigaben nach Annahme, verwirft der Lernagent die
+alte Freigabe auch nach erneutem Einschalten. Der Desktop unterscheidet wartend,
+gespeichert, prüfpflichtig, leer und fehlgeschlagen. Nach 60 Sekunden wird nur das
+lokale Statuspolling beendet; das Ergebnis bleibt im Server-Gedächtnis prüfbar.
+Es gibt keinen automatischen Wiederholungsversuch und keinen Chat-Altimport.
+
+Im bewussten ungekoppelten Betrieb bleibt der vorhandene lokale Lernweg bestehen.
+Die Optionen für Lösungswiederverwendung und automatische Übernahme auf Desktop
+betreffen diesen lokalen Betrieb; gekoppelt entscheidet die Kontofreigabe.
+
 Desktop-Prüfvorschläge liegen begrenzt (30) lokal und werden in Lumen Wissen geprüft.
 Server verwendet die bestehenden unveränderlichen Vorschläge beim jeweiligen Auftrag.
 Ein zusätzlicher, auf Lernwerkzeuge begrenzter Modelllauf startet nur nach

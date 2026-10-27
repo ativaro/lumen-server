@@ -67,6 +67,22 @@ Eigene Stilmerkmale haben Vorrang. Standard bleibt Lotse; kein Konto wird umgest
 Desktop und Server verwenden denselben zusätzlichen Charaktertext ausschließlich
 bei Auswahl von `kate`; die bisherigen fünf Vorlagen behalten ihren Prompt.
 
+## Gemeinsame Kontovorgabe · 27.10.2026
+
+Gekoppelte native Desktopanfragen lesen vor jedem Beitrag die aktuelle Konto-Persona
+über `/bridge/persona` mit Gerätefähigkeit `tasks`. Gedächtnisaktivierung ist dafür
+keine Voraussetzung. Dieselbe gespeicherte Vorgabe gilt damit für Web, Mobile und
+Desktop. Eine neue Persona-Revision oder Gesprächsvorlage eröffnet eine frische
+Engine-Sitzung, damit alter Stilkontext nicht weiterwirkt. Modell-, Quellen- und
+Werkzeugrechte werden dadurch nicht geändert.
+
+Desktop → Persona zeigt die Kontovorgabe und öffnet ihre vorhandenen Servereinstellungen.
+„Auf diesem Desktop eine eigene Persona verwenden“ aktiviert ausdrücklich die
+erhaltene lokale Persona. Ohne Kopplung gilt sie weiterhin lokal. Es gibt keinen
+Profil-Bestandsupload oder eine zweite serverseitige Bearbeitungslogik. Ist die
+Kontovorgabe nicht erreichbar, meldet Desktop den Standardstil; ein altes lokales
+Profil wird nicht stillschweigend als Kontovorgabe ausgegeben.
+
 ## Historisch lokal installiert am 6. Oktober 2026
 
 Laufzeitstand `a14b493`, aus unveränderlichem Git-Export gebaut:

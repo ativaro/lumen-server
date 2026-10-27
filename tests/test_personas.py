@@ -133,18 +133,20 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
             },
         },
     )
-    monkeypatch.setattr(engine, "engine", lambda *args: ("http://engine", "test"))
+    monkeypatch.setattr(engine, "engine", lambda *args,**kwargs: ("http://engine", "test"))
     monkeypatch.setattr(engine, "load_config", lambda *args: {"model": "test/model"})
     client_type = httpx.Client
     async_client_type = httpx.AsyncClient
     for preset in PRESETS:
 
         def handle(request):
+            if request.url.path == '/mcp':return httpx.Response(200,json={'lumen':{'status':'connected'}})
+            if request.url.path == '/skill':return httpx.Response(200,json=[{'name':name} for name in engine.NATIVE_SKILLS])
+            if request.url.path == '/session/status':return httpx.Response(200,json={})
             if request.url.path == "/session":
                 permissions = json.loads(request.content)["permission"]
                 deny = {"permission": "*", "pattern": "*", "action": "deny"}
-                structured = {"permission": "StructuredOutput", "pattern": "*", "action": "allow"}
-                assert permissions in ([deny], [deny, structured])
+                assert permissions == [deny]+[dict(permission='skill',pattern=name,action='allow') for name in engine.NATIVE_SKILLS]+[dict(permission='lumen_*',pattern='*',action='allow')]
                 return httpx.Response(200, json={"id": "session"})
             if request.method == "POST" and request.url.path.endswith(("/prompt_async", "/message")):
                 payload = json.loads(request.content)
@@ -179,7 +181,7 @@ def test_worker_uses_own_profile_and_selected_preset_without_new_permissions(mon
                 200,
                 json=[
                     {
-                        "info": {"role": "assistant", "time": {"completed": 1}},
+                        "info": {"role": "assistant", "time": {"completed": 1}, "finish":"stop"},
                         "parts": [{"type": "text", "text": "## Synthetic result\n\nFull report."}],
                     }
                 ],

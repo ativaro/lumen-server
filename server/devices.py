@@ -231,6 +231,15 @@ def identity(user=Depends(device_user)):
     return {**{k:v for k,v in user.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}, "can_create": me(user)["can_create"], "sync_features": ["note_collections_v1", "notifications_v1", "memory_sync_v1", "memory_context_v1", "memory_learning_v1", "memory_categories_v1", "knowledge_context_v1", "preferences_sync_v1"]}
 
 
+@bridge.get('/persona')
+def persona(user=Depends(device_user)):
+    from .persona import read
+    require(user,'tasks')
+    result=read(user)
+    require(user,'tasks')
+    return {key:result[key] for key in ('profile','revision')}
+
+
 @bridge.get("/sync")
 def sync(user=Depends(device_user), after: UUID | None = None, memory_version: str | None = None):
     # A shared event lock gives each page a committed snapshot. The cursor version
