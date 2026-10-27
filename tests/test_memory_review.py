@@ -107,6 +107,8 @@ def test_desktop_learning_sync_review_recall_correction_and_forget(tmp_path, mon
     native, device = paired(owner, ["memory_sync"])
     config = dict(server="https://memory.example.test", device_id=device["id"], token=device["token"])
     monkeypatch.setattr(connector, "read_config", lambda: config)
+    # This case qualifies deliberate offline learning plus optional replication.
+    monkeypatch.setattr('knowledge_context.active',lambda store:None)
     def request(config, path, body=None, *, timeout=None):
         client = TestClient(app, headers={"Authorization": "Bearer " + config["token"]})
         try:
