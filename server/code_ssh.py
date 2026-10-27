@@ -166,7 +166,7 @@ def serve(repo, scope, mode, token, controller_token):
             threading.Event().wait(1)
             try:
                 current = selected(repo)
-            except (OSError, ValueError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 current = None
             if current != (identity, target):
                 service.terminate()

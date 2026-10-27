@@ -110,5 +110,5 @@ class Sessions:
                     self.current(item['repo'], item['fingerprint'])
                     if time.monotonic() - item['touched'] > 120:
                         raise ValueError('MCP task lease expired')
-                except (ValueError, OSError):
+                except (ValueError, OSError, KeyError, TypeError, AttributeError):
                     self.close(key[0], key[1])

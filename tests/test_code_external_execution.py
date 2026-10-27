@@ -277,7 +277,8 @@ def test_plan_mode_cannot_execute_remote_commands(ssh_target):
         box["service"].terminate()
 
 
-def test_revocation_stops_running_ssh_job(ssh_target):
+@pytest.mark.parametrize('configuration',['{}','{"builder":{}}'])
+def test_revocation_stops_running_ssh_job(ssh_target,configuration):
     from server.code_runner import Projects
 
     projects = Projects(ssh_target.root.parents[1])
@@ -285,7 +286,7 @@ def test_revocation_stops_running_ssh_job(ssh_target):
     job = projects.job(ssh_target, identity)
     box = job["process"].box
     time.sleep(0.8)
-    Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text("{}")
+    Path(os.environ["LUMEN_CODE_SSH_TARGETS"]).write_text(configuration)
     deadline = time.monotonic() + 8
     try:
         while not box["service"].stopped and time.monotonic() < deadline:
