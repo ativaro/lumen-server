@@ -108,7 +108,6 @@ def test_structured_engine_output_keeps_external_tools_denied(monkeypatch):
             task = dict(
                 id="test",
                 actor_id="user",
-                workspace_id="workspace",
                 title="Test",
                 prompt="Check",
                 **task_extra,
@@ -163,7 +162,6 @@ def test_pending_structured_answer_remains_cancellable(monkeypatch):
             dict(
                 id="test",
                 actor_id="user",
-                workspace_id="workspace",
                 title="Test",
                 prompt="Check",
                 routine_id="routine",
@@ -253,7 +251,7 @@ def test_revocation_during_session_setup_never_submits_source_text(monkeypatch):
         with pytest.raises(RuntimeError, match="Source revoked"):
             engine.respond(
                 dict(
-                    id="task", actor_id="user", workspace_id="space", title="Check", prompt="Check", **extra
+                    id="task", actor_id="user", title="Check", prompt="Check", **extra
                 ),
                 "Revoked private source text",
                 revoked,
@@ -298,7 +296,6 @@ def test_project_automation_keeps_full_text_and_denies_tools(monkeypatch):
     task = dict(
         id="test",
         actor_id="user",
-        workspace_id="space",
         title="Automation",
         prompt="Report",
         routine_id="routine",
@@ -330,7 +327,7 @@ def test_native_learning_scopes_tools_preserves_chat_and_deletes_ephemeral_sessi
         if request.method=='GET':return httpx.Response(200,json=[{'info':{'role':'assistant','finish':'stop','time':{'completed':1}},'parts':[{'type':'text','text':'{"memories":[]}'}]}])
         return httpx.Response(200,json=True)
     monkeypatch.setattr(engine.httpx,'Client',lambda **kw:client_type(transport=httpx.MockTransport(handle),**kw))
-    result=engine.respond(dict(id='task',actor_id='user',workspace_id='workspace',generation=1,title='Learn',prompt='Synthetic extraction',_memory_learning=True,_native={'learning':True}),'',lambda:None)
+    result=engine.respond(dict(id='task',actor_id='user',generation=1,title='Learn',prompt='Synthetic extraction',_memory_learning=True,_native={'learning':True}),'',lambda:None)
     assert result=='{"memories":[]}'
     assert any(r.method=='DELETE' and r.url.path=='/session/learning' for r in calls)
     assert not any('UPDATE tasks SET engine_session' in str(call) for call in db.mock_calls)
@@ -360,7 +357,41 @@ def test_ephemeral_setup_uses_persona_but_deletes_session(monkeypatch):
         return httpx.Response(200, json=True)
     monkeypatch.setattr(engine.httpx, "Client", lambda **kw: client_type(transport=httpx.MockTransport(handle), **kw))
     monkeypatch.setattr(engine.httpx, "AsyncClient", lambda **kw: async_client_type(transport=httpx.MockTransport(handle), **kw))
-    result = engine.respond(dict(id="unused",actor_id="test",workspace_id="private",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=Decision.model_json_schema()), "", lambda: None)
+    result = engine.respond(dict(id="unused",actor_id="test",title="Setup",prompt="Help",_ephemeral=True,_service_protocol="Storage only",_service_schema=Decision.model_json_schema()), "", lambda: None)
     assert json.loads(result)["text"] == "Welche NAS?"
     db.return_value.__enter__.return_value.execute.assert_not_called()
     assert calls[-1].method == "DELETE" and calls[-1].url.path == "/session/setup-session"
+
+
+@pytest.mark.parametrize('valid', [True, False])
+def test_native_routine_preserves_structured_findings_after_service_tools(monkeypatch, valid):
+    from server import engine
+    from server.findings import Evaluation
+    monkeypatch.setattr(engine, 'engine', lambda *args, **kwargs: ('http://engine', 'synthetic'))
+    monkeypatch.setattr(engine, 'load_config', lambda *args: {'model': 'test/model'})
+    monkeypatch.setattr(engine, 'connection', MagicMock())
+    monkeypatch.setattr(engine, 'record_native_trace', lambda *args: None)
+    sync, asynchronous = httpx.Client, httpx.AsyncClient
+    def handle(request):
+        path = request.url.path
+        if path == '/mcp':return httpx.Response(200, json={'lumen': {'status': 'connected'}, 'm_aaaaaaaaaaaa': {'status': 'connected'}})
+        if path == '/skill':return httpx.Response(200, json=[{'name': n} for n in engine.NATIVE_SKILLS])
+        if path == '/session':
+            assert {'permission': 'StructuredOutput', 'pattern': '*', 'action': 'allow'} in json.loads(request.content)['permission']
+            return httpx.Response(200, json={'id': 'routine'})
+        if path in ('/session/status', '/session/routine/abort'):return httpx.Response(200, json={})
+        assert request.method == 'POST' and path == '/session/routine/message'
+        payload = json.loads(request.content)
+        assert payload['format']['schema'] == Evaluation.model_json_schema()
+        assert payload['agent'] == 'lumen-native' and 'explicitly delegated' in payload['system']
+        return httpx.Response(200, json={'info': {'role': 'assistant', 'finish': 'stop', 'time': {'completed': 1},
+            'structured': {'summary': 'Service checked', 'findings': []} if valid else None},
+            'parts': [{'type': 'text', 'text': 'Ordinary text is not the validated result'}]})
+    monkeypatch.setattr(engine.httpx, 'Client', lambda **kw: sync(transport=httpx.MockTransport(handle), **kw))
+    monkeypatch.setattr(engine.httpx, 'AsyncClient', lambda **kw: asynchronous(transport=httpx.MockTransport(handle), **kw))
+    task = dict(id='task', actor_id='user', title='Routine', prompt='Check service', routine_id='routine',
+                _native={'remote_mcp': {'m_aaaaaaaaaaaa': {}}})
+    if valid:
+        assert Evaluation.model_validate_json(engine.respond(task, '', lambda: None)).summary == 'Service checked'
+    else:
+        with pytest.raises(RuntimeError, match='strukturiertes Ergebnis'):engine.respond(task, '', lambda: None)
