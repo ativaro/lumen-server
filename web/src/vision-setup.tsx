@@ -14,7 +14,7 @@ export function VisionSetup({connection, changed}:{connection:Connection; change
   [busy,setBusy]=useState(''), [error,setError]=useState(''), [message,setMessage]=useState('');
  useEffect(()=>{
   setChoice(saved.configured ? providers.find(p=>p.id===saved.provider&&p.url===saved.base_url)?.id ?? 'custom' : '__main__');
-  setCustom(saved.provider||'custom');setBase(saved.base_url);setModel(saved.model);setKey('');setModels([]);setError('');setMessage('');
+  setCustom(saved.provider||'custom');setBase(saved.base_url);setModel(saved.model);setKey('');setModels([]);setError('');
  },[saved]);
  const useMain=choice==='__main__';
  const provider=useMain?connection.provider:choice==='custom'?custom:choice;
