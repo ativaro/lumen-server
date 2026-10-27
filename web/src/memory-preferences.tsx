@@ -107,13 +107,16 @@ export function MemoryPreferences({
           (
             {
               idle: "Noch kein Lernlauf",
+              queued: "Lernprüfung wartet auf dem Server",
               running: "Lumen prüft deine Aussage …",
+              skipped: "Lernprüfung übersprungen · nichts übernommen",
               completed: "Geprüft · keine neue Erinnerung übernommen",
+              done: "Letzter Lernlauf abgeschlossen",
               failed:
                 "Lernen zuletzt nicht möglich · nichts automatisch wiederholt",
               unavailable: "Lernstatus derzeit nicht erreichbar",
             } as Record<string, string>
-          )[learning.state === "completed" && ((learning.saved ?? 0) + (learning.pending ?? 0)) > 0 ? "done" : learning.state] ?? "Letzter Lernlauf abgeschlossen",
+          )[learning.state === "completed" && ((learning.saved ?? 0) + (learning.pending ?? 0)) > 0 ? "done" : learning.state] ?? "Lernstatus derzeit nicht erreichbar",
         )}
         {!!learning.saved && <> · {learning.saved} {tr("Erinnerungen übernommen")}</>}
         {!!learning.pending && <> · {learning.pending} {tr("Vorschläge warten auf Prüfung")}</>}

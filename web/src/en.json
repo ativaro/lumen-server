@@ -2006,6 +2006,8 @@
   "Noch kein Lernlauf": "No learning pass yet",
   "Lumen prüft deine Aussage …": "Lumen is reviewing your statement …",
   "Letzter Lernlauf abgeschlossen": "Last learning pass completed",
+  "Lernprüfung wartet auf dem Server": "Learning is queued on the server",
+  "Lernprüfung übersprungen · nichts übernommen": "Learning skipped · nothing saved",
   "Lernen zuletzt nicht möglich · nichts automatisch wiederholt": "Learning was unavailable · no automatic retry",
   "Lernstatus derzeit nicht erreichbar": "Learning status is currently unavailable",
   "Erinnerung vergessen": "Forget memory",
