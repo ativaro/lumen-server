@@ -3,7 +3,7 @@ import {ExternalLink,Monitor} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 
-export function CodePreview({base,enabled,external,onError}:{base:string;enabled:boolean;external:boolean;onError:(message:string)=>void}) {
+export function CodePreview({base,enabled,external,onError,startServer}:{base:string;enabled:boolean;external:boolean;onError:(message:string)=>void;startServer?:()=>Promise<void>}) {
   const [server,setServer]=useState(false),[busy,setBusy]=useState(false),[url,setUrl]=useState('');
   return <details className="cs-preview"><summary><Monitor size={15}/>{tr('Vorschau')}</summary>
     <div className="cs-preview-panel"><label>{tr('Anwendung')}<select value={server?'server':'static'} onChange={event=>setServer(event.target.value==='server')}>
@@ -14,6 +14,7 @@ export function CodePreview({base,enabled,external,onError}:{base:string;enabled
     <button disabled={!enabled||busy} onClick={async()=>{
       const page=window.open('about:blank','_blank');if(page)page.opener=null;
       setBusy(true);onError('');try{
+        if(server&&startServer)await startServer();
         const result=await api<{url:string}>(base+'/preview',{server});setUrl(page?'':result.url);
         if(page)page.location.replace(result.url);
       }catch(error){page?.close();onError((error as Error).message);}finally{setBusy(false);}

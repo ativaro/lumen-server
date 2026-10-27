@@ -112,50 +112,16 @@ def test_native_complete_folder_preview_assets_and_revocation(isolated_database)
     exported = native.get(base + '/runtime/export')
     assert exported.status_code == 200, exported.text
     with tarfile.open(fileobj=io.BytesIO(exported.content)) as archive:
-        assert archive.extractfile('./.git/config').read().startswith(b'[core]')
-        assert archive.extractfile('./src/main.js').read() == b'document.body.textContent="Whole app"'
+        assert archive.extractfile('.git/config').read().startswith(b'[core]')
+        assert archive.extractfile('src/main.js').read() == b'document.body.textContent="Whole app"'
     assert native.post(base + '/runtime/open', json={'mode': 'build'}).status_code == 200
-    response = native.post(base + '/runtime/jobs', json={'command': 'python -m http.server "$PORT" --bind 127.0.0.1'})
-    assert response.status_code == 200, response.text
-    response_job_id = response.json()['id']
-    try:
-        deadline = time.monotonic() + 10
-        while True:
-            response = native.get(base + '/preview/')
-            if response.status_code == 200 or time.monotonic() > deadline: break
-            time.sleep(.1)
-        assert response.status_code == 200, response.text
-        assert b'/src/main.js' in response.content
-        assert native.get(base + '/preview/src/main.js').content == b'document.body.textContent="Whole app"'
-        assert client.get(base + '/preview/').status_code == 401
-        assert native.delete(base + '/runtime/jobs/' + response_job_id).status_code == 200
-        websocket = b'''import asyncio,os
-from websockets.asyncio.server import serve
-async def echo(socket):
-    await socket.send("ready")
-    async for message in socket:
-        await socket.send(message)
-async def main():
-    async with serve(echo,"127.0.0.1",int(os.environ["PORT"]),compression=None):
-        await asyncio.Future()
-asyncio.run(main())
-'''
-        assert native.put(base + '/runtime/file?path=ws.py', content=websocket).status_code == 200
-        response = native.post(base + '/runtime/jobs', json={'command': 'python ws.py'})
-        assert response.status_code == 200, response.text
-        deadline = time.monotonic() + 10
-        while native.get(base + '/preview/').status_code != 426 and time.monotonic() < deadline:
-            time.sleep(.1)
-        with native.websocket_connect(base + '/preview/') as socket:
-            assert socket.receive_text() == 'ready'
-            socket.send_text('Live application connection')
-            assert socket.receive_text() == 'Live application connection'
-        path = '/api/devices/' + paired['id'] + '/data-access'
-        assert client.put(path, json={'areas': ['tasks', 'artifacts'], 'revision': client.get(path).json()['revision']}).status_code == 200
-        assert native.get(base + '/preview/').status_code == 403
-    finally:
-        # The disposable runtime container owns all fixture processes and is removed after this suite.
-        pass
+    assert native.post(base + '/runtime/jobs', json={'command': 'python -m http.server'}).status_code == 409
+    assert native.get(base + '/preview/').status_code == 200
+    assert native.get(base + '/preview/src/main.js').content == b'document.body.textContent="Whole app"'
+    assert client.get(base + '/preview/').status_code == 401
+    path = '/api/devices/' + paired['id'] + '/data-access'
+    assert client.put(path, json={'areas': ['tasks', 'artifacts'], 'revision': client.get(path).json()['revision']}).status_code == 200
+    assert native.get(base + '/preview/').status_code == 403
 
 
 def test_real_opencode_model_turn_writes_a_file_and_keeps_native_history(isolated_database, monkeypatch, tmp_path):
@@ -247,6 +213,8 @@ def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_datab
     response = client.post(base + '/publish', json=request)
     assert response.status_code == 200, response.text
     app_id = response.json()['id']
+    assert client.get('/api/code-library/'+app_id+'/runtime/execution').status_code==200
+    assert client.post('/api/code-library/'+app_id+'/runtime/execution',json={'target':'unavailable'}).status_code==403
     assert response.json()['definition']['runtime'] == 'native'
     assert client.get('/api/code-library/'+response.json()['id']+'/template').status_code==422
     assert client.post(base + '/publish', json=request).json()['id'] == app_id
@@ -258,6 +226,11 @@ def test_whole_app_is_saved_separately_and_rejects_changed_review(isolated_datab
     app_base = '/bridge/code-library/' + app_id
     response = native.post(app_base + '/runtime/launch', json={})
     assert response.status_code == 200, response.text
+    from server.code_native_apps import LEGACY_STATIC_SERVER
+    with connection() as db:
+        db.execute('UPDATE code_native_apps SET command=%s WHERE entry_id=%s',(LEGACY_STATIC_SERVER,app_id))
+    assert native.post(app_base+'/runtime/launch',json={}).status_code==200
+    assert client.post(base+'/publish',json=request).json()['id']==app_id
     deadline = time.monotonic() + 10
     while True:
         response = native.get(app_base + '/preview/main.js')

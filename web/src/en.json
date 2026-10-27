@@ -5179,5 +5179,6 @@
   "Laufender App-Server auf dem SSH-Ziel": "Running app server on the SSH target",
   "Die Vorschau öffnet separat. Ihre Freigabe endet nach 15 Minuten oder mit deiner Lumen-Sitzung.": "The preview opens separately. Access expires after 15 minutes or when your Lumen session ends.",
   "Vorschau öffnen": "Open preview",
-  "Falls das neue Fenster blockiert wurde: Vorschau öffnen": "If the new window was blocked: open preview"
+  "Falls das neue Fenster blockiert wurde: Vorschau öffnen": "If the new window was blocked: open preview",
+  "Auf Lumen Desktop kannst du die App auch im eigenen Browserbereich öffnen.": "On Lumen Desktop you can also open the app in its separate browser view."
 }

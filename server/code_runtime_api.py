@@ -58,14 +58,14 @@ class Execution(BaseModel):
 
 @router.get('/{identity}/runtime/execution')
 def execution_targets(identity:UUID,user=Depends(principal)):
-    with authorized(identity,user,lock=False):pass
+    with authorized(identity,user,kinds=('code','app'),lock=False):pass
     result=runtime(user['id'],identity,'GET','execution')
-    with authorized(identity,user,lock=False):return result
+    with authorized(identity,user,kinds=('code','app'),lock=False):return result
 
 
 @router.post('/{identity}/runtime/execution')
 def execution(identity: UUID, body: Execution, user=Depends(principal)):
-    with authorized(identity,user) as (db,_):
+    with authorized(identity,user,kinds=('code','app')) as (db,_):
         if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s
             AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
             raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')

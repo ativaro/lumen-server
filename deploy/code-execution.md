@@ -161,3 +161,15 @@ zuvor im Code-Chat oder Terminal ausführen. WebSockets/HMR und externe CDN-Ress
 sind hier nicht freigegeben; gebaute lokale Assets und normales HTTP funktionieren.
 Ohne diese Betreiber-Einrichtung zeigt die Oberfläche die fehlende Voraussetzung;
 sie verwendet keinen unsicheren Ersatz auf der Lumen-Anmeldeadresse.
+
+
+## Erhaltene Veröffentlichungen
+
+Statische veröffentlichte Apps starten keinen Hilfs-Webserver mehr. Bei alten
+Veröffentlichungen wird ausschließlich der früher automatisch gespeicherte
+Standardbefehl als statische Vorschau gelesen. Dies ist ein begrenzter Leser für
+vorhandene Einträge; Datensätze und Dateiversionen werden nicht migriert oder
+überschrieben. Andere ausdrücklich gespeicherte Startbefehle benötigen weiterhin
+ein gewähltes SSH-Ziel. Der alte, in der festen Laufzeit nicht mehr ausführbare
+native WebSocket-Proxy ist entfernt; HTTP-Vorschau und direkte statische Vorschau
+bleiben getrennt erhalten.

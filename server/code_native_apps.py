@@ -11,7 +11,12 @@ from .code_library import Entry, insert_entry, public, record
 
 router = APIRouter(prefix='/api/code-library')
 bridge = APIRouter(prefix='/bridge/code-library')
-STATIC_SERVER = 'python -m http.server "$PORT" --bind 127.0.0.1'
+# Read existing publications without reviving the removed automatic server process.
+LEGACY_STATIC_SERVER = 'python -m http.server "$PORT" --bind 127.0.0.1'
+
+
+def startup(command):
+    return '' if command == LEGACY_STATIC_SERVER else command
 
 
 class Snapshot(BaseModel):
@@ -23,7 +28,7 @@ class Publish(Snapshot):
     operation_id: UUID
     sha256: str = Field(pattern='^[a-f0-9]{64}$')
     title: str = Field(min_length=1, max_length=160)
-    command: str = Field(default=STATIC_SERVER, min_length=1)
+    command: str = ''
     ports: list[Annotated[str, Field(pattern=r'^(PORT|[A-Z][A-Z0-9_]*_PORT)$')]] = Field(default_factory=list)
     connect_ports:list[Annotated[int,Field(ge=1,le=65535)]]=Field(default_factory=list)
 
@@ -41,7 +46,7 @@ def publish(identity: UUID, body: Publish, user=Depends(principal)):
         previous = db.execute('SELECT * FROM code_native_apps WHERE entry_id=%s', (app_id,)).fetchone()
         if previous:
             item = record(db, app_id)
-            if (previous['sha256'], previous['source_path'], previous['command'], previous['ports'],previous['connect_ports'], item['title']) != (body.sha256, body.path, body.command, body.ports,body.connect_ports, body.title):
+            if (previous['sha256'], previous['source_path'], startup(previous['command']), previous['ports'],previous['connect_ports'], item['title']) != (body.sha256, body.path, startup(body.command), body.ports,body.connect_ports, body.title):
                 raise HTTPException(409, 'Dieser App-Speichervorgang wurde bereits anders verwendet.')
             return public(item)
         result = runtime(user['id'], identity, 'POST', 'publish',
@@ -63,4 +68,4 @@ def launch(identity: UUID, user=Depends(principal)):
         app = db.execute('SELECT command,ports,connect_ports FROM code_native_apps WHERE entry_id=%s', (identity,)).fetchone()
         if app:
             runtime(user['id'], identity, 'POST', 'ports', {'names': app['ports'],'connect':app['connect_ports']})
-        return runtime(user['id'], identity, 'POST', 'launch', {'command': app['command'] if app else None})
+        return runtime(user['id'], identity, 'POST', 'launch', {'command': startup(app['command']) if app else None})
