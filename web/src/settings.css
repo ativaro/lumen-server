@@ -90,7 +90,7 @@
 }
 .settings-sidebar nav button[aria-current="page"] {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
-  color: var(--on-accent);
+  color: var(--text);
 }
 .settings-sidebar nav button[aria-current="page"]::before {
   content: "";
