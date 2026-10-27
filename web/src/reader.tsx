@@ -16,12 +16,12 @@ function ImageContent({file,zoom}:{file:ViewFile;zoom:number}) {
   const direct=/^image\/(png|jpeg|webp|gif)$/.test(file.mime);
   const [source,setSource]=useState(""),[error,setError]=useState(""),[retry,setRetry]=useState(0);
   useEffect(()=>{
-    const c=new AbortController();setSource("");setError("");
+    const c=new AbortController();let objectUrl="";setSource("");setError("");
     if(direct){setSource(`/api/files/${file.id}/content?preview=true`);return;}
     api<{_image?:{mime_type:string;data:string}}>(`/drive/documents/${file.id}/content?revision=${file.version}&page=1`,undefined,undefined,c.signal)
-      .then(value=>{if(c.signal.aborted)return;if(value._image?.mime_type!=="image/jpeg"||!value._image.data)throw Error(tr("Dieses Bild konnte nicht dargestellt werden."));setSource("data:image/jpeg;base64,"+value._image.data);})
+      .then(value=>{if(c.signal.aborted)return;if(value._image?.mime_type!=="image/jpeg"||!value._image.data)throw Error(tr("Dieses Bild konnte nicht dargestellt werden."));objectUrl=URL.createObjectURL(new Blob([Uint8Array.from(atob(value._image.data),c=>c.charCodeAt(0))],{type:"image/jpeg"}));setSource(objectUrl);})
       .catch(e=>{if(!c.signal.aborted)setError(e.message);});
-    return()=>c.abort();
+    return()=>{c.abort();if(objectUrl)URL.revokeObjectURL(objectUrl);};
   },[file.id,file.version,direct,retry]);
   return <div className="lr-image">{error?<div><p role="alert" className="error">{error}</p><button onClick={()=>setRetry(n=>n+1)}>{tr("Erneut versuchen")}</button></div>:source?<img src={source} alt={file.name} style={{width:zoom>1?`${zoom*100}%`:undefined,maxWidth:zoom>1?"none":`${zoom*100}%`}} onError={()=>setError(tr("Dieses Bild konnte nicht dargestellt werden."))}/>:<p role="status">{tr("Bildvorschau wird vorbereitet …")}</p>}</div>;
 }
