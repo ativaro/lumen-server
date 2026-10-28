@@ -54,7 +54,7 @@ export function CodeProject({entry,back,details,openTask,onDirty,select,create,d
  const [outputOpen,setOutputOpen]=useState(false),[chatShare,setChatShare]=useState(55);
  const studio=useRef<HTMLDivElement>(null),body=useRef<HTMLDivElement>(null);
  useEffect(()=>{
-  const resize=()=>{const node=studio.current,viewport=window.visualViewport;if(node){node.style.setProperty('--cs-height',Math.max(180,(viewport?viewport.height+viewport.offsetTop:window.innerHeight)-node.getBoundingClientRect().top-12)+'px');node.dataset.keyboard=String(!!viewport&&viewport.height<window.innerHeight*.72);}};
+  const resize=()=>{const node=studio.current,viewport=window.visualViewport;if(node){const keyboard=!!viewport&&viewport.scale===1&&viewport.height<window.innerHeight*.72;node.style.setProperty('--cs-height',Math.max(180,(viewport?.scale===1?viewport.height+viewport.offsetTop:window.innerHeight)-node.getBoundingClientRect().top-12)+'px');node.dataset.keyboard=String(keyboard);}};
   resize();window.addEventListener('resize',resize);window.visualViewport?.addEventListener('resize',resize);window.visualViewport?.addEventListener('scroll',resize);
   return()=>{window.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('resize',resize);window.visualViewport?.removeEventListener('scroll',resize);};
  },[]);

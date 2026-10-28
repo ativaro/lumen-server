@@ -61,7 +61,7 @@
  .cs-welcome h2{font-size:18px;margin-top:0}
  .cs-composer{padding:8px}
  .cs-compose-foot{flex-wrap:nowrap!important;gap:4px}
- .cs-compose-foot select{width:0!important;flex:1 1 0!important;min-height:44px;padding-inline:4px;font-size:11px}
+ .cs-compose-foot select{width:0!important;flex:1 1 0!important;min-height:44px;padding-inline:4px;font-size:14px}
  .cs-send-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
  .cs-compose-foot button{min-width:44px;min-height:44px;padding:8px}
  .cs-studio[data-keyboard=true] .cs-heading,.cs-studio[data-keyboard=true] .cs-execution{display:none}
