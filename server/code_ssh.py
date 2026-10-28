@@ -176,9 +176,10 @@ def serve(repo, scope, mode, token, controller_token):
             raise ValueError("External streaming archive commands are not supported")
         env = {
             **environment,
-            "LUMEN_CODE_SSH_TARGETS": os.environ["LUMEN_CODE_SSH_TARGETS"],
             "LUMEN_CODE_SSH_TARGET": identity,
         }
+        for name in ('LUMEN_CODE_ROOT','LUMEN_CODE_RUNTIME_TOKEN','LUMEN_CODE_RUNTIME_TOKEN_FILE','LUMEN_CODE_SSH_TARGETS'):
+            if name in os.environ:env[name]=os.environ[name]
         return subprocess.Popen(
             [sys.executable, str(Path(__file__).resolve()), "-c", command],
             cwd=cwd,

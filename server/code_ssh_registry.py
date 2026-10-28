@@ -43,6 +43,7 @@ def read(identity):
         raise ValueError('Ungültige Buildrechner-Kennung.')
     fd = os.open(directory() / (identity + '.json'), os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(fd) as source:
+        if os.fstat(source.fileno()).st_size>65536:raise ValueError('Ungültige Zielkonfiguration.')
         return json.load(source)
 
 

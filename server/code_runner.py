@@ -455,6 +455,8 @@ class Handler(BaseHTTPRequestHandler):
                         if json.loads(path.read_text()).get('target')==parts[1]:stop.append([owner,path.parent.name])
                     self.server.projects.reconcile(stop)
                     return self.json(200,dict(removed=True))
+            except FileNotFoundError:
+                raise HTTPException(404,'Buildrechner nicht gefunden.') from None
             except ValueError as error:
                 raise HTTPException(422,str(error)) from None
             raise HTTPException(422,'Ungültiger Verwaltungsauftrag.')

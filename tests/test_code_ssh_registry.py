@@ -90,3 +90,48 @@ def test_real_ssh_with_memory_only_key(ssh_target, monkeypatch, tmp_path):
     assert output=='ready'
     registry.remove(row['id'],2)
     assert not registry.targets(row['owner'])
+
+
+def test_actual_project_sandbox_cannot_read_controller_keys(managed,tmp_path):
+    import subprocess,sys
+    row=registry.read(registry.create(managed)['id'])
+    settings=registry.target(row)
+    config=Path(settings['config']).read_text()
+    private=config.split('IdentityFile ')[1].splitlines()[0]
+    own=tmp_path/'project';own.mkdir()
+    script=f'''from server.sandbox import restrict
+import sys
+restrict({str(own)!r},sys.executable,0,network=False)
+for path in [{private!r},{settings['config']!r}]:
+ try:open(path).read()
+ except PermissionError:continue
+ raise AssertionError('Controller key accessible')
+print('Project sandbox denied controller keys')
+'''
+    result=subprocess.run([sys.executable,'-c',script],capture_output=True,text=True,close_fds=True)
+    assert result.returncode==0,result.stderr
+    assert 'denied controller keys' in result.stdout
+
+
+def test_managed_target_executes_and_returns_files_without_a_static_config(ssh_target,monkeypatch,tmp_path):
+    import getpass,re,io
+    from server.code_runner import Projects
+    from server.code_workload_client import Process
+    monkeypatch.setenv('LUMEN_CODE_ROOT',str(tmp_path))
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','synthetic-runtime-key-'*3)
+    monkeypatch.delenv('LUMEN_CODE_SSH_TARGETS')
+    port=int(re.search(r'Port (\d+)',(tmp_path/'ssh.conf').read_text())[1])
+    row=registry.create(dict(title='Job target',owner=ssh_target.root.parent.name,hostname='127.0.0.1',port=port,user=getpass.getuser(),root=str(tmp_path/'remote'),host_key=(tmp_path/'host.pub').read_text()))
+    with (tmp_path/'identity.pub').open('a') as f:f.write('\n'+row['public_key']+'\n')
+    registry.check(row['id'],1,activate=True)
+    (ssh_target.root/'.execution.json').write_text(json.dumps({'target':row['id']}))
+    (ssh_target.root/'.ready').write_text('fixture')
+    projects=Projects(tmp_path);output=io.BytesIO()
+    identity=projects.run(ssh_target,'test -z "$LUMEN_CODE_RUNTIME_TOKEN" && printf safe > result.txt && printf complete')
+    box=projects.job(ssh_target,identity)['process'].box
+    try:
+        assert Process(box,identity,output).wait(timeout=20)==0,output.getvalue()
+        assert output.getvalue()==b'complete'
+        assert (ssh_target.working/'result.txt').read_text()=='safe'
+        registry.remove(row['id'],2)
+    finally:box['service'].terminate()
