@@ -78,6 +78,7 @@ def snapshot(root, output, *, include_git=True):
                 item.mode = info.st_mode & 0o777
                 if stat.S_ISDIR(info.st_mode):
                     item.type = tarfile.DIRTYPE
+                    manifest[name] = dict(directory=True)
                     archive.addfile(item)
                 elif stat.S_ISLNK(info.st_mode):
                     target = os.readlink(leaf, dir_fd=fd)
@@ -165,10 +166,53 @@ def stamp(root, name):
         raise
 
 
+def returned_entry(root, destination, result, name, value):
+    with parent(root, destination, create=True) as (fd, leaf):
+        try:
+            is_directory=stat.S_ISDIR(os.stat(leaf,dir_fd=fd,follow_symlinks=False).st_mode)
+        except FileNotFoundError:
+            is_directory=False
+        if value is None:
+            (os.rmdir if is_directory else os.unlink)(leaf,dir_fd=fd)
+            return
+        if value.get('directory'):
+            if not is_directory:
+                try:os.unlink(leaf,dir_fd=fd)
+                except FileNotFoundError:pass
+                os.mkdir(leaf,0o700,dir_fd=fd)
+            return
+        if is_directory:
+            os.rmdir(leaf,dir_fd=fd)
+        temporary = ".lumen-transfer-" + secrets.token_hex(16)
+        try:
+            if "link" in value:
+                link(destination, value["link"])
+                os.symlink(value["link"], temporary, dir_fd=fd)
+            else:
+                descriptor = os.open(
+                    temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
+                )
+                with (
+                    os.fdopen(descriptor, "wb") as target,
+                    parent(result, name) as (source_fd, source_leaf),
+                ):
+                    descriptor = os.open(source_leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source_fd)
+                    with os.fdopen(descriptor, "rb") as source:
+                        while chunk := source.read(65536):
+                            target.write(chunk)
+                    os.fchmod(target.fileno(), value["mode"])
+            os.replace(temporary, leaf, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            try:os.unlink(temporary, dir_fd=fd)
+            except FileNotFoundError:pass
+
+
 def receive(root, result, before, after, identity):
-    """Return only changed files; preserve local edits and both sides of a conflict."""
+    """Return changed entries; preserve local edits and both sides of a conflict."""
     conflicts = []
-    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    changed = [name for name in before.keys() | after.keys() if before.get(name) != after.get(name)]
+    # Remove children before parents, then create parents before their children.
+    changed.sort(key=lambda name:(name in after, len(parts(name)) if name in after else -len(parts(name)), name))
     for name in changed:
         current = stamp(root, name)
         if current == after.get(name):
@@ -179,35 +223,14 @@ def receive(root, result, before, after, identity):
             if name not in after:
                 continue
             destination = ".lumen-results/" + identity + "/" + name
-        with parent(root, destination, create=True) as (fd, leaf):
-            value = after.get(name)
-            if value is None:
-                os.unlink(leaf, dir_fd=fd)
-                continue
-            temporary = ".lumen-transfer-" + secrets.token_hex(16)
-            try:
-                if "link" in value:
-                    link(destination, value["link"])
-                    os.symlink(value["link"], temporary, dir_fd=fd)
-                else:
-                    descriptor = os.open(
-                        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
-                    )
-                    with (
-                        os.fdopen(descriptor, "wb") as target,
-                        parent(result, name) as (source_fd, source_leaf),
-                    ):
-                        descriptor = os.open(source_leaf, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=source_fd)
-                        with os.fdopen(descriptor, "rb") as source:
-                            while chunk := source.read(65536):
-                                target.write(chunk)
-                        os.fchmod(target.fileno(), value["mode"])
-                os.replace(temporary, leaf, src_dir_fd=fd, dst_dir_fd=fd)
-            finally:
-                try:
-                    os.unlink(temporary, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
+        try:
+            returned_entry(root,destination,result,name,after.get(name))
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY,errno.EEXIST,errno.ENOTDIR,errno.EISDIR) or destination!=name:
+                raise
+            if name not in conflicts:conflicts.append(name)
+            if name in after:
+                returned_entry(root,".lumen-results/"+identity+"/"+name,result,name,after[name])
     deleted = [name for name in conflicts if name not in after]
     if deleted:
         with parent(root, ".lumen-results/" + identity + "/deleted.json", create=True) as (fd, leaf):

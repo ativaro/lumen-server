@@ -87,6 +87,50 @@ def test_result_preserves_concurrent_edits_and_returns_new_files_and_deletions(t
     assert not (source / "deleted.txt").exists()
 
 
+def test_returned_empty_directories_are_preserved(tmp_path):
+    source=tmp_path/'working';source.mkdir()
+    stream,before=archive(source)
+    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
+    (result/'new'/'empty').mkdir(parents=True)
+    assert transfer.receive(source,result,before,archive(result)[1],'empty')==[]
+    assert (source/'new'/'empty').is_dir()
+
+
+def test_directory_deletion_preserves_new_local_children(tmp_path):
+    source=tmp_path/'working';(source/'old').mkdir(parents=True)
+    (source/'old'/'remove').write_text('unchanged')
+    stream,before=archive(source)
+    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
+    (result/'old'/'remove').unlink();(result/'old').rmdir()
+    (source/'old'/'keep').write_text('new local work')
+    assert transfer.receive(source,result,before,archive(result)[1],'directory')==['old']
+    assert (source/'old'/'keep').read_text()=='new local work'
+
+
+def test_file_and_directory_type_changes_round_trip(tmp_path):
+    source=tmp_path/'working';source.mkdir();(source/'entry').write_text('before')
+    stream,before=archive(source)
+    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
+    (result/'entry').unlink();(result/'entry'/'empty').mkdir(parents=True)
+    after=archive(result)[1]
+    assert transfer.receive(source,result,before,after,'directory')==[]
+    assert (source/'entry'/'empty').is_dir()
+    (result/'entry'/'empty').rmdir();(result/'entry').rmdir();(result/'entry').write_text('after')
+    assert transfer.receive(source,result,after,archive(result)[1],'file')==[]
+    assert (source/'entry').read_text()=='after'
+
+
+def test_new_directory_conflicting_with_local_file_keeps_both(tmp_path):
+    source=tmp_path/'working';source.mkdir();stream,before=archive(source)
+    result=tmp_path/'result';result.mkdir();transfer.unpack(stream,result)
+    (result/'entry').mkdir();(result/'entry'/'file').write_text('remote')
+    (source/'entry').write_text('local')
+    conflicts=transfer.receive(source,result,before,archive(result)[1],'conflict')
+    assert set(conflicts)=={'entry','entry/file'}
+    assert (source/'entry').read_text()=='local'
+    assert (source/'.lumen-results/conflict/entry/file').read_text()=='remote'
+
+
 def project(tmp_path, monkeypatch):
     owner = str(uuid4())
     root = tmp_path / owner / str(uuid4())
