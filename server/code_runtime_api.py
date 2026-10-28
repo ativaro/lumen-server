@@ -287,7 +287,7 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
         # Release the acquired writer inline; lock waiters may occupy every inspection thread.
         authority.close()
         await asyncio.to_thread(check)
-        allowed = ('content-type', 'content-length', 'etag', 'link', 'content-disposition')
+        allowed = ('content-type', 'content-length', 'etag', 'link', 'content-disposition', 'x-accel-buffering')
         if preview:
             allowed += ('location', 'set-cookie', 'content-security-policy', 'content-range', 'accept-ranges')
         response_headers = {key: upstream.headers[key] for key in allowed if key in upstream.headers}
@@ -303,11 +303,27 @@ async def project_proxy(identity: UUID, path: str, request: Request, user=Depend
     async def output():
         checked = time.monotonic()
         try:
-            async for chunk in upstream.aiter_raw():
-                if time.monotonic() - checked >= 1:
-                    await asyncio.to_thread(check)
-                    checked = time.monotonic()
-                yield chunk
+            if path.endswith('/events'):
+                iterator = upstream.aiter_raw().__aiter__()
+                pending = asyncio.create_task(anext(iterator))
+                try:
+                    while True:
+                        done, _ = await asyncio.wait({pending}, timeout=1)
+                        await asyncio.to_thread(check)
+                        if done:
+                            try: chunk = pending.result()
+                            except StopAsyncIteration: break
+                            yield chunk
+                            pending = asyncio.create_task(anext(iterator))
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+            else:
+                async for chunk in upstream.aiter_raw():
+                    if time.monotonic() - checked >= 1:
+                        await asyncio.to_thread(check)
+                        checked = time.monotonic()
+                    yield chunk
         finally:
             await upstream.aclose()
             await http.aclose()

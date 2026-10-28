@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_git_actions, code_ssh, code_stdio
+    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_git_actions, code_ssh, code_stdio
+    import code_git, code_git_actions, code_ssh, code_stdio, code_events
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -679,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
             if active and active['profile'].name != info['profile'] and active.get('busy'):
                 raise HTTPException(409,'OpenCode arbeitet noch in einem anderen Gespräch.')
             value = projects.start(repo, {}, mode=None, passive=True, session_id=session)
+            if parts[4:] == ['session', session, 'events'] and self.command == 'GET':
+                return code_events.stream(self, projects, value, session)
             if parts[4] in ('permission','question'):
                 with projects.engine_request(value,'GET','/'+parts[4]) as response:
                     pending = json.load(response)

@@ -119,3 +119,5 @@ The scoped candidate is installed on staging and production. Ollama Cloud `ollam
 ### Pull Requests
 
 Im Git-Bereich wird ein bereits gepushter Arbeitsbranch mit einem expliziten Zielbranch als Forgejo- oder GitHub-Pull-Request übergeben. Wiederholen liest einen passenden vorhandenen PR; Folge-Commits aktualisieren denselben offenen PR. Kommentare, dateibezogene Review-Hinweise und Reviews sind dort und über `lumen_code_git` mit `pr_inspect` lesbar. Erstellen ist eine bewusste Aktion; automatisches Zusammenführen ist nicht enthalten. Der gewählte SSH-Buildrechner benötigt einen passenden Git-Credential-Helper mit API-Schreibrecht. Dessen Secret bleibt im kurzlebigen Prozess auf diesem Rechner, nicht in Projekt, API-Protokoll oder Modell. Ein reiner SSH-Schlüssel für Git-Push ersetzt diesen API-Zugang nicht.
+
+Der Code-Chat folgt den Ereignissen des gewählten OpenCode-Gesprächs. Text- und Werkzeugänderungen laden gezielt nur die betroffene Nachricht; es gibt kein zeitgesteuertes Neuladen des gesamten Gesprächs. Nach Verbindungsabbruch wird der gespeicherte Verlauf neu abgeglichen. Der Stream prüft fortlaufend die App- und Quellenrechte.
