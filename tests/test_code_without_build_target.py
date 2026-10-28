@@ -29,7 +29,7 @@ def project(tmp_path):
 def test_unconfigured_project_is_editable_and_exportable_without_execution(project):
     projects,repo=project
     with patch('server.code_runner.subprocess.Popen',side_effect=AssertionError('No execution target')):
-        assert projects.execution(repo)==dict(target='',available=False,items=[])
+        assert projects.execution(repo)==dict(target='',available=False,mcp=[],items=[])
         repo.write('index.html',[b'<h1>Real app</h1>'],expected=None)
         data=b''.join(projects.archive(repo,'.'))
         import tarfile
@@ -57,7 +57,7 @@ def test_local_is_not_a_selectable_execution_target(project):
 def test_revoked_target_does_not_block_file_access_or_select_a_replacement(project):
     projects,repo=project
     (repo.root/'.execution.json').write_text(json.dumps(dict(target='revoked')))
-    assert projects.execution(repo)==dict(target='revoked',available=False,items=[])
+    assert projects.execution(repo)==dict(target='revoked',available=False,mcp=[],items=[])
     repo.write('kept.txt',[b'editable'],expected=None)
     assert repo.read('kept.txt')==b'editable'
 
