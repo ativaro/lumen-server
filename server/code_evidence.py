@@ -34,4 +34,4 @@ def current(root):
     except ImportError:
         from code_transfer import snapshot
     with open(os.devnull,'wb') as output:
-        return fingerprint(snapshot(root,output))
+        return fingerprint(snapshot(root,output,metadata_only=True))

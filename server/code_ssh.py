@@ -1,5 +1,6 @@
 """Controller-only SSH execution. Project processes never receive SSH credentials."""
 
+import hashlib
 import base64
 from http.server import ThreadingHTTPServer
 import json
@@ -20,10 +21,10 @@ import uuid
 
 try:
     from . import code_evidence
-    from .code_transfer import MAX_BYTES, snapshot, unpack, receive
+    from .code_transfer import MAX_BYTES, snapshot, unpack, receive, delta_manifest
 except ImportError:
     import code_evidence
-    from code_transfer import MAX_BYTES, snapshot, unpack, receive
+    from code_transfer import MAX_BYTES, snapshot, unpack, receive, delta_manifest
 
 
 def targets(owner):
@@ -287,6 +288,7 @@ def command():
     args = ['ssh', *arguments(target), shlex.join(["python3", "-u", "-c", bootstrap])]
     header = dict(
         root=target["root"],
+        cache=hashlib.sha256((str(root.resolve())+json.dumps(target,sort_keys=True)).encode()).hexdigest(),
         command=sys.argv[2],
         directory=Path.cwd().relative_to(root).as_posix(),
         ports=json.loads(os.environ["LUMEN_CODE_PORTS"]),
@@ -294,18 +296,12 @@ def command():
     if header["directory"] == ".":
         header["directory"] = ""
     with tempfile.TemporaryFile(dir=root.parent) as archive:
-        before = snapshot(root, archive)
-        archive.seek(0)
         receipt_path=os.environ.get('LUMEN_CODE_RECEIPT')
-        receipt=dict(target=os.environ['LUMEN_CODE_SSH_TARGET'],input=code_evidence.fingerprint(before),state='running',started=time.time())
+        receipt=dict(target=os.environ['LUMEN_CODE_SSH_TARGET'],state='connecting',started=time.time())
         code_evidence.save(receipt_path,receipt)
         process = subprocess.Popen(
-            args,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=dict(PATH="/usr/local/bin:/usr/bin:/bin", HOME="/nonexistent", LANG="C.UTF-8"),
-        )
+            args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+            env=dict(PATH='/usr/local/bin:/usr/bin:/bin',HOME='/nonexistent',LANG='C.UTF-8'))
         cancelled = threading.Event()
 
         def cancel(*_):
@@ -321,9 +317,19 @@ def command():
         signal.signal(signal.SIGINT, cancel)
         try:
             raw = json.dumps(header).encode()
-            process.stdin.write(
-                struct.pack("!I", len(raw)) + raw + struct.pack("!Q", os.fstat(archive.fileno()).st_size)
-            )
+            process.stdin.write(struct.pack('!I',len(raw))+raw);process.stdin.flush()
+            if read(process.stdout,1)!=b'B':raise ValueError('Missing SSH cache manifest')
+            size=struct.unpack('!I',read(process.stdout,4))[0]
+            if size>16*1024*1024:raise ValueError('SSH cache manifest too large')
+            previous=json.loads(read(process.stdout,size))
+            before=snapshot(root,archive,changed_from=previous)
+            archive.flush()
+            receipt.update(state='running',input=code_evidence.fingerprint(before),uploaded_bytes=os.fstat(archive.fileno()).st_size)
+            code_evidence.save(receipt_path,receipt)
+            archive.seek(0)
+            manifest=json.dumps(before).encode()
+            if len(manifest)>16*1024*1024:raise ValueError('Input manifest too large')
+            process.stdin.write(struct.pack('!I',len(manifest))+manifest+struct.pack('!Q',os.fstat(archive.fileno()).st_size))
             while chunk := archive.read(65536):
                 process.stdin.write(chunk)
             process.stdin.flush()
@@ -357,7 +363,7 @@ def command():
                     raise ValueError("Missing SSH result")
                 if (
                     not isinstance(metadata, dict)
-                    or set(metadata) != {"exit_code", "manifest"}
+                    or set(metadata) != {"exit_code", "manifest", "cache_reused"}
                     or type(metadata["exit_code"]) is not int
                     or not -255 <= metadata["exit_code"] <= 255
                     or not isinstance(metadata["manifest"], dict)
@@ -370,11 +376,12 @@ def command():
                 with tempfile.TemporaryDirectory(dir=root.parent, prefix=".ssh-result-") as directory:
                     unpack(result, directory)
                     with tempfile.TemporaryFile(dir=root.parent) as check:
-                        after = snapshot(directory, check)
-                    if metadata["manifest"] != after:
+                        transferred = snapshot(directory, check, metadata_only=True)
+                    after=metadata["manifest"]
+                    if delta_manifest(before,after) != transferred:
                         raise ValueError("SSH result digest mismatch")
                     conflicts = receive(root, directory, before, after, uuid.uuid4().hex)
-                    receipt.update(output=code_evidence.fingerprint(after),conflicts=conflicts)
+                    receipt.update(output=code_evidence.fingerprint(after),conflicts=conflicts,downloaded_bytes=count,cache_reused=metadata["cache_reused"])
                     if conflicts:
                         receipt.update(state='conflict',exit_code=124,finished=time.time());code_evidence.save(receipt_path,receipt)
                         print(
@@ -389,7 +396,7 @@ def command():
                 receipt.update(state='complete',exit_code=code,finished=time.time());code_evidence.save(receipt_path,receipt)
                 return code
         finally:
-            if receipt['state']=='running':
+            if receipt['state'] in ('connecting','running'):
                 receipt.update(state='interrupted',finished=time.time());code_evidence.save(receipt_path,receipt)
             cancel()
             try:

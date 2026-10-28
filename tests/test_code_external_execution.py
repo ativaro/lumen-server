@@ -295,7 +295,9 @@ def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
     assert code == 0, output
     assert output == b"changed"
     assert (repo.working / "artifact").read_text() == "followup"
-    assert list((repo.root.parents[1] / "remote").iterdir()) == []
+    cached=list((repo.root.parents[1] / 'remote').glob('lumen-project-*'))
+    assert len(cached)==1 and (cached[0]/'.lumen-cache').read_text()=='lumen-ssh-cache-v1'
+    assert (cached[0]/'working/artifact').read_text()=='followup'
 
 
 def test_real_ssh_cancellation_returns_partial_files_and_stops_job(ssh_target):

@@ -54,7 +54,7 @@ def link(name, target):
     parts(resolved)
 
 
-def snapshot(root, output, *, include_git=True):
+def snapshot(root, output, *, include_git=True, changed_from=None, metadata_only=False):
     manifest, size, count = {}, 0, 0
     with tarfile.open(fileobj=output, mode="w") as archive:
         for folder, directories, files, fd in os.fwalk(root, follow_symlinks=False):
@@ -79,14 +79,14 @@ def snapshot(root, output, *, include_git=True):
                 if stat.S_ISDIR(info.st_mode):
                     item.type = tarfile.DIRTYPE
                     manifest[name] = dict(directory=True)
-                    archive.addfile(item)
+                    if not metadata_only and (changed_from is None or changed_from.get(name)!=manifest[name]):archive.addfile(item)
                 elif stat.S_ISLNK(info.st_mode):
                     target = os.readlink(leaf, dir_fd=fd)
                     link(name, target)
                     item.type = tarfile.SYMTYPE
                     item.linkname = target
                     manifest[name] = dict(link=target)
-                    archive.addfile(item)
+                    if not metadata_only and (changed_from is None or changed_from.get(name)!=manifest[name]):archive.addfile(item)
                 elif stat.S_ISREG(info.st_mode):
                     descriptor = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                     with os.fdopen(descriptor, "rb") as source:
@@ -100,7 +100,7 @@ def snapshot(root, output, *, include_git=True):
                         source.seek(0)
                         item.size = current.st_size
                         item.mode = current.st_mode & 0o777
-                        archive.addfile(item, source)
+                        if not metadata_only and (changed_from is None or changed_from.get(name)!=dict(sha256=digest,mode=item.mode)):archive.addfile(item, source)
                         if os.fstat(source.fileno()).st_mtime_ns != current.st_mtime_ns:
                             raise ValueError("Project changed during transfer")
                         manifest[name] = dict(sha256=digest, mode=item.mode)
@@ -238,3 +238,11 @@ def receive(root, result, before, after, identity):
             with os.fdopen(descriptor, "w") as output:
                 json.dump(deleted, output)
     return conflicts
+
+
+def delta_manifest(before, after):
+    names={name for name,value in after.items() if before.get(name)!=value}
+    for name in list(names):
+        for path in PurePosixPath(name).parents:
+            if str(path) in after:names.add(str(path))
+    return {name:after[name] for name in names}

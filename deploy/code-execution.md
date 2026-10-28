@@ -184,3 +184,7 @@ vorhandene Einträge; Datensätze und Dateiversionen werden nicht migriert oder
 ein gewähltes SSH-Ziel. Der alte, in der festen Laufzeit nicht mehr ausführbare
 native WebSocket-Proxy ist entfernt. Der neue private Browsertransport benutzt
 die aktuelle Vorschaufreigabe; direkte statische Vorschauen öffnen keine WebSockets.
+
+### Inkrementeller SSH-Transfer
+
+Jede Nutzer-/Projekt-/Zielkombination erhält eine eigene markierte private `lumen-project-<hash>`-Kopie unter dem freigegebenen Buildordner. Vor Ausführung und Rückgabe werden Inhaltsmanifeste abgeglichen; unveränderte Bytes werden nicht erneut übertragen. Damit bleiben auch vorhandene Abhängigkeitsdateien erhalten. Ein Lockfilewechsel wird als Inhaltsänderung übertragen; erforderliche Installationsbefehle wählt weiterhin das Projekt bzw. OpenCode, sie werden niemals aufgrund eines Caches als erledigt behauptet. Grenzen bleiben 512 MiB/100.000 Dateien je Projekttransfer. Nur markierte, nicht aktive eigene Caches werden nach sieben Tagen bzw. oberhalb von 32 Kopien bereinigt. Es gibt keinen Zugriff auf fremde Cache-Verzeichnisse und keine Containerverwaltung.
