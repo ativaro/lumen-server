@@ -7,7 +7,7 @@ export type GitDraft={branch:string;base:string;message?:string;remote?:string;p
 type Operation='inspect'|'branch'|'review'|'commit'|'remote'|'prepare_push'|'push'|'pr_inspect'|'pr_create';
 type PullRequest={number:number;url:string;state:string;title:string;head:string;base:string;created:boolean;feedback:{author:string;body:string;state:string}[]};
 type Report={available:boolean;pull_request?:PullRequest|null;remote?:string;push_remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean;tree?:string;diff?:string;diff_truncated?:boolean;author_name?:string;author_email?:string;committed?:boolean;pushed?:boolean;already_pushed?:boolean;push?:{remote:string;branch:string;head:string;remote_head:string}};
-export function CodeGit({base,active,enabled,busy,perform,setup,draft,change}:{base:string;active:boolean;enabled:boolean;busy:boolean;perform:(action:()=>Promise<void>)=>Promise<void>;setup:()=>void;draft:GitDraft;change:(value:GitDraft)=>void}){
+export function CodeGit({base,active,enabled,busy,perform,setup,draft,change,context}:{base:string;active:boolean;enabled:boolean;busy:boolean;perform:(action:()=>Promise<void>)=>Promise<void>;setup:()=>void;draft:GitDraft;change:(value:GitDraft)=>void;context?:(value:{branch:string;remote:string;head:string})=>void}){
  const [report,setReport]=useState<Report|null>(null),[job,setJob]=useState(''),[error,setError]=useState('');
  const cancelled=useRef(false),inspected=useRef(false);
  useEffect(()=>{if(active&&enabled&&!busy&&!inspected.current){inspected.current=true;void perform(()=>run('inspect'));}},[active,enabled,busy]);
@@ -31,7 +31,7 @@ export function CodeGit({base,active,enabled,busy,perform,setup,draft,change}:{b
      if(value.push&&['remote','branch','head','remote_head'].some(k=>typeof value.push[k]!=='string'))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      if(['committed','pushed','already_pushed'].some(k=>value[k]!==undefined&&typeof value[k]!=='boolean')||value.tree!==undefined&&(typeof value.tree!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.tree)))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      if(value.pull_request&&(!Number.isInteger(value.pull_request.number)||typeof value.pull_request.url!=='string'||!value.pull_request.url.startsWith('https://')||!Array.isArray(value.pull_request.feedback)))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
-     setReport(value);
+     setReport(value);context?.({branch:value.branch||'',remote:value.remote||'',head:value.head||''});
      if(operation==='branch')change({...draft,branch:'',base:''});
      if(operation==='commit')change({...draft,message:''});
      if(operation==='remote')change({...draft,remote:''});

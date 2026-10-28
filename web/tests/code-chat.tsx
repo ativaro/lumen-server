@@ -1,4 +1,4 @@
-import {useRef} from 'react';
+import {useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {CodeProject,type CodeDraft} from '../src/code-project';
 import type {CodeMessage} from '../src/code-chat';
@@ -11,6 +11,7 @@ import '../src/panorama.css';
 
 if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin))throw Error('Local synthetic fixture only');
 const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Vier gewinnt weiterentwickeln',description:'Synthetische Chatprüfung',definition:{},revision:1} as Entry;
+const second={...entry,id:'22222222-2222-4222-8222-222222222222',title:'Notiz-App weiterentwickeln'};
 const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Date.now(),updated:Date.now()}};
 let messages:CodeMessage[]=Array.from({length:8},(_,i)=>({info:{id:'msg_history'+i,role:i%2?'assistant':'user',parentID:i%2?'msg_history'+(i-1):undefined,time:{created:Date.now()-600000+i*1000}},parts:[{id:'prt_history'+i,type:'text',text:i%2?'Die Änderung ist vorbereitet.\n\n'+('Ein gut lesbarer Absatz mit dem Ergebnis.\n\n').repeat(6):'Bitte verbessere das Spiel, Schritt '+(i/2+1)+'.'}]}));
 let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,denied=false,proofCase='missing';
@@ -22,7 +23,7 @@ const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
- if(path==='/api/code-library')return Response.json({items:[entry],next:null});
+ if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
  if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
@@ -46,7 +47,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/diff'))return denied?Response.json({detail:'Zugriff entzogen'},{status:403}):Response.json({head:'a'.repeat(40),tree:(changed?'c':'b').repeat(40),output:'diff --git a/index.html b/index.html\n--- a/index.html\n+++ b/index.html\n@@ -1 +1,2 @@\n-<title>Spiel</title>\n+<title>Vier gewinnt</title>\n+<main>Spielbrett</main>\ndiff --git a/bild.png b/bild.png\nBinary files a/bild.png and b/bild.png differ\n'});
  if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
  if(path.endsWith('/runtime/file'))return new Response('<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:'b'.repeat(64)}});
- if(path==='/api/code-library/'+entry.id+'/applications')return Response.json({items:[]});
+ if(path.endsWith('/applications'))return Response.json({items:[]});
  if(path.endsWith('/runtime/mode'))return Response.json({mode:'build'});
  if(path.endsWith('/runtime/evidence'))return Response.json({current:'d'.repeat(64)});
  if(path.endsWith('/runtime/jobs'))return Response.json({items:proofCase==='missing'?[]:[{id:'job_test',command:'npm test',exit_code:proofCase==='running'?null:proofCase==='failed'?1:0,evidence:{input:(proofCase==='stale'?'e':'d').repeat(64),target:'qa-builder',state:proofCase==='incomplete'?'interrupted':'complete'}}]});
@@ -59,7 +60,7 @@ function stream(){
  message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);emit('message.updated',id);
 }
 function Fixture(){
- useLanguage();const drafts=useRef(new Map<string,CodeDraft>());
- return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/></main>;
+ useLanguage();const drafts=useRef(new Map<string,CodeDraft>());const [selected,setSelected]=useState(entry);
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>);
