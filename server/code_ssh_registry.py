@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import threading
 from uuid import UUID, uuid4
 from cryptography.fernet import Fernet
@@ -41,9 +42,9 @@ def cipher():
 def read(identity):
     if not re.fullmatch('build-[a-f0-9]{24}', identity):
         raise ValueError('Ungültige Buildrechner-Kennung.')
-    fd = os.open(directory() / (identity + '.json'), os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(directory() / (identity + '.json'), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd) as source:
-        if os.fstat(source.fileno()).st_size>65536:raise ValueError('Ungültige Zielkonfiguration.')
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode) or os.fstat(source.fileno()).st_size>65536:raise ValueError('Ungültige Zielkonfiguration.')
         return json.load(source)
 
 
@@ -106,9 +107,12 @@ def create(value):
 
 def _memory_file(data):
     fd = os.memfd_create('lumen-code-ssh', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
-    os.write(fd, data); os.fchmod(fd, 0o400)
-    fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
-    return fd, f'/proc/{os.getpid()}/fd/{fd}'
+    try:
+        os.write(fd, data); os.fchmod(fd, 0o400)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SEAL)
+        return fd, f'/proc/{os.getpid()}/fd/{fd}'
+    except BaseException:
+        os.close(fd); raise
 
 
 def target(value):
