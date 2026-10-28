@@ -5180,5 +5180,8 @@
   "Die Vorschau öffnet separat. Ihre Freigabe endet nach 15 Minuten oder mit deiner Lumen-Sitzung.": "The preview opens separately. Access expires after 15 minutes or when your Lumen session ends.",
   "Vorschau öffnen": "Open preview",
   "Falls das neue Fenster blockiert wurde: Vorschau öffnen": "If the new window was blocked: open preview",
-  "Auf Lumen Desktop kannst du die App auch im eigenen Browserbereich öffnen.": "On Lumen Desktop you can also open the app in its separate browser view."
+  "Auf Lumen Desktop kannst du die App auch im eigenen Browserbereich öffnen.": "On Lumen Desktop you can also open the app in its separate browser view.",
+  "Eine neue Lumen-Version ist verfügbar. Dein Code-Entwurf bleibt beim Aktualisieren erhalten.": "A new Lumen version is available. Your code draft will be kept when updating.",
+  "Dein Entwurf konnte nicht gesichert werden. Bitte kopiere den Text und speichere offene Dateiänderungen vor dem Neuladen.": "Your draft could not be retained. Copy your text and save any file changes before reloading.",
+  "Jetzt aktualisieren": "Update now"
 }

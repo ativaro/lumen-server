@@ -1,0 +1,38 @@
+import {useRef,useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {CodeProject,type CodeDraft} from '../src/code-project';
+import {clearCodeDrafts} from '../src/code-drafts';
+import type {Entry} from '../src/code-library';
+import '@fontsource/dm-sans/latin.css';
+import '../src/style.css';
+import '../src/appearance.css';
+import '../src/panorama.css';
+
+if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin))throw Error('Local synthetic fixture only');
+const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Client-Aktualisierung prüfen',description:'Synthetische Prüfung',definition:{},revision:1} as Entry;
+const session={id:'ses_fixture',title:'Bestehendes Gespräch',time:{created:1,updated:1}};
+const original=window.fetch.bind(window);
+let sent=0,serverMode='build';
+window.fetch=async(input,init={})=>{
+ const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname;
+ if(!path.startsWith('/api/'))return original(input,init);
+ if(path==='/api/code-library')return Response.json({items:[entry],next:null});
+ if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:serverMode});
+ if(path.endsWith('/runtime/execution'))return Response.json({target:'',available:false,items:[]});
+ if(path.endsWith('/runtime/open'))return Response.json({ready:true});
+ if(path.endsWith('/engine/session'))return Response.json([session]);
+ if(path.endsWith('/message'))return Response.json([{info:{id:'msg_fixture',role:'assistant',time:{created:1}},parts:[{id:'part_fixture',type:'text',text:'Das bestehende Gespräch bleibt erhalten.'}]}]);
+ if(path.endsWith('/engine/permission')||path.endsWith('/engine/question'))return Response.json([]);
+ if(path.endsWith('/runtime/turns')){if(init.method==='POST'){sent++;return Response.json({id:'task_fixture',state:'completed'});}return Response.json({items:[]});}
+ if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'main.ts',directory:false,size:23}]});
+ if(path.endsWith('/runtime/file'))return new Response('export const value = 1;\n',{headers:{ETag:'original'}});
+ if(path.endsWith('/applications')||path.endsWith('/runtime/jobs'))return Response.json({items:[]});
+ if(path.endsWith('/runtime/mode')){serverMode=JSON.parse(String(init.body)).mode;return Response.json({mode:serverMode});}
+ return Response.json({detail:'Unexpected fixture request: '+path},{status:404});
+};
+function Fixture(){
+ const [user,setUser]=useState('alice'),[online,setOnline]=useState(true);
+ const drafts=useRef(new Map<string,CodeDraft>());
+ return <main style={{padding:24}}><header className="inline-actions"><strong>Isolierte Client-Prüfung</strong><button onClick={()=>{serverMode='build';drafts.current.clear();setOnline(false);}}>Sitzung ablaufen lassen</button><button onClick={()=>setOnline(true)}>Wieder anmelden</button><button onClick={()=>{clearCodeDrafts(user);drafts.current.clear();setOnline(false);}}>Explizit abmelden</button><button onClick={()=>{drafts.current.clear();setUser(user==='alice'?'bob':'alice');setOnline(true);}}>Konto wechseln</button><button onClick={()=>alert(String(sent))}>Gesendete Aufträge prüfen</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label></header>{online?<CodeProject key={user} userId={user} entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/>:<p>Anmeldung erforderlich.</p>}</main>;
+}
+createRoot(document.getElementById('root')!).render(<Fixture/>);

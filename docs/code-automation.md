@@ -36,8 +36,13 @@ separate human turns or new material grants. History, continuation and questions
 recheck all prior material references and current device rights. Global SDK events
 are not exposed; questions and replies require the selected conversation.
 Conversations and messages are paged without discarding older history. Unsent
-text, source selections, question answers and editor changes stay per project
-while the collection window remains open.
+text, source selections, question answers and editor changes are held per account
+and project in the current browser tab's session storage. Reloading or signing
+back into the same expired session restores them without submitting a task.
+Explicit logout clears that account's drafts; another account cannot restore them.
+Code shows when a newer web client is available and reloads only on request. If
+the browser cannot retain a draft, the update action refuses to discard it.
+Tabs opened before this update need one normal reload to gain version detection.
 
 Processes run ordinary builds, package installations, tests and development
 servers. Use $PORT for the main app and named project ports such as $API_PORT

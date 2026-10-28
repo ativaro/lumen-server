@@ -9,6 +9,7 @@ import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
 import { CodeLibrary } from "./code-library";
+import { clearCodeDrafts } from "./code-drafts";
 import { Backups } from "./backups";
 import { NotificationBell, Notifications } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
@@ -659,7 +660,7 @@ function App() {
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
     <p>{tr("Du bist bereits angemeldet. Zum Erstellen eines weiteren Kontos zuerst abmelden oder den Einladungslink in einem privaten Browserfenster öffnen.")}</p>
     {error && <p role="alert">{error}</p>}
-    <button onClick={() => action(async () => { await api("/auth/logout", {}); setCsrf(""); setProfile(null); })}>{tr("Abmelden und Einladung öffnen")}</button>
+    <button onClick={() => action(async () => { await api("/auth/logout", {}); clearCodeDrafts(profile.user.id); setCsrf(""); setProfile(null); })}>{tr("Abmelden und Einladung öffnen")}</button>
     <button className="secondary" onClick={() => setPendingInvitation("")}>{tr("Bei meinem Konto bleiben")}</button>
   </section></main>;
   const canCreate = profile.can_create;
@@ -736,7 +737,7 @@ function App() {
                 className="text-button"
                 onClick={() =>
                   action(async () => {
-                    await api("/auth/logout", {});
+                    await api("/auth/logout", {}); clearCodeDrafts(profile.user.id);
                     setCsrf("");
                     setProfile(null);
                   })
@@ -1141,7 +1142,7 @@ function App() {
             <button aria-current={page === "code" ? "page" : undefined} onClick={() => go("code")}>{tr("Sammlung")}</button>
             <button aria-current={page === "routines" ? "page" : undefined} onClick={() => go("routines")}>{tr("Routinen")}</button>
           </nav>}
-          {page === "code" && <CodeLibrary key={referenceRevision} initialRun={jump?.run} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
+          {page === "code" && <CodeLibrary key={profile.user.id+":"+referenceRevision} userId={profile.user.id} initialRun={jump?.run} initialId={jump?.kind === "code" ? jump.id : undefined} onSelect={id=>setJump(id?{id,kind:"code"}:null)} onDirty={setUnsaved} go={go} openTask={task=>{if(go("tasks"))setSelected(task);}}/>}
           {page === "routines" && (
             <Routines
               openCode={id=>{if(go("code"))setJump({id,kind:"code"});}}
