@@ -1,5 +1,5 @@
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS node
-FROM git.example.com/lumen/server-api@sha256:c52fa9013b25e1025726ce85a3bcf2aff1c9acae5361c18df8501c73402fd518
+FROM git.example.com/lumen/server-api@sha256:c7984ca4eaad73a71caefe3ea4cc3092f324dc1c76c38099dbe3c387ab95b59d
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client && rm -rf /var/lib/apt/lists/*
 COPY requirements-hashed.txt /tmp/lumen-code-requirements.txt
@@ -9,7 +9,7 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 COPY server/code_runtime_auth.py server/code_runner.py server/code_repository.py server/code_git.py server/code_git_exec.py server/code_engine.py server/code_shell.py server/code_job_output.py server/code_workload.py server/code_workload_client.py server/sandbox.py /runner/
 RUN chmod 755 /runner/code_shell.py && rm -rf /app/server
-COPY server/code_ssh.py server/code_ssh_agent.py server/code_transfer.py server/code_stdio.py /runner/
+COPY server/code_ssh.py server/code_ssh_agent.py server/code_transfer.py server/code_stdio.py server/code_git_actions.py server/code_pull_requests.py server/code_events.py server/code_evidence.py server/code_parallel.py /runner/
 COPY server/skills/lumen-code /runner/skills/lumen-code
 COPY server/skills/lumen-service-access /runner/skills/lumen-service-access
 USER 10001:10001

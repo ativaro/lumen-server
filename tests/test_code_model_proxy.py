@@ -45,7 +45,8 @@ def test_inference_capability_cannot_manage_provider_account(path, method):
 
 
 def test_native_provider_capability_authenticates_sdk_header_variants(monkeypatch):
-    from server import native_tools
+    from server import native_tools, remote_mcp
+    monkeypatch.setattr(remote_mcp, 'configuration', lambda task: {'entries':{},'refs':[],'ports':[]})
     called = []
 
     async def forward(request, provider, check):

@@ -89,11 +89,8 @@ Containerpaket zuerst den installierten Starter mit `status` bzw. `logs` verwend
 `LUMEN_USER_PENDING_TASKS` begrenzt offene interaktive Aufträge je ausführendem
 Konto auf standardmäßig 20. Unabhängig davon begrenzt
 `LUMEN_TASK_SCOPE_PENDING_TASKS` Aufträge im bestehenden internen Daten- und
-Rechtebereich (`tasks.workspace_id`) über alle Ausführenden auf standardmäßig 100.
-Zählung, Zuordnungen und Zugriffsrechte bleiben unverändert. Bereits konfigurierte
-Grenzwerte für diesen gemeinsamen Bereich müssen von `LUMEN_WORKSPACE_PENDING_TASKS`
-unter den neuen Schlüsselnamen übernommen werden; ein Alias für den bisherigen
-Namen besteht nicht.
+Rechtebereich (`tasks.data_owner`) über alle Ausführenden auf standardmäßig 100.
+Zählung, Zuordnungen und Zugriffsrechte bleiben unverändert.
 `LUMEN_USER_TASKS_PER_HOUR` begrenzt neu angelegte interaktive Aufträge je Konto
 weiterhin auf standardmäßig 100 pro Stunde. Automatische Photos-Aufträge zählen
 nicht zu diesen interaktiven Budgets.
