@@ -124,13 +124,14 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
 
     owner,user,mobile,phone=paired_mobile()
     grants(owner,phone,['tasks','notes'])
-    device=owner.post('/api/devices',json=dict(name='Source continuation',capabilities=['tasks','notes'])).json()
+    device=owner.post('/api/devices',json=dict(name='Source continuation',capabilities=['tasks','notes','memory'])).json()
     desktop=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
     note=owner.post('/api/documents',json=dict(title='Shared source',body='Synthetic source',ai_allowed=True)).json()
     seen=[]
     monkeypatch.setattr(native_tools,'enabled',lambda task:True)
     def answer(task,context,check,progress):
         check()
+        assert assistant_tools.invoke(task,'lumen_notes_read',{'id':note['id']},uuid4())['body']=='Synthetic source'
         seen.append(context)
         return 'Acknowledged'
     monkeypatch.setattr(native_tools,'run',answer)

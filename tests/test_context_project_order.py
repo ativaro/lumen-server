@@ -1,5 +1,5 @@
-from server.data_ownership import DataOwner
 """Real ordering and replay probes; only the model response is synthetic."""
+from server.data_ownership import DataOwner
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from time import monotonic, sleep
@@ -15,6 +15,11 @@ from test_projects import collection, create, save
 from test_task_context import task_publication_snapshot
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
+
+
+@pytest.fixture(autouse=True)
+def synthetic_model(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
 
 
 def note(owner, text='Original copy'):

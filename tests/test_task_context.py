@@ -67,7 +67,9 @@ def test_reference_revision_and_snapshot_semantics_are_explicit(monkeypatch, tmp
         json=dict(id=file["id"], kind="file", revision=1),
     )
     assert preview.status_code == 200 and preview.json()["text"] == "text bytes"
-    (tmp_path / "files" / file["id"]).write_bytes(b"tampered")
+    # A new digest forces a fresh integrity check; a verified cached copy stays valid.
+    with connection(user["id"]) as db:
+        db.execute("UPDATE files SET sha256=%s WHERE id=%s", ("0" * 64, file["id"]))
     assert (
         a.post(
             "/api/context/preview",
@@ -116,6 +118,10 @@ def test_selected_file_context_across_devices_offline_copy_and_revocation(monkey
         ).json()
         tasks.append(task)
     (tmp_path / "files" / file["id"]).unlink()  # Offline source, not a path-based access grant.
+    from collections import OrderedDict
+    from server import resource_text
+    monkeypatch.setattr(resource_text, "_cache", OrderedDict())
+    monkeypatch.setattr(resource_text, "_cache_bytes", 0)
 
     def claim(task):
         return native.post(
