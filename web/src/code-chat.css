@@ -51,9 +51,10 @@
 .cs-studio[data-compact=true]{min-height:0}
 .cs-studio[data-compact=true] :is(.cs-heading,.cs-execution,.cs-chat-title,.cs-run-status){display:none}
 .cs-studio[data-compact=true] .cs-chat{padding:4px 8px;gap:4px}
-.cs-studio[data-compact=true] .cs-composer textarea{height:32px;min-height:32px;max-height:64px}
+.cs-studio[data-compact=true] .cs-composer textarea{font-size:16px;height:32px;min-height:32px;max-height:64px}
 
 .cs-studio[data-compact=true] .cs-composer{display:flex;align-items:center;gap:8px;padding:4px}
 .cs-studio[data-compact=true] .cs-composer textarea{flex:1;width:0;margin:0}
 .cs-studio[data-compact=true] .cs-compose-foot{flex:none;margin:0;padding:0}
 .cs-studio[data-compact=true] .cs-compose-foot :is(select,.composer-tool){display:none}
+.cs-studio[data-compact=true] .cs-composer>fieldset{display:flex;flex:1;align-items:center;gap:8px}
