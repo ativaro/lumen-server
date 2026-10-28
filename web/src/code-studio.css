@@ -81,3 +81,8 @@
 .cs-diff-add{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 .cs-diff-remove{background:color-mix(in srgb,#ba5263 14%,transparent)}
 .cs-diff-hunk,.cs-diff-meta{color:var(--muted);background:var(--soft)}
+
+.cs-diff-line .cs-diff-code{display:block;border:0;border-radius:0;background:none;color:inherit;text-align:left;padding:0;min-height:0;font:inherit}
+.cs-diff-selected{outline:2px solid var(--accent);outline-offset:-2px}
+.cs-diff-feedback{display:grid;gap:12px;margin-top:16px}
+.cs-diff-feedback>label{display:grid;gap:8px}
