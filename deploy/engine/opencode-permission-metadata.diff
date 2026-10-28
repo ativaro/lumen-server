@@ -1,0 +1,74 @@
+diff --git a/packages/opencode/src/permission/index.ts b/packages/opencode/src/permission/index.ts
+--- a/packages/opencode/src/permission/index.ts
++++ b/packages/opencode/src/permission/index.ts
+@@ -89,7 +89,7 @@
+         sessionID: request.sessionID,
+         permission: request.permission,
+         patterns: request.patterns,
+-        metadata: request.metadata,
++        metadata: Object.fromEntries(Object.entries(request.metadata).filter(([, value]) => value !== undefined)),
+         always: request.always,
+         tool: request.tool,
+       }
+diff --git a/packages/core/src/permission.ts b/packages/core/src/permission.ts
+--- a/packages/core/src/permission.ts
++++ b/packages/core/src/permission.ts
+@@ -168,7 +168,7 @@
+         action: input.action,
+         resources: input.resources,
+         save: input.save,
+-        metadata: input.metadata,
++        metadata: Object.fromEntries(Object.entries(input.metadata ?? {}).filter(([, value]) => value !== undefined)),
+         source: input.source,
+       }
+     }
+diff --git a/packages/opencode/test/permission/next.test.ts b/packages/opencode/test/permission/next.test.ts
+--- a/packages/opencode/test/permission/next.test.ts
++++ b/packages/opencode/test/permission/next.test.ts
+@@ -1172,3 +1172,23 @@
+     }),
+   { git: true },
+ )
++
++
++it.instance(
++  "ask - optional metadata remains JSON-safe without changing permission",
++  () =>
++    Effect.gen(function* () {
++      const fiber = yield* ask({
++        sessionID: SessionID.make("session_test"), permission: "grep", patterns: ["needle"],
++        metadata: { include: undefined, path: undefined, empty: "", zero: 0, flag: false, nil: null },
++        always: [], ruleset: [{ permission: "grep", pattern: "*", action: "ask" }],
++      }).pipe(Effect.forkScoped)
++      const [request] = yield* waitForPending(1)
++      expect(request.metadata).toEqual({ empty: "", zero: 0, flag: false, nil: null })
++      expect(Object.keys(request.metadata)).not.toContain("include")
++      yield* rejectAll()
++      expect(Exit.isFailure(yield* Fiber.await(fiber))).toBe(true)
++      expect(yield* list()).toEqual([])
++    }),
++  { git: true },
++)
+diff --git a/packages/core/test/permission.test.ts b/packages/core/test/permission.test.ts
+--- a/packages/core/test/permission.test.ts
++++ b/packages/core/test/permission.test.ts
+@@ -313,3 +313,19 @@
+     }),
+   )
+ })
++
++
++it.effect("optional permission metadata remains JSON-safe", () =>
++  Effect.gen(function* () {
++    yield* setup()
++    const service = yield* PermissionV2.Service
++    expect((yield* service.ask(assertion({
++      metadata: { include: undefined, path: undefined, empty: "", zero: 0, flag: false, nil: null },
++    }))).effect).toBe("ask")
++    const [request] = yield* service.list()
++    expect(request.metadata).toEqual({ empty: "", zero: 0, flag: false, nil: null })
++    expect(Object.keys(request.metadata)).not.toContain("include")
++    yield* service.reply({ requestID: request.id, reply: "reject" })
++    expect(yield* service.list()).toEqual([])
++  }),
++)

@@ -3,7 +3,7 @@
 This is a developer build recipe, not the server installation entry point.
 For a server installation use the [private container installer](../../docs/private-install.md).
 
-Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff` and
+Copy `build-engine.py`, `opencode-sdk132-stockpatch.diff`, `opencode-permission-metadata.diff` and
 `models.dev-api.json.gz` together into the builder. Python3.12+, git and a
 Linux-x64 build host are required. No personal environment is inherited.
 
@@ -22,11 +22,18 @@ measured binary/source/security hashes. The pinned public models.dev snapshot
 is bundled as a618KB input to keep build metadata stable. No provider
 configuration, model invocation, service call, installation or deployment occurs.
 
-The patch changes the SDK pin and corresponding lock/patch registration. All
+The SDK patch changes the SDK pin and corresponding lock/patch registration. All
 stock OpenCode SDK patch additions/removals are retained; only their surrounding
 SDK1.32 context changes. SDK1.32's cross-origin redirect and issuer-binding
 security changes remain. The original unused SDK1.29 patch file remains in the
 upstream source archive; the registered patch targets1.32.
+
+The separate permission patch drops only undefined top-level metadata values
+before publishing pending requests, in both the v1 and v2 permission services.
+Defined values, allow/ask/deny decisions and approval lifetimes are unchanged.
+The recipe runs both permission test files before building; their hashes and
+the patch hash are recorded with the output. This prevents omitted optional
+grep/glob arguments from breaking permission-list responses.
 
 Historical qualification included native redirect rejection, paginated discovery
 after session404 recovery, and offline pagination-cache/scope checks. The
