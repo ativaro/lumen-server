@@ -5,7 +5,7 @@ async page=>{
  await page.locator('.cs-sidebar').getByRole('button',{name:'Notiz-App weiterentwickeln',exact:true}).click();
  await page.getByRole('heading',{name:'Notiz-App weiterentwickeln',exact:true}).waitFor();if(await prompt.inputValue())throw Error('Draft leaked between projects');
  await page.locator('.cs-sidebar').getByRole('button',{name:'Vier gewinnt weiterentwickeln',exact:true}).click();await page.waitForFunction(()=>document.querySelector('#cs-prompt')?.value==='Entwurf im Spiel');
- await page.getByRole('button',{name:'Git prüfen',exact:true}).click();await page.getByRole('tab',{name:'Git',exact:true,selected:true}).waitFor();await page.getByRole('tab',{name:'Ergebnisse',exact:true}).click();
+ await page.locator('.cs-sidebar').getByRole('button',{name:'Git prüfen',exact:true}).click();await page.getByRole('tab',{name:'Git',exact:true,selected:true}).waitFor();await page.getByRole('tab',{name:'Ergebnisse',exact:true}).click();
  if(await page.getByRole('tab',{name:'Lumen',exact:true}).count())throw Error('Ambiguous result tab retained');
  await page.locator('.cs-output-close').click();await prompt.fill('');
  return {passed:true,projectNavigation:true,scopedDrafts:true,gitContext:true,resultTab:true};
