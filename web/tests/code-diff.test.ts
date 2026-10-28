@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {parseCodeDiff} from '../src/code-diff.ts';
+const files=parseCodeDiff('diff --git a/main.ts b/main.ts\n--- a/main.ts\n+++ b/main.ts\n@@ -4,2 +4,3 @@\n stay\n-old\n+new\n+next\ndiff --git "a/Gr\\303\\274n.txt" "b/Gr\\303\\274n.txt"\nBinary files differ');
+assert.equal(files.length,2);assert.equal(files[1].path,'Grün.txt');assert.equal(files[1].binary,true);
+assert.deepEqual(files[0].lines.slice(1).map(l=>[l.kind,l.old,l.next]),[['context',4,4],['remove',5,undefined],['add',undefined,5],['add',undefined,6]]);
+const rename=parseCodeDiff('diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new')[0];
+assert.equal(rename.renamed,true);assert.equal(rename.previous,'old');assert.equal(rename.path,'new');
+const deleted=parseCodeDiff('diff --git a/gone b/gone\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-old')[0];
+assert.equal(deleted.path,'gone');assert.equal(deleted.lines.at(-1)?.old,1);assert.equal(deleted.lines.at(-1)?.next,undefined);
+const partial=parseCodeDiff('+unknown\n@@ -12 +14 @@\n-known')[0];
+assert.equal(partial.path,'');assert.equal(partial.lines[0].kind,'meta');assert.equal(partial.lines[0].next,undefined);assert.equal(partial.lines[2].old,12);
+assert.deepEqual(parseCodeDiff(''),[]);
+assert.equal(parseCodeDiff('diff --git a/my image.png b/my image.png\nBinary files differ')[0].path,'my image.png');
+assert.equal(parseCodeDiff('@@ -1 +1 @@\n--- heading')[0].lines[1].text,'-- heading');
+console.log('Diff: line numbers, UTF-8 paths, binary, rename, deletion and partial pages passed');

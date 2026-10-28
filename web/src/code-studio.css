@@ -66,3 +66,18 @@
  .cs-compose-foot button{min-width:44px;min-height:44px;padding:8px}
  .cs-studio[data-keyboard=true] .cs-heading,.cs-studio[data-keyboard=true] .cs-execution{display:none}
 }
+
+.cs-diff{min-width:0;margin-block:16px}
+.cs-diff-tools{display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin-bottom:12px}
+.cs-diff-tools>label:first-child{display:grid;gap:8px;flex:1;min-width:0}
+.cs-diff-tools select{max-width:100%}
+.cs-diff-lines{overflow:auto;border:1px solid var(--line);border-radius:var(--radius);font:12px/1.8 ui-monospace,monospace}
+.cs-diff-line{display:grid;grid-template-columns:3.5em 3.5em 1.5em minmax(0,1fr);min-width:max-content}
+.cs-diff-line code{white-space:pre;padding-right:12px;font:inherit}
+.cs-diff-wrap .cs-diff-line{min-width:0}
+.cs-diff-wrap code{white-space:pre-wrap;overflow-wrap:anywhere}
+.cs-diff-number{color:var(--muted);text-align:right;padding-right:8px;user-select:none;border-right:1px solid var(--line)}
+.cs-diff-sign{text-align:center;user-select:none}
+.cs-diff-add{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.cs-diff-remove{background:color-mix(in srgb,#ba5263 14%,transparent)}
+.cs-diff-hunk,.cs-diff-meta{color:var(--muted);background:var(--soft)}

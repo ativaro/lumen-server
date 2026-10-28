@@ -42,6 +42,7 @@ window.fetch=async(input,init={})=>{
  }
  if(path==='/api/tasks/task_fixture')return Response.json(task);
  if(path==='/api/tasks/task_fixture/cancel'){task.state='cancelled';return Response.json(task);}
+ if(path.endsWith('/runtime/diff'))return Response.json({head:'a'.repeat(40),tree:'b'.repeat(40),output:'diff --git a/index.html b/index.html\n--- a/index.html\n+++ b/index.html\n@@ -1 +1,2 @@\n-<title>Spiel</title>\n+<title>Vier gewinnt</title>\n+<main>Spielbrett</main>\ndiff --git a/bild.png b/bild.png\nBinary files a/bild.png and b/bild.png differ\n'});
  if(path.endsWith('/runtime/tree'))return Response.json({items:[{name:'index.html',directory:false,size:100}]});
  if(path.endsWith('/runtime/file'))return new Response('<!doctype html><title>Vier gewinnt</title>',{headers:{ETag:'b'.repeat(64)}});
  if(path==='/api/code-library/'+entry.id+'/applications')return Response.json({items:[]});
