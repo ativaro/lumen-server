@@ -45,3 +45,5 @@
 
 .cs-heading h1 { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.25; }
 @media (min-width: 761px) { .cs-studio { height: calc(100dvh - 200px); min-height: 560px; } }
+
+.cs-queued{max-height:10rem;overflow:auto;padding:.5rem 1rem;border-top:1px solid var(--line)}.cs-queued>div{display:grid;grid-template-columns:1fr auto;gap:.3rem 1rem}.cs-queued small{grid-column:1/-1}.cs-queued p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}

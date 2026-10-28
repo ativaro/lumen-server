@@ -45,9 +45,13 @@ def start(identity, body, user):
             WHERE t.actor_id=lumen_uid() AND t.idempotency_key=%s''', (key,)).fetchone()
         if existing and (existing['mode'] != body.mode or existing['session_id'] != body.session_id):
             raise HTTPException(409, 'Dieser Sendevorgang wurde bereits anders verwendet.')
-        if not existing and db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
-            WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval') LIMIT 1''', (identity,)).fetchone():
-            raise HTTPException(409, 'OpenCode arbeitet noch an deinem vorherigen Auftrag.')
+        if not existing:
+            active = db.execute('''SELECT n.session_id,n.mode FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
+                WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''', (identity,)).fetchall()
+            if any(row['session_id'] != body.session_id or row['mode'] != body.mode for row in active):
+                raise HTTPException(409, 'Ergänze das laufende Gespräch im selben Modus oder beende es zuerst.')
+            if len(active) >= 8:
+                raise HTTPException(409, 'Es warten bereits acht Beiträge. Bitte zuerst abarbeiten lassen.')
         delegated = {'id': user['id'], **({'device_id': user['device_id']} if user.get('device_id') else {})}
         from .code_materials import prepare
         destination = personal_owner(user)

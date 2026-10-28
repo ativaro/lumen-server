@@ -154,12 +154,27 @@ def start_turn(identity: UUID, body: Turn, user=Depends(principal)):
     return start(identity, body, user)
 
 
+class Conversation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    session_id: str = Field(pattern=r'^ses_[a-zA-Z0-9]+$')
+
+
+@router.post('/{identity}/runtime/turns/stop')
+def stop_turns(identity: UUID, body: Conversation, user=Depends(principal)):
+    from .jobs import cancel_in_transaction
+    with authorized(identity,user) as (db,_):
+        materials(db,identity,user,session=body.session_id)
+        rows=db.execute("SELECT t.id FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s AND n.session_id=%s AND t.state IN ('queued','running','waiting_approval')",(identity,body.session_id)).fetchall()
+        for row in rows:cancel_in_transaction(db,row['id'],user)
+        return {'cancelled':len(rows)}
+
+
 @router.get('/{identity}/runtime/turns')
 def turns(identity: UUID, offset: int = 0, user=Depends(principal)):
     if offset < 0:
         raise HTTPException(422, 'Ungültige Verlaufsposition.')
     with authorized(identity, user) as (db, _):
-        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created FROM code_native_turns n
+        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created,t.prompt FROM code_native_turns n
             JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s ORDER BY n.created DESC LIMIT 51 OFFSET %s''',
             (identity, offset)).fetchall()
         return dict(items=rows[:50], next=offset+50 if len(rows)>50 else None)

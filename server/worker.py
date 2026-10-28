@@ -570,7 +570,7 @@ PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t
                 AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
                   LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
                   WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
-                  AND sent.queued AND active.state IN ('queued','running')
+                  AND sent.queued AND active.state IN ('queued','running','waiting_approval')
                   AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
                 AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
                   LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
