@@ -165,7 +165,12 @@ def execute(task_id, generation=1):
             process(task, check, progress, respond)
             return
         with connection(task["actor_id"]) as db:
-            from .context import sources
+            from .context import sources, inherit_sources
+            from .jobs import history
+
+            previous = history(db, task["id"])[:-1] if task["kind"] == "assistant" else []
+            source_task_ids.extend(str(row["id"]) for row in previous)
+            inherit_sources(db, task, previous)
 
             rows = sources(db, task["context_ids"], destination=task["data_owner"])
             if task["kind"] == "summary" and not task["context_ids"]:
@@ -186,10 +191,6 @@ def execute(task_id, generation=1):
                 known = {row['id'] for row in rows}
                 rows += [dict(row, excerpt=row.get('excerpt', row['body'])[:1900]) for row in recalled if row['id'] not in known]
 
-            from .jobs import history
-
-            previous = history(db, task["id"])[:-1] if task["kind"] == "assistant" else []
-            source_task_ids.extend(str(row["id"]) for row in previous)
             from .context import text as attachment_text
 
             attachments = attachment_text(db, task["attachments"], destination=task["data_owner"],

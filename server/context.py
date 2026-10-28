@@ -263,6 +263,28 @@ def sources(db, identities, *, destination=None):
     return [{key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id")} for row in rows]
 
 
+def inherit_sources(db, task, previous):
+    """Keep conversation sources in this execution without rewriting request snapshots."""
+    if not previous:
+        return
+    identities = [row['id'] for row in previous]
+    rows = db.execute(
+        "SELECT attachments,context_ids FROM tasks WHERE id=ANY(%s::uuid[]) AND data_owner=%s "
+        "ORDER BY array_position(%s::uuid[],id)",
+        (identities, task['data_owner'], identities),
+    ).fetchall()
+    if len(rows) != len(identities):
+        raise HTTPException(403, 'Eine frühere Gesprächsquelle ist nicht mehr zugänglich.')
+    attachments = {}
+    context_ids = {}
+    for row in [*rows, task]:
+        for ref in row['attachments']:
+            attachments[(ref['kind'], str(ref['id']))] = ref
+        context_ids.update((str(identity), identity) for identity in row['context_ids'])
+    task['attachments'] = list(attachments.values())
+    task['context_ids'] = list(context_ids.values())
+
+
 def prepare(db, refs, *, destination=None):
     result = []
     total = 0
