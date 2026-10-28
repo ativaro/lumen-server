@@ -11,18 +11,22 @@ from urllib.parse import urlsplit, urlunsplit
 
 
 def command(payload):
-    if (set(payload)-{'operation','branch','base','expected_head','tree','message','remote','remote_head'} or payload.get('operation') not in ('inspect','branch','review','commit','remote','prepare_push','push')
+    if (set(payload)-{'operation','branch','base','expected_head','tree','message','remote','remote_head','provider','title','body'} or payload.get('operation') not in ('inspect','branch','review','commit','remote','prepare_push','push','pr_inspect','pr_create')
             or any(not isinstance(payload.get(k,''),str) or len(payload.get(k,''))>200 for k in ('branch','base'))
             or not isinstance(payload.get('expected_head',''),str)
             or not re.fullmatch(r'([0-9a-f]{40}|[0-9a-f]{64})?',payload.get('expected_head',''))):
         raise ValueError('Ungültige Git-Aktion.')
-    for field,limit in (('message',4000),('remote',2048)):
+    for field,limit in (('message',4000),('remote',2048),('provider',16),('title',300),('body',30000)):
         if not isinstance(payload.get(field,''),str) or len(payload.get(field,''))>limit or '\0' in payload.get(field,''):
             raise ValueError('Ungültige Git-Aktion.')
     for field in ('tree','remote_head'):
         if not isinstance(payload.get(field,''),str) or not re.fullmatch(r'([0-9a-f]{40}|[0-9a-f]{64})?',payload.get(field,'')):
             raise ValueError('Ungültige Git-Aktion.')
-    return shlex.join(['python3', '-I', '-c', Path(__file__).read_text(), json.dumps(payload)])
+    source = Path(__file__).read_text()
+    if payload['operation'].startswith('pr_'):
+        module = Path(__file__).with_name('code_pull_requests.py').read_text()
+        source = 'import sys, types\nm=types.ModuleType("code_pull_requests")\nexec('+repr(module)+',m.__dict__)\nsys.modules["code_pull_requests"]=m\n' + source
+    return shlex.join(['python3', '-I', '-c', source, json.dumps(payload)])
 
 
 def git(*args, optional=False, index=None, raw=False):
@@ -66,6 +70,12 @@ def info():
 
 def run(payload):
     operation = payload['operation']
+    if operation.startswith('pr_'):
+        if __package__:
+            from . import code_pull_requests
+        else:
+            import code_pull_requests
+        return code_pull_requests.run(payload, git, info())
     if operation == 'inspect':
         return info()
     if operation in ('review','commit'):

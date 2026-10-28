@@ -2999,3 +2999,5 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-delivery fieldset {border:0;padding:16px 0;display:grid;gap:16px;max-width:680px}
 .notification-delivery label {display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
 .notification-delivery select,.notification-delivery input {max-width:100%;min-height:44px}
+
+.cs-git-pr>a{display:block;margin-block:1rem;overflow-wrap:anywhere}.cs-git-pr blockquote{margin:1rem 0;padding:.75rem 1rem;border-inline-start:2px solid var(--accent)}.cs-git-pr blockquote p{white-space:pre-wrap}

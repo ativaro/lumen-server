@@ -2,9 +2,10 @@ import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
 
-export type GitDraft={branch:string;base:string;message?:string;remote?:string};
-type Operation='inspect'|'branch'|'review'|'commit'|'remote'|'prepare_push'|'push';
-type Report={available:boolean;remote?:string;push_remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean;tree?:string;diff?:string;diff_truncated?:boolean;author_name?:string;author_email?:string;committed?:boolean;pushed?:boolean;already_pushed?:boolean;push?:{remote:string;branch:string;head:string;remote_head:string}};
+export type GitDraft={branch:string;base:string;message?:string;remote?:string;provider?:string;prTitle?:string;prBody?:string};
+type Operation='inspect'|'branch'|'review'|'commit'|'remote'|'prepare_push'|'push'|'pr_inspect'|'pr_create';
+type PullRequest={number:number;url:string;state:string;title:string;head:string;base:string;created:boolean;feedback:{author:string;body:string;state:string}[]};
+type Report={available:boolean;pull_request?:PullRequest|null;remote?:string;push_remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean;tree?:string;diff?:string;diff_truncated?:boolean;author_name?:string;author_email?:string;committed?:boolean;pushed?:boolean;already_pushed?:boolean;push?:{remote:string;branch:string;head:string;remote_head:string}};
 export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:string;enabled:boolean;busy:boolean;perform:(action:()=>Promise<void>)=>Promise<void>;setup:()=>void;draft:GitDraft;change:(value:GitDraft)=>void}){
  const [report,setReport]=useState<Report|null>(null),[job,setJob]=useState(''),[error,setError]=useState('');
  const cancelled=useRef(false);
@@ -13,7 +14,7 @@ export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:str
   cancelled.current=false;
   setError('');
   const push=operation==='push'?report?.push:undefined;
-  const started=await api<{id:string}>(base+'/git',{operation,...draft,base:draft.base||report?.default_branch||report?.branch||'',branch:operation==='branch'?draft.branch:push?.branch||report?.branch||'',expected_head:push?.head||report?.head||'',tree:report?.tree||'',remote:operation==='remote'?draft.remote||'':push?.remote||'',remote_head:push?.remote_head||''});
+  const started=await api<{id:string}>(base+'/git',{operation,provider:draft.provider||'forgejo',title:draft.prTitle||'',body:draft.prBody||'',message:draft.message||'',base:draft.base||report?.default_branch||(operation.startsWith('pr_')?'main':report?.branch)||'',branch:operation==='branch'?draft.branch:push?.branch||report?.branch||'',expected_head:push?.head||report?.head||'',tree:report?.tree||'',remote:operation==='remote'?draft.remote||'':push?.remote||'',remote_head:push?.remote_head||''});
   setJob(started.id);let output='',offset=0;
   try {
    while(!cancelled.current){
@@ -27,6 +28,7 @@ export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:str
      if(typeof value.available!=='boolean'||value.available&&(!Array.isArray(value.branches)||value.branches.some((v:unknown)=>typeof v!=='string')||['head','remote','branch','default_branch'].some(k=>typeof value[k]!=='string')||typeof value.dirty!=='boolean'))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      if(value.push&&['remote','branch','head','remote_head'].some(k=>typeof value.push[k]!=='string'))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      if(['committed','pushed','already_pushed'].some(k=>value[k]!==undefined&&typeof value[k]!=='boolean')||value.tree!==undefined&&(typeof value.tree!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.tree)))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
+     if(value.pull_request&&(!Number.isInteger(value.pull_request.number)||typeof value.pull_request.url!=='string'||!value.pull_request.url.startsWith('https://')||!Array.isArray(value.pull_request.feedback)))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      setReport(value);
      if(operation==='branch')change({...draft,branch:'',base:''});
      if(operation==='commit')change({...draft,message:''});
@@ -54,6 +56,11 @@ export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:str
     {report.tree&&<section><h3>{tr('Prüffassung für den Commit')}</h3><pre className="cs-code">{report.diff||tr('Keine Dateiänderungen.')}</pre>{report.diff_truncated&&<p role="status">{tr('Die Diff-Anzeige ist gekürzt. Prüfe weitere Dateien vor dem Commit einzeln.')}</p>}<p className="cs-note">{tr('Autor')}: {report.author_name} &lt;{report.author_email}&gt;</p><form onSubmit={e=>{e.preventDefault();void perform(()=>run('commit'));}}><label>{tr('Commit-Nachricht')}<textarea disabled={busy} required maxLength={4000} value={draft.message||''} onChange={e=>change({...draft,message:e.target.value})}/></label><button className="primary" disabled={!enabled||busy||!draft.message?.trim()}>{tr('Geprüfte Änderungen committen')}</button></form></section>}
     {!report.dirty&&report.head&&!report.push&&<button className="primary" disabled={!enabled||busy||!report.push_remote||!!report.credentials_in_url} onClick={()=>void perform(()=>run('prepare_push'))}>{tr('Push vorbereiten')}</button>}
     {report.push&&<section className="cs-git-confirm"><h3>{tr('Commit an den Git-Server übertragen')}</h3><p>{report.push.remote}</p><p><strong>{report.push.branch}</strong> · <code>{report.push.head}</code></p><button className="primary" disabled={!enabled||busy} onClick={()=>void perform(()=>run('push'))}>{tr('Diesen Commit pushen')}</button></section>}
+    {!report.dirty&&report.head&&report.push_remote&&<section className="cs-git-pr"><h3>{tr('Pull Request')}</h3>
+     <label>{tr('Zielbranch')}<input disabled={busy} value={draft.base||report.default_branch?.replace(/^origin\//,'')||'main'} onChange={e=>change({...draft,base:e.target.value})}/></label>
+     <button disabled={!enabled||busy} onClick={()=>void perform(()=>run('pr_inspect'))}>{tr('Pull Request & Feedback aktualisieren')}</button>
+     {report.pull_request?<><a href={report.pull_request.url} target="_blank" rel="noreferrer">#{report.pull_request.number} · {report.pull_request.title}</a><p>{report.pull_request.state} · <code>{report.pull_request.head}</code></p>{report.pull_request.feedback.map((row,index)=><blockquote key={index}><strong>{row.author} · {row.state}</strong><p className="preserve-lines">{row.body}</p></blockquote>)}</>:<form onSubmit={e=>{e.preventDefault();void perform(()=>run('pr_create'));}}><label>{tr('Pull-Request-Titel')}<input required maxLength={300} disabled={busy} value={draft.prTitle||''} onChange={e=>change({...draft,prTitle:e.target.value})}/></label><label>{tr('Beschreibung')}<textarea maxLength={30000} disabled={busy} value={draft.prBody||''} onChange={e=>change({...draft,prBody:e.target.value})}/></label><p className="cs-note">{tr('Erstellt einen Pull Request auf deinem Git-Server. Der Branch muss bereits gepusht sein. Es wird nichts zusammengeführt.')}</p><button className="primary" disabled={!enabled||busy||!draft.prTitle?.trim()}>{tr('Pull Request erstellen')}</button></form>}
+    </section>}
    </>}
   </>}
  </section>;

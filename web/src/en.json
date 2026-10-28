@@ -5242,5 +5242,10 @@
   "Git · Commit erstellen": "Git · Create commit",
   "Git · Push-Ziel festlegen": "Git · Set push destination",
   "Git · Push vorbereiten": "Git · Prepare push",
-  "Git · Push ausführen": "Git · Push"
+  "Git · Push ausführen": "Git · Push",
+  "Zielbranch": "Target branch",
+  "Pull Request & Feedback aktualisieren": "Refresh pull request & feedback",
+  "Pull-Request-Titel": "Pull request title",
+  "Pull Request erstellen": "Create pull request",
+  "Erstellt einen Pull Request auf deinem Git-Server. Der Branch muss bereits gepusht sein. Es wird nichts zusammengeführt.": "Creates a pull request on your Git server. Push the branch first. This does not merge anything."
 }

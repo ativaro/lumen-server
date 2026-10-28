@@ -21,6 +21,8 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/git')){const body=JSON.parse(String(init.body));if(body.operation==='branch')gitReport={...gitReport,branch:body.branch};
   if(body.operation==='review')gitReport={...gitReport,tree:'b'.repeat(40),diff:'diff --git a/main.ts b/main.ts\n-const value = 1;\n+const value = 2;\n',diff_truncated:false,author_name:'Lumen',author_email:'code@lumen.invalid'};
   if(body.operation==='commit'){delete gitReport.tree;delete gitReport.diff;gitReport={...gitReport,head:'c'.repeat(40),dirty:false,committed:true};}
+  if(body.operation==='pr_inspect')gitReport={...gitReport,pull_request:gitReport.pull_request||null};
+  if(body.operation==='pr_create')gitReport={...gitReport,pull_request:{number:1,url:'https://git.example.invalid/demo/app/pulls/1',state:'open',title:body.title,head:gitReport.head,base:body.base,created:true,feedback:[{author:'reviewer',body:'Bitte den Randfall ergänzen.',state:'comment'}]}};
   if(body.operation==='remote')gitReport={...gitReport,push_remote:body.remote};
   if(body.operation==='prepare_push')gitReport={...gitReport,push:{remote:gitReport.push_remote,branch:gitReport.branch,head:gitReport.head,remote_head:''}};
   if(body.operation==='push'){delete gitReport.push;gitReport={...gitReport,pushed:true};}

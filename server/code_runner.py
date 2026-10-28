@@ -456,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
             payload=json.loads(b''.join(self.chunks()))
             title={'inspect':'Git · Repository prüfen','branch':'Git · Arbeitsbranch erstellen',
                    'review':'Git · Änderungen prüfen','commit':'Git · Commit erstellen',
-                   'remote':'Git · Push-Ziel festlegen','prepare_push':'Git · Push vorbereiten','push':'Git · Push ausführen'}.get(payload.get('operation'),'Git')
+                   'remote':'Git · Push-Ziel festlegen','prepare_push':'Git · Push vorbereiten','push':'Git · Push ausführen','pr_inspect':'Git · Pull Request prüfen','pr_create':'Git · Pull Request erstellen'}.get(payload.get('operation'),'Git')
             return self.json(200,dict(id=self.server.projects.run(repo,code_git_actions.command(payload),title=title)))
         if action=='execution-check' and self.command=='POST':
             payload=json.loads(b''.join(self.chunks()))
