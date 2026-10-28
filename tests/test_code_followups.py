@@ -76,3 +76,11 @@ def test_parallel_project_count_is_bounded(isolated_database,monkeypatch):
             client.post(base+'/create',json={'entry_revision':1})
         response=client.post(base+'/turns',json=dict(entry_revision=1,prompt='Independent work',mode='build',session_id='ses_test',idempotency_key=str(uuid4())))
         assert response.status_code==(200 if number<4 else 409),response.text
+
+
+def test_configured_model_supplies_provider_when_optional_field_is_absent(isolated_database,monkeypatch):
+    client,user,entry,base=prepared(monkeypatch)
+    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test'})
+    response=client.post(base+'/turns',json=dict(entry_revision=1,prompt='Continue',mode='build',session_id='ses_test',idempotency_key=str(uuid4())))
+    assert response.status_code==200,response.text
+    assert client.get(base+'/models').json()['provider']=='synthetic'

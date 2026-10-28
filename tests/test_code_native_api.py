@@ -12,6 +12,16 @@ pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_RUNTIME_TOKEN'), reaso
 
 
 @pytest.fixture(autouse=True)
+def explicit_test_models(monkeypatch):
+    from server import engine
+    load=engine.load_config
+    def configured(user):
+        return load(user) or {'provider':'opencode','model':'opencode/fixture'}
+    monkeypatch.setattr(engine,'load_config',configured)
+    monkeypatch.setattr(engine,'models',lambda user: [{'id':configured(user['id'])['model'],'name':'Synthetic test model'}])
+
+
+@pytest.fixture(autouse=True)
 def stop_disposable_project_processes(isolated_database):
     yield
     from server.code_runtime_client import client

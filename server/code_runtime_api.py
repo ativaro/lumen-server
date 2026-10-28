@@ -108,7 +108,7 @@ def project_models(identity: UUID, user=Depends(principal)):
     from .engine import load_config, models
     with authorized(identity,user,lock=False):pass
     config=load_config(user['id'])
-    provider=config.get('provider','opencode')
+    provider=config.get('provider') or (config.get('model') or 'opencode/').split('/',1)[0]
     items=[row for row in models(user=user) if row['id'].split('/',1)[0]==provider]
     with authorized(identity,user,lock=False):
         return {'selected':config.get('model',''),'provider':provider,'items':items}
