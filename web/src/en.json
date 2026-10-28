@@ -5183,5 +5183,21 @@
   "Auf Lumen Desktop kannst du die App auch im eigenen Browserbereich öffnen.": "On Lumen Desktop you can also open the app in its separate browser view.",
   "Eine neue Lumen-Version ist verfügbar. Dein Code-Entwurf bleibt beim Aktualisieren erhalten.": "A new Lumen version is available. Your code draft will be kept when updating.",
   "Dein Entwurf konnte nicht gesichert werden. Bitte kopiere den Text und speichere offene Dateiänderungen vor dem Neuladen.": "Your draft could not be retained. Copy your text and save any file changes before reloading.",
-  "Jetzt aktualisieren": "Update now"
+  "Jetzt aktualisieren": "Update now",
+  "Freigegebener Buildrechner": "Approved build machine",
+  "Verbindung wird geprüft …": "Checking connection …",
+  "Verbindung und Werkzeuge prüfen": "Check connection and tools",
+  "Der Buildrechner ist bereit.": "The build machine is ready.",
+  "Der Buildrechner ist noch nicht bereit.": "The build machine is not ready yet.",
+  "Verfügbare Werkzeuge": "Available tools",
+  "Freier Speicher": "Free storage",
+  "Dieses Ziel für das Projekt verwenden": "Use this target for the project",
+  "Erfüllt": "Passed",
+  "Fehlt": "Missing",
+  "Python 3.11 oder neuer": "Python 3.11 or newer",
+  "Shell verfügbar": "Shell available",
+  "Buildordner vorhanden": "Build directory exists",
+  "Buildordner gehört dem SSH-Konto": "SSH account owns the build directory",
+  "Buildordner ist privat": "Build directory is private",
+  "Buildordner ist beschreibbar": "Build directory is writable"
 }

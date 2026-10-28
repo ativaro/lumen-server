@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
+import shlex
 import signal
 import socket
 import struct
@@ -69,6 +71,75 @@ def arguments(target):
     return ['-T', '-F', target['config'], '-oBatchMode=yes', '-oStrictHostKeyChecking=yes',
             '-oForwardAgent=no', '-oClearAllForwardings=yes', '-oPermitLocalCommand=no',
             '-oConnectTimeout=15', '-oServerAliveInterval=10', '-oServerAliveCountMax=3', '--', target['host']]
+
+
+def probe(owner, identity):
+    """Readiness only: no project code, file writes or credential output."""
+    target = targets(owner).get(identity)
+    if target is None:
+        raise ValueError('Dieses SSH-Ziel ist für dein Konto nicht freigegeben.')
+    script = '''import json,os,shutil,stat,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+try:
+ s=p.stat()
+ checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=p.is_dir() and not p.is_symlink(),owner=s.st_uid==os.getuid(),private=stat.S_IMODE(s.st_mode)&0o077==0,writable=os.access(p,os.W_OK))
+ free=shutil.disk_usage(p).free
+except OSError:
+ checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=False,owner=False,private=False,writable=False)
+ free=0
+print(json.dumps(dict(checks=checks,free_bytes=free,tools=[n for n in ('python3','git','node','npm','pnpm','cargo','go','java','dotnet') if shutil.which(n)])))
+'''
+    command = 'python3 -c ' + shlex.quote(script) + ' ' + shlex.quote(target['root'])
+    output = bytearray()
+    with subprocess.Popen(['ssh', *arguments(target), command], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env={'PATH': os.defpath, 'HOME': '/nonexistent', 'LC_ALL': 'C'}) as child:
+        try:
+            deadline = time.monotonic() + 20
+            with selectors.DefaultSelector() as poll:
+                poll.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError('Die SSH-Prüfung hat zu lange gedauert. Prüfe die Verbindung.')
+                    if not poll.select(remaining):
+                        continue
+                    part = os.read(child.stdout.fileno(), 4096)
+                    if not part:
+                        break
+                    output.extend(part)
+                    if len(output) > 16384:
+                        raise ValueError('Das SSH-Ziel hat keine gültige Prüfantwort gesendet.')
+                try:
+                    code = child.wait(timeout=max(.1, deadline-time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    raise ValueError('Die SSH-Prüfung hat zu lange gedauert. Prüfe die Verbindung.') from None
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    if targets(owner).get(identity) != target:
+        raise ValueError('Die Freigabe des SSH-Ziels wurde während der Prüfung geändert.')
+    if code:
+        message = output.decode('utf-8', errors='replace')
+        if 'Host key verification failed' in message or 'REMOTE HOST IDENTIFICATION HAS CHANGED' in message:
+            raise ValueError('Der SSH-Hostschlüssel fehlt oder stimmt nicht überein. Lass ihn unabhängig prüfen.')
+        if 'Permission denied' in message:
+            raise ValueError('Der SSH-Zugang wurde abgelehnt. Prüfe das freigegebene Konto und seinen Schlüssel.')
+        raise ValueError('Die Verbindung oder Python-Prüfung ist fehlgeschlagen. Prüfe das SSH-Ziel und Python 3.11.')
+    try:
+        result = json.loads(output)
+        expected = {'python', 'shell', 'directory', 'owner', 'private', 'writable'}
+        if set(result['checks']) != expected or any(type(v) is not bool for v in result['checks'].values()):
+            raise ValueError()
+        if type(result['free_bytes']) is not int or result['free_bytes'] < 0:
+            raise ValueError()
+        if not isinstance(result['tools'], list) or any(v not in ('python3','git','node','npm','pnpm','cargo','go','java','dotnet') for v in result['tools']):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError('Das SSH-Ziel hat keine gültige Prüfantwort gesendet.') from None
+    return dict(target=identity, ready=all(result['checks'].values()), **result)
 
 
 def serve(repo, scope, mode, token, controller_token):

@@ -72,6 +72,13 @@ def execution(identity: UUID, body: Execution, user=Depends(principal)):
         return runtime(user['id'],identity,'POST','execution',body.model_dump())
 
 
+@router.post('/{identity}/runtime/execution/check')
+def check_execution(identity: UUID, body: Execution, user=Depends(principal)):
+    with authorized(identity,user,kinds=('code','app'),lock=False):pass
+    result=runtime(user['id'],identity,'POST','execution-check',{'target':body.target})
+    with authorized(identity,user,kinds=('code','app'),lock=False):return result
+
+
 @router.get('/{identity}/runtime/info')
 def info(identity: UUID, user=Depends(principal)):
     with authorized(identity, user, kinds=('code','app')) as (_, entry):

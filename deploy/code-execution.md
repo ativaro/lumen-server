@@ -39,6 +39,11 @@ für seine gleichzeitig geöffneten Engines; keine dynamischen Projektcontainer.
 
 Ein Code-Projekt kann unter **Build & Test** ein freigegebenes SSH-Ziel auswählen.
 Normale OpenCode-Shellbefehle und die Prozessansicht verwenden dasselbe Ziel.
+Die Einrichtungsansicht prüft ein bereits freigegebenes Ziel über echtes SSH: Python,
+Shell, Eigentümer/Rechte des Buildordners, freien Speicher und vorhandene Werkzeuge.
+Die Prüfung schreibt keine Projektdateien und ändert das gewählte Ziel erst nach
+„Dieses Ziel für das Projekt verwenden“. Ein erfolgreicher Test ist eine Momentaufnahme;
+der aktuelle Zugriff und der Hostschlüssel werden bei jeder weiteren Verbindung erneut geprüft.
 Die eingeschränkte OpenCode-Engine bleibt auf Lumen Server. Planung liest die lokale Projektkopie;
 Remote-Shellbefehle sind im Planmodus gesperrt. Ein nicht erreichbares oder
 widerrufenes Ziel erzeugt einen Fehler, keinen lokalen Ersatzlauf.

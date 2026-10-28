@@ -451,6 +451,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404, dict(detail='Projekt nicht gefunden.'))
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
+        if action=='execution-check' and self.command=='POST':
+            payload=json.loads(b''.join(self.chunks()))
+            if set(payload)!={'target'} or not isinstance(payload['target'],str):
+                raise HTTPException(422,'Bitte ein freigegebenes SSH-Ziel auswählen.')
+            return self.json(200,code_ssh.probe(repo.root.parent.name,payload['target']))
         if action=='execution' and self.command in ('GET','POST'):
             payload=json.loads(b''.join(self.chunks()) or b'{}') if self.command=='POST' else {}
             if set(payload)-{'target','mcp'}:raise HTTPException(422,'Ungültiges Ausführungsziel.')

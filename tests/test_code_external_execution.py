@@ -210,6 +210,36 @@ def shell(repo, command, *, cancel=False):
     return process.returncode, output
 
 
+def test_real_ssh_readiness_has_no_project_or_key_output(ssh_target):
+    result = code_ssh.probe(ssh_target.root.parent.name, 'builder')
+    assert result['ready'] is True
+    assert all(result['checks'].values())
+    assert result['free_bytes'] > 0
+    assert 'python3' in result['tools']
+    assert 'PRIVATE KEY' not in json.dumps(result)
+    assert list((ssh_target.root.parents[1] / 'remote').iterdir()) == []
+
+
+def test_real_ssh_readiness_reports_nonprivate_build_folder(ssh_target):
+    (ssh_target.root.parents[1] / 'remote').chmod(0o755)
+    result = code_ssh.probe(ssh_target.root.parent.name, 'builder')
+    assert result['ready'] is False
+    assert result['checks']['private'] is False
+
+
+def test_ssh_readiness_never_connects_to_another_owners_target(tmp_path, monkeypatch):
+    project(tmp_path, monkeypatch)
+    with patch('server.code_ssh.subprocess.Popen', side_effect=AssertionError('Network access')):
+        with pytest.raises(ValueError, match='nicht freigegeben'):
+            code_ssh.probe(str(uuid4()), 'builder')
+
+
+def test_real_ssh_readiness_rejects_unknown_host_key(ssh_target):
+    (ssh_target.root.parents[1] / 'known_hosts').write_text('')
+    with pytest.raises(ValueError, match='Hostschlüssel'):
+        code_ssh.probe(ssh_target.root.parent.name, 'builder')
+
+
 def test_real_ssh_command_failure_artifacts_and_follow_up(ssh_target):
     repo = ssh_target
     (repo.working / "input").write_text("original")

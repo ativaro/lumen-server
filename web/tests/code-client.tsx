@@ -12,13 +12,14 @@ if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(location.origin))throw Error('Local synth
 const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Client-Aktualisierung prüfen',description:'Synthetische Prüfung',definition:{},revision:1} as Entry;
 const session={id:'ses_fixture',title:'Bestehendes Gespräch',time:{created:1,updated:1}};
 const original=window.fetch.bind(window);
-let sent=0,serverMode='build';
+let sent=0,serverMode='build',target='';
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname;
  if(!path.startsWith('/api/'))return original(input,init);
  if(path==='/api/code-library')return Response.json({items:[entry],next:null});
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:serverMode});
- if(path.endsWith('/runtime/execution'))return Response.json({target:'',available:false,items:[]});
+ if(path.endsWith('/runtime/execution/check'))return Response.json({target:'builder',ready:true,checks:{python:true,shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:34359738368,tools:['python3','git','node','npm']});
+ if(path.endsWith('/runtime/execution')){if(init.method==='POST')target=JSON.parse(String(init.body)).target;return Response.json({target,available:!!target,items:[{id:'builder',title:'Prüfrechner',kind:'ssh'}]});}
  if(path.endsWith('/runtime/open'))return Response.json({ready:true});
  if(path.endsWith('/engine/session'))return Response.json([session]);
  if(path.endsWith('/message'))return Response.json([{info:{id:'msg_fixture',role:'assistant',time:{created:1}},parts:[{id:'part_fixture',type:'text',text:'Das bestehende Gespräch bleibt erhalten.'}]}]);
