@@ -1,6 +1,7 @@
 """Internal ownership value; never a selectable container or public request target."""
 from typing import NamedTuple
 from uuid import UUID
+from functools import lru_cache
 
 from psycopg.types.composite import CompositeInfo, register_composite
 
@@ -27,6 +28,20 @@ def parse_owner(value: str) -> DataOwner:
     return owner
 
 
+@lru_cache(maxsize=16)
+def _owner_type(name, oid, array_oid, regtype, fields, types):
+    return CompositeInfo(name, oid, array_oid, regtype=regtype,
+                         field_names=fields, field_types=types)
+
+
+def _make_owner(values, info):
+    return DataOwner(*values)
+
+
+def _owner_values(value, info):
+    return value
+
+
 def register_owner(connection, *, required=True, type_name='public.lumen_data_owner'):
     info = CompositeInfo.fetch(connection, type_name)
     if info is None:
@@ -36,5 +51,9 @@ def register_owner(connection, *, required=True, type_name='public.lumen_data_ow
     uuid_oid = connection.adapters.types['uuid'].oid
     if tuple(info.field_names) != ('user_id', 'project_id') or tuple(info.field_types) != (uuid_oid, uuid_oid):
         raise ValueError('Unexpected ownership database type.')
-    register_composite(info, context=connection, factory=DataOwner)
+    # Psycopg retains generated adapters by type-info and callback identity.
+    info = _owner_type(info.name, info.oid, info.array_oid, info.regtype,
+                       tuple(info.field_names), tuple(info.field_types))
+    register_composite(info, context=connection, factory=DataOwner,
+                       make_object=_make_owner, make_sequence=_owner_values)
     return info

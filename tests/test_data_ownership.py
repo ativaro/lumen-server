@@ -13,6 +13,32 @@ import pytest
 from server.data_ownership import DataOwner, parse_owner, register_owner
 
 
+def test_owner_adapters_are_reused_across_connections(monkeypatch):
+    from psycopg import adapters
+    from psycopg.adapt import AdaptersMap, PyFormat
+    from psycopg.pq import Format
+    from psycopg.types.composite import CompositeInfo
+
+    oid = 610001
+    monkeypatch.setattr(CompositeInfo, 'fetch', lambda *args: CompositeInfo(
+        'lumen_data_owner', oid, oid + 1,
+        field_names=('user_id', 'project_id'), field_types=(2950, 2950)))
+    registered = []
+    for _ in range(30):
+        db = SimpleNamespace(adapters=AdaptersMap(adapters))
+        register_owner(db)
+        registered.append((db.adapters.get_loader(oid, Format.TEXT),
+                           db.adapters.get_loader(oid, Format.BINARY),
+                           db.adapters.get_dumper(DataOwner, PyFormat.TEXT),
+                           db.adapters.get_dumper(DataOwner, PyFormat.BINARY)))
+    assert all(value == registered[0] for value in registered)
+    oid += 2
+    other = SimpleNamespace(adapters=AdaptersMap(adapters))
+    register_owner(other)
+    assert other.adapters.get_loader(oid, Format.TEXT) is not registered[0][0]
+    assert adapters.types.get(610001) is None
+
+
 DDL = '''
 CREATE SCHEMA {ns};
 CREATE TYPE {ns}.lumen_data_owner AS (user_id uuid, project_id uuid);
