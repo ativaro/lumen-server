@@ -18,6 +18,11 @@ async page=>{
  await frame.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Inbox',exact:true}).click();
  await frame.getByRole('heading',{name:'Inbox',exact:true}).waitFor();
  if(!await frame.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Inbox',exact:true}).isVisible())throw Error('Active Inbox hidden');
+ await page.getByLabel('Fensterbreite').selectOption('2560');
+ for(const name of ['Inbox','Audio Studio']){
+  await frame.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name,exact:true}).click();
+  await page.waitForFunction(label=>{const row=JSON.parse(document.querySelector('#geometry').textContent||'{}');return row.heading===label&&row.contentWidth===2560;},name);
+ }
  if(errors.length)throw Error(errors.join('\n'));
  return {passed:true,results,inboxViaOverflow:true,errors};
 }

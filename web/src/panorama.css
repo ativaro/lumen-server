@@ -8,7 +8,7 @@
 .panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
 /* Collection apps use the browser window; reading and dialog widths stay local. */
-.panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects]) .content { max-width: none; }
+.panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects], [data-page=inbox], [data-page=media]) .content { max-width: none; }
 @media (min-width: 1101px) {
   .panorama:not(.embedded-app)[data-page=photos] .photos-layout.has-selection { grid-template-columns: minmax(0, 1fr) minmax(270px, min(34%, 420px)); }
 }
