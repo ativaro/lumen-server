@@ -42,7 +42,7 @@ async page=>{
  const file=page.getByRole('textbox',{name:'Datei bearbeiten: index.html',exact:true});
  await file.fill('Ungespeicherter Datei-Entwurf');
  await page.getByRole('button',{name:'Arbeitsansicht schließen',exact:true}).last().click();
- assert(await toggle.evaluate(node=>node===document.activeElement),'Close restores focus');
+ await page.waitForFunction(()=>document.activeElement?.id==='cs-output-toggle');
  assert(await input.inputValue()===('Ein längerer Entwurf bleibt erhalten.\n').repeat(30),'Composer draft lost');
  assert(Math.abs(await log.evaluate(node=>node.scrollTop)-position)<3,'Reading position lost');
  await toggle.click();assert(await file.inputValue()==='Ungespeicherter Datei-Entwurf','File draft lost');

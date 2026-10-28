@@ -2,6 +2,7 @@ import {useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {CodeProject,type CodeDraft} from '../src/code-project';
 import {CodeChat,type CodeMessage} from '../src/code-chat';
+import {PublishedCodeApp} from '../src/code-app-use';
 import type {Entry} from '../src/code-library';
 import {LanguageSwitch,useLanguage} from '../src/i18n';
 import '@fontsource/dm-sans/latin.css';
@@ -33,6 +34,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{python:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
  if(path.endsWith('/runtime/open'))return Response.json({ready:true});
+ if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});
  if(path.endsWith('/engine/session'))return Response.json(method==='POST'?session:[session]);
  if(path.endsWith('/message')){if(failures){failures--;return Response.json({detail:'Simulierte Verbindungsunterbrechung'},{status:503});}return Response.json(messages);}
  if(path.endsWith('/engine/permission'))return Response.json([]);
@@ -73,4 +75,9 @@ function ActivityFixture(){
  const messages:CodeMessage[]=[{info:{id:'user',role:'user',time:{created:1}},parts:[{id:'prompt',type:'text',text:'Bitte verbessere Vier gewinnt.'}]},{info:{id:'assistant',role:'assistant',parentID:'user',time:{created:2}},parts:phase==='reasoning'?[{id:'reason_only',type:'reasoning',text:'INTERNAL_REASONING_FIXTURE'}]:[{id:'commentary',type:'text',text:'Ich ergänze die Spielregeln und prüfe die geänderten Dateien.'},...steps]},{info:{id:'final',role:'assistant',parentID:'user',time:{created:3,completed:phase==='complete'?4:undefined}},parts:phase==='complete'?[{id:'answer',type:'text',text:'Die Spielregeln sind ergänzt. Externe Tests wurden nicht ausgeführt.'}]:[]}];
  return <main style={{padding:24,height:'100dvh',display:'flex',flexDirection:'column'}}><header className="inline-actions" style={{marginBottom:24}}><select aria-label="Aktivitätsfall" value={phase} onChange={e=>setPhase(e.target.value)}>{['running','complete','cancelled','error','reasoning'].map(value=><option key={value}>{value}</option>)}</select><select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(value=><option key={value}>{value}</option>)}</select><LanguageSwitch/></header><div className="cs-studio" style={{display:'flex',flex:1,minHeight:0}}><CodeChat messages={messages} sent={null} working={phase==='running'||phase==='reasoning'} waiting={false} state={phase==='complete'?'completed':phase==='error'?'failed':phase==='reasoning'?'running':phase} children={null}/></div></main>;
 }
-createRoot(document.getElementById('root')!).render(new URLSearchParams(location.search).has('activity')?<ActivityFixture/>:<Fixture/>);
+function SavedAppFixture(){
+ useLanguage();
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:24}}><label>Theme <select aria-label="Theme" onChange={event=>document.documentElement.dataset.theme=event.target.value}>{['graphite','glass','atelier','midnight'].map(value=><option key={value}>{value}</option>)}</select></label><LanguageSwitch/></header><PublishedCodeApp entry={{...entry,kind:'app',title:'4 gewinnt',definition:{code_entry:entry.id}}} back={()=>{}} openCode={()=>{}}/></main>;
+}
+const params=new URLSearchParams(location.search);
+createRoot(document.getElementById('root')!).render(params.has('preview-content')?<main><h1>Synthetische App-Vorschau</h1></main>:params.has('saved-app')?<SavedAppFixture/>:params.has('activity')?<ActivityFixture/>:<Fixture/>);
