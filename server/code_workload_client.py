@@ -28,7 +28,7 @@ class Process:
             try:value=request(self.box,'GET','/jobs/'+self.identity+query)
             except HTTPError as error:
                 if error.code not in (404,410):raise
-                error.close();self.code=0;return self.code
+                error.close();self.code=125;return self.code
             self.more=value['more'];self.offset=value['offset']
             if self.log is not None:
                 if value['skipped']:self.log.write(b'[Older process output rotated by the storage budget.]\n')
@@ -43,7 +43,7 @@ class Process:
         try:request(self.box,'DELETE','/jobs/'+self.identity)
         except HTTPError as error:
             if error.code not in (404,410):raise
-            error.close();self.code=0
+            error.close();self.code=125
 
     kill=terminate
 

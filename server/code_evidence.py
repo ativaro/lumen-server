@@ -20,9 +20,9 @@ def save(path, value):
     temporary.replace(path)
 
 
-def read(path):
+def read(path, limit=16384):
     try:
-        if Path(path).stat().st_size>16384:return None
+        if Path(path).stat().st_size>limit:return None
         value=json.loads(Path(path).read_text())
         return value if isinstance(value,dict) else None
     except (OSError,ValueError):return None

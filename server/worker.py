@@ -479,6 +479,15 @@ def recover_expired(db):
     rows = db.execute("""UPDATE tasks SET state='interrupted',
       error='Ausführung unterbrochen. Ergebnis prüfen und bei Bedarf neu starten.',revision=revision+1
       WHERE state IN ('running','device_running','pause_requested') AND lease_until<now() RETURNING id,data_owner,kind""").fetchall()
+    if rows:
+        stopped=db.execute("""UPDATE tasks t SET state='interrupted',
+            error='Vorheriger Code-Beitrag unterbrochen. Prüfe den Stand vor einer ausdrücklichen Fortsetzung.',
+            revision=t.revision+1,updated=now() FROM code_native_turns pending
+            WHERE pending.task_id=t.id AND t.state='queued' AND EXISTS(
+                SELECT 1 FROM code_native_turns previous WHERE previous.task_id=ANY(%s)
+                AND previous.entry_id=pending.entry_id AND previous.session_id=pending.session_id)
+            RETURNING t.id,t.data_owner""",([row['id'] for row in rows],)).fetchall()
+        for pending in stopped:event(db,pending['data_owner'],'task.changed',{'id':str(pending['id'])})
     for row in rows:
         if row["kind"] == "photo_edit":
             from .photo_edits import cleanup

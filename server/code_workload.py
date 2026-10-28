@@ -17,6 +17,18 @@ except ImportError:
     import code_evidence
 
 
+class RecordedProcess:
+    def __init__(self, code):self.code=code
+    def poll(self):return self.code
+    def terminate(self):pass
+    def wait(self, timeout=None):return self.code
+
+
+class FinishedPump:
+    def is_alive(self):return False
+    def join(self):pass
+
+
 class Jobs:
     def __init__(self, *, settings, launch):
         self.settings = settings
@@ -26,9 +38,25 @@ class Jobs:
         self.policy=json.loads(self.settings['LUMEN_CODE_WORKLOAD_POLICY'])
         self.logs=Path(self.settings['LUMEN_CODE_LOG_DIRECTORY'])
         self.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for path in self.logs.glob('*.job.json'):
+            identity=path.name.removesuffix('.job.json')
+            if len(identity)!=32 or any(c not in '0123456789abcdef' for c in identity) or path.is_symlink():continue
+            saved=code_evidence.read(path,limit=1024*1024)
+            log=self.logs/(identity+'.log')
+            if not saved or not log.is_file() or log.is_symlink() or not isinstance(saved.get('command'),str):continue
+            proof_path=self.logs/(identity+'.receipt.json')
+            proof=code_evidence.read(proof_path) or {}
+            code=proof.get('exit_code') if proof.get('state')=='complete' and type(proof.get('exit_code')) is int else 125
+            if code==125 and proof.get('state')!='complete':
+                code_evidence.save(proof_path,{**proof,'state':'interrupted'})
+            size=log.stat().st_size
+            self.items[identity]=dict(command=saved['command'],title=saved.get('title'),process=RecordedProcess(code),path=log,
+                stream=False,stored=size,total=size,base=0,metadata=len(json.dumps(saved).encode())+1024,exposed=saved.get('exposed',False),pump=FinishedPump())
         self.output=Output(self.logs,self.settings.get('LUMEN_CODE_LOG_BYTES','16777216'),self.items,self.lock)
+        self.output.metadata=sum(item['metadata'] for item in self.items.values())
+        self.output.room(0)
 
-    def start(self, command, directory, *, stream=False, exposed=False):
+    def start(self, command, directory, *, stream=False, exposed=False, title=None):
         root = Path(self.settings['LUMEN_CODE_DIRECTORY']).resolve(strict=True)
         cwd = Path(directory).resolve(strict=True)
         if not cwd.is_relative_to(root):raise ValueError('Foreign command directory')
@@ -39,15 +67,17 @@ class Jobs:
         env = dict(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
             LUMEN_CODE_DIRECTORY=str(root), LUMEN_CODE_MODE=self.settings['LUMEN_CODE_MODE'],
             LUMEN_CODE_PORTS=json.dumps(ports), LUMEN_CODE_CONNECT_PORTS=json.dumps(connect), PORT=str(ports['PORT']),LUMEN_CODE_RECEIPT=str(self.logs/(identity+'.receipt.json')))
-        metadata=len(command.encode())+1024
+        record=dict(command=command,exposed=exposed,title=title)
+        metadata=len(json.dumps(record).encode())+1024
         self.output.reserve(metadata)
         with self.lock:
             path=path.with_suffix('.log');path.touch(mode=0o600)
+            code_evidence.save(self.logs/(identity+'.job.json'),record)
             try:
                 process=self.launch(command,cwd,env,stream)
             except BaseException:
-                self.output.metadata-=metadata;path.unlink(missing_ok=True);raise
-            self.items[identity]=dict(command=command,process=process,path=path,stream=stream,
+                self.output.metadata-=metadata;path.unlink(missing_ok=True);path.with_suffix('.job.json').unlink(missing_ok=True);raise
+            self.items[identity]=dict(command=command,title=title,process=process,path=path,stream=stream,
                 stored=0,total=0,base=0,metadata=metadata,exposed=exposed)
             pipe=process.stderr if stream else process.stdout
             pump=threading.Thread(target=self.output.pump,args=(identity,pipe),daemon=True)
@@ -109,10 +139,10 @@ class Handler(BaseHTTPRequestHandler):
             elif parts == ['health']:value = dict(ready=True)
             elif parts==['jobs'] and self.command=='GET':
                 with self.server.jobs.lock:
-                    value=dict(items=[dict(id=identity,command=v['command'],exit_code=v['process'].poll(),evidence=code_evidence.read(v['path'].with_suffix('.receipt.json'))) for identity,v in self.server.jobs.items.items() ])
+                    value=dict(items=[dict(id=identity,command=v['title'] or v['command'],title=v['title'],exit_code=v['process'].poll(),evidence=code_evidence.read(v['path'].with_suffix('.receipt.json'))) for identity,v in self.server.jobs.items.items() ])
             elif parts == ['jobs'] and self.command == 'POST':
                 payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                identity = self.server.jobs.start(payload['command'],payload['directory'],exposed=trusted)
+                identity = self.server.jobs.start(payload['command'],payload['directory'],exposed=trusted,title=payload.get('title') if trusted else None)
                 value = dict(id=identity)
             elif len(parts)==2 and parts[0]=='jobs' and parts[1] in self.server.jobs.items:
                 identity=parts[1];job=self.server.jobs.items[identity]

@@ -65,3 +65,14 @@ def test_model_is_bound_per_submission_and_foreign_provider_is_rejected(isolated
     models=client.get(base+'/models').json()
     assert models['selected']=='synthetic/test'
     assert {v['id'] for v in models['items']}=={'synthetic/test','synthetic/alternative'}
+
+
+def test_parallel_project_count_is_bounded(isolated_database,monkeypatch):
+    client,user,entry,base=prepared(monkeypatch)
+    for number in range(5):
+        if number:
+            entry=client.post('/api/code-library',json={'kind':'code','title':str(number)}).json()
+            base='/api/code-library/'+entry['id']+'/runtime'
+            client.post(base+'/create',json={'entry_revision':1})
+        response=client.post(base+'/turns',json=dict(entry_revision=1,prompt='Independent work',mode='build',session_id='ses_test',idempotency_key=str(uuid4())))
+        assert response.status_code==(200 if number<4 else 409),response.text

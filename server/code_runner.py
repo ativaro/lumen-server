@@ -352,7 +352,7 @@ class Projects:
             if identity not in retained:del cached[identity]
         for current in listing:
             if current['command']==command and current['exit_code'] is None:return current['id']
-        value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working)),trusted=True)
+        value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working),title=title),trusted=True)
         identity=value['id']
         cached[identity]=dict(id=identity,process=Process(box,identity,None),path=repo.root/'jobs'/'build'/(identity+'.log'))
         if title:cached[identity]['title']=title

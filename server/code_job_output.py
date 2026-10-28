@@ -17,11 +17,11 @@ class Output:
         for path in sorted(self.directory.glob('*.log'),key=lambda p:p.stat().st_mtime):
             if self.used+self.metadata+size<=self.budget:break
             if path.stem not in self.items:
-                self.used-=path.stat().st_size;path.unlink();path.with_suffix('.receipt.json').unlink(missing_ok=True)
+                self.used-=path.stat().st_size;path.unlink();path.with_suffix('.receipt.json').unlink(missing_ok=True);path.with_suffix('.job.json').unlink(missing_ok=True)
         for identity,item in list(self.items.items()):
             if self.used+self.metadata+size<=self.budget:break
             if identity!=current and item['process'].poll() is not None and not item['pump'].is_alive():
-                self.used-=item['stored'];self.metadata-=item['metadata'];item['path'].unlink(missing_ok=True);item['path'].with_suffix('.receipt.json').unlink(missing_ok=True)
+                self.used-=item['stored'];self.metadata-=item['metadata'];item['path'].unlink(missing_ok=True);item['path'].with_suffix('.receipt.json').unlink(missing_ok=True);item['path'].with_suffix('.job.json').unlink(missing_ok=True)
                 del self.items[identity]
         while self.used+self.metadata+size>self.budget and self.used:
             item=max(self.items.values(),key=lambda v:v['stored'])
@@ -39,10 +39,10 @@ class Output:
             for identity,item in list(self.items.items()):
                 if item['process'].poll() is not None and not item['pump'].is_alive() and item['path'].stat().st_mtime<cutoff:
                     self.used-=item['stored'];self.metadata-=item['metadata']
-                    item['path'].unlink();item['path'].with_suffix('.receipt.json').unlink(missing_ok=True);del self.items[identity]
+                    item['path'].unlink();item['path'].with_suffix('.receipt.json').unlink(missing_ok=True);item['path'].with_suffix('.job.json').unlink(missing_ok=True);del self.items[identity]
             for path in self.directory.glob('*.log'):
                 if path.stem not in self.items and path.stat().st_mtime<cutoff:
-                    self.used-=path.stat().st_size;path.unlink();path.with_suffix('.receipt.json').unlink(missing_ok=True)
+                    self.used-=path.stat().st_size;path.unlink();path.with_suffix('.receipt.json').unlink(missing_ok=True);path.with_suffix('.job.json').unlink(missing_ok=True)
 
     def append(self,identity,data):
         with self.lock:

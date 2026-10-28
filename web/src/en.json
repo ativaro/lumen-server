@@ -5270,5 +5270,7 @@
   "Aktueller Dateistand wird geprüft.": "Checking current file state.",
   "Veraltet: Dateien wurden seit Beginn dieses Befehls geändert.": "Outdated: files changed since this command started.",
   "Dateistand stimmt mit dem ausgeführten Befehl überein.": "File state matches the executed command.",
-  "Dateistand erneut prüfen": "Check file state again"
+  "Dateistand erneut prüfen": "Check file state again",
+  "Fortsetzung vorbereiten": "Prepare continuation",
+  "Prüfe zuerst Dateien, Git-Stand und gespeicherte Prozessresultate. Setze meinen Auftrag danach fort. Bereits erfolgte externe Änderungen nicht wiederholen:": "First inspect the files, Git state and saved process results. Then continue my request. Do not repeat external changes that already happened:"
 }
