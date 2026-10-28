@@ -47,3 +47,8 @@
 .cs-message-actions{display:flex;gap:8px;margin-top:8px;align-items:center}
 .cs-message-actions button{display:flex;gap:8px;align-items:center;min-width:36px;min-height:36px;padding:8px;font-size:12px}
 .cs-turn-user .cs-message-actions{justify-content:flex-end}
+
+.cs-studio[data-compact=true]{min-height:0}
+.cs-studio[data-compact=true] :is(.cs-heading,.cs-execution,.cs-chat-title,.cs-run-status){display:none}
+.cs-studio[data-compact=true] .cs-chat{padding:4px 8px;gap:4px}
+.cs-studio[data-compact=true] .cs-composer textarea{height:32px;min-height:32px;max-height:64px}
