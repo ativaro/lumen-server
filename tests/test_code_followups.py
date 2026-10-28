@@ -1,7 +1,7 @@
 import ast
 from pathlib import Path
 from uuid import uuid4
-from server import code_native_turns, code_runtime_api
+from server import code_native_turns, code_runtime_api, code_runtime_client
 from server.db import connection
 from test_auth import account
 
@@ -11,6 +11,7 @@ def prepared(monkeypatch):
     entry=client.post('/api/code-library',json={'kind':'code','title':'Queued code'}).json()
     monkeypatch.setattr(code_runtime_api,'runtime',lambda *a,**k:{'head':'a'*40})
     monkeypatch.setattr(code_native_turns,'runtime',lambda *a,**k:{'id':'ses_test'})
+    monkeypatch.setattr(code_runtime_client,'request',lambda *a,**k:{'id':'ses_test'})
     base='/api/code-library/'+entry['id']+'/runtime'
     assert client.post(base+'/create',json={'entry_revision':1}).status_code==200
     return client,user,entry,base
