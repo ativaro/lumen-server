@@ -29,3 +29,6 @@
 .cs-git form { display: grid; gap: 16px; max-width: 640px; }
 .cs-git form label { display: grid; gap: 8px; }
 .cs-git form button { justify-self: start; }
+
+.cs-git > details, .cs-git > section { margin-block: 20px; }
+.cs-git-confirm { padding-top: 20px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

@@ -1,4 +1,5 @@
 import json
+import subprocess
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -46,8 +47,22 @@ def test_git_api_uses_actual_ssh_and_preserves_authority(isolated_database, ssh_
         assert result['branch']=='lumen/actual-ssh'
         repo=projects.project(str(user['id']),entry['id'])
         assert (repo.working/'.git/HEAD').read_text().strip()=='ref: refs/heads/lumen/actual-ssh'
+        assert client.put(base+'/file?path=verified.txt',content=b'reviewed through the API\n').status_code==200
+        review=run({'operation':'review'})
+        commit=run({'operation':'commit','branch':review['branch'],'expected_head':review['head'],'tree':review['tree'],'message':'Verified API change'})
+        remote=tmp_path/'upstream.git'
+        subprocess.run(['git','init','--bare',str(remote)],check=True,capture_output=True)
+        subprocess.run(['git','-C',str(repo.working),'remote','add','origin',str(remote)],check=True,capture_output=True)
+        prepared=run({'operation':'prepare_push'})['push']
+        push={'operation':'push','branch':prepared['branch'],'expected_head':prepared['head'],'remote':prepared['remote'],'remote_head':prepared['remote_head']}
+        assert run(push)['pushed']
+        assert run(push)['already_pushed']
+        remote_head=subprocess.check_output(['git','--git-dir='+str(remote),'rev-parse','refs/heads/lumen/actual-ssh'],text=True).strip()
+        assert remote_head==commit['head']
+        assert subprocess.check_output(['git','--git-dir='+str(remote),'show',remote_head+':verified.txt'])==b'reviewed through the API\n'
         listing=client.get(base+'/jobs').json()['items']
-        assert {row['title'] for row in listing}=={'Git · Repository prüfen','Git · Arbeitsbranch erstellen'}
+        assert {'Git · Repository prüfen','Git · Arbeitsbranch erstellen','Git · Commit erstellen','Git · Push ausführen'}<={row['title'] for row in listing}
+        assert all(row['command']==row['title'] for row in listing)
     finally:
         for box in list(projects.boxes.values()):box['service'].terminate()
         server.shutdown();server.server_close();thread.join(timeout=5)

@@ -62,6 +62,12 @@ def test_script_transport_cannot_inject_shell(working):
     with pytest.raises(ValueError):command({'operation':'inspect','shell':'unexpected'})
 
 
+def test_project_modules_cannot_shadow_git_control_script(working):
+    (working/'json.py').write_text('raise RuntimeError("Project module executed")')
+    result=subprocess.run(command({'operation':'inspect'}),shell=True,capture_output=True,text=True)
+    assert result.returncode==0 and json.loads(result.stdout)=={'available':False}
+
+
 def test_real_ssh_branch_returns_git_metadata_with_project(ssh_target):
     (ssh_target.working/'application.txt').write_text('keep my work')
     code, output=shell(ssh_target,command({'operation':'branch','branch':'lumen/ssh','expected_head':''}))
@@ -70,3 +76,95 @@ def test_real_ssh_branch_returns_git_metadata_with_project(ssh_target):
     assert report['branch']=='lumen/ssh' and report['dirty']
     assert (ssh_target.working/'.git/HEAD').read_text().strip()=='ref: refs/heads/lumen/ssh'
     assert (ssh_target.working/'application.txt').read_text()=='keep my work'
+
+
+def reviewed_commit(message='Verified change'):
+    review=run({'operation':'review'})
+    request=dict(operation='commit',branch=review['branch'],expected_head=review['head'],tree=review['tree'],message=message)
+    return request,run(request)
+
+
+def test_commit_exact_review_including_binary_and_tracked_ignored_file(working):
+    git('init','--initial-branch=main');commit()
+    Path('.gitignore').write_text('tracked.txt\n')
+    Path('tracked.txt').write_text('old')
+    git('add','-f','tracked.txt');git('add','.gitignore')
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','Base')
+    Path('tracked.txt').write_text('new')
+    Path('image.bin').write_bytes(bytes(range(256)))
+    review=run({'operation':'review'})
+    assert 'tracked.txt' in review['diff'] and 'Binary files' in review['diff']
+    request=dict(operation='commit',branch=review['branch'],expected_head=review['head'],tree=review['tree'],message='Binary and text')
+    result=run(request)
+    assert result['committed'] and not result['dirty']
+    assert git('rev-parse','HEAD^{tree}')==review['tree']
+    assert git('show','HEAD:tracked.txt')=='new'
+    assert run(request)['head']==result['head']
+    assert git('rev-list','--count','HEAD')=='3'
+
+
+def test_changed_review_is_not_committed(working):
+    git('init','--initial-branch=main');before=commit()
+    Path('file.txt').write_text('reviewed')
+    review=run({'operation':'review'})
+    Path('file.txt').write_text('unreviewed')
+    with pytest.raises(ValueError,match='geprüften Dateien'):
+        run(dict(operation='commit',branch='main',expected_head=before,tree=review['tree'],message='Do not commit'))
+    assert git('rev-parse','HEAD')==before and Path('file.txt').read_text()=='unreviewed'
+
+
+def test_initial_commit_and_push_are_repeatable_without_new_changes(working,tmp_path_factory):
+    run(dict(operation='branch',branch='lumen/change',expected_head=''))
+    Path('first.txt').write_text('first\n\nlast\n')
+    request,created=reviewed_commit()
+    assert run(request)['already_committed']
+    remote=tmp_path_factory.mktemp('remote')/'repo.git'
+    subprocess.run(['git','init','--bare',str(remote)],check=True,capture_output=True)
+    git('remote','add','origin',str(remote))
+    preparation=run({'operation':'prepare_push'})['push']
+    push=dict(operation='push',expected_head=preparation['head'],branch=preparation['branch'],remote=preparation['remote'],remote_head=preparation['remote_head'])
+    assert run(push)['pushed']
+    assert run(push)['already_pushed']
+    actual=subprocess.check_output(['git','--git-dir='+str(remote),'rev-parse','refs/heads/lumen/change'],text=True).strip()
+    assert actual==created['head']
+    assert subprocess.check_output(['git','--git-dir='+str(remote),'show',actual+':first.txt'])==b'first\n\nlast\n'
+
+
+def test_push_wont_overwrite_a_changed_remote(working,tmp_path_factory):
+    git('init','--initial-branch=lumen/change');commit()
+    remote=tmp_path_factory.mktemp('remote-race')/'repo.git'
+    subprocess.run(['git','init','--bare',str(remote)],check=True,capture_output=True)
+    git('remote','add','origin',str(remote))
+    prep=run({'operation':'prepare_push'})['push']
+    git('push','origin','HEAD:refs/heads/lumen/change')
+    other=commit('someone else')
+    git('push','origin','HEAD:refs/heads/lumen/change')
+    git('reset','--hard','HEAD~1')
+    with pytest.raises(ValueError,match='Remote-Branch'):
+        run(dict(operation='push',expected_head=prep['head'],branch=prep['branch'],remote=prep['remote'],remote_head=prep['remote_head']))
+    assert subprocess.check_output(['git','--git-dir='+str(remote),'rev-parse','refs/heads/lumen/change'],text=True).strip()==other
+
+
+def test_push_never_rewrites_divergent_history_even_with_current_lease(working,tmp_path_factory):
+    git('init','--initial-branch=lumen/change');base=commit()
+    remote=tmp_path_factory.mktemp('remote-divergent')/'repo.git'
+    subprocess.run(['git','init','--bare',str(remote)],check=True,capture_output=True)
+    git('remote','add','origin',str(remote));git('push','origin','HEAD:refs/heads/lumen/change')
+    remote_head=commit('remote change');git('push','origin','HEAD:refs/heads/lumen/change')
+    git('reset','--hard',base);commit('local change')
+    prepared=run({'operation':'prepare_push'})['push']
+    with pytest.raises(ValueError,match='andere Änderungen'):
+        run(dict(operation='push',expected_head=prepared['head'],branch=prepared['branch'],remote=prepared['remote'],remote_head=prepared['remote_head']))
+    assert subprocess.check_output(['git','--git-dir='+str(remote),'rev-parse','refs/heads/lumen/change'],text=True).strip()==remote_head
+
+
+def test_push_rechecks_changed_destination(working,tmp_path_factory):
+    git('init','--initial-branch=lumen/change');commit()
+    remotes=[tmp_path_factory.mktemp('destination')/'repo.git' for _ in range(2)]
+    for remote in remotes:subprocess.run(['git','init','--bare',str(remote)],check=True,capture_output=True)
+    git('remote','add','origin',str(remotes[0]));prepared=run({'operation':'prepare_push'})['push']
+    git('remote','set-url','origin',str(remotes[1]))
+    with pytest.raises(ValueError,match='Push-Ziel'):
+        run(dict(operation='push',expected_head=prepared['head'],branch=prepared['branch'],remote=prepared['remote'],remote_head=prepared['remote_head']))
+    result=subprocess.run(['git','--git-dir='+str(remotes[1]),'show-ref'],capture_output=True)
+    assert result.returncode==1 and not result.stdout

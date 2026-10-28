@@ -52,6 +52,17 @@ result must be read before claiming success. This remains separate from applying
 Lumen's private review snapshot. Inspecting or creating a branch does not push
 anything or open a pull request.
 
+Reviewing a Git commit creates a temporary Git index from the actual repository
+HEAD and current files. The returned tree and HEAD bind the commit action; files
+changed afterward require another review. Binary files and already tracked files
+that now match an ignore rule remain included. Commit retries recognize the
+completed commit instead of adding a duplicate. Prepare Push reads the exact
+destination and remote branch; the confirmation names the commit and branch.
+The push checks both again, rejects diverged history and changed remote refs,
+and sends only that branch without automatic tags or submodule pushes. The
+typed model tool can prepare this action; its actual push is confirmed in the UI.
+Git still runs with the selected SSH build account's existing privileges.
+
 Processes run ordinary builds, package installations, tests and development
 servers. Use $PORT for the main app and named project ports such as $API_PORT
 for additional services. Additional outbound TCP ports, such as an external database

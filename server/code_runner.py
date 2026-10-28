@@ -454,7 +454,9 @@ class Handler(BaseHTTPRequestHandler):
         action = parts[3]
         if action=='git' and self.command=='POST':
             payload=json.loads(b''.join(self.chunks()))
-            title='Git · Repository prüfen' if payload.get('operation')=='inspect' else 'Git · Arbeitsbranch erstellen'
+            title={'inspect':'Git · Repository prüfen','branch':'Git · Arbeitsbranch erstellen',
+                   'review':'Git · Änderungen prüfen','commit':'Git · Commit erstellen',
+                   'remote':'Git · Push-Ziel festlegen','prepare_push':'Git · Push vorbereiten','push':'Git · Push ausführen'}.get(payload.get('operation'),'Git')
             return self.json(200,dict(id=self.server.projects.run(repo,code_git_actions.command(payload),title=title)))
         if action=='execution-check' and self.command=='POST':
             payload=json.loads(b''.join(self.chunks()))
@@ -623,7 +625,8 @@ class Handler(BaseHTTPRequestHandler):
                 value=workload_request(self.server.projects.workload(repo),'GET','/jobs')
                 cached=self.server.projects.jobs.get(str(repo.root),{})
                 for row in value['items']:
-                    if cached.get(row['id'],{}).get('title'):row['title']=cached[row['id']]['title']
+                    if cached.get(row['id'],{}).get('title'):
+                        row['title']=row['command']=cached[row['id']]['title']
                 return self.json(200,value)
             job = self.server.projects.job(repo, parts[4])
             if self.command == 'DELETE':

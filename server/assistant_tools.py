@@ -1441,12 +1441,14 @@ def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(patte
 
 
 @tool('code', private=True, writes=True)
-def lumen_code_git(task, user, call_id, operation: Literal['inspect','branch']='inspect',
+def lumen_code_git(task, user, call_id, operation: Literal['inspect','branch','review','commit','remote','prepare_push']='inspect',
                    branch: Annotated[str,Field(max_length=200)]='', base: Annotated[str,Field(max_length=200)]='',
-                   expected_head: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]=''):
-    """Inspect the real Git repository or create a working branch on this project's approved SSH target. First inspect, then bind branch creation to its returned head. Returns a process ID: use lumen_code_process_status and check its JSON output and exit_code. Never discards uncommitted changes, resets an existing branch, pushes or opens a PR."""
+                   expected_head: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]='',
+                   tree: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]='',
+                   message: Annotated[str,Field(max_length=4000)]='', remote: Annotated[str,Field(max_length=2048)]=''):
+    """Work with the real Git repository on this project's approved SSH target. Inspect before branch changes; review before commit and pass its exact head/tree. Returns a process ID: read its JSON output and exit_code using lumen_code_process_status. remote sets the project's explicit push destination; prepare_push only reads the remote state. The user confirms the actual push in the Git view. Never discards uncommitted changes or rewrites remote history."""
     from .code_native_tools import runtime
-    return runtime(task,'POST','git',dict(operation=operation,branch=branch,base=base,expected_head=expected_head))
+    return runtime(task,'POST','git',dict(operation=operation,branch=branch,base=base,expected_head=expected_head,tree=tree,message=message,remote=remote))
 
 
 @tool('code', private=True, writes=True)

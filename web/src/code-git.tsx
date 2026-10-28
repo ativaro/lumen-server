@@ -2,16 +2,18 @@ import {useEffect,useRef,useState} from 'react';
 import {api} from './api';
 import {tr} from './i18n';
 
-export type GitDraft={branch:string;base:string};
-type Report={available:boolean;remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean};
+export type GitDraft={branch:string;base:string;message?:string;remote?:string};
+type Operation='inspect'|'branch'|'review'|'commit'|'remote'|'prepare_push'|'push';
+type Report={available:boolean;remote?:string;push_remote?:string;credentials_in_url?:boolean;head?:string;branch?:string;default_branch?:string;branches?:string[];dirty?:boolean;tree?:string;diff?:string;diff_truncated?:boolean;author_name?:string;author_email?:string;committed?:boolean;pushed?:boolean;already_pushed?:boolean;push?:{remote:string;branch:string;head:string;remote_head:string}};
 export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:string;enabled:boolean;busy:boolean;perform:(action:()=>Promise<void>)=>Promise<void>;setup:()=>void;draft:GitDraft;change:(value:GitDraft)=>void}){
  const [report,setReport]=useState<Report|null>(null),[job,setJob]=useState(''),[error,setError]=useState('');
  const cancelled=useRef(false);
  useEffect(()=>()=>{cancelled.current=true;},[]);
- async function run(operation:'inspect'|'branch'){
+ async function run(operation:Operation){
   cancelled.current=false;
   setError('');
-  const started=await api<{id:string}>(base+'/git',{operation,...draft,base:draft.base||report?.default_branch||report?.branch||'',expected_head:report?.head||''});
+  const push=operation==='push'?report?.push:undefined;
+  const started=await api<{id:string}>(base+'/git',{operation,...draft,base:draft.base||report?.default_branch||report?.branch||'',branch:operation==='branch'?draft.branch:push?.branch||report?.branch||'',expected_head:push?.head||report?.head||'',tree:report?.tree||'',remote:operation==='remote'?draft.remote||'':push?.remote||'',remote_head:push?.remote_head||''});
   setJob(started.id);let output='',offset=0;
   try {
    while(!cancelled.current){
@@ -20,9 +22,16 @@ export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:str
     if(part.skipped||output.length>1024*1024)throw Error(tr('Das Git-Prüfergebnis ist zu groß. Bitte prüfe die Prozessausgabe.'));
     if(part.exit_code!==null&&!part.more){
      let value;try{value=JSON.parse(output);}catch{throw Error(tr('Ungültiges Git-Prüfergebnis.'));}
+     if(!value||typeof value!=='object'||Array.isArray(value))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
      if(part.exit_code!==0||value.error)throw Error(tr(value.error||'Der Git-Vorgang wurde nicht abgeschlossen.'));
      if(typeof value.available!=='boolean'||value.available&&(!Array.isArray(value.branches)||value.branches.some((v:unknown)=>typeof v!=='string')||['head','remote','branch','default_branch'].some(k=>typeof value[k]!=='string')||typeof value.dirty!=='boolean'))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
-     setReport(value);if(operation==='branch')change({branch:'',base:''});return;
+     if(value.push&&['remote','branch','head','remote_head'].some(k=>typeof value.push[k]!=='string'))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
+     if(['committed','pushed','already_pushed'].some(k=>value[k]!==undefined&&typeof value[k]!=='boolean')||value.tree!==undefined&&(typeof value.tree!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(value.tree)))throw Error(tr('Ungültiges Git-Prüfergebnis.'));
+     setReport(value);
+     if(operation==='branch')change({...draft,branch:'',base:''});
+     if(operation==='commit')change({...draft,message:''});
+     if(operation==='remote')change({...draft,remote:''});
+     return;
     }
     await new Promise(resolve=>setTimeout(resolve,300));
    }
@@ -33,10 +42,19 @@ export function CodeGit({base,enabled,busy,perform,setup,draft,change}:{base:str
   <p className="cs-note">{tr('Git läuft auf deinem freigegebenen Buildrechner. Die private Lumen-Prüffassung und der Repository-Commit werden getrennt angezeigt.')}</p>
   {!enabled&&<p>{tr('Wähle Bauen und ein freigegebenes SSH-Ziel.')} <button type="button" onClick={setup}>{tr('Build & Test einrichten')}</button></p>}
   {error&&<p role="alert" className="error">{error}</p>}
-  <div className="cs-actions"><button type="button" disabled={!enabled||busy||!!job} onClick={()=>void perform(()=>run('inspect'))}>{tr(job?'Git wird geprüft …':'Repository prüfen')}</button>{job&&<button type="button" onClick={()=>{void api(base+'/jobs/'+job,undefined,'DELETE').then(()=>{cancelled.current=true;}).catch(e=>setError(e.message));}}>{tr('Abbrechen')}</button>}</div>
+  <div className="cs-actions"><button type="button" disabled={!enabled||busy||!!job} onClick={()=>void perform(()=>run('inspect'))}>{tr(job?'Git arbeitet …':'Repository prüfen')}</button>{job&&<button type="button" onClick={()=>{void api(base+'/jobs/'+job,undefined,'DELETE').then(()=>{cancelled.current=true;}).catch(e=>setError(e.message));}}>{tr('Abbrechen')}</button>}</div>
   {report&&<><dl><dt>{tr('Repository')}</dt><dd>{report.remote||tr('Noch kein Remote verbunden')}</dd><dt>{tr('Arbeitsbranch')}</dt><dd>{report.branch||'—'}</dd><dt>{tr('Repository-Commit')}</dt><dd><code>{report.head||tr('Noch kein Commit')}</code></dd><dt>{tr('Dateien')}</dt><dd>{tr(report.dirty?'Nicht committete Änderungen vorhanden':'Unverändert')}</dd></dl>
+   {report.committed&&<p role="status">{tr('Der geprüfte Commit ist lokal erstellt.')}</p>}
+   {report.pushed&&<p role="status">{tr(report.already_pushed?'Dieser Commit ist bereits am Git-Server.':'Der Commit wurde an den Git-Server übertragen.')}</p>}
    {report.credentials_in_url&&<p className="error">{tr('Die Git-Adresse enthält Zugangsdaten. Entferne sie aus der Repository-Konfiguration, bevor du veröffentlichst.')}</p>}
-   <form onSubmit={e=>{e.preventDefault();void perform(()=>run('branch'));}}><label>{tr('Ausgangsbranch')}<select disabled={busy} value={source} onChange={e=>change({...draft,base:e.target.value})}><option value="">{tr('Aktueller Stand')}</option>{[...new Set([...(report.branches||[]),source].filter(Boolean))].map(name=><option key={name}>{name}</option>)}</select></label><label>{tr('Neuer Arbeitsbranch')}<input disabled={busy} required maxLength={200} value={draft.branch} onChange={e=>change({...draft,branch:e.target.value})} placeholder="lumen/meine-aenderung"/></label><button className="primary" disabled={!enabled||busy||!!job||!draft.branch.trim()}>{tr(report.available?'Arbeitsbranch erstellen':'Git-Repository und Arbeitsbranch anlegen')}</button></form>
+   <details open={!report.available}><summary>{tr('Arbeitsbranch anlegen')}</summary><form onSubmit={e=>{e.preventDefault();void perform(()=>run('branch'));}}><label>{tr('Ausgangsbranch')}<select disabled={busy} value={source} onChange={e=>change({...draft,base:e.target.value})}><option value="">{tr('Aktueller Stand')}</option>{[...new Set([...(report.branches||[]),source].filter(Boolean))].map(name=><option key={name}>{name}</option>)}</select></label><label>{tr('Neuer Arbeitsbranch')}<input disabled={busy} required maxLength={200} value={draft.branch} onChange={e=>change({...draft,branch:e.target.value})} placeholder="lumen/meine-aenderung"/></label><button className="primary" disabled={!enabled||busy||!!job||!draft.branch.trim()}>{tr(report.available?'Arbeitsbranch erstellen':'Git-Repository und Arbeitsbranch anlegen')}</button></form></details>
+   {report.available&&<>
+    <details open={!report.push_remote}><summary>{tr('Push-Ziel')}</summary><p className="cs-note">{report.push_remote||tr('Noch kein Remote verbunden')}</p><form onSubmit={e=>{e.preventDefault();void perform(()=>run('remote'));}}><label>{tr('Git-Adresse für Push')}<input disabled={busy} required maxLength={2048} value={draft.remote||''} onChange={e=>change({...draft,remote:e.target.value})} placeholder="https://git.example.org/team/projekt.git"/></label><button disabled={!enabled||busy||!draft.remote?.trim()}>{tr('Push-Ziel speichern')}</button></form></details>
+    {!report.tree&&report.dirty&&<button className="primary" disabled={!enabled||busy} onClick={()=>void perform(()=>run('review'))}>{tr('Änderungen für Commit prüfen')}</button>}
+    {report.tree&&<section><h3>{tr('Prüffassung für den Commit')}</h3><pre className="cs-code">{report.diff||tr('Keine Dateiänderungen.')}</pre>{report.diff_truncated&&<p role="status">{tr('Die Diff-Anzeige ist gekürzt. Prüfe weitere Dateien vor dem Commit einzeln.')}</p>}<p className="cs-note">{tr('Autor')}: {report.author_name} &lt;{report.author_email}&gt;</p><form onSubmit={e=>{e.preventDefault();void perform(()=>run('commit'));}}><label>{tr('Commit-Nachricht')}<textarea disabled={busy} required maxLength={4000} value={draft.message||''} onChange={e=>change({...draft,message:e.target.value})}/></label><button className="primary" disabled={!enabled||busy||!draft.message?.trim()}>{tr('Geprüfte Änderungen committen')}</button></form></section>}
+    {!report.dirty&&report.head&&!report.push&&<button className="primary" disabled={!enabled||busy||!report.push_remote||!!report.credentials_in_url} onClick={()=>void perform(()=>run('prepare_push'))}>{tr('Push vorbereiten')}</button>}
+    {report.push&&<section className="cs-git-confirm"><h3>{tr('Commit an den Git-Server übertragen')}</h3><p>{report.push.remote}</p><p><strong>{report.push.branch}</strong> · <code>{report.push.head}</code></p><button className="primary" disabled={!enabled||busy} onClick={()=>void perform(()=>run('push'))}>{tr('Diesen Commit pushen')}</button></section>}
+   </>}
   </>}
  </section>;
 }

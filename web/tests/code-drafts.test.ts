@@ -7,7 +7,7 @@ class Storage {
   removeItem(key:string){delete (this as any)[key];}
 }
 Object.defineProperty(globalThis,'sessionStorage',{value:new Storage(),configurable:true});
-const draft={input:'test\n\n\n\ntest1',mode:'build' as const,materials:[],materialDirty:false,target:'',session:'ses_a',files:{'main.ts':{text:'unsaved\n',etag:'old'}},intent:{signature:'request',key:'one-submission'}};
+const draft={input:'test\n\n\n\ntest1',mode:'build' as const,materials:[],materialDirty:false,target:'',session:'ses_a',files:{'main.ts':{text:'unsaved\n',etag:'old'}},intent:{signature:'request',key:'one-submission'},git:{branch:'lumen/change',base:'main',message:'Reviewed change',remote:'https://git.example.invalid/app.git'}};
 assert.equal(saveCodeDraft('alice','project',draft),true);
 assert.deepEqual(readCodeDraft('alice','project'),draft);
 assert.equal(readCodeDraft('bob','project'),undefined);

@@ -30,7 +30,12 @@ when the user requests a revision, using current files and real tool results.
   `lumen_code_result`, preserving the user's originals and source attribution.
 - For repository work use `lumen_code_git` to inspect the actual Git state on the
   selected SSH target. Read its process result before creating a working branch,
-  and pass that exact `head` as `expected_head`. A Lumen review snapshot is not an
+  and pass that exact `head` as `expected_head`. Use `review` before `commit`, and
+  bind the commit to its exact `tree`, branch and head with a meaningful message.
+  `prepare_push` reads the destination and remote state; the user confirms the
+  actual push in the Git view. Configure a remote only when the user selected it.
+  Never put credentials in Git URLs or try a force-push after a conflict.
+  A Lumen review snapshot is not an
   upstream Git commit. Never reset existing work or claim a branch, push or PR
   exists from a plan alone. Normal project tools remain available.
 - For connected service work, load `lumen-service-access` and use only the service

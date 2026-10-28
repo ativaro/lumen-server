@@ -18,6 +18,7 @@ export function readCodeDraft(user:string,entry:string):CodeDraft|undefined {
     if(d.customAnswers&&Object.values(d.customAnswers).some(v=>!Array.isArray(v)||v.some(s=>typeof s!=='string')))return;
     if(d.intent&&(typeof d.intent.signature!=='string'||typeof d.intent.key!=='string'))return;
     if(d.git&&(typeof d.git.branch!=='string'||typeof d.git.base!=='string'))return;
+    if(d.git&&['message','remote'].some(k=>d.git[k]!==undefined&&typeof d.git[k]!=='string'))return;
     return d;
   } catch {return;}
 }

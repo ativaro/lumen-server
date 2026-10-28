@@ -13,12 +13,18 @@ const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Client
 const session={id:'ses_fixture',title:'Bestehendes Gespräch',time:{created:1,updated:1}};
 const original=window.fetch.bind(window);
 let sent=0,serverMode='build',target='';
-let gitReport={available:true,remote:'https://git.example.invalid/demo/app.git',credentials_in_url:false,head:'a'.repeat(40),branch:'main',default_branch:'origin/main',branches:['main','origin/main'],dirty:true};
+let gitReport:any={available:true,remote:'https://git.example.invalid/demo/app.git',push_remote:'https://git.example.invalid/demo/app.git',credentials_in_url:false,head:'a'.repeat(40),branch:'main',default_branch:'origin/main',branches:['main','origin/main'],dirty:true};
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname;
  if(!path.startsWith('/api/'))return original(input,init);
  if(path==='/api/code-library')return Response.json({items:[entry],next:null});
- if(path.endsWith('/runtime/git')){const body=JSON.parse(String(init.body));if(body.operation==='branch')gitReport={...gitReport,branch:body.branch};return Response.json({id:'git_fixture'});}
+ if(path.endsWith('/runtime/git')){const body=JSON.parse(String(init.body));if(body.operation==='branch')gitReport={...gitReport,branch:body.branch};
+  if(body.operation==='review')gitReport={...gitReport,tree:'b'.repeat(40),diff:'diff --git a/main.ts b/main.ts\n-const value = 1;\n+const value = 2;\n',diff_truncated:false,author_name:'Lumen',author_email:'code@lumen.invalid'};
+  if(body.operation==='commit'){delete gitReport.tree;delete gitReport.diff;gitReport={...gitReport,head:'c'.repeat(40),dirty:false,committed:true};}
+  if(body.operation==='remote')gitReport={...gitReport,push_remote:body.remote};
+  if(body.operation==='prepare_push')gitReport={...gitReport,push:{remote:gitReport.push_remote,branch:gitReport.branch,head:gitReport.head,remote_head:''}};
+  if(body.operation==='push'){delete gitReport.push;gitReport={...gitReport,pushed:true};}
+  return Response.json({id:'git_fixture'});}
  if(path.endsWith('/runtime/jobs/git_fixture'))return Response.json({output:JSON.stringify(gitReport),offset:JSON.stringify(gitReport).length,more:false,exit_code:0});
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:serverMode});
  if(path.endsWith('/runtime/execution/check'))return Response.json({target:'builder',ready:true,checks:{python:true,shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:34359738368,tools:['python3','git','node','npm']});

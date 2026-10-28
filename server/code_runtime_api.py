@@ -58,10 +58,14 @@ class Execution(BaseModel):
 
 class GitAction(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    operation: Literal['inspect','branch'] = 'inspect'
+    operation: Literal['inspect','branch','review','commit','remote','prepare_push','push'] = 'inspect'
     branch: str = Field(default='', max_length=200)
     base: str = Field(default='', max_length=200)
     expected_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
+    tree: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
+    message: str = Field(default='', max_length=4000)
+    remote: str = Field(default='', max_length=2048)
+    remote_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
 
 
 @router.post('/{identity}/runtime/git')
