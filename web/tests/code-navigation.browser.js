@@ -58,13 +58,13 @@ async page => {
   await main.getByRole('navigation', { name: 'Einstellungen', exact: true }).getByRole('button', { name: 'Geräte', exact: true }).click();
   await main.getByRole('heading', { name: 'Deine Geräte.', exact: true }).waitFor();
   assert(await main.locator('.settings-layout').isVisible(), 'Devices must open inside Settings');
-  assert(await page.locator('.server-nav').evaluate(el=>el.classList.contains('navigation-expanded')), 'Settings also adapts the header without an active app button');
-  await page.getByRole('button', { name: 'Apps öffnen', exact: true }).click();
+  assert(await global.isVisible(), 'Settings must keep the app navigation available');
+  await page.locator('.server-nav .panorama-menu').click();
   const overflow = page.getByRole('navigation', { name: 'Alle Apps', exact: true });
   assert(await overflow.getByRole('button', { name: 'Geräte', exact: true }).count() === 0, 'Devices returned as a standalone app');
   assert(await overflow.getByRole('button', { name: 'Routinen', exact: true }).count() === 0, 'Overflow resurrects separate Routinen');
   assert(await page.locator('.panorama-rail-footer').getByRole('button', { name: 'Geräte', exact: true }).count() === 0, 'Devices footer duplicates primary entry');
-  await page.locator('.panorama-rail-footer').getByRole('button', { name: 'Alle Apps', exact: true }).click();
+  await page.locator('.app-catalog-link').click();
   await main.getByRole('heading', { name: 'Deine Apps', exact: true }).waitFor();
   assert(await main.locator('.server-apps').getByRole('button', { name: /^Geräte/ }).count() === 0, 'Device settings must not duplicate an app');
   assert(await main.locator('.server-apps').getByRole('button', { name: /^Routinen/ }).count() === 0, 'Catalogue resurrects separate Routinen');
@@ -74,13 +74,13 @@ async page => {
   for (const theme of ['graphite', 'glass', 'atelier', 'midnight']) for (const width of [1440, 390]) {
     await page.evaluate(t => document.documentElement.dataset.theme = t, theme);
     await page.setViewportSize({ width, height: 1080 });
-    assert(await global.getByRole('button', { name: 'Notes', exact: true }).isVisible(), 'Primary navigation hidden at ' + width);
+    assert(await global.getByRole('button', { name: 'Code & Automation', exact: true }).isVisible(), 'Active app hidden at ' + width);
     assert(await code.getByRole('button', { name: 'Routinen', exact: true }).isVisible(), 'Internal Routinen hidden at ' + width);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Horizontal overflow in ' + theme + '/' + width);
     const path = 'output/playwright/code-navigation-' + theme + '-' + width + '.png';
     await page.screenshot({ path, fullPage: true, animations: 'disabled' }); images.push(path);
   }
-  await page.getByRole('button', { name: 'Apps öffnen', exact: true }).click();
+  await page.locator('.server-nav .panorama-menu').click();
   await overflow.getByRole('button', { name: 'Code & Automation', exact: true }).click();
   await main.getByRole('heading', { name: 'Meine Sammlung', exact: true }).waitFor();
 
@@ -90,13 +90,12 @@ async page => {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const geometry = await global.evaluate(nav => {
       const current = nav.querySelector('[aria-current]'), icon = current.querySelector('.lumen-app-icon');
-      return { expanded: nav.parentElement.classList.contains('navigation-expanded'),
+      return { widths: [...nav.querySelectorAll('button')].filter(b=>!b.hidden).map(b=>b.getBoundingClientRect().width),
         font: parseFloat(getComputedStyle(current).fontSize), icon: icon.getBoundingClientRect().width,
         height: current.getBoundingClientRect().height, overflow: document.documentElement.scrollWidth > innerWidth };
     });
-    assert(!geometry.overflow && geometry.font >= (width > 760 ? 16 : 14) && geometry.icon >= 32, 'Navigation became too small: ' + JSON.stringify({ width, ...geometry }));
-    assert(width !== 2560 || !geometry.expanded, 'Wide header should use available space');
-    assert(width !== 1440 || geometry.expanded, 'Narrow header should give apps their own row');
+    assert(!geometry.overflow && geometry.font >= 14 && geometry.icon >= 23 && geometry.height === 44 && new Set(geometry.widths).size === 1, 'Navigation became too small: ' + JSON.stringify({ width, ...geometry }));
+    assert(width !== 2560 || geometry.widths.length === 10, 'Wide header should show every app');
     adaptive.push({ width, ...geometry });
     if ([1440, 2560].includes(width)) await page.screenshot({ path: 'output/playwright/navigation-roomy-' + width + '.png', fullPage: true, animations: 'disabled' });
   }

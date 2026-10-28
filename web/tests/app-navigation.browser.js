@@ -1,0 +1,22 @@
+async page=>{
+ const origin=new URL(page.url()).origin;
+ if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
+ await page.goto(origin+'/tests/app-navigation.html');
+ const results=[];
+ for(const width of [320,390,760,1024,1440,1920,2560]){
+  await page.getByLabel('Fensterbreite').selectOption(String(width));
+  await page.waitForFunction(expected=>JSON.parse(document.querySelector('#geometry').textContent||'{}').viewport===expected,width);
+  const row=JSON.parse(await page.locator('#geometry').textContent());
+  if(row.overflow||row.all!==10||new Set(row.visible.map(v=>v.width)).size!==1||row.visible.some(v=>v.height!==44))throw Error(JSON.stringify(row));
+  if(width>=1440&&!row.visible.some(v=>v.text==='Inbox'))throw Error('Inbox not promoted');
+  if(width===2560&&row.hidden.length)throw Error('Apps hidden despite sufficient space');
+  results.push(row);
+ }
+ await page.getByLabel('Fensterbreite').selectOption('390');
+ const frame=page.frameLocator('iframe');
+ await frame.getByRole('button',{name:'Alle Apps',exact:true}).first().click();
+ await frame.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Inbox',exact:true}).click();
+ await frame.getByRole('heading',{name:'Inbox',exact:true}).waitFor();
+ if(!await frame.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Inbox',exact:true}).isVisible())throw Error('Active Inbox hidden');
+ return {passed:true,results,inboxViaOverflow:true};
+}

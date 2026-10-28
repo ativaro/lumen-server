@@ -3,7 +3,7 @@
 .panorama .server-nav { display: flex; flex-wrap: nowrap; gap: 24px; height: auto; min-height: 80px; padding: 16px 22px; background: var(--window); border-color: var(--line); }
 .panorama .server-nav .brand { gap: 10px; color: var(--text); }
 .panorama .server-nav .brand .lumen-app-icon { width: 32px; height: 32px; }
-.panorama .server-nav .brand > span:last-child { font-size: 18px; letter-spacing: .2px; }
+.panorama .server-nav .brand > span:last-child { color: inherit; font-size: 18px; letter-spacing: .2px; }
 .panorama .nav-tools { order: 2; margin-left: auto; flex-shrink: 0; gap: 8px; }
 .panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
@@ -132,6 +132,7 @@
 /* Tastenleiste: theme-aware keys and a native light-dismiss app picker. */
 .panorama .header-navigation { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; order: 1; }
 .panorama .header-navigation > .panorama-apps { display: flex; gap: 7px; flex: 1; width: 0; min-width: 0; padding: 0; }
+.panorama .header-navigation .panorama-apps button { width: var(--app-button-width, max-content); height: 44px; justify-content: center; }
 .panorama .header-navigation [hidden] { display: none !important; }
 .panorama .server-nav :is(.panorama-apps button, .panorama-menu, .nav-tools > button, .account-menu summary),
 .panorama .app-navigation-popover nav button {
@@ -153,11 +154,11 @@
 .panorama .header-navigation .panorama-apps button[aria-current]::after { content: ""; position: absolute; bottom: 4px; left: calc(50% - 8px); width: 16px; height: 2px; background: var(--accent); border-radius: 2px; }
 .panorama .header-navigation .panorama-apps .lumen-app-icon { width: 23px; height: 23px; }
 .panorama .server-nav .panorama-menu { display: inline-flex; width: 44px; padding: 9px; }
-.panorama .server-nav .nav-tools > button { min-height: 38px; width: 38px; padding: 7px; border-radius: max(4px, calc(var(--radius) - 2px)); }
+.panorama .server-nav .nav-tools > button { min-height: 44px; height: 44px; width: 44px; padding: 9px; border-radius: var(--radius); }
 .panorama .server-nav .nav-tools > button .lumen-app-icon { width: 22px !important; height: 22px !important; }
-.panorama .server-nav .account-menu summary { min-height: 38px; width: 38px; padding: 0; border-radius: 50%; }
+.panorama .server-nav .account-menu summary { min-height: 44px; height: 44px; width: 44px; padding: 0; border-radius: 50%; }
 .panorama .server-nav .account-menu .avatar { background: transparent; border: 0; width: 100%; height: 100%; }
-.panorama .server-nav .language-switch { font-size: 12px; min-height: 38px; padding: 8px 3px; border: 0; background: transparent; }
+.panorama .server-nav .language-switch { font-size: 12px; min-height: 44px; padding: 8px 3px; border: 0; background: transparent; }
 .panorama .app-navigation-popover { position: fixed; inset: 76px 20px auto auto; margin: 0; width: min(370px, calc(100vw - 32px)); max-height: calc(100dvh - 100px); overflow: auto; padding: 18px; color: var(--text); background: var(--window); border: 1px solid var(--line); border-radius: calc(var(--radius) + 3px); box-shadow: 0 14px 38px var(--key-shadow); }
 .panorama .app-navigation-popover::backdrop { background: transparent; }
 .panorama .app-navigation-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }

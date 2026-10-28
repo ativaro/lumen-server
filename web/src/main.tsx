@@ -4,7 +4,7 @@ import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
 import { InstallationSetup } from "./installation-setup";
 import { AppIcon } from "./app-icon";
-import { AppNavigation } from "./app-navigation";
+import { AppNavigation, serverApps as nav } from "./app-navigation";
 import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
@@ -62,17 +62,6 @@ import "./panorama.css";
 import "./mobile-shell.css";
 const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
-const nav = [
-  ["conversations", "Gespräche", "search"],
-  ["note", "Notes", "wissen"],
-  ["projects", "Projekte", "workbench"],
-  ["code", "Code & Automation", "code"],
-  ["media", "Audio Studio", "meetings"],
-  ["files", "Drive", "drive"],
-  ["photos", "Photos", "photos"],
-  ["vault", "Vault", "vault"],
-  ["backups", "Sicherungen", "backups"],
-] as const;
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
