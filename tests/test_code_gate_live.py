@@ -11,6 +11,8 @@ import socket
 import subprocess
 import tarfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+import threading
 from uuid import uuid4
 
 import httpx
@@ -23,7 +25,7 @@ from test_auth import account
 from test_code_native_api import device
 
 pytestmark = pytest.mark.skipif(not os.getenv('LUMEN_CODE_GATE_CIPHER'), reason='Explicit real-provider qualification only')
-IMAGE = 'git.example.com/lumen/code-runtime@sha256:3469daadfb9523bbf0233a5fd17964f3ed81ba187c80bf485e4076e73c541964'
+IMAGE = os.getenv('LUMEN_CODE_GATE_IMAGE', 'git.example.com/lumen/code-runtime@sha256:3469daadfb9523bbf0233a5fd17964f3ed81ba187c80bf485e4076e73c541964')
 
 
 def checked(command, **kwargs):
@@ -147,7 +149,7 @@ def test_model_test_pull_request_followup(isolated_database, tmp_path, monkeypat
         before = git('inspect')
         git('branch', branch='lumen/gate-' + uuid4().hex[:8], base='main', expected_head=before['head'])
         session = client.post(base + '/engine/session', json={'title': 'Actual model development'}).json()['id']
-        report = {'provider': provider, 'repository': name, 'real_model': cfg['model'], 'turns': [], 'filesystem_isolated': True}
+        report = {'provider': provider, 'repository': name, 'real_model': cfg['model'], 'runtime_image': IMAGE, 'turns': [], 'filesystem_isolated': True}
         for iteration in range(2):
             if iteration == 0:
                 prompt = 'Fix total.py so total(values) adds all provided numbers. Keep test_total.py unchanged. Run python3 -m unittest -v and report the actual result. Work only in this project. Do not commit or push.'
@@ -161,7 +163,56 @@ def test_model_test_pull_request_followup(isolated_database, tmp_path, monkeypat
             started = time.monotonic()
             def check():
                 if time.monotonic() - started > 300: raise RuntimeError('Live model acceptance timed out')
-            process(task, check, lambda message: None)
+            if not iteration and os.getenv('LUMEN_CODE_GATE_CONTINUITY'):
+                import uvicorn
+                from server.app import app
+                with socket.socket() as sock:
+                    sock.bind(('127.0.0.1', 0)); web_port = sock.getsockname()[1]
+                web = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=web_port, lifespan='off', log_level='error'))
+                web_thread = threading.Thread(target=web.run, daemon=True); web_thread.start()
+                queued_body = dict(entry_revision=1, prompt='After the current change, verify the actual tests and summarize their result. Do not change files, commit or push.',
+                    session_id=session, idempotency_key=str(uuid4()), mode='build', model=cfg['model'])
+                headers = {'Host': 'testserver', 'Origin': 'http://testserver', 'Cookie': '; '.join(k+'='+v for k,v in client.cookies.items())}
+                try:
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        pending = executor.submit(process, task, check, lambda message: None)
+                        deadline = time.monotonic() + 40
+                        snapshot_statuses = set()
+                        while time.monotonic() < deadline and not pending.done():
+                            snapshot = client.get(base + '/engine/session/' + session + '/message')
+                            snapshot_statuses.add(snapshot.status_code)
+                            history = snapshot.json()
+                            if snapshot.is_success and isinstance(history, list) and any(part.get('type') == 'tool' for message in history for part in message.get('parts', [])): break
+                            time.sleep(.5)
+                        assert not pending.done(), 'The live turn completed before the continuity check'
+                        assert client.get('/api/tasks/' + str(task['id'])).json()['state'] == 'running'
+                        queued = client.post(base + '/turns', json=queued_body)
+                        assert queued.status_code == 200, queued.text
+                        assert queued.json()['state'] == 'queued'
+                        while not web.started: time.sleep(.02)
+                        url = 'http://127.0.0.1:' + str(web_port)
+                        with httpx.Client(base_url=url, headers=headers, timeout=15) as browser:
+                            with browser.stream('GET', base + '/engine/session/' + session + '/events') as events:
+                                assert events.status_code == 200
+                        with httpx.Client(base_url=url, headers=headers, timeout=15) as reconnected:
+                            current = reconnected.get(base + '/turns'); assert current.status_code == 200
+                            assert sum(row['id'] == queued.json()['id'] for row in current.json()['items']) == 1
+                        pending.result(timeout=310)
+                    assert client.post(base + '/turns', json=queued_body).json()['id'] == queued.json()['id']
+                    with connection() as db:
+                        followup = db.execute("UPDATE tasks SET state='running',lease_until=clock_timestamp()+interval '6 minutes' WHERE id=%s RETURNING *", (queued.json()['id'],)).fetchone()
+                    before = client.get(base + '/diff').json()['tree']
+                    process(followup, check, lambda message: None)
+                    assert client.get('/api/tasks/' + queued.json()['id']).json()['state'] == 'completed'
+                    assert client.get(base + '/diff').json()['tree'] == before
+                    report['continuity'] = dict(queued_while_running=True, real_sse_disconnected=True,
+                        reconnected=True, no_duplicate_submission=True, followup_completed=True, files_unchanged_by_summary=True,
+                        snapshot_start_statuses=sorted(snapshot_statuses))
+                    assert snapshot_statuses <= {200, 409, 503}, snapshot_statuses
+                finally:
+                    web.should_exit = True; web_thread.join(timeout=10)
+            else:
+                process(task, check, lambda message: None)
             outcome = client.get('/api/tasks/' + str(task['id'])).json()
             assert outcome['state'] == 'completed', outcome.get('error')
             if not iteration: assert client.get(base + '/file?path=test_total.py').text == tests

@@ -737,6 +737,9 @@ class Handler(BaseHTTPRequestHandler):
             if not getattr(self,'streaming',False):self.json(error.code, dict(detail='Diese Prozessausgabe wird nicht mehr aufbewahrt.' if error.code==410 else 'Die Projektlaufzeit hat die Anfrage abgewiesen.'))
         except (BrokenPipeError, ConnectionResetError):
             pass
+        except (urllib.error.URLError, TimeoutError):
+            if not getattr(self, 'streaming', False):
+                self.json(503, dict(detail='Die OpenCode-Verbindung wird gerade aufgebaut oder ist unterbrochen. Prüfe den aktuellen Auftragsstand.'))
         except Exception:
             if not getattr(self, 'streaming', False):
                 self.json(500, dict(detail='Der Projektvorgang wurde nicht abgeschlossen.'))
