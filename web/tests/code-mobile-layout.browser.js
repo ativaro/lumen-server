@@ -30,7 +30,7 @@ async page=>{
   await input.fill('');
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
  }
- await page.setViewportSize({width:874,height:300});await page.goto(origin+'/tests/code-chat.html');await page.getByRole('textbox',{name:'Auftrag für OpenCode',exact:true}).waitFor();const short=await page.getByRole('button',{name:'Senden',exact:true}).boundingBox();assert(short.y+short.height<=300,'Landscape composer leaves the short viewport');
+ await page.setViewportSize({width:874,height:300});await page.goto(origin+'/tests/code-chat.html');await page.getByRole('textbox',{name:'Auftrag für OpenCode',exact:true}).waitFor();const short=await page.getByRole('button',{name:'Senden',exact:true}).boundingBox();assert(short.y+short.height<=300,'Landscape composer leaves the short viewport');const compactInput=await page.getByRole('textbox',{name:'Auftrag für OpenCode',exact:true}).boundingBox();assert(Math.abs(compactInput.y-short.y)<8,'Compact input and send must share a row');
  assert(errors.length===0,errors.join('\n'));
  return {passed:true,samples,menuAccessible:true,keyboardRequiresNativeSimulator:true,errors};
 }
