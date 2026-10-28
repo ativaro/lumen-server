@@ -154,6 +154,8 @@ def authorize(request, user):
     user["desktop_app"] = app
     user["capabilities"] = [APP_AREAS[app]]
     path = getattr(request.scope.get("route"), "path", "")
+    if path.startswith('/uploads/') and request.url.path.startswith('/api/drive/uploads/'):
+        path = '/api/drive' + path
     if (request.method, path) == ("POST", "/api/auth/logout"):
         return
     if (request.method, path) == ("GET", "/api/me"):
@@ -269,6 +271,10 @@ def authorize(request, user):
     }:
         return  # The canonical project handlers recheck the actual actor and device.
     if app == "code" and (request.method, path) in {
+        ("POST", "/api/drive/uploads/{request_id}"),
+        ("PUT", "/api/drive/uploads/{key}"),
+        ("GET", "/api/drive/uploads/{key}"),
+        ("POST", "/api/drive/uploads/{key}/finish"),
         ("POST", "/api/code-library"),
         ("POST", "/api/code-library/import"),
         ("PUT", "/api/code-library/{identity}"),

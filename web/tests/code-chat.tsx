@@ -19,6 +19,7 @@ let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,d
 let modelFailures=new URLSearchParams(location.search).has('model-failure')?1:0;
 let openFailures=new URLSearchParams(location.search).has('open-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
+let uploadFixture:any=null,uploadCount=0;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
 const execution=()=>({target:activeTarget,available:!!activeTarget,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
@@ -28,6 +29,16 @@ window.fetch=async(input,init={})=>{
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
  if(new URLSearchParams(location.search).has('slow-project')&&(path.endsWith('/runtime/models')||path.endsWith('/runtime/turns')||path.endsWith('/message')))await new Promise(resolve=>setTimeout(resolve,4000));
  if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
+ if(path==='/api/me')return Response.json({user:{id:'fixture-user',csrf:'fixture'}});
+ if(path==='/api/context/sources')return Response.json({items:[{id:'fixture-source',kind:'file',revision:1,title:'Bild aus Drive.png',supported:true,inspectable:true,reason:''}].filter(row=>(!url.searchParams.get('kind')||row.kind===url.searchParams.get('kind'))&&row.title.toLowerCase().includes((url.searchParams.get('query')||'').toLowerCase())),next_offset:null});
+ if(path==='/api/context/capability')return Response.json({...JSON.parse(String(init.body)),title:'Bild aus Drive.png',supported:true,inspectable:true});
+ if(path==='/api/context/preview')return Response.json({detail:'This image has no text layer.'},{status:422});
+ if(path.startsWith('/api/drive/uploads/')){
+  if(method==='POST'&&!path.endsWith('/finish')){uploadFixture={...JSON.parse(String(init.body)),id:'fixture-upload-'+(++uploadCount)};return Response.json({id:uploadFixture.id,offset:0,size:uploadFixture.size});}
+  if(method==='PUT')return Response.json({id:uploadFixture.id,offset:uploadFixture.size,size:uploadFixture.size});
+  if(path.endsWith('/finish'))return Response.json({id:uploadFixture.id,version:1,name:uploadFixture.name});
+ }
+
  if(path.endsWith('/runtime/models')&&modelFailures-->0)return Response.json({detail:'Eine Verbindung wird gerade geprüft.'},{status:429});
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});

@@ -8,7 +8,7 @@ async page => {
   const errors=[],writes=[];let release,settled,started;
   const requestStarted=new Promise(resolve=>started=resolve);
   const pending=new Promise(resolve=>settled=resolve);
-  const source=id=>({id,kind:'file',revision:1,mode:'reference',title:id===first?'Delayed source A':'Current source B',supported:true,reason:''});
+  const source=id=>({id,kind:'note',revision:1,mode:'reference',title:id===first?'Delayed source A':'Current source B',supported:true,reason:''});
   const errorListener=error=>errors.push(error.message);page.on('pageerror',errorListener);
   await page.addInitScript(()=>localStorage.setItem('lumen-language','de'));
   await page.route('**/api/**',async route=>{
@@ -36,11 +36,12 @@ async page => {
   await page.getByRole('heading',{name:'Lumen Projekte',exact:true}).waitFor();
   await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Gespräche',exact:true}).click();
   const open=()=>page.getByRole('button',{name:'Kontext anhängen',exact:true}).click();
-  const picker=page.locator('dialog.context-dialog'),select=picker.getByRole('combobox');
-  await open();await select.selectOption('file:'+first);
+  const picker=page.locator('dialog.context-dialog');
+  const select=title=>picker.getByRole('button',{name:title,exact:true});
+  await open();await picker.getByRole('button',{name:'Lumen Notes',exact:true}).click();await select('Delayed source A').click();
   await requestStarted;
-  await page.waitForFunction(()=>document.querySelector('dialog.context-dialog select')?.disabled);
-  assert(await select.isDisabled(),'In-flight selection must be disabled until cancelled');
+  await select('Delayed source A').waitFor();
+  assert(await select('Delayed source A').isDisabled(),'In-flight selection must be disabled until cancelled');
   if(scenario==='unmount'){
    await page.goBack();await page.getByRole('heading',{name:'Lumen Projekte',exact:true}).waitFor();
    await release();await pending;
@@ -49,7 +50,7 @@ async page => {
   }else{
    await picker.getByRole('button',{name:'Kontext schließen',exact:true}).click();await picker.waitFor({state:'hidden'});await open();
   }
-  await select.selectOption('file:'+second);await picker.getByText('CURRENT B TEXT',{exact:true}).waitFor();
+  await select('Current source B').click();await picker.getByText('CURRENT B TEXT',{exact:true}).waitFor();
   if(scenario!=='unmount'){await release();await pending;}
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   assert(await picker.getByText('CURRENT B TEXT',{exact:true}).isVisible(),'Current preview replaced by a late response');

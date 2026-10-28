@@ -5274,5 +5274,17 @@
   "Dateistand stimmt mit dem ausgeführten Befehl überein.": "File state matches the executed command.",
   "Dateistand erneut prüfen": "Check file state again",
   "Fortsetzung vorbereiten": "Prepare continuation",
-  "Prüfe zuerst Dateien, Git-Stand und gespeicherte Prozessresultate. Setze meinen Auftrag danach fort. Bereits erfolgte externe Änderungen nicht wiederholen:": "First inspect the files, Git state and saved process results. Then continue my request. Do not repeat external changes that already happened:"
+  "Prüfe zuerst Dateien, Git-Stand und gespeicherte Prozessresultate. Setze meinen Auftrag danach fort. Bereits erfolgte externe Änderungen nicht wiederholen:": "First inspect the files, Git state and saved process results. Then continue my request. Do not repeat external changes that already happened:",
+  "Anhänge für Lumen": "Attachments for Lumen",
+  "Dateien auswählen oder Bilder direkt in das Eingabefeld einfügen. Uploads bleiben in deinem persönlichen Lumen Drive.": "Choose files or paste images directly into the input. Uploads remain in your personal Lumen Drive.",
+  "Datei hochladen": "Upload file",
+  "Aus Zwischenablage": "From clipboard",
+  "Zu viele Anhänge. Bitte zuerst einen Anhang entfernen.": "Too many attachments. Remove an attachment first.",
+  "Zwischenablage nicht verfügbar. Bitte mit Strg+V oder ⌘V einfügen oder eine Datei auswählen.": "Clipboard unavailable. Paste with Ctrl+V or ⌘V, or choose a file.",
+  "Quelle suchen": "Search sources",
+  "Nach Namen suchen …": "Search by name …",
+  "Verfügbare Quellen": "Available sources",
+  "Keine passenden Quellen gefunden.": "No matching sources found.",
+  "Die Datei wird als Anhang verknüpft. Lumen kann ihren Inhalt bei Bedarf mit seinen Werkzeugen lesen.": "The file is linked as an attachment. Lumen can read its contents with its tools when needed.",
+  "Als Anhang hinzufügen": "Add as attachment"
 }

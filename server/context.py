@@ -358,7 +358,7 @@ def source_metadata(db,ref,*,current_user_file=False):
 
 
 @router.get('/context/sources')
-def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
+def source_catalog(offset:int=Query(0,ge=0,le=5000),query:str=Query("",max_length=200),kind:Literal["file","note","conversation"]|None=None,user=Depends(current_user)):
     with connection(user['id']) as db,app_request(db,user) as user:
         mobile = user.get('device_kind') == 'mobile'
         areas=mobile_source_areas(db,user) if mobile else audio_app_access.source_areas(db,user) if audio_app_access.REVISION in user else source_areas(db,user)
@@ -372,7 +372,8 @@ def source_catalog(offset:int=Query(0,ge=0,le=5000),user=Depends(current_user)):
             AND ((purpose='user' AND CASE WHEN lumen_photo_contains(data_owner,folder_id) THEN %s ELSE %s END)
                  OR (purpose='task_result' AND %s))
           UNION ALL SELECT id,title,'conversation',context_revision,updated FROM tasks WHERE kind='assistant' AND state='completed' AND NOT dismissed
-        ) source ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,artifacts,offset)).fetchall()
+        ) source WHERE (%s::text IS NULL OR kind=%s) AND title ILIKE %s
+          ORDER BY updated DESC,id,kind LIMIT 101 OFFSET %s""",(notes,photos,drive,artifacts,kind,kind,"%"+query.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%",offset)).fetchall()
         items=[]
         for row in rows[:100]:
             ref=dict(id=str(row['id']),kind=row['kind'],revision=row['revision'],mode='reference')

@@ -26,6 +26,20 @@ def hide_photos(user):
     return user.get('device_kind') == 'mobile' and 'photos' not in user.get('capabilities', [])
 
 
+def lock_upload(db, user, area='drive'):
+    if user.get('desktop_app') == 'code':
+        from .code_app_access import request
+        with request(db, user):
+            try:
+                for name in (area, 'artifacts'):
+                    db.execute('SELECT lumen_lock_code_area(%s,%s)', (user['device_id'], name))
+            except InsufficientPrivilege:
+                raise HTTPException(403, 'Dateianhänge sind für dieses Code-Gerät nicht freigegeben.') from None
+    else:
+        from .mobile_devices import lock
+        lock(db, user, area)
+
+
 def mobile_folder_access(db, user, owner, folder):
     if user.get('device_kind') != 'mobile':
         return
@@ -186,7 +200,6 @@ def staged_upload_access(db, stage, user, *, verified_receipt=None):
     owner = stage["data_owner"]
     folder = UUID(meta["folder"]) if meta.get("folder") else None
     replaces = UUID(meta["replaces"]) if meta.get("replaces") else None
-    from .mobile_devices import lock
     if user.get("device_kind") == "mobile":
         from .mobile_upload_migration import authority
         authority(db, user)
@@ -197,7 +210,7 @@ def staged_upload_access(db, stage, user, *, verified_receipt=None):
             raise HTTPException(403, "Die ursprüngliche Gerätefreigabe ist nicht mehr verfügbar.")
     photo = user.get("device_kind") == "mobile" and db.execute(
         "SELECT lumen_photo_contains(%s,%s) yes", (owner,folder)).fetchone()["yes"]
-    lock(db, user, "photos" if photo else "drive")
+    lock_upload(db, user, "photos" if photo else "drive")
     saved = db.execute("SELECT * FROM files WHERE id=%s FOR SHARE", (stage["id"],)).fetchone()
     if saved is None:
         if stage["completed"]:
@@ -565,8 +578,7 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
             fingerprint = upload_fingerprint(owner, name, folder, replaces, expected_revision, hasher.hexdigest())
             def publish(source):
                 with source, connection(user["id"]) as db:
-                    from .mobile_devices import lock as lock_mobile
-                    lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                    lock_upload(db, user, 'photos' if photo_area else 'drive')
                     if authorize:
                         authorize(db)
                     if photos:
@@ -585,8 +597,7 @@ async def _accept_upload(file, owner, replaces, user, folder=None, request_id=No
                         validate_legacy_root(db,owner)
                     with _publication(db, destination, identity):
                         store.put(str(identity), source)
-                        from .mobile_devices import lock as lock_mobile
-                        lock_mobile(db, user, 'photos' if photo_area else 'drive')
+                        lock_upload(db, user, 'photos' if photo_area else 'drive')
                         if authorize:
                             authorize(db)
                         if photos:

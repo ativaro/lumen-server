@@ -3001,3 +3001,11 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-delivery select,.notification-delivery input {max-width:100%;min-height:44px}
 
 .cs-git-pr>a{display:block;margin-block:1rem;overflow-wrap:anywhere}.cs-git-pr blockquote{margin:1rem 0;padding:.75rem 1rem;border-inline-start:2px solid var(--accent)}.cs-git-pr blockquote p{white-space:pre-wrap}
+
+.context-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.context-actions button{display:inline-flex;align-items:center;gap:8px}
+.context-source-list{display:grid;gap:4px;max-height:240px;overflow:auto;margin:12px 0}
+.context-source-list button{justify-content:flex-start;text-align:start;white-space:normal;overflow-wrap:anywhere}
+.context-actions button[aria-pressed="true"],.context-source-list button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent)}
+
+.context-dialog .list-row span{min-width:0;overflow-wrap:anywhere}

@@ -28,6 +28,9 @@ def upload_user(request: Request):
         require(user, "drive")
         return user
     user=current_user(request)
+    if user.get('desktop_app') == 'code':
+        with connection(user['id']) as db:
+            files.lock_upload(db, user)
     if user.get('device_kind')=='mobile':
         user={**user,'upload_approval':request.headers.get('X-Lumen-Upload-Approval')}
     return user
