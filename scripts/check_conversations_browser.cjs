@@ -10,9 +10,8 @@ const code = String.raw`async page => {
  const errors=[]; page.on('pageerror',e=>errors.push(e.message));
  page.on('console',message=>{if(message.type()==='error' && message.text().includes('same key'))errors.push(message.text())});
  await page.addInitScript(()=>{ window.confirm=()=>true; localStorage.setItem('lumen-language','de'); });
- const space='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
  let reader=false, empty=false, listError=false, submitError=false, submitted=null;
- let rows=Array.from({length:7},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+1).padStart(12,'0'),workspace_id:space,actor_id:'fixture',kind:'assistant',title:['Arbeitszimmer planen','Sommerreise vorbereiten','Notizen ordnen','Wochenmenü','Projektideen','Älteres Gespräch','Noch ein Gespräch'][i],prompt:'Frage '+(i+1),result:'Antwort '+(i+1),state:'completed',revision:1,created:'2026-10-10T12:0'+i+':00Z',error:null}));
+ let rows=Array.from({length:7},(_,i)=>({id:'00000000-0000-0000-0000-'+String(i+1).padStart(12,'0'),actor_id:'fixture',kind:'assistant',title:['Arbeitszimmer planen','Sommerreise vorbereiten','Notizen ordnen','Wochenmenü','Projektideen','Älteres Gespräch','Noch ein Gespräch'][i],prompt:'Frage '+(i+1),result:'Antwort '+(i+1),state:'completed',revision:1,created:'2026-10-10T12:0'+i+':00Z',error:null}));
  rows.forEach(row=>{row.conversation_id=row.id;row.conversation_title=row.title;});
  const parent={...rows[0],id:'parent',prompt:'Meine erste Frage',result:'Die erste Antwort'};
  rows[0].parent_id=parent.id;
