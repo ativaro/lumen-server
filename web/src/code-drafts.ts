@@ -4,10 +4,13 @@ import type {GitDraft} from './code-git';
 export type CodeDraft={input:string;model?:string;mode:'build'|'plan';materials:Attachment[];materialDirty:boolean;target:string;files?:Record<string,{text:string;etag:string|null}>;session?:string;answers?:Record<string,string[][]>;customAnswers?:Record<string,string[]>;intent?:{signature:string;key:string};git?:GitDraft};
 const prefix=(user:string)=>'lumen:code-draft:'+encodeURIComponent(user)+':';
 const key=(user:string,entry:string)=>prefix(user)+encodeURIComponent(entry);
+declare global {interface Window {lumenTransientCodeDrafts?:boolean}}
+// The native host supplies an account-scoped, nonpersistent WebKit data store.
+const storage=()=>typeof window!=='undefined'&&window.lumenTransientCodeDrafts?localStorage:sessionStorage;
 
 export function readCodeDraft(user:string,entry:string):CodeDraft|undefined {
   try {
-    const saved=JSON.parse(sessionStorage.getItem(key(user,entry))||'null');
+    const saved=JSON.parse(storage().getItem(key(user,entry))||'null');
     if(saved?.version!==1)return;
     const d=saved.draft;
     if(!d||typeof d.input!=='string'||!['plan','build'].includes(d.mode)||!Array.isArray(d.materials))return;
@@ -25,12 +28,12 @@ export function readCodeDraft(user:string,entry:string):CodeDraft|undefined {
 }
 
 export function saveCodeDraft(user:string,entry:string,draft:CodeDraft):boolean {
-  try {sessionStorage.setItem(key(user,entry),JSON.stringify({version:1,draft}));return true;}
+  try {storage().setItem(key(user,entry),JSON.stringify({version:1,draft}));return true;}
   catch {return false;}
 }
 
 export function clearCodeDrafts(user:string) {
   try {
-    for(const name of Object.keys(sessionStorage))if(name.startsWith(prefix(user)))sessionStorage.removeItem(name);
+    const current=storage();for(const name of Object.keys(current))if(name.startsWith(prefix(user)))current.removeItem(name);
   } catch { /* Unavailable storage contains no accessible drafts. */ }
 }
