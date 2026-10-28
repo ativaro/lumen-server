@@ -133,6 +133,38 @@ def test_full_catalogue_remains_available_to_bridge_and_task_validation(engines)
     assert not e._processes and not any(p.alive for p in engines.children)
 
 
+@pytest.mark.parametrize('status', [200, 503])
+def test_compatible_catalogue_uses_provider_without_starting_engine(engines, monkeypatch, status):
+    cfg = {'provider': 'compatible', 'base_url': 'https://models.example/v1',
+           'api_key': 'synthetic-key', 'model': 'compatible/current'}
+    monkeypatch.setenv('LUMEN_PROVIDER_ORIGINS', 'https://models.example')
+    monkeypatch.setattr(e, 'load_config', lambda _: cfg)
+    calls = []
+    def get(url, **kwargs):
+        calls.append((url, kwargs))
+        return httpx.Response(status, json={'data': [{'id': 'current'}, {'id': 'other'}]},
+                              request=httpx.Request('GET', url))
+    monkeypatch.setattr(e.httpx, 'get', get)
+    if status == 200:
+        assert {row['id'] for row in e.models(user={'id': 'synthetic'})} == {'compatible/current', 'compatible/other'}
+    else:
+        with pytest.raises(e.HTTPException) as error:
+            e.models(user={'id': 'synthetic'})
+        assert error.value.status_code == 502
+    assert calls[0] == ('https://models.example/v1/models', {
+        'headers': {'Authorization': 'Bearer synthetic-key'}, 'timeout': 20, 'follow_redirects': False})
+    assert not engines.children and not e._processes and not e._setup_lock.locked()
+
+
+def test_compatible_catalogue_checks_current_origin_grant(engines, monkeypatch):
+    monkeypatch.setattr(e, 'load_config', lambda _: {'base_url': 'https://revoked.example/v1'})
+    monkeypatch.setattr(e, 'provider_origin_allowed', lambda _: False)
+    with pytest.raises(e.HTTPException) as error:
+        e.models(user={'id': 'synthetic'})
+    assert error.value.status_code == 502
+    assert not engines.children and not e._setup_lock.locked()
+
+
 @pytest.mark.usefixtures('isolated_database')
 @pytest.mark.parametrize('method,path', [('get', '/api/provider/models'), ('post', '/api/provider/models'),
                                        ('post', '/api/provider/setup')])

@@ -26,6 +26,7 @@ const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
+ if(new URLSearchParams(location.search).has('slow-project')&&(path.endsWith('/runtime/models')||path.endsWith('/runtime/turns')||path.endsWith('/message')))await new Promise(resolve=>setTimeout(resolve,4000));
  if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
  if(path.endsWith('/runtime/models')&&modelFailures-->0)return Response.json({detail:'Eine Verbindung wird gerade geprüft.'},{status:429});
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});

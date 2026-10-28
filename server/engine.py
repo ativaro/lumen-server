@@ -392,6 +392,10 @@ def models(user=Depends(current_user)):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
         cfg = load_config(user["id"])
+        if cfg.get("base_url"):
+            if not provider_origin_allowed(cfg["base_url"]):
+                raise RuntimeError("Diese Anbieteradresse ist nicht mehr freigegeben.")
+            return setup_models(cfg, user["id"])[0]
         url, password = engine(user["id"], candidate=cfg)
         response = httpx.get(url + "/config/providers", auth=("opencode", password), timeout=20)
         response.raise_for_status()
