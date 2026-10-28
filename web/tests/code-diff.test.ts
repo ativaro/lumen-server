@@ -10,6 +10,7 @@ assert.equal(deleted.path,'gone');assert.equal(deleted.lines.at(-1)?.old,1);asse
 const partial=parseCodeDiff('+unknown\n@@ -12 +14 @@\n-known')[0];
 assert.equal(partial.path,'');assert.equal(partial.lines[0].kind,'meta');assert.equal(partial.lines[0].next,undefined);assert.equal(partial.lines[2].old,12);
 assert.deepEqual(parseCodeDiff(''),[]);
+assert.equal(parseCodeDiff('+++ text from a partial hunk')[0].path,'');
 assert.equal(parseCodeDiff('diff --git a/my image.png b/my image.png\nBinary files differ')[0].path,'my image.png');
 assert.equal(parseCodeDiff('@@ -1 +1 @@\n--- heading')[0].lines[1].text,'-- heading');
 console.log('Diff: line numbers, UTF-8 paths, binary, rename, deletion and partial pages passed');

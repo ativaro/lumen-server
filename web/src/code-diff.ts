@@ -23,8 +23,8 @@ export function parseCodeDiff(text:string):DiffFile[]{
    file={path:path(names[1]||''),previous:path(names[0]||''),lines:[],binary:false,renamed:false};files.push(file);old=next=undefined;continue;
   }
   if(!file){file={path:'',previous:'',lines:[],binary:false,renamed:false};files.push(file);}
-  if(old===undefined&&textLine.startsWith('--- ')){file.previous=path(textLine.slice(4));continue;}
-  if(old===undefined&&textLine.startsWith('+++ ')){const name=path(textLine.slice(4));file.path=name==='/dev/null'?file.previous:name;continue;}
+  if((file.path||file.previous)&&old===undefined&&textLine.startsWith('--- ')){file.previous=path(textLine.slice(4));continue;}
+  if((file.path||file.previous)&&old===undefined&&textLine.startsWith('+++ ')){const name=path(textLine.slice(4));file.path=name==='/dev/null'?file.previous:name;continue;}
   if(textLine.startsWith('rename from ')){file.previous=path(textLine.slice(12));file.renamed=true;}
   if(textLine.startsWith('rename to ')){file.path=path(textLine.slice(10));file.renamed=true;}
   if(textLine.startsWith('Binary files ')||textLine==='GIT binary patch')file.binary=true;

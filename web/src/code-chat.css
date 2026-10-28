@@ -11,7 +11,6 @@
 .cs-turn-assistant .answer { font-size: 14px; line-height: 1.65; }
 .cs-turn-assistant .answer > :last-child { margin-bottom: 0; }
 .cs-turn-assistant .answer pre { max-width: 100%; overflow: auto; }
-.cs-chat-progress { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; margin: 12px 0; }
 .cs-latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); max-width: calc(100% - 16px); white-space: nowrap; background: var(--window) !important; box-shadow: 0 4px 16px #0002; }
 .cs-steps { margin: 0 0 16px; font-size: 12px; }
 .cs-steps summary { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--muted); cursor: pointer; }
@@ -26,12 +25,7 @@
 .cs-chat-request textarea { width: 100%; margin-top: 8px; }
 .cs-chat-request .cs-check { font-size: 14px; }
 .cs-chat-request .cs-check small { font-size: 12px; display: block; color: var(--muted); margin-top: 4px; }
-.cs-runtime { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-size: 12px; }
-.cs-runtime small { font-size: 12px; }
 .cs-studio .cs-setup-link { border: 0; background: transparent; color: var(--accent); padding: 4px 0; min-height: 32px; white-space: normal; text-align: left; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
-.cs-setup-steps { padding-left: 24px; font-size: 14px; }
-.cs-setup-steps li { padding: 8px 0; }
-.cs-setup-steps p { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 8px 0; }
 .cs-execution-guide > .cs-actions { justify-content: flex-end; margin-top: 24px; }
 .cs-execution-guide > .cs-actions button { white-space: normal; }
 .cs-execution-guide .answer { font-size: 13px; }
