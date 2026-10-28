@@ -1,6 +1,7 @@
 import {useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {CodeProject,type CodeDraft} from '../src/code-project';
+import {CodeLibrary} from '../src/code-library';
 import {clearCodeDrafts} from '../src/code-drafts';
 import type {Entry} from '../src/code-library';
 import '@fontsource/dm-sans/latin.css';
@@ -19,6 +20,8 @@ let gitReport:any={available:true,remote:'https://git.example.invalid/demo/app.g
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname;
  if(!path.startsWith('/api/'))return original(input,init);
+ if(path==='/api/project-collections')return Response.json({items:[],next_offset:null});
+ if(path==='/api/code-library/'+entry.id)return Response.json(entry);
  if(path==='/api/code-library')return Response.json({items:[entry],next:null});
  if(path.endsWith('/runtime/git')){const body=JSON.parse(String(init.body));if(body.operation==='branch')gitReport={...gitReport,branch:body.branch};
   if(body.operation==='review')gitReport={...gitReport,tree:'b'.repeat(40),diff:'diff --git a/main.ts b/main.ts\n-const value = 1;\n+const value = 2;\n',diff_truncated:false,author_name:'Lumen',author_email:'code@lumen.invalid'};
@@ -51,6 +54,6 @@ window.fetch=async(input,init={})=>{
 function Fixture(){
  const [user,setUser]=useState('alice'),[online,setOnline]=useState(true),[checks,setChecks]=useState('');
  const drafts=useRef(new Map<string,CodeDraft>());
- return <main style={{padding:24}}><header className="inline-actions"><strong>Isolierte Client-Prüfung</strong><button onClick={()=>{serverMode='build';drafts.current.clear();setOnline(false);}}>Sitzung ablaufen lassen</button><button onClick={()=>setOnline(true)}>Wieder anmelden</button><button onClick={()=>{clearCodeDrafts(user);drafts.current.clear();setOnline(false);}}>Explizit abmelden</button><button onClick={()=>{drafts.current.clear();setUser(user==='alice'?'bob':'alice');setOnline(true);}}>Konto wechseln</button><button onClick={streamText}>Text streamen</button><button onClick={()=>setChecks(JSON.stringify({fullReads,partReads}))}>Stream-Lesezugriffe</button><button onClick={()=>{for(const stream of streams)stream.close();streams.clear();}}>Stream trennen</button><button onClick={()=>setChecks('Gesendet: '+String(sent))}>Gesendete Aufträge prüfen</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label></header><output aria-label="Prüfresultat">{checks}</output>{online?<CodeProject key={user} userId={user} entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/>:<p>Anmeldung erforderlich.</p>}</main>;
+ return <main style={{padding:24}}><header className="inline-actions"><strong>Isolierte Client-Prüfung</strong><button onClick={()=>{serverMode='build';drafts.current.clear();setOnline(false);}}>Sitzung ablaufen lassen</button><button onClick={()=>setOnline(true)}>Wieder anmelden</button><button onClick={()=>{clearCodeDrafts(user);drafts.current.clear();setOnline(false);}}>Explizit abmelden</button><button onClick={()=>{drafts.current.clear();setUser(user==='alice'?'bob':'alice');setOnline(true);}}>Konto wechseln</button><button onClick={streamText}>Text streamen</button><button onClick={()=>setChecks(JSON.stringify({fullReads,partReads}))}>Stream-Lesezugriffe</button><button onClick={()=>{for(const stream of streams)stream.close();streams.clear();}}>Stream trennen</button><button onClick={()=>setChecks('Gesendet: '+String(sent))}>Gesendete Aufträge prüfen</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label></header><output aria-label="Prüfresultat">{checks}</output>{online?new URLSearchParams(location.search).has('library')?<CodeLibrary key={user} userId={user} initialId={entry.id} onSelect={()=>{}} onDirty={()=>{}} openTask={()=>{}} go={()=>{}}/>:<CodeProject key={user} userId={user} entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/>:<p>Anmeldung erforderlich.</p>}</main>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>);
