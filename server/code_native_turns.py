@@ -81,7 +81,10 @@ def start(identity, body, user):
 def completed_answer(reply):
     if reply['info'].get('finish')=='length':
         raise RuntimeError('Das Modell hat sein Antwortlimit erreicht. Der Code-Auftrag ist nicht abgeschlossen; bitte im Code-Chat fortsetzen.')
-    return '\n\n'.join(part['text'] for part in reply['parts'] if part['type']=='text')
+    answer = '\n\n'.join(part['text'] for part in reply['parts'] if part['type']=='text' and not part.get('synthetic'))
+    if not answer.strip():
+        raise RuntimeError('OpenCode hat keine abschließende Antwort geliefert. Bisherige Dateiänderungen bleiben erhalten; bitte im Code-Chat fortsetzen.')
+    return answer
 
 
 def process(task, check, progress):
@@ -137,7 +140,9 @@ def process(task, check, progress):
                 'Build and maintain real applications using the project files and normal OpenCode tools. '
                 'Work only in this private working copy. Only the user applies reviewed changes. '
                 'Load lumen-code for the project workflow and use other applicable skills. '
-                'Use only tools exposed in this session and verify their actual results.'}}}
+                'Use only tools exposed in this session and verify their actual results. '
+                'Give short public progress updates at meaningful milestones in the user\'s language, without disclosing private reasoning. '
+                'Finish with a concise final answer describing the actual changes, verified results and any remaining limits. Tool activity alone is not a final answer.'}}}
         if turn['mode'] == 'plan':
             options['permission']['edit'] = 'deny'
         execution=runtime(task['actor_id'],turn['entry_id'],'GET','execution')

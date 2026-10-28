@@ -6,13 +6,27 @@ import {locale,tr} from './i18n';
 import {states} from './api';
 import {toolLabel} from './tool-activity';
 
-type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;state?:{status:string;input:unknown;output?:string;error?:string;metadata?:Record<string,unknown>}};
+type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;state?:{status:string;title?:string;input:unknown;output?:string;error?:string;metadata?:Record<string,unknown>}};
 export type CodeMessage={info:{id:string;role:string;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
 export type SentMessage={text:string;after:string;created:number};
 
 function Time({created}:{created:number}){
  const date=new Date(created);
  return Number.isNaN(date.getTime())?null:<time dateTime={date.toISOString()} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(),{hour:'2-digit',minute:'2-digit'})}</time>;
+}
+
+function toolContext(part:Part){
+ const input=part.state?.input;
+ const path=input&&typeof input==='object'?((input as Record<string,unknown>).filePath||(input as Record<string,unknown>).path):null;
+ return typeof path==='string'?path:part.state?.title||'';
+}
+function WorkSteps({parts,active,status}:{parts:Part[];active:boolean;status:string}){
+ const current=active?[...parts].reverse().find(part=>['pending','running'].includes(part.state?.status||'')):undefined;
+ const failed=parts.filter(part=>part.state?.status==='error').length;
+ const label=(part:Part)=>tr(!active&&['pending','running'].includes(part.state?.status||'')?'Nicht abgeschlossen':({pending:'Wartet',running:'Läuft',completed:'Erledigt',error:'Fehlgeschlagen'} as Record<string,string>)[part.state?.status||'']||part.state?.status||'');
+ return <details className="cs-steps"><summary><Terminal size={14} aria-hidden="true"/>{tr('Arbeitsschritte')} · {parts.length}<span className="cs-step-current" role={active?'status':undefined}>{active?(current?toolLabel(current.tool||'')+' · '+toolContext(current).split('/').at(-1):status):''}{failed>0&&<> · {tr('Fehlgeschlagen')}: {failed}</>}</span></summary>
+  <ol>{parts.map(part=><li key={part.id}><details><summary><span>{toolLabel(part.tool||'')}</span><span className="cs-step-target" title={toolContext(part)}>{toolContext(part).split('/').at(-1)}</span><small>{label(part)}</small></summary>{toolContext(part)&&<p className="cs-note">{toolContext(part)}</p>}<details><summary>{tr('Technische Details')} · {part.tool}</summary><pre className="cs-code">{JSON.stringify(part.state?.input,null,2)}</pre></details>{part.state?.output&&<pre className="cs-code">{part.state.output}</pre>}{part.state?.error&&<p role="alert" className="error">{part.state.error}</p>}</details></li>)}</ol>
+ </details>;
 }
 
 export function CodeChat({messages,sent,working,waiting,children,state,connection,error,approval=false,queued=0,followup}:{messages:CodeMessage[];sent:SentMessage|null;working:boolean;waiting:boolean;children:ReactNode;state?:string;connection?:string;error?:string|null;approval?:boolean;queued?:number;followup?:(text:string)=>void}){
@@ -42,12 +56,20 @@ export function CodeChat({messages,sent,working,waiting,children,state,connectio
   <div className="cs-messages" ref={view} tabIndex={0} role="log" aria-live="off" aria-label={tr('Entwicklungsgespräch')} onScroll={()=>{const node=view.current;if(node)following.current=node.scrollHeight-node.scrollTop-node.clientHeight<=32;measure();}} onWheel={e=>{if(e.deltaY<0)following.current=false;}} onTouchStart={()=>{following.current=false;}} onPointerDown={e=>{if((e.target as HTMLElement).closest('summary,.cs-turn'))following.current=false;}} onKeyDown={e=>{if(['ArrowUp','PageUp','Home'].includes(e.key))following.current=false;}}>
    <div ref={content}>
     {groups.map((group,index)=>{
-     const first=group[0],user=first.info.role==='user',parts=group.flatMap(m=>m.parts.filter(p=>!p.synthetic)),text=parts.filter(p=>p.type==='text').map(p=>p.text||'').join('\n\n'),steps=parts.filter(p=>p.type==='tool'||p.type==='reasoning');
+     const first=group[0],user=first.info.role==='user',parts=group.flatMap(m=>m.parts.filter(p=>!p.synthetic)),text=parts.filter(p=>p.type==='text').map(p=>p.text||'').join('\n\n');
+     const active=working&&!pending&&index===groups.length-1,blocks:Part[][]=[];
+     for(const part of parts){
+      // Reasoning is not public commentary. Keep text and tools in their original order.
+      if(part.type!=='tool'&&(part.type!=='text'||!part.text?.trim()))continue;
+      const previous=blocks.at(-1);
+      if(previous?.[0].type===part.type)previous.push(part);else blocks.push([part]);
+     }
      return <article key={first.info.id} data-message={first.info.id} onMouseUp={e=>{if(!(e.target as HTMLElement).closest('button'))rememberSelection(e.currentTarget);}} onKeyUp={e=>rememberSelection(e.currentTarget)} className={user?'cs-turn cs-turn-user':'cs-turn cs-turn-assistant'}>
       {user?<><div className="cs-question">{text}{parts.filter(p=>p.type==='file').map(p=><small key={p.id}>{p.filename||tr('Datei')}</small>)}</div><Time created={first.info.time.created}/></>:<>
        <div className="cs-speaker"><LumenHalo size={20} active={working&&!waiting&&!connection&&state!=='queued'&&!pending&&index===groups.length-1}/><strong>OpenCode</strong><Time created={first.info.time.created}/></div>
-       {!!steps.length&&<details className="cs-steps"><summary>{tr('Arbeitsschritte')} · {steps.length}</summary>{steps.map(part=>part.type==='reasoning'?<details key={part.id}><summary>{tr('Überlegungen')}</summary><Answer text={part.text||''}/></details>:<details key={part.id}><summary><Terminal size={13}/>{toolLabel(part.tool||'')} · {tr(({pending:'Wartet',running:'Läuft',completed:'Erledigt',error:'Fehlgeschlagen'} as Record<string,string>)[part.state?.status||'']||part.state?.status||'')}</summary><p className="cs-note">{part.state?.input&&typeof part.state.input==='object'?String((part.state.input as Record<string,unknown>).filePath||(part.state.input as Record<string,unknown>).path||''):null}</p><details><summary>{tr('Technische Details')} · {part.tool}</summary><pre className="cs-code">{JSON.stringify(part.state?.input,null,2)}</pre></details>{part.state?.output&&<pre className="cs-code">{part.state.output}</pre>}{part.state?.error&&<p role="alert" className="error">{part.state.error}</p>}</details>)}</details>}
-       {text&&<Answer text={text}/>}
+       {blocks.map((block,i)=>block[0].type==='tool'?<WorkSteps key={block[0].id} parts={block} active={active&&i===blocks.length-1} status={runStatus}/>:<Answer key={block[0].id} text={block.map(part=>part.text).join('\n\n')}/>)}
+       {active&&!blocks.length&&<p className="cs-note" role="status">{runStatus}</p>}
+       {!active&&blocks.at(-1)?.[0].type!=='text'&&parts.some(part=>part.type==='tool'||part.type==='reasoning')&&!group.some(message=>message.info.error)&&<p className="cs-no-answer">{tr('Keine abschließende Antwort vorhanden. Bisherige Dateiänderungen bleiben im Projekt sichtbar.')}</p>}
        {group.map(m=>m.info.error&&<p key={m.info.id} role="alert" className="error">{m.info.error.data?.message||m.info.error.name}</p>)}
       </>}
       {text&&<div className="cs-message-actions"><button type="button" aria-label={tr(copied===first.info.id?'Kopiert':'Nachricht kopieren')} onClick={async()=>{try{await navigator.clipboard.writeText(text);setCopied(first.info.id);setCopyError('');}catch{setCopyError(tr('Kopieren nicht verfügbar. Bitte den Text markieren und kopieren.'));}}}>{copied===first.info.id?<Check size={14}/>:<Copy size={14}/>}</button>{followup&&selection?.id===first.info.id&&<button type="button" onClick={()=>{followup(selection.text);setSelection(null);}}><MessageCircle size={14}/>{tr('Auswahl im Gespräch verwenden')}</button>}</div>}

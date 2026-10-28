@@ -2,7 +2,7 @@ async page=>{
  page.setDefaultTimeout(10000);const origin=new URL(page.url()).origin;if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic fixture only');
  page.on('dialog',d=>d.accept());await page.goto(origin+'/tests/code-chat.html');await page.setViewportSize({width:1280,height:900});
  const prompt=page.getByRole('textbox',{name:'Auftrag für OpenCode',exact:true});await prompt.fill('Arbeitsschritte prüfen');await page.getByRole('button',{name:'Senden',exact:true}).click();await page.getByRole('button',{name:'Antwort erweitern',exact:true}).click();
- const message=page.locator('.cs-turn-assistant').last();await message.locator('.answer').waitFor();await message.locator('.cs-steps>summary').click();await message.locator('.cs-steps>details>summary').filter({hasText:'Datei lesen'}).click();await message.getByText('index.html',{exact:true}).waitFor();
+ const message=page.locator('.cs-turn-assistant').last();await message.locator('.answer').waitFor();await message.locator('.cs-steps>summary').click();await message.locator('.cs-steps li>details>summary').filter({hasText:'Datei lesen'}).click();await message.locator('.cs-note').getByText('index.html',{exact:true}).waitFor();
  await page.context().grantPermissions(['clipboard-read','clipboard-write']);await message.getByRole('button',{name:'Nachricht kopieren',exact:true}).click();await message.getByRole('button',{name:'Kopiert',exact:true}).waitFor();
  if(!(await page.evaluate(()=>navigator.clipboard.readText())).includes('Ich ergänze die Zuganzeige.'))throw Error('Copy missing answer');
  await prompt.fill('Mein neuer Entwurf');

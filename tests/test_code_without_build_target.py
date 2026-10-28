@@ -18,6 +18,13 @@ def test_truncated_native_response_cannot_be_reported_as_completed():
     assert completed_answer(reply)=='Incomplete source'
 
 
+@pytest.mark.parametrize('parts', [[], [{'type': 'reasoning', 'text': 'Internal reasoning'}], [{'type': 'text', 'text': '  \n'}], [{'type': 'tool', 'state': {'status': 'completed'}}], [{'type': 'text', 'text': 'Synthetic context', 'synthetic': True}]])
+def test_native_response_without_public_answer_is_not_completed(parts):
+    from server.code_native_turns import completed_answer
+    with pytest.raises(RuntimeError, match='keine abschließende Antwort'):
+        completed_answer(dict(info=dict(finish='stop'), parts=parts))
+
+
 @pytest.fixture
 def project(tmp_path):
     projects=Projects(tmp_path)
@@ -146,3 +153,5 @@ def test_native_code_uses_normal_shared_skills_without_execution_grants(monkeypa
     assert seen['permission']['external_directory'] == 'deny'
     if mode == 'plan': assert seen['permission']['edit'] == 'deny'
     assert 'lumen-code' in seen['agent']['lumen-code']['prompt']
+    assert 'public progress' in seen['agent']['lumen-code']['prompt']
+    assert 'final answer' in seen['agent']['lumen-code']['prompt']
