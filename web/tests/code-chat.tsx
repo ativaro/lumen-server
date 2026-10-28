@@ -15,6 +15,7 @@ const second={...entry,id:'22222222-2222-4222-8222-222222222222',title:'Notiz-Ap
 const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Date.now(),updated:Date.now()}};
 let messages:CodeMessage[]=Array.from({length:8},(_,i)=>({info:{id:'msg_history'+i,role:i%2?'assistant':'user',parentID:i%2?'msg_history'+(i-1):undefined,time:{created:Date.now()-600000+i*1000}},parts:[{id:'prt_history'+i,type:'text',text:i%2?'Die Änderung ist vorbereitet.\n\n'+('Ein gut lesbarer Absatz mit dem Ergebnis.\n\n').repeat(6):'Bitte verbessere das Spiel, Schritt '+(i/2+1)+'.'}]}));
 let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,denied=false,proofCase='missing',activeTarget='',probeCase='ready';
+let modelFailures=new URLSearchParams(location.search).has('model-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
@@ -24,6 +25,7 @@ window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
  if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
+ if(path.endsWith('/runtime/models')&&modelFailures-->0)return Response.json({detail:'Eine Verbindung wird gerade geprüft.'},{status:429});
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
  if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
  if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
