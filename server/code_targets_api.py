@@ -70,6 +70,10 @@ async def change(request:Request,identity:str='',operation:str='',user=Depends(a
         with authority(request,user) as db:
             if not identity and not db.execute('SELECT id FROM users WHERE id=%s AND active FOR SHARE',(value['owner'],)).fetchone():
                 raise HTTPException(422,'Dieses Lumen-Konto ist nicht aktiv.')
+            if operation=='activate':
+                target=next((row for row in runtime('GET','')['items'] if row['id']==identity),None)
+                if not target or not db.execute('SELECT id FROM users WHERE id=%s AND active FOR SHARE',(target['owner'],)).fetchone():
+                    raise HTTPException(422,'Das zugeordnete Lumen-Konto ist nicht aktiv.')
             result=runtime(request.method,('/'+identity+('/'+operation if operation else '')) if identity else '',value)
             logging.getLogger('lumen.code.targets').info('Build target %s %s by %s',request.method,identity or result['id'],user['id'])
             return result

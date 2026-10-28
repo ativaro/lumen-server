@@ -42,3 +42,18 @@ def test_revision_validation_happens_before_runtime(operator,monkeypatch):
     for payload in ({'revision':True},{'revision':0},{'revision':1,'owner':'another'}):
         assert admin.post('/api/code-build-targets/build-'+'1'*24+'/activate',json=payload).status_code==422
     assert admin.post('/api/code-build-targets/not-a-target/activate',json={'revision':1}).status_code==422
+
+
+def test_inactive_owner_cannot_receive_a_new_grant(operator,monkeypatch):
+    admin,_=operator
+    _,owner=account()
+    with connection() as db:db.execute('UPDATE users SET active=false WHERE id=%s',(owner['id'],))
+    identity='build-'+'2'*24
+    calls=[]
+    def runtime(method,path,value=None):
+        calls.append(method)
+        assert method=='GET'
+        return {'items':[{'id':identity,'owner':str(owner['id'])}]}
+    monkeypatch.setattr(api,'runtime',runtime)
+    response=admin.post('/api/code-build-targets/'+identity+'/activate',json={'revision':1})
+    assert response.status_code==422 and calls==['GET']
