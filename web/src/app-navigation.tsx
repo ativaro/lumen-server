@@ -51,11 +51,15 @@ export function AppNavigation({ items, active, select, catalog, children }: {
       });
     };
     fit();
-    const observer = new ResizeObserver(fit);
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fit);
+    });
     observer.observe(nav);
     let mounted = true;
     void document.fonts.ready.then(() => { if (mounted) fit(); });
-    return () => { mounted = false; observer.disconnect(); };
+    return () => { mounted = false; observer.disconnect(); cancelAnimationFrame(frame); };
   }, [items, active, language]);
   const open = (id: string) => { if (select(id)) popover.current?.hidePopover(); };
   return <div className="header-navigation">

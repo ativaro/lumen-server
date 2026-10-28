@@ -2,8 +2,8 @@ async page=>{
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  await page.goto(origin+'/tests/app-navigation.html');
- const results=[];
- for(const width of [320,390,760,1024,1440,1920,2560]){
+ const results=[],errors=[];page.on('pageerror',error=>errors.push(error.message));
+ for(let pass=0;pass<3;pass++)for(const width of [320,390,760,1024,1440,1920,2560]){
   await page.getByLabel('Fensterbreite').selectOption(String(width));
   await page.waitForFunction(expected=>JSON.parse(document.querySelector('#geometry').textContent||'{}').viewport===expected,width);
   const row=JSON.parse(await page.locator('#geometry').textContent());
@@ -18,5 +18,6 @@ async page=>{
  await frame.getByRole('navigation',{name:'Alle Apps',exact:true}).getByRole('button',{name:'Inbox',exact:true}).click();
  await frame.getByRole('heading',{name:'Inbox',exact:true}).waitFor();
  if(!await frame.getByRole('navigation',{name:'Hauptnavigation',exact:true}).getByRole('button',{name:'Inbox',exact:true}).isVisible())throw Error('Active Inbox hidden');
- return {passed:true,results,inboxViaOverflow:true};
+ if(errors.length)throw Error(errors.join('\n'));
+ return {passed:true,results,inboxViaOverflow:true,errors};
 }
