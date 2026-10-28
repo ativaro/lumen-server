@@ -1445,7 +1445,7 @@ def lumen_code_git(task, user, call_id, operation: Literal['inspect','branch','r
                    branch: Annotated[str,Field(max_length=200)]='', base: Annotated[str,Field(max_length=200)]='',
                    expected_head: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]='',
                    tree: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]='',
-                   message: Annotated[str,Field(max_length=4000)]='', remote: Annotated[str,Field(max_length=2048)]='', provider: Literal['forgejo']='forgejo'):
+                   message: Annotated[str,Field(max_length=4000)]='', remote: Annotated[str,Field(max_length=2048)]='', provider: Literal['forgejo','github']='forgejo'):
     """Work with the real Git repository on this project's approved SSH target. Inspect before branch changes; review before commit and pass its exact head/tree. Returns a process ID: read its JSON output and exit_code using lumen_code_process_status. remote sets the project's explicit push destination; prepare_push only reads the remote state. pr_inspect reads the matching pull request and review feedback; pass its target base branch and provider. The user confirms the actual push and PR creation in the Git view. Never discards uncommitted changes or rewrites remote history."""
     from .code_native_tools import runtime
     return runtime(task,'POST','git',dict(operation=operation,branch=branch,base=base,expected_head=expected_head,tree=tree,message=message,remote=remote,provider=provider))

@@ -66,7 +66,7 @@ class GitAction(BaseModel):
     message: str = Field(default='', max_length=4000)
     remote: str = Field(default='', max_length=2048)
     remote_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
-    provider: Literal['forgejo'] = 'forgejo'
+    provider: Literal['forgejo','github'] = 'forgejo'
     title: str = Field(default='', max_length=300)
     body: str = Field(default='', max_length=30000)
 

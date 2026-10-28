@@ -86,3 +86,15 @@ def test_credential_failures_never_expose_helper_output(monkeypatch):
     monkeypatch.setattr(pr.subprocess, 'run', lambda *a,**kw:Failure())
     with pytest.raises(ValueError) as error:pr.credentials('https://host','team/repo')
     assert 'never-show-this' not in str(error.value)
+
+
+def test_github_uses_api_host_and_singular_pull_link(host, monkeypatch):
+    state, payload, rows, calls, git = host
+    state['push_remote']='https://github.com/team/app.git'
+    def request(url, authorization, method='GET', body=None):
+        assert url.startswith('https://api.github.com/repos/team/app/')
+        if method=='POST':
+            return dict(number=3, html_url='https://github.com/team/app/pull/3', state='open', title=body['title'], head={'sha':state['head']})
+        return []
+    monkeypatch.setattr(pr,'request',request)
+    assert pr.run(payload|{'provider':'github'},git,state)['pull_request']['url'].endswith('/pull/3')

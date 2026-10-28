@@ -43,6 +43,8 @@ def credentials(origin, repository):
 
 def request(url, authorization, method='GET', body=None):
     headers = {'Authorization': authorization, 'Accept': 'application/json', 'Content-Type': 'application/json'}
+    if urlsplit(url).hostname == 'api.github.com':
+        headers['X-GitHub-Api-Version'] = '2026-03-10'
     data = None if body is None else json.dumps(body).encode()
     try:
         with build_opener(NoRedirect).open(Request(url, data=data, headers=headers, method=method), timeout=25) as response:
@@ -60,7 +62,8 @@ def request(url, authorization, method='GET', body=None):
 
 
 def run(payload, git, before):
-    if payload.get('provider', 'forgejo') != 'forgejo':
+    provider = payload.get('provider', 'forgejo')
+    if provider not in ('forgejo', 'github'):
         raise ValueError('Unbekannter Git-Anbieter.')
     origin, repository = destination(before.get('push_remote', ''))
     if before.get('credentials_in_url') or not before.get('head') or not before.get('branch'):
@@ -70,7 +73,8 @@ def run(payload, git, before):
         raise ValueError('Bitte einen anderen Zielbranch für den Pull Request wählen.')
     git('check-ref-format', '--branch', base)
     authorization = credentials(origin, repository)
-    api = origin + '/api/v1/repos/' + repository
+    api_origin = 'https://api.github.com' if provider == 'github' and origin == 'https://github.com' else origin + ('/api/v3' if provider == 'github' else '/api/v1')
+    api = api_origin + '/repos/' + repository
 
     def get(path, **params):
         return request(api + path + ('?' + urlencode(params) if params else ''), authorization)
@@ -78,7 +82,7 @@ def run(payload, git, before):
     def pages(path, **params):
         rows = []
         for page in range(1, 6):
-            batch = get(path, **params, page=page, limit=100)
+            batch = get(path, **params, page=page, **{'per_page' if provider == 'github' else 'limit':100})
             if not isinstance(batch, list):
                 raise ValueError('Ungültige Pull-Request-Liste vom Git-Server.')
             rows.extend(batch)
@@ -86,7 +90,7 @@ def run(payload, git, before):
                 return rows
         raise ValueError('Zu viele Pull Requests oder Kommentare. Bitte die Auswahl am Git-Server eingrenzen.')
 
-    matches = [row for row in pages('/pulls', state='all') if
+    matches = [row for row in pages('/pulls', state='all', **({'head':repository.split('/')[0] + ':' + before['branch'], 'base':base} if provider == 'github' else {})) if
                row.get('head', {}).get('ref') == before['branch'] and row.get('base', {}).get('ref') == base and
                row.get('head', {}).get('repo', {}).get('full_name', '').casefold() == repository.casefold()]
     matches.sort(key=lambda row: (row.get('state') == 'open', row.get('number', 0)), reverse=True)
@@ -107,12 +111,18 @@ def run(payload, git, before):
         return {**before, 'pull_request': None}
     number = existing.get('number')
     url = existing.get('html_url', '')
-    if not isinstance(number, int) or number < 1 or not url.startswith(origin + '/' + repository + '/pulls/'):
+    if not isinstance(number, int) or number < 1 or not url.startswith(origin + '/' + repository + ('/pull/' if provider == 'github' else '/pulls/')):
         raise ValueError('Ungültiger Pull-Request-Verweis vom Git-Server.')
     comments = pages('/issues/' + str(number) + '/comments')
     reviews = pages('/pulls/' + str(number) + '/reviews')
+    if provider == 'github':
+        comments += pages('/pulls/' + str(number) + '/comments')
+    else:
+        for review in reviews:
+            if isinstance(review.get('id'), int):
+                comments += pages('/pulls/' + str(number) + '/reviews/' + str(review['id']) + '/comments')
     feedback = [dict(author=row.get('user', {}).get('login', ''), body=str(row.get('body', ''))[:12000],
-                     state=row.get('state', 'comment')) for row in comments + reviews]
+                     state=row.get('state', 'comment'), path=row.get('path', ''), line=row.get('line', row.get('new_position'))) for row in comments + reviews]
     return {**before, 'pull_request': dict(number=number, url=url, state=existing.get('state', ''),
             title=existing.get('title', ''), head=existing.get('head', {}).get('sha', ''), base=base,
             created=created, feedback=feedback)}
