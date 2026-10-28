@@ -26,10 +26,10 @@ const names: Record<string, string> = {
   lumen_calendars_list: "Kalender suchen", lumen_calendar_propose: "Termin vorschlagen",
   lumen_vault_entries: "Tresoreinträge prüfen", lumen_vault_mcp_propose: "Dienstverbindung anfragen",
   lumen_vault_mcp_status: "Dienstfreigabe prüfen", lumen_web_search: "Im Web suchen", lumen_files_describe: "Bild auswerten", lumen_project_source_describe: "Projektbild auswerten", lumen_web_read: "Webseite lesen", lumen_wait: "Wartezeit ausführen",
-  skill: "Anleitung verwenden",
+  skill: "Anleitung verwenden", read:"Datei lesen", write:"Datei schreiben", edit:"Datei bearbeiten", apply_patch:"Änderungen anwenden", glob:"Dateien finden", grep:"Im Code suchen", bash:"Befehl ausführen", task:"Teilauftrag ausführen", webfetch:"Webseite lesen", websearch:"Im Web suchen",
 };
 type Step = { id: string; name: string; state: string; error: string | null; source?: string };
-function label(name: string) {
+export function toolLabel(name: string) {
   if (names[name]) return tr(names[name]);
   const remote = /^m_[a-f0-9]{12}_([A-Za-z0-9_-]{1,160})$/.exec(name);
   return remote ? `${tr("Dienstwerkzeug")}: ${remote[1].replaceAll("_", " ")}` : tr("Serverwerkzeug");
@@ -68,7 +68,7 @@ export function ToolActivity({ task, expanded = false }: { task: Task; expanded?
   const failed = rows.filter(row => row.state === "failed").length;
   return <details className="tool-activity" open={expanded || undefined}>
     <summary><Wrench size={15} aria-hidden="true" />{tr("Werkzeuge")} · {rows.length}
-      <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : label(current.name) : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
+      <span role="status">{current ? current.state === "queued" ? tr("Werkzeugaufruf wird vorbereitet") : toolLabel(current.name) : tr(active ? "Lumen arbeitet" : "Ausführung ansehen")}
         {failed > 0 && <> · {tr("Fehler prüfen")}: {failed}</>}</span>
     </summary>
     <ol aria-label={tr("Werkzeugverlauf")}>
@@ -87,7 +87,7 @@ export function ToolActivity({ task, expanded = false }: { task: Task; expanded?
         ].filter(Boolean).join(" · ");
         const errors = [...new Set(steps.map(row => row.error).filter((error): error is string => !!error))];
         return <li key={name}><Icon size={16} className={working ? "spin" : ""} aria-hidden="true" />
-          <div><strong>{label(name)} <span>×{steps.length}</span></strong><small>{statuses}</small>
+          <div><strong>{toolLabel(name)} <span>×{steps.length}</span></strong><small>{statuses}</small>
             {errors.map(error => <p key={error} role="status">{tr(error)}</p>)}</div></li>;
       })}
     </ol>

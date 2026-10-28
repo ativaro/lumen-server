@@ -49,3 +49,7 @@
 
 .cs-transcript{flex-direction:column}
 .cs-run-status{display:flex;gap:8px;flex-wrap:wrap;padding-block:4px;font-size:12px;line-height:1.5;color:var(--muted);min-height:26px}
+
+.cs-message-actions{display:flex;gap:8px;margin-top:8px;align-items:center}
+.cs-message-actions button{display:flex;gap:8px;align-items:center;min-width:36px;min-height:36px;padding:8px;font-size:12px}
+.cs-turn-user .cs-message-actions{justify-content:flex-end}
