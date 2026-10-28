@@ -1,5 +1,5 @@
 FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS node
-FROM git.example.com/lumen/server-api@sha256:1cf23fafa0e8546cff6416674ad7338cb9401b59ea0173528aa984f458cbf84b
+FROM git.example.com/lumen/server-api@sha256:c52fa9013b25e1025726ce85a3bcf2aff1c9acae5361c18df8501c73402fd518
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends git build-essential curl openssh-client && rm -rf /var/lib/apt/lists/*
 COPY requirements-hashed.txt /tmp/lumen-code-requirements.txt
