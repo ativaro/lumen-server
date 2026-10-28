@@ -26,7 +26,7 @@ export function CodeChat({messages,sent,working,waiting,children}:{messages:Code
  }
  function measure(){const node=view.current;setBelow(!!node&&node.scrollHeight-node.scrollTop-node.clientHeight>32);}
  function latest(){following.current=true;const node=view.current;if(node)node.scrollTop=node.scrollHeight;measure();}
- useEffect(()=>{latest();},[lastUser?.info.id,pending?.created]);
+ useEffect(()=>{if(pending?.created||following.current)latest();},[lastUser?.info.id,pending?.created]);
  useEffect(()=>{
   const node=view.current,body=content.current;if(!node||!body)return;
   const resize=()=>{if(following.current)node.scrollTop=node.scrollHeight;measure();};

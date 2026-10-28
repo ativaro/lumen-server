@@ -14,12 +14,18 @@ const entry={id:'11111111-1111-4111-8111-111111111111',kind:'code',title:'Vier g
 const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Date.now(),updated:Date.now()}};
 let messages:CodeMessage[]=Array.from({length:8},(_,i)=>({info:{id:'msg_history'+i,role:i%2?'assistant':'user',parentID:i%2?'msg_history'+(i-1):undefined,time:{created:Date.now()-600000+i*1000}},parts:[{id:'prt_history'+i,type:'text',text:i%2?'Die Änderung ist vorbereitet.\n\n'+('Ein gut lesbarer Absatz mit dem Ergebnis.\n\n').repeat(6):'Bitte verbessere das Spiel, Schritt '+(i/2+1)+'.'}]}));
 let task:any=null,questions:any[]=[],failures=0,configured=false;
+let delayedUser:CodeMessage|null=null;
+const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
+function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
 const execution=()=>({target:'',available:false,items:configured?[{id:'qa-builder',title:'Prüfrechner (synthetisch)',kind:'ssh'}]:[]});
 const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
  if(path==='/api/code-library')return Response.json({items:[entry],next:null});
+ if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
+ if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
+ if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
  if(path.endsWith('/runtime/execution'))return Response.json(execution());
  if(path.endsWith('/runtime/open'))return Response.json({ready:true});
@@ -31,7 +37,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/turns')){
   if(method==='GET')return Response.json({items:task?[task]:[]});
   const body=JSON.parse(String(init.body));task={id:'task_fixture',session_id:session.id,prompt:body.prompt,state:'running',title:entry.title};
-  setTimeout(()=>{messages.push({info:{id:'msg_new_user',role:'user',time:{created:Date.now()}},parts:[{id:'prt_new_user',type:'text',text:body.prompt}]});},1200);
+  delayedUser={info:{id:'msg_new_user',role:'user',time:{created:Date.now()}},parts:[{id:'prt_new_user',type:'text',text:body.prompt}]};
   return Response.json(task);
  }
  if(path==='/api/tasks/task_fixture')return Response.json(task);
@@ -47,10 +53,10 @@ function stream(){
  if(!task)return;
  const id='msg_new_assistant';let message=messages.find(m=>m.info.id===id);
  if(!message){message={info:{id,role:'assistant',parentID:'msg_new_user',time:{created:Date.now()}},parts:[{id:'prt_read',type:'tool',tool:'read',state:{status:'completed',input:{path:'index.html'},output:'Synthetischer Quelltext'}},{id:'prt_answer',type:'text',text:'Ich ergänze die Zuganzeige.\n\n'}]};messages.push(message);}
- message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);
+ message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);emit('message.updated',id);
 }
 function Fixture(){
  useLanguage();const drafts=useRef(new Map<string,CodeDraft>());
- return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16}}><strong>Isolierte UI-Prüfung</strong><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/></main>;
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject entry={entry} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={()=>{}} create={()=>{}} drafts={drafts.current}/></main>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture/>);
