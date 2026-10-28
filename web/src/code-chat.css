@@ -46,3 +46,6 @@
 .cs-queued{max-height:10rem;overflow:auto;padding:.5rem 1rem;border-top:1px solid var(--line)}.cs-queued>div{display:grid;grid-template-columns:1fr auto;gap:.3rem 1rem}.cs-queued small{grid-column:1/-1}.cs-queued p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 
 .cs-parallel{width:min(42rem,calc(100vw - 2rem));max-height:calc(100dvh - 2rem);overflow:auto;padding:1.5rem}.cs-parallel fieldset{display:grid;gap:1rem}.cs-parallel label{display:grid;gap:.5rem}.cs-parallel section{margin-block:1.5rem}.cs-parallel section>button{margin:.25rem}
+
+.cs-transcript{flex-direction:column}
+.cs-run-status{display:flex;gap:8px;flex-wrap:wrap;padding-block:4px;font-size:12px;line-height:1.5;color:var(--muted);min-height:26px}

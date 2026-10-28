@@ -3,6 +3,7 @@ import {ArrowDown,Code2,Terminal} from 'lucide-react';
 import {Answer} from './answer';
 import {LumenHalo} from './lumen-halo';
 import {locale,tr} from './i18n';
+import {states} from './api';
 
 type Part={id:string;type:string;synthetic?:boolean;text?:string;filename?:string;tool?:string;state?:{status:string;input:unknown;output?:string;error?:string;metadata?:Record<string,unknown>}};
 export type CodeMessage={info:{id:string;role:string;parentID?:string;time:{created:number;completed?:number};error?:{name:string;data?:{message:string}}};parts:Part[]};
@@ -13,7 +14,7 @@ function Time({created}:{created:number}){
  return Number.isNaN(date.getTime())?null:<time dateTime={date.toISOString()} title={date.toLocaleString(locale())}>{date.toLocaleTimeString(locale(),{hour:'2-digit',minute:'2-digit'})}</time>;
 }
 
-export function CodeChat({messages,sent,working,waiting,children}:{messages:CodeMessage[];sent:SentMessage|null;working:boolean;waiting:boolean;children:ReactNode}){
+export function CodeChat({messages,sent,working,waiting,children,state,connection,error,approval=false,queued=0}:{messages:CodeMessage[];sent:SentMessage|null;working:boolean;waiting:boolean;children:ReactNode;state?:string;connection?:string;error?:string|null;approval?:boolean;queued?:number}){
  const view=useRef<HTMLDivElement>(null),content=useRef<HTMLDivElement>(null),following=useRef(true);
  const [below,setBelow]=useState(false);
  const lastUser=messages.filter(m=>m.info.role==='user').at(-1);
@@ -33,7 +34,7 @@ export function CodeChat({messages,sent,working,waiting,children}:{messages:Code
   const observer=new ResizeObserver(resize);observer.observe(body);observer.observe(node);resize();
   return()=>observer.disconnect();
  },[]);
- const last=groups.at(-1)?.[0];
+ const runStatus=connection||(waiting?tr(approval?'Wartet auf deine Freigabe':'Wartet auf deine Antwort'):tr(working?'OpenCode arbeitet …':states[state||'']||'Bereit'));
  return <div className="cs-transcript">
   <div className="cs-messages" ref={view} tabIndex={0} role="log" aria-live="off" aria-label={tr('Entwicklungsgespräch')} onScroll={()=>{const node=view.current;if(node)following.current=node.scrollHeight-node.scrollTop-node.clientHeight<=32;measure();}} onWheel={e=>{if(e.deltaY<0)following.current=false;}} onTouchStart={()=>{following.current=false;}} onPointerDown={e=>{if((e.target as HTMLElement).closest('summary'))following.current=false;}} onKeyDown={e=>{if(['ArrowUp','PageUp','Home'].includes(e.key))following.current=false;}}>
    <div ref={content}>
@@ -50,10 +51,10 @@ export function CodeChat({messages,sent,working,waiting,children}:{messages:Code
     })}
     {pending&&<article className="cs-turn cs-turn-user"><div className="cs-question">{pending.text}</div><Time created={pending.created}/></article>}
     {!messages.length&&!pending&&<div className="cs-welcome"><Code2 size={28}/><h2>{tr('Was möchtest du bauen?')}</h2><p>{tr('Beschreibe deine Idee. OpenCode erstellt und bearbeitet die Projektdateien. Für Builds und Tests wählst du ein eigenes Ausführungsziel.')}</p></div>}
-    {working&&<p className="cs-chat-progress" role="status">{(pending||last?.info.role!=='assistant')&&<LumenHalo size={20} active={!waiting}/>} {tr(waiting?'OpenCode wartet auf deine Antwort.':'OpenCode arbeitet …')}</p>}
     {children}
    </div>
   </div>
+  <div className="cs-run-status" role="status"><span>{runStatus}{queued?' · '+queued+' '+tr('vorgemerkt'):''}</span>{error&&<span>{error}</span>}</div>
   {below&&<button className="cs-latest" onClick={latest}><ArrowDown size={16}/>{tr('Zur neuesten Nachricht')}</button>}
  </div>;
 }
