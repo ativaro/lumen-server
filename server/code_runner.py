@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel
+    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel
+    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -439,6 +439,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
+        if parts and parts[0] == 'ssh-targets':
+            if self.command == 'GET' and len(parts)==1:
+                return self.json(200,dict(items=code_ssh_registry.listing()))
+            payload=json.loads(b''.join(self.chunks()))
+            try:
+                if self.command=='POST' and len(parts)==1:
+                    return self.json(201,code_ssh_registry.create(payload))
+                if len(parts)==3 and parts[2] in ('check','activate') and self.command=='POST' and set(payload)=={'revision'}:
+                    return self.json(200,code_ssh_registry.check(parts[1],payload['revision'],activate=parts[2]=='activate'))
+                if len(parts)==2 and self.command=='DELETE' and set(payload)=={'revision'}:
+                    owner=code_ssh_registry.remove(parts[1],payload['revision'])
+                    stop=[]
+                    for path in (self.server.projects.root/owner).glob('*/.execution.json'):
+                        if json.loads(path.read_text()).get('target')==parts[1]:stop.append([owner,path.parent.name])
+                    self.server.projects.reconcile(stop)
+                    return self.json(200,dict(removed=True))
+            except ValueError as error:
+                raise HTTPException(422,str(error)) from None
+            raise HTTPException(422,'Ungültiger Verwaltungsauftrag.')
         if parts == ['reconcile'] and self.command == 'POST':
             self.server.projects.reconcile(json.loads(b''.join(self.chunks()))['stop'])
             return self.json(200, dict(ready=True))

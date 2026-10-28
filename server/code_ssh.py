@@ -28,11 +28,15 @@ except ImportError:
 
 
 def targets(owner):
+    try:
+        from .code_ssh_registry import targets as managed
+    except ImportError:
+        from code_ssh_registry import targets as managed
+    result = managed(owner) if os.environ.get('LUMEN_CODE_ROOT') else {}
     path = os.environ.get("LUMEN_CODE_SSH_TARGETS")
     if not path:
-        return {}
+        return result
     values = json.loads(Path(path).read_text())
-    result = {}
     for identity, value in values.items():
         if not re.fullmatch("[a-z][a-z0-9-]{0,39}", identity):
             raise ValueError("Invalid SSH target name")
@@ -81,12 +85,19 @@ def probe(owner, identity):
     target = targets(owner).get(identity)
     if target is None:
         raise ValueError('Dieses SSH-Ziel ist für dein Konto nicht freigegeben.')
+    result = probe_target(target, identity)
+    if targets(owner).get(identity) != target:
+        raise ValueError('Die Freigabe des SSH-Ziels wurde während der Prüfung geändert.')
+    return result
+
+
+def probe_target(target, identity):
     script = '''import json,os,shutil,stat,sys
 from pathlib import Path
 p=Path(sys.argv[1])
 try:
  s=p.stat()
- checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=p.is_dir() and not p.is_symlink(),owner=s.st_uid==os.getuid(),private=stat.S_IMODE(s.st_mode)&0o077==0,writable=os.access(p,os.W_OK))
+ checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=p.is_dir() and not p.is_symlink(),owner=s.st_uid==os.getuid() and os.getuid()!=0,private=stat.S_IMODE(s.st_mode)&0o077==0,writable=os.access(p,os.W_OK))
  free=shutil.disk_usage(p).free
 except OSError:
  checks=dict(python=sys.version_info>=(3,11),shell=Path('/bin/sh').is_file(),directory=False,owner=False,private=False,writable=False)
@@ -122,8 +133,6 @@ print(json.dumps(dict(checks=checks,free_bytes=free,tools=[n for n in ('python3'
             if child.poll() is None:
                 child.kill()
                 child.wait()
-    if targets(owner).get(identity) != target:
-        raise ValueError('Die Freigabe des SSH-Ziels wurde während der Prüfung geändert.')
     if code:
         message = output.decode('utf-8', errors='replace')
         if 'Host key verification failed' in message or 'REMOTE HOST IDENTIFICATION HAS CHANGED' in message:
