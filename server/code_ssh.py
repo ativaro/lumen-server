@@ -19,8 +19,10 @@ import time
 import uuid
 
 try:
+    from . import code_evidence
     from .code_transfer import MAX_BYTES, snapshot, unpack, receive
 except ImportError:
+    import code_evidence
     from code_transfer import MAX_BYTES, snapshot, unpack, receive
 
 
@@ -294,6 +296,9 @@ def command():
     with tempfile.TemporaryFile(dir=root.parent) as archive:
         before = snapshot(root, archive)
         archive.seek(0)
+        receipt_path=os.environ.get('LUMEN_CODE_RECEIPT')
+        receipt=dict(target=os.environ['LUMEN_CODE_SSH_TARGET'],input=code_evidence.fingerprint(before),state='running',started=time.time())
+        code_evidence.save(receipt_path,receipt)
         process = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
@@ -369,7 +374,9 @@ def command():
                     if metadata["manifest"] != after:
                         raise ValueError("SSH result digest mismatch")
                     conflicts = receive(root, directory, before, after, uuid.uuid4().hex)
+                    receipt.update(output=code_evidence.fingerprint(after),conflicts=conflicts)
                     if conflicts:
+                        receipt.update(state='conflict',exit_code=124,finished=time.time());code_evidence.save(receipt_path,receipt)
                         print(
                             "\n[Lumen: local changes preserved; conflicting outputs are in .lumen-results: "
                             + ", ".join(conflicts)
@@ -378,8 +385,12 @@ def command():
                         )
                         return 124
                 code = metadata["exit_code"]
-                return 130 if cancelled.is_set() else code if code >= 0 else 128 - code
+                code=130 if cancelled.is_set() else code if code >= 0 else 128-code
+                receipt.update(state='complete',exit_code=code,finished=time.time());code_evidence.save(receipt_path,receipt)
+                return code
         finally:
+            if receipt['state']=='running':
+                receipt.update(state='interrupted',finished=time.time());code_evidence.save(receipt_path,receipt)
             cancel()
             try:
                 process.wait(timeout=4)

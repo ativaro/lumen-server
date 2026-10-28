@@ -11,8 +11,10 @@ import subprocess
 import threading
 try:
     from .code_job_output import Output
+    from . import code_evidence
 except ImportError:
     from code_job_output import Output
+    import code_evidence
 
 
 class Jobs:
@@ -36,8 +38,8 @@ class Jobs:
         path = self.logs/identity
         env = dict(PATH='/usr/local/bin:/usr/bin:/bin', LANG='C.UTF-8',
             LUMEN_CODE_DIRECTORY=str(root), LUMEN_CODE_MODE=self.settings['LUMEN_CODE_MODE'],
-            LUMEN_CODE_PORTS=json.dumps(ports), LUMEN_CODE_CONNECT_PORTS=json.dumps(connect), PORT=str(ports['PORT']))
-        metadata=len(command.encode())+256
+            LUMEN_CODE_PORTS=json.dumps(ports), LUMEN_CODE_CONNECT_PORTS=json.dumps(connect), PORT=str(ports['PORT']),LUMEN_CODE_RECEIPT=str(self.logs/(identity+'.receipt.json')))
+        metadata=len(command.encode())+1024
         self.output.reserve(metadata)
         with self.lock:
             path=path.with_suffix('.log');path.touch(mode=0o600)
@@ -107,7 +109,7 @@ class Handler(BaseHTTPRequestHandler):
             elif parts == ['health']:value = dict(ready=True)
             elif parts==['jobs'] and self.command=='GET':
                 with self.server.jobs.lock:
-                    value=dict(items=[dict(id=identity,command=v['command'],exit_code=v['process'].poll()) for identity,v in self.server.jobs.items.items() if v['exposed']])
+                    value=dict(items=[dict(id=identity,command=v['command'],exit_code=v['process'].poll(),evidence=code_evidence.read(v['path'].with_suffix('.receipt.json'))) for identity,v in self.server.jobs.items.items() ])
             elif parts == ['jobs'] and self.command == 'POST':
                 payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 identity = self.server.jobs.start(payload['command'],payload['directory'],exposed=trusted)
@@ -122,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
                 data,following,more,skipped=(b'',offset,False,0) if status_only else self.server.jobs.output.read(identity,offset)
                 code=job['process'].poll()
                 if code is not None and job['pump'].is_alive() and not status_only:more=True
-                value=dict(id=identity,exit_code=code,output=base64.b64encode(data).decode(),offset=following,more=more,skipped=skipped)
+                value=dict(id=identity,exit_code=code,evidence=code_evidence.read(job['path'].with_suffix('.receipt.json')),output=base64.b64encode(data).decode(),offset=following,more=more,skipped=skipped)
             else:self.send_error(404);return
             raw=json.dumps(value).encode();self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
         except KeyError:self.send_error(410,'Process output is no longer retained')

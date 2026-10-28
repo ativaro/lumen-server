@@ -217,7 +217,7 @@ def apply(identity: UUID, body: Apply, user=Depends(principal)):
 async def project_proxy(identity: UUID, path: str, request: Request, user=Depends(principal)):
     root = path.split('/')[0]
     preview = root == 'preview' and request.url.path.startswith('/bridge/') and 'lumen_session' not in request.cookies
-    if root not in ('tree', 'file', 'status', 'diff', 'patch', 'engine', 'jobs', 'ports', 'export', 'execution') and not preview:
+    if root not in ('tree', 'file', 'status', 'diff', 'patch', 'engine', 'jobs', 'ports', 'export', 'execution', 'evidence') and not preview:
         raise HTTPException(404, 'Projektfunktion nicht gefunden.')
     if root=='execution' and request.method!='GET':raise HTTPException(405,'Ausführungsziel über die Projekteinstellung ändern.')
     session = None

@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events
+    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_git_actions, code_ssh, code_stdio, code_events
+    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -361,7 +361,11 @@ class Projects:
     def job(self, repo, identity):
         value = self.jobs.get(str(repo.root), {}).get(identity)
         if not value:
-            raise HTTPException(404, 'Projektprozess nicht gefunden.')
+            box=self.workload(repo)
+            rows=workload_request(box,'GET','/jobs')['items']
+            if identity not in {row['id'] for row in rows}:raise HTTPException(404, 'Projektprozess nicht gefunden.')
+            value=dict(id=identity,process=Process(box,identity,None),path=repo.root/'jobs'/'build'/(identity+'.log'))
+            self.jobs.setdefault(str(repo.root),{})[identity]=value
         return value
 
     def stop(self, process):
@@ -618,6 +622,8 @@ class Handler(BaseHTTPRequestHandler):
             try:offset=int(query.get('offset',['0'])[0])
             except ValueError:raise HTTPException(422,'Ungültige Diff-Position.')
             return self.json(200,dict(**repo.diff(tree,offset=offset),tree=tree,head=repo.head()))
+        if action == 'evidence' and self.command == 'GET':
+            return self.json(200,dict(current=code_evidence.current(repo.working)))
         if action == 'jobs':
             if self.command == 'POST' and len(parts) == 4:
                 return self.json(200, dict(id=self.server.projects.run(repo, json.loads(body)['command'])))
