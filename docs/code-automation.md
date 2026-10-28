@@ -45,10 +45,13 @@ for additional services. Additional outbound TCP ports, such as an external data
 port, can be enabled under Processes or with lumen_code_ports(connect=[5432]).
 Internal Lumen ports and ports leased to private projects cannot be granted.
 New project processes receive the grant immediately; an already running OpenCode
-engine receives it on its next turn. The private preview supports complete HTML/JS/CSS,
-assets, HTTP and WebSocket; it opens in an isolated Desktop browser profile.
-The app's network requests and local storage work normally. Lumen cookies,
-general account APIs, model keys and the editing host channel are absent.
+engine receives it on its next turn. The private browser preview supports HTML/JS/CSS,
+assets, HTTP and WebSocket on the selected SSH target's main $PORT. It requires the
+operator-configured preview domain and opens a separate random origin for each launch.
+Live development updates use the same expiring, revocable preview grant as HTTP.
+Static previews do not open WebSockets. Network access is confined by the preview
+CSP; external CDNs are not enabled. Lumen cookies, general account APIs, model keys
+and the editing host channel are absent. See [execution setup](../deploy/code-execution.md#private-browser-vorschau).
 
 The Lumen panel reads explicitly selected material through the current source
 readers. A file result can be reviewed as a Note or project task. A running app

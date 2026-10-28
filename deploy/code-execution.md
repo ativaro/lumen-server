@@ -156,9 +156,15 @@ aktuellen Projekt-/Geräterechte. Abmelden, Archivieren oder Rechteentzug beende
 Zugriff. Lumen-Cookies, Runtime-Zugang und SSH-Schlüssel werden nicht zur App geleitet.
 
 **Statische Dateien** öffnet `index.html` und relative Assets aus der Prüffassung.
-**Laufender App-Server** leitet HTTP über das gewählte SSH-Ziel weiter. Startbefehl
-zuvor im Code-Chat oder Terminal ausführen. WebSockets/HMR und externe CDN-Ressourcen
-sind hier nicht freigegeben; gebaute lokale Assets und normales HTTP funktionieren.
+**Laufender App-Server** leitet HTTP und WebSockets über denselben privaten Tunnel
+zum Hauptport (`$PORT`) des gewählten SSH-Ziels weiter. Startbefehl zuvor im Code-Chat
+oder Terminal ausführen. Damit funktionieren auch Live-Aktualisierungen etwa mit Vite.
+Der Reverse Proxy muss WebSocket-Upgrades unverändert zur API weiterleiten.
+WebSockets benötigen die eigene Vorschau-Origin und dieselbe Cookie-Freigabe;
+sie prüfen Rechte bei jeder Nachricht und im Leerlauf jede Sekunde. Text, Binärdaten
+und ausgehandelte Unterprotokolle bleiben erhalten. Pro API-Prozess sind höchstens
+32 Verbindungen und Nachrichten bis 1 MiB zulässig; Warteschlangen sind begrenzt.
+Externe CDN-Ressourcen bleiben durch die Vorschau-CSP gesperrt.
 Ohne diese Betreiber-Einrichtung zeigt die Oberfläche die fehlende Voraussetzung;
 sie verwendet keinen unsicheren Ersatz auf der Lumen-Anmeldeadresse.
 
@@ -171,5 +177,5 @@ Standardbefehl als statische Vorschau gelesen. Dies ist ein begrenzter Leser fü
 vorhandene Einträge; Datensätze und Dateiversionen werden nicht migriert oder
 überschrieben. Andere ausdrücklich gespeicherte Startbefehle benötigen weiterhin
 ein gewähltes SSH-Ziel. Der alte, in der festen Laufzeit nicht mehr ausführbare
-native WebSocket-Proxy ist entfernt; HTTP-Vorschau und direkte statische Vorschau
-bleiben getrennt erhalten.
+native WebSocket-Proxy ist entfernt. Der neue private Browsertransport benutzt
+die aktuelle Vorschaufreigabe; direkte statische Vorschauen öffnen keine WebSockets.
