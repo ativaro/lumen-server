@@ -103,6 +103,17 @@ def check_execution(identity: UUID, body: Execution, user=Depends(principal)):
     with authorized(identity,user,kinds=('code','app'),lock=False):return result
 
 
+@router.get('/{identity}/runtime/models')
+def project_models(identity: UUID, user=Depends(principal)):
+    from .engine import load_config, models
+    with authorized(identity,user,lock=False):pass
+    config=load_config(user['id'])
+    provider=config.get('provider','opencode')
+    items=[row for row in models(user=user) if row['id'].split('/',1)[0]==provider]
+    with authorized(identity,user,lock=False):
+        return {'selected':config.get('model',''),'provider':provider,'items':items}
+
+
 @router.get('/{identity}/runtime/info')
 def info(identity: UUID, user=Depends(principal)):
     with authorized(identity, user, kinds=('code','app')) as (_, entry):
@@ -174,7 +185,7 @@ def turns(identity: UUID, offset: int = 0, user=Depends(principal)):
     if offset < 0:
         raise HTTPException(422, 'Ungültige Verlaufsposition.')
     with authorized(identity, user) as (db, _):
-        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created,t.prompt FROM code_native_turns n
+        rows = db.execute('''SELECT n.session_id,n.mode,t.id,t.state,t.created,t.prompt,t.model FROM code_native_turns n
             JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=%s ORDER BY n.created DESC LIMIT 51 OFFSET %s''',
             (identity, offset)).fetchall()
         return dict(items=rows[:50], next=offset+50 if len(rows)>50 else None)

@@ -1,7 +1,7 @@
 import type {Attachment} from './context-picker';
 import type {GitDraft} from './code-git';
 
-export type CodeDraft={input:string;mode:'build'|'plan';materials:Attachment[];materialDirty:boolean;target:string;files?:Record<string,{text:string;etag:string|null}>;session?:string;answers?:Record<string,string[][]>;customAnswers?:Record<string,string[]>;intent?:{signature:string;key:string};git?:GitDraft};
+export type CodeDraft={input:string;model?:string;mode:'build'|'plan';materials:Attachment[];materialDirty:boolean;target:string;files?:Record<string,{text:string;etag:string|null}>;session?:string;answers?:Record<string,string[][]>;customAnswers?:Record<string,string[]>;intent?:{signature:string;key:string};git?:GitDraft};
 const prefix=(user:string)=>'lumen:code-draft:'+encodeURIComponent(user)+':';
 const key=(user:string,entry:string)=>prefix(user)+encodeURIComponent(entry);
 
@@ -12,6 +12,7 @@ export function readCodeDraft(user:string,entry:string):CodeDraft|undefined {
     const d=saved.draft;
     if(!d||typeof d.input!=='string'||!['plan','build'].includes(d.mode)||!Array.isArray(d.materials))return;
     if(d.materials.some((m:Attachment)=>!m||typeof m.id!=='string'||typeof m.title!=='string'||!['note','file','conversation'].includes(m.kind)||!['copy','reference'].includes(m.mode)||!Number.isInteger(m.revision)||m.revision<1))return;
+    if(d.model!==undefined&&typeof d.model!=='string')return;
     if(d.session!==undefined&&typeof d.session!=='string')return;
     if(d.files&&Object.values(d.files).some((v:any)=>!v||typeof v.text!=='string'||v.etag!==null&&typeof v.etag!=='string'))return;
     if(d.answers&&Object.values(d.answers).some(v=>!Array.isArray(v)||v.some(r=>!Array.isArray(r)||r.some(s=>typeof s!=='string'))))return;

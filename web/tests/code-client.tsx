@@ -30,6 +30,7 @@ window.fetch=async(input,init={})=>{
   if(body.operation==='push'){delete gitReport.push;gitReport={...gitReport,pushed:true};}
   return Response.json({id:'git_fixture'});}
  if(path.endsWith('/runtime/jobs/git_fixture'))return Response.json({output:JSON.stringify(gitReport),offset:JSON.stringify(gitReport).length,more:false,exit_code:0});
+ if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',provider:'synthetic',items:[{id:'synthetic/model',name:'Testmodell'},{id:'synthetic/alternative',name:'Alternatives Testmodell'}]});
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:serverMode});
  if(path.endsWith('/runtime/execution/check'))return Response.json({target:'builder',ready:true,checks:{python:true,shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:34359738368,tools:['python3','git','node','npm']});
  if(path.endsWith('/runtime/execution')){if(init.method==='POST')target=JSON.parse(String(init.body)).target;return Response.json({target,available:!!target,items:[{id:'builder',title:'Prüfrechner',kind:'ssh'}]});}

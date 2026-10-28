@@ -20,6 +20,7 @@ class Turn(BaseModel):
     mode: Literal['plan', 'build'] = 'build'
     session_id: str = Field(pattern=r'^ses_[a-zA-Z0-9]+$')
     idempotency_key: UUID
+    model: str | None = Field(default=None, max_length=200, pattern=r'^[a-zA-Z0-9_-]{1,80}/[^\s]{1,160}$')
     attachments: list[ContextRef] = Field(default_factory=list)
 
 
@@ -56,7 +57,14 @@ def start(identity, body, user):
         from .code_materials import prepare
         destination = personal_owner(user)
         snapshots = prepare(db, body.attachments, destination=destination) if not existing else None
-        job = submit(CodeTask(prompt=body.prompt, attachments=body.attachments, idempotency_key=key,
+        from .engine import load_config
+        configuration = load_config(user['id'])
+        selected_model = body.model or configuration.get('model')
+        if not selected_model:
+            raise HTTPException(409, 'Bitte zuerst eine Modellanbindung einrichten und ein Modell auswählen.')
+        if selected_model.split('/',1)[0] != configuration.get('provider','opencode'):
+            raise HTTPException(400, 'Bitte die passende Anbieteranbindung für dieses Modell auswählen.')
+        job = submit(CodeTask(prompt=body.prompt, model=selected_model, attachments=body.attachments, idempotency_key=key,
                               data_owner=destination), delegated, transaction=db, snapshots=snapshots, native_code=True)
         if not existing:
             db.execute('SELECT lumen_bind_code_native_turn(%s,%s,%s,%s,%s,%s,%s)',
@@ -100,6 +108,8 @@ def process(task, check, progress):
     if not model:
         raise RuntimeError('Bitte zuerst ein Modell in Lumen auswählen.')
     provider_id, model_id = model.split('/', 1)
+    if provider_id != configuration.get('provider', 'opencode'):
+        raise RuntimeError('Die Anbieteranbindung dieses Auftrags wurde geändert. Bitte den passenden Anbieter wieder verbinden oder einen neuen Auftrag mit dem gewünschten Modell senden.')
     npm = '@ai-sdk/openai-compatible'
     if not provider.get('base_url'):
         info = runtime(task['actor_id'], turn['entry_id'], 'POST', 'model-info',

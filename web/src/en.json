@@ -5251,5 +5251,7 @@
   "Git-Anbieter": "Git provider",
   "Vorgemerkte Beiträge": "Queued contributions",
   "Wartet auf den laufenden Schritt": "Waiting for the current contribution",
-  "Beitrag vormerken": "Queue contribution"
+  "Beitrag vormerken": "Queue contribution",
+  "Modell für diesen Auftrag": "Model for this task",
+  "Modell wählen": "Choose model"
 }

@@ -1,13 +1,15 @@
 import ast
 from pathlib import Path
 from uuid import uuid4
-from server import code_native_turns, code_runtime_api, code_runtime_client
+from server import code_native_turns, code_runtime_api, code_runtime_client, engine
 from server.db import connection
 from test_auth import account
 
 
 def prepared(monkeypatch):
     client,user=account()
+    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test','provider':'synthetic'})
+    monkeypatch.setattr(engine,'models',lambda **kw:[{'id':'synthetic/test','name':'Test'},{'id':'synthetic/alternative','name':'Alternative'}])
     entry=client.post('/api/code-library',json={'kind':'code','title':'Queued code'}).json()
     monkeypatch.setattr(code_runtime_api,'runtime',lambda *a,**k:{'head':'a'*40})
     monkeypatch.setattr(code_native_turns,'runtime',lambda *a,**k:{'id':'ses_test'})
@@ -48,3 +50,18 @@ def test_followup_limit_and_foreign_user(isolated_database,monkeypatch):
     assert other.post(base+'/turns',json=body|{'idempotency_key':str(uuid4())}).status_code in (403,404)
     for _ in range(8):assert client.post(base+'/turns',json=body|{'idempotency_key':str(uuid4())}).status_code==200
     assert client.post(base+'/turns',json=body|{'idempotency_key':str(uuid4())}).status_code==409
+
+
+def test_model_is_bound_per_submission_and_foreign_provider_is_rejected(isolated_database,monkeypatch):
+    client,user,entry,base=prepared(monkeypatch)
+    body=dict(entry_revision=1,prompt='Use the selected model',mode='build',session_id='ses_test',model='synthetic/alternative',idempotency_key=str(uuid4()))
+    response=client.post(base+'/turns',json=body)
+    assert response.status_code==200,response.text
+    with connection(user['id']) as db:
+        assert db.execute('SELECT model FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()['model']=='synthetic/alternative'
+    monkeypatch.setattr(engine,'load_config',lambda *a:{'model':'synthetic/test','provider':'synthetic'})
+    assert client.post(base+'/turns',json=body).json()['id']==response.json()['id']
+    assert client.post(base+'/turns',json=body|{'model':'other/model','idempotency_key':str(uuid4())}).status_code==400
+    models=client.get(base+'/models').json()
+    assert models['selected']=='synthetic/test'
+    assert {v['id'] for v in models['items']}=={'synthetic/test','synthetic/alternative'}
