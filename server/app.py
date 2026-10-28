@@ -5,7 +5,7 @@ import json
 import re
 from uuid import uuid4
 from contextlib import asynccontextmanager, nullcontext
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, WebSocket
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
@@ -138,6 +138,13 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Lumen Server", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
+
+
+@app.websocket('/{path:path}')
+async def preview_socket(socket:WebSocket,path:str):
+    from .code_browser_preview import handle_socket
+    await handle_socket(socket)
+
 
 RAW_UPLOAD = re.compile(
     r"/(?:bridge/notes/assets/[^/]+|(?:bridge|api)/drive/uploads/[^/]+"

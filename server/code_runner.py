@@ -510,9 +510,12 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(b''.join(self.chunks()))
             target = self.server.projects.project(parts[1], payload['app_id'])
             return self.json(200, self.server.projects.publish(repo, target, payload))
-        if action == 'preview-live':
+        if action=='preview-live' or action=='preview-socket' and self.command=='GET':
             box=self.server.projects.workload(repo)
-            port=box['preview'](self.server.projects.scope(repo)['ports']['PORT'])
+            try:port=box['preview'](self.server.projects.scope(repo)['ports']['PORT'])
+            except ValueError:
+                raise HTTPException(409,'Die Vorschau benötigt einen laufenden App-Server auf dem gewählten SSH-Ziel.') from None
+            if action=='preview-socket':return self.json(200,dict(port=port))
             path='/'.join(url.path.split('/')[5:])
             target='http://127.0.0.1:'+str(port)+'/'+path+('?' + url.query if url.query else '')
             headers={key:value for key,value in self.headers.items() if key.lower() in

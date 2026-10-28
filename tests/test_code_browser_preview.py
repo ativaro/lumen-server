@@ -50,6 +50,8 @@ def test_preview_uses_one_time_ticket_and_rechecks_session(monkeypatch):
     assert '__Host-lumen_preview' not in calls[0].headers.get('cookie','')
     assert 'domain=' not in result.headers['set-cookie'].lower()
     assert 'frame-ancestors' in result.headers['content-security-policy']
+    assert browser.get('/@vite/client').status_code==200
+    assert calls[-1].url.raw_path.endswith(b'/preview/@vite/client')
     assert browser.post('/api/action',headers={'Origin':'https://testserver'}).status_code==403
     again=client.post('/api/code-library/'+entry['id']+'/runtime/preview',json={}).json()['url']
     another=TestClient(app,base_url='https://'+urlsplit(again).netloc)

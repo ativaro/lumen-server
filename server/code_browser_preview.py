@@ -10,13 +10,16 @@ from urllib.parse import quote,urlsplit
 from uuid import UUID
 
 import httpx
-from fastapi import APIRouter,Depends,HTTPException,Request
+from fastapi import APIRouter,Depends,HTTPException,Request,WebSocket,WebSocketDisconnect,WebSocketException
 from fastapi.responses import JSONResponse,RedirectResponse,StreamingResponse
 from pydantic import BaseModel,ConfigDict
+from starlette.websockets import WebSocketState
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidHandshake
 
 from .auth import current_user
 from .code_project_access import authorized
-from .code_runtime_client import endpoint
+from .code_runtime_client import endpoint, request as runtime
 from .code_runtime_auth import token as runtime_token
 from .service_access import service_cipher
 
@@ -24,6 +27,7 @@ router=APIRouter(prefix='/api/code-library')
 COOKIE='__Host-lumen_preview'
 tickets={}
 ticket_lock=threading.Lock()
+socket_slots=threading.BoundedSemaphore(32)
 
 
 def origin():
@@ -87,6 +91,67 @@ def cookies(raw):
     return '; '.join(part.OutputString() for key,part in values.items() if key not in (COOKIE,'lumen_session'))
 
 
+async def handle_socket(socket:WebSocket):
+    code=1000
+    reserved=False
+    try:
+        expected='https://'+socket.url.netloc
+        if not matches(socket) or socket.headers.get('origin')!=expected:
+            raise HTTPException(403,'Ungültiger Vorschau-Ursprung.')
+        token=socket.cookies.get(COOKIE,'')
+        value=await asyncio.to_thread(grant,token,expected)
+        if not value['server']:
+            raise HTTPException(403,'Die statische Vorschau hat keinen App-Server.')
+        reserved=socket_slots.acquire(blocking=False)
+        if not reserved:raise HTTPException(429,'Zu viele offene Vorschau-Verbindungen.')
+        target=await asyncio.to_thread(runtime,value['user']['id'],value['entry'],'GET','preview-socket')
+        port=target.get('port') if isinstance(target,dict) else None
+        if type(port) is not int or not 1024<=port<=65535:
+            raise HTTPException(503,'Das Vorschauziel ist nicht verfügbar.')
+        address='ws://'+socket.url.netloc+quote(socket.url.path,safe='/@')
+        if socket.url.query:address+='?'+socket.url.query
+        # Preserve the app Host while connecting only to the runtime's selected SSH tunnel.
+        async with connect(address,host='127.0.0.1',port=port,proxy=None,origin=expected,
+                           subprotocols=socket.scope.get('subprotocols') or None,
+                           additional_headers={'Cookie':cookies(socket.headers.get('cookie',''))},
+                           open_timeout=10,close_timeout=2,max_size=1024*1024,max_queue=1) as upstream:
+            await asyncio.to_thread(grant,token,expected)
+            await socket.accept(subprotocol=upstream.subprotocol)
+            async def incoming():
+                while True:
+                    event=await socket.receive()
+                    if event['type']=='websocket.disconnect':return
+                    payload=event.get('bytes') if event.get('bytes') is not None else event['text']
+                    if len(payload.encode() if isinstance(payload,str) else payload)>1024*1024:
+                        raise WebSocketException(code=1009)
+                    await asyncio.to_thread(grant,token,expected)
+                    await upstream.send(payload)
+            async def outgoing():
+                async for payload in upstream:
+                    await asyncio.to_thread(grant,token,expected)
+                    if isinstance(payload,str):await socket.send_text(payload)
+                    else:await socket.send_bytes(payload)
+            async def validity():
+                while True:
+                    await asyncio.sleep(1)
+                    await asyncio.to_thread(grant,token,expected)
+            tasks=[asyncio.create_task(action()) for action in (incoming,outgoing,validity)]
+            try:
+                done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                for task in done:task.result()
+            finally:
+                for task in tasks:task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
+    except HTTPException as error:code=1013 if error.status_code==429 else 1011 if error.status_code>=500 else 1008
+    except WebSocketException as error:code=error.code
+    except WebSocketDisconnect:pass
+    except (ConnectionClosed,InvalidHandshake,OSError,TimeoutError):code=1011
+    finally:
+        if reserved:socket_slots.release()
+        if socket.application_state!=WebSocketState.DISCONNECTED and socket.client_state!=WebSocketState.DISCONNECTED:
+            await socket.close(code=code)
+
+
 async def handle(request:Request):
     try:
         expected='https://'+request.url.netloc
@@ -108,7 +173,7 @@ async def handle(request:Request):
         if request.method not in ('GET','HEAD','OPTIONS') and request.headers.get('origin')!=expected:
             raise HTTPException(403,'Ungültiger Vorschau-Ursprung.')
         prefix='preview-live/' if value['server'] else 'preview/'
-        path=endpoint(value['user']['id'],value['entry'],prefix+quote(request.url.path.lstrip('/'),safe='/'))
+        path=endpoint(value['user']['id'],value['entry'],prefix+quote(request.url.path.lstrip('/'),safe='/@'))
         if request.url.query:path+='?'+request.url.query
         headers={'Authorization':'Bearer '+runtime_token(),'X-Lumen-Preview-Host':request.url.netloc}
         for key in ('accept','accept-language','content-type','range','if-none-match','if-modified-since','origin'):
@@ -133,7 +198,7 @@ async def handle(request:Request):
         if response_headers.get('location','').startswith(('http:','https:','//')):
             if not response_headers['location'].startswith(expected+'/'):response_headers.pop('location')
         response_headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
-            'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"})
+            'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' wss://"+request.url.netloc+"; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"})
         async def outgoing():
             checked=0
             try:
