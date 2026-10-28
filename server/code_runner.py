@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence
+    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence
+    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -456,6 +456,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404, dict(detail='Projekt nicht gefunden.'))
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
+        if action=='parallel' and self.command=='GET':
+            source=None;children=[]
+            for path in repo.root.parent.glob('*/.fork.json'):
+                if path.parent.is_symlink():continue
+                value=json.loads(path.read_text())
+                if not value.get('ready'):continue
+                if path.parent==repo.root:source=value['request']['source']
+                if value['request']['source']==repo.root.name:children.append(path.parent.name)
+            return self.json(200,dict(source=source,children=children))
+        if action in ('fork','merge-fork') and self.command=='POST':
+            payload=json.loads(b''.join(self.chunks()))
+            other=self.server.projects.project(parts[1],str(UUID(payload['other'])))
+            result=code_parallel.fork(self.server.projects,repo,other,payload['branch']) if action=='fork' else code_parallel.merge(self.server.projects,repo,other)
+            return self.json(200,result)
         if action=='git' and self.command=='POST':
             payload=json.loads(b''.join(self.chunks()))
             title={'inspect':'Git · Repository prüfen','branch':'Git · Arbeitsbranch erstellen',

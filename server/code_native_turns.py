@@ -47,6 +47,9 @@ def start(identity, body, user):
         if existing and (existing['mode'] != body.mode or existing['session_id'] != body.session_id):
             raise HTTPException(409, 'Dieser Sendevorgang wurde bereits anders verwendet.')
         if not existing:
+            db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('code-turn-user:'+str(user['id']),))
+            parallel=db.execute("SELECT count(DISTINCT n.entry_id) total FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.owner_id=%s AND n.entry_id<>%s AND t.state IN ('queued','running','waiting_approval')",(user['id'],identity)).fetchone()['total']
+            if parallel>=4:raise HTTPException(409,'Es laufen bereits vier unabhängige Code-Projekte.')
             active = db.execute('''SELECT n.session_id,n.mode FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
                 WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''', (identity,)).fetchall()
             if any(row['session_id'] != body.session_id or row['mode'] != body.mode for row in active):

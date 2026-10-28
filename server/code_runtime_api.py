@@ -114,6 +114,61 @@ def project_models(identity: UUID, user=Depends(principal)):
         return {'selected':config.get('model',''),'provider':provider,'items':items}
 
 
+class Fork(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    title: str=Field(min_length=1,max_length=160)
+    branch: str=Field(min_length=1,max_length=200,pattern=r'^[^\s-][^\s]*$')
+    operation_id: UUID
+
+
+@router.post('/{identity}/runtime/fork')
+def fork_project(identity: UUID, body: Fork, user=Depends(principal)):
+    from uuid import uuid5
+    from .code_library import Entry, insert_entry, public
+    from .mobile_devices import lock
+    target=uuid5(user['id'],'code-fork:'+str(body.operation_id))
+    if target==identity:raise HTTPException(409,'Die Zielkopie muss unabhängig sein.')
+    with authorized(identity,user,lock=False) as (db,source):
+        lock(db,user,'code')
+        count=db.execute("SELECT count(*) n FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE t.actor_id=%s AND t.state IN ('queued','running','waiting_approval')",(user['id'],)).fetchone()['n']
+        if count>=4:raise HTTPException(409,'Es laufen bereits vier Code-Aufträge. Bitte einen davon beenden.')
+        row=insert_entry(db,Entry(kind='code',title=body.title,project_id=source['project_id']),user,target)
+        result=runtime(user['id'],identity,'POST','fork',{'other':str(target),'branch':body.branch})
+        db.execute('INSERT INTO code_native_projects(entry_id,owner_id,head) VALUES(%s,%s,%s) ON CONFLICT(entry_id) DO NOTHING',(target,user['id'],result['head']))
+        return public(row)
+
+
+@router.get('/{identity}/runtime/parallel')
+def parallel_projects(identity: UUID, user=Depends(principal)):
+    from .code_project_access import entry
+    with authorized(identity,user,lock=False):pass
+    value=runtime(user['id'],identity,'GET','parallel')
+    visible={}
+    with authorized(identity,user,lock=False) as (db,_):
+        for key in [value['source'],*value['children']]:
+            if not key:continue
+            try:
+                with db.transaction():row=entry(db,UUID(key),user,lock=False)
+            except HTTPException:continue
+            visible[key]=dict(id=key,title=row['title'])
+    return dict(source=visible.get(value['source']),children=[visible[k] for k in value['children'] if k in visible])
+
+
+class MergeFork(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    other: UUID
+
+
+@router.post('/{identity}/runtime/merge-fork')
+def merge_fork(identity: UUID, body: MergeFork, user=Depends(principal)):
+    if identity==body.other:raise HTTPException(409,'Bitte eine andere Arbeitskopie wählen.')
+    first,second=sorted([identity,body.other],key=str)
+    with authorized(first,user) as (db,_), authorized(second,user):
+        if db.execute("SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id WHERE n.entry_id=ANY(%s) AND t.state IN ('queued','running','waiting_approval')",([identity,body.other],)).fetchone():
+            raise HTTPException(409,'Bitte laufende Aufträge in beiden Kopien zuerst beenden.')
+        return runtime(user['id'],identity,'POST','merge-fork',{'other':str(body.other)})
+
+
 @router.get('/{identity}/runtime/info')
 def info(identity: UUID, user=Depends(principal)):
     with authorized(identity, user, kinds=('code','app')) as (_, entry):

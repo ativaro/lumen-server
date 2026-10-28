@@ -5253,5 +5253,22 @@
   "Wartet auf den laufenden Schritt": "Waiting for the current contribution",
   "Beitrag vormerken": "Queue contribution",
   "Modell für diesen Auftrag": "Model for this task",
-  "Modell wählen": "Choose model"
+  "Modell wählen": "Choose model",
+  "Parallel arbeiten": "Work in parallel",
+  "Eine eigene Kopie mit eigenem Git-Branch, Gespräch und Ausführungsziel. Das Ausgangsprojekt bleibt erhalten.": "An independent copy with its own Git branch, conversation and execution target. The original project is preserved.",
+  "Getrennte Kopie erstellen": "Create independent copy",
+  "Kopie wird vorbereitet …": "Preparing copy …",
+  "Ausgangsprojekt": "Original project",
+  "Änderungen ins Ausgangsprojekt übernehmen": "Apply changes to the original project",
+  "Dateiänderungen übernommen. Git-Commit und Veröffentlichung bleiben separate Schritte.": "File changes applied. Git commits and publication remain separate steps.",
+  "Konflikte zuerst auflösen. Es wurde nichts übernommen.": "Resolve the conflicts first. Nothing was applied.",
+  "Vorhandene Arbeitskopien": "Existing work copies",
+  "Geprüfter Dateistand": "Verified file state",
+  "Ausführungsziel": "Execution target",
+  "Rückgabecode": "Exit code",
+  "Kein vollständiger Ausführungsbeleg.": "No complete execution receipt.",
+  "Aktueller Dateistand wird geprüft.": "Checking current file state.",
+  "Veraltet: Dateien wurden seit Beginn dieses Befehls geändert.": "Outdated: files changed since this command started.",
+  "Dateistand stimmt mit dem ausgeführten Befehl überein.": "File state matches the executed command.",
+  "Dateistand erneut prüfen": "Check file state again"
 }
