@@ -43,7 +43,7 @@ export function CodeGit({base,active,enabled,busy,perform,setup,draft,change}:{b
  }
  const source=draft.base||report?.default_branch||report?.branch||'';
  return <section className="cs-git"><h2>{tr('Repository & Arbeitsbranch')}</h2>
-  <p className="cs-note">{tr('Git läuft auf deinem freigegebenen Buildrechner. Die private Lumen-Prüffassung und der Repository-Commit werden getrennt angezeigt.')}</p>
+  <p className="cs-note">{tr('Git läuft auf deinem freigegebenen Buildrechner. In Lumen speichern sichert die private Prüffassung. Commit erstellt den Git-Stand, Push überträgt ihn; ein Pull Request bittet um Review.')}</p>
   {!enabled&&<p>{tr('Wähle Bauen und ein freigegebenes SSH-Ziel.')} <button type="button" onClick={setup}>{tr('Build & Test einrichten')}</button></p>}
   {error&&<p role="alert" className="error">{error}</p>}
   <div className="cs-actions"><button type="button" disabled={!enabled||busy||!!job} onClick={()=>void perform(()=>run('inspect'))}>{tr(job?'Git arbeitet …':'Repository prüfen')}</button>{job&&<button type="button" onClick={()=>{void api(base+'/jobs/'+job,undefined,'DELETE').then(()=>{cancelled.current=true;}).catch(e=>setError(e.message));}}>{tr('Abbrechen')}</button>}</div>
