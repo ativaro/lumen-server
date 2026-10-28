@@ -17,6 +17,7 @@ const session={id:'ses_fixture',title:'Eine Idee wird zur App',time:{created:Dat
 let messages:CodeMessage[]=Array.from({length:8},(_,i)=>({info:{id:'msg_history'+i,role:i%2?'assistant':'user',parentID:i%2?'msg_history'+(i-1):undefined,time:{created:Date.now()-600000+i*1000}},parts:[{id:'prt_history'+i,type:'text',text:i%2?'Die Änderung ist vorbereitet.\n\n'+('Ein gut lesbarer Absatz mit dem Ergebnis.\n\n').repeat(6):'Bitte verbessere das Spiel, Schritt '+(i/2+1)+'.'}]}));
 let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,denied=false,proofCase='missing',activeTarget='',probeCase='ready';
 let modelFailures=new URLSearchParams(location.search).has('model-failure')?1:0;
+let openFailures=new URLSearchParams(location.search).has('open-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
@@ -33,7 +34,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
  if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{python:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
- if(path.endsWith('/runtime/open'))return Response.json({ready:true});
+ if(path.endsWith('/runtime/open'))return openFailures-->0?new Response('upstream disconnected',{status:502}):Response.json({ready:true});
  if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});
  if(path.endsWith('/engine/session'))return Response.json(method==='POST'?session:[session]);
  if(path.endsWith('/message')){if(failures){failures--;return Response.json({detail:'Simulierte Verbindungsunterbrechung'},{status:503});}return Response.json(messages);}
