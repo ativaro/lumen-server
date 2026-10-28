@@ -61,8 +61,8 @@ JSON-Datei setzen. Schlüssel und SSH-Konfiguration schreibgeschützt außerhalb
 `/code-projects` einbinden, z. B. als Kubernetes Secret mit Dateirechten 0400 und
 passendem `runAsUser`/`fsGroup`. Niemals in ein Projekt, Image oder Repository
 kopieren. Für die SSH-Verbindung wird kein Passwort im Modell oder Browser
-gespeichert. Dieser erste SSH-Weg verwendet die geschützte Betreiber-Konfiguration;
-er ist noch keine Vault-Oberfläche zur Einrichtung eigener SSH-Schlüssel.
+gespeichert. Bestehende Betreiber-Konfigurationen bleiben lesbar. Neue Ziele lassen sich auch
+unter Einstellungen → Server → Code-Buildrechner einrichten (siehe unten).
 
 Beispiel **ohne echte Zugangsdaten**:
 
@@ -188,3 +188,33 @@ die aktuelle Vorschaufreigabe; direkte statische Vorschauen öffnen keine WebSoc
 ### Inkrementeller SSH-Transfer
 
 Jede Nutzer-/Projekt-/Zielkombination erhält eine eigene markierte private `lumen-project-<hash>`-Kopie unter dem freigegebenen Buildordner. Vor Ausführung und Rückgabe werden Inhaltsmanifeste abgeglichen; unveränderte Bytes werden nicht erneut übertragen. Damit bleiben auch vorhandene Abhängigkeitsdateien erhalten. Ein Lockfilewechsel wird als Inhaltsänderung übertragen; erforderliche Installationsbefehle wählt weiterhin das Projekt bzw. OpenCode, sie werden niemals aufgrund eines Caches als erledigt behauptet. Grenzen bleiben 512 MiB/100.000 Dateien je Projekttransfer. Nur markierte, nicht aktive eigene Caches werden nach sieben Tagen bzw. oberhalb von 32 Kopien bereinigt. Es gibt keinen Zugriff auf fremde Cache-Verzeichnisse und keine Containerverwaltung.
+
+
+## Geschützte Erstregistrierung in der Oberfläche
+
+Unter **Einstellungen → Server → Code-Buildrechner** kann eine vollständige
+Serververwaltungssitzung einen neuen Rechner vorbereiten, prüfen, für genau ein
+aktives Lumen-Konto freigeben und widerrufen. Geräte-/App-Sitzungen und normale
+Konten erhalten diese Rechte nicht. Es ist keine Datenmigration erforderlich.
+
+Der Betreiber gibt Host, Port, unprivilegiertes SSH-Konto, privaten Buildordner
+und einen unabhängig geprüften öffentlichen Hostschlüssel an. Lumen erzeugt
+einen eigenen Ed25519-Zugangsschlüssel. Nur dessen öffentlicher Teil wird zur
+Installation in `authorized_keys` angezeigt. Die Konfiguration liegt unter
+`LUMEN_CODE_ROOT/.ssh-targets`, Modus0700/0600; private Schlüssel sind mit einem
+aus der privaten Laufzeit-Capability abgeleiteten Schlüssel authentifiziert
+verschlüsselt. Laufzeit-Capability und verschlüsselte Konfiguration gehören zum
+geschützten Wiederherstellungsbestand. Eine Rotation der Capability muss diese
+Schlüssel berücksichtigen; sie sind nicht ohne ihren bisherigen Schlüssel lesbar.
+
+SSH erhält Schlüssel, Known-Hosts und Konfiguration über versiegelte anonyme
+Linux-RAM-Dateien. Keine privaten Schlüssel in Projektdateien, Umgebungsvariablen,
+API-Antworten oder temporären Plattendateien. Der vorhandene Landlock-/seccomp-
+Prozessschutz sperrt Projektprozessen den Zugriff auf Controllerdateien und FDs.
+Jede Freigabe prüft erneut den gepinnten Hostschlüssel, das Konto und den
+Buildordner; Root-Konten werden abgewiesen. Es wird kein fremder Host automatisch
+akzeptiert. Ein Hostwechsel erfordert eine neue Registrierung.
+
+Widerruf entfernt die Konfiguration und beendet zugehörige laufende Projekte.
+Der Betreiber entfernt danach auch den öffentlichen Zugangsschlüssel auf dem
+Buildrechner; die lokale Freigabe ist keine Fernlöschung von `authorized_keys`.

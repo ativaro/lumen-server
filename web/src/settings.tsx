@@ -31,6 +31,7 @@ import { Services } from "./services";
 import { AccountSecurity, AccountInvitations } from "./settings-existing";
 import "./settings.css";
 import { AccountPhotoSettings } from "./photo-settings";
+import {CodeBuildTargets} from "./code-build-targets";
 import { Devices } from "./devices";
 import { NotificationPreferences } from "./notifications";
 
@@ -48,6 +49,7 @@ const scopes: Record<Scope, string> = {
   server: "Server",
 };
 const sections = [
+  {id:"code-build",scope:"server",title:"Code-Buildrechner",description:"SSH-Rechner geschützt einrichten, prüfen und freigeben.",icon:Monitor,keywords:"Code Build Test SSH Hostschlüssel Ausführungsziel"},
   { id: "photos", scope: "apps", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
   {
     id: "general",
@@ -275,8 +277,10 @@ export function SettingsPage(props: Props) {
   const destination = (title: string, text: string, page: string) => (
     <Destination title={title} text={text} page={page} navigate={navigate} />
   );
+  const buildDirty=useCallback((value:boolean)=>setDrafts(old=>old["code-build"]===value?old:{...old,"code-build":value}),[]);
   function content(id: string) {
     switch (id) {
+      case "code-build": return <CodeBuildTargets owner={profile.user.id} dirty={buildDirty}/>;
       case "general":
         return (
           <>
