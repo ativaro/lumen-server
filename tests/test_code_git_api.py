@@ -1,0 +1,53 @@
+import json
+import threading
+import time
+from http.server import ThreadingHTTPServer
+
+from server import code_runner
+from server.code_runtime_auth import token
+from test_auth import account
+from test_code_external_execution import ssh_target
+
+
+def test_git_api_uses_actual_ssh_and_preserves_authority(isolated_database, ssh_target, monkeypatch, tmp_path):
+    client,user=account();foreign,_=account()
+    monkeypatch.setenv('LUMEN_CODE_RUNTIME_TOKEN','synthetic-git-runtime-key-1234567890')
+    targets_file=tmp_path/'targets.json'
+    targets=json.loads(targets_file.read_text())
+    targets['builder']['owners']=[str(user['id'])]
+    targets_file.write_text(json.dumps(targets))
+    projects=code_runner.Projects(tmp_path/'code')
+    server=ThreadingHTTPServer(('127.0.0.1',8033),code_runner.Handler)
+    server.projects,server.token=projects,token()
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        entry=client.post('/api/code-library',json={'kind':'code','title':'Git integration'}).json()
+        base='/api/code-library/'+entry['id']+'/runtime'
+        response=client.post(base+'/create',json={'entry_revision':entry['revision']})
+        assert response.status_code==200,response.text
+        assert client.post(base+'/execution',json={'target':'builder'}).status_code==200
+        assert foreign.post(base+'/git',json={'operation':'inspect'}).status_code in (403,404)
+        assert client.post(base+'/git',json={'operation':'reset'}).status_code==422
+
+        def run(body):
+            response=client.post(base+'/git',json=body)
+            assert response.status_code==200,response.text
+            identity=response.json()['id'];deadline=time.monotonic()+15
+            while time.monotonic()<deadline:
+                result=client.get(base+'/jobs/'+identity).json()
+                if result['exit_code'] is not None:
+                    assert result['exit_code']==0,result
+                    return json.loads(result['output'])
+                time.sleep(.05)
+            raise AssertionError('Git SSH job did not finish')
+
+        assert run({'operation':'inspect'})=={'available':False}
+        result=run({'operation':'branch','branch':'lumen/actual-ssh','expected_head':''})
+        assert result['branch']=='lumen/actual-ssh'
+        repo=projects.project(str(user['id']),entry['id'])
+        assert (repo.working/'.git/HEAD').read_text().strip()=='ref: refs/heads/lumen/actual-ssh'
+        listing=client.get(base+'/jobs').json()['items']
+        assert {row['title'] for row in listing}=={'Git · Repository prüfen','Git · Arbeitsbranch erstellen'}
+    finally:
+        for box in list(projects.boxes.values()):box['service'].terminate()
+        server.shutdown();server.server_close();thread.join(timeout=5)

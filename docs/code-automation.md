@@ -44,6 +44,14 @@ Code shows when a newer web client is available and reloads only on request. If
 the browser cannot retain a draft, the update action refuses to discard it.
 Tabs opened before this update need one normal reload to gain version detection.
 
+The Git tab inspects the actual repository on the selected SSH target, including
+its source URL, commit, working branch and uncommitted changes. Creating a branch
+checks the previously inspected commit and does not reset or discard existing
+work. The same operation is available to OpenCode as `lumen_code_git`; its process
+result must be read before claiming success. This remains separate from applying
+Lumen's private review snapshot. Inspecting or creating a branch does not push
+anything or open a pull request.
+
 Processes run ordinary builds, package installations, tests and development
 servers. Use $PORT for the main app and named project ports such as $API_PORT
 for additional services. Additional outbound TCP ports, such as an external database

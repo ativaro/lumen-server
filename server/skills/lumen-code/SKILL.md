@@ -28,6 +28,11 @@ when the user requests a revision, using current files and real tool results.
   inspect the returned process ID, status and output before reporting success or
   retrying. Stop only the requested process. Offer real output files/folders with
   `lumen_code_result`, preserving the user's originals and source attribution.
+- For repository work use `lumen_code_git` to inspect the actual Git state on the
+  selected SSH target. Read its process result before creating a working branch,
+  and pass that exact `head` as `expected_head`. A Lumen review snapshot is not an
+  upstream Git commit. Never reset existing work or claim a branch, push or PR
+  exists from a plan alone. Normal project tools remain available.
 - For connected service work, load `lumen-service-access` and use only the service
   tools currently exposed in this project. Its explicit Code grant and mode still
   apply; do not fall back to account-wide app tools or export credentials.

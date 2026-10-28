@@ -56,6 +56,23 @@ class Execution(BaseModel):
     mcp: list[str] = Field(default_factory=list, max_length=16)
 
 
+class GitAction(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    operation: Literal['inspect','branch'] = 'inspect'
+    branch: str = Field(default='', max_length=200)
+    base: str = Field(default='', max_length=200)
+    expected_head: str = Field(default='', pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')
+
+
+@router.post('/{identity}/runtime/git')
+def git_action(identity: UUID, body: GitAction, user=Depends(principal)):
+    with authorized(identity,user) as (db,_):
+        if db.execute('''SELECT 1 FROM code_native_turns n JOIN tasks t ON t.id=n.task_id
+            WHERE n.entry_id=%s AND t.state IN ('queued','running','waiting_approval')''',(identity,)).fetchone():
+            raise HTTPException(409,'Bitte den laufenden Code-Auftrag zuerst beenden.')
+        return runtime(user['id'],identity,'POST','git',body.model_dump())
+
+
 @router.get('/{identity}/runtime/execution')
 def execution_targets(identity:UUID,user=Depends(principal)):
     with authorized(identity,user,kinds=('code','app'),lock=False):pass

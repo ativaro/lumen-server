@@ -1441,6 +1441,15 @@ def lumen_code_ports(task, user, call_id, names: list[Annotated[str, Field(patte
 
 
 @tool('code', private=True, writes=True)
+def lumen_code_git(task, user, call_id, operation: Literal['inspect','branch']='inspect',
+                   branch: Annotated[str,Field(max_length=200)]='', base: Annotated[str,Field(max_length=200)]='',
+                   expected_head: Annotated[str,Field(pattern=r'^([0-9a-f]{40}|[0-9a-f]{64})?$')]=''):
+    """Inspect the real Git repository or create a working branch on this project's approved SSH target. First inspect, then bind branch creation to its returned head. Returns a process ID: use lumen_code_process_status and check its JSON output and exit_code. Never discards uncommitted changes, resets an existing branch, pushes or opens a PR."""
+    from .code_native_tools import runtime
+    return runtime(task,'POST','git',dict(operation=operation,branch=branch,base=base,expected_head=expected_head))
+
+
+@tool('code', private=True, writes=True)
 def lumen_code_process_start(task, user, call_id, command: Annotated[str, Field(min_length=1)]):
     """Start a normal build, test or long-running development server in this private project. Use $PORT for the preview server. The process survives model turns. Returns its real ID; inspect output/status before claiming success or retrying."""
     from .code_native_tools import runtime

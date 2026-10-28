@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from .code_runtime_client import request
 
 NAMES = {'lumen_code_material_read', 'lumen_code_ports', 'lumen_code_process_start', 'lumen_code_process_status',
-         'lumen_code_process_stop', 'lumen_code_result'}
+         'lumen_code_process_stop', 'lumen_code_result', 'lumen_code_git'}
 
 
 def scope(task, name):

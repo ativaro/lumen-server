@@ -1,6 +1,7 @@
 import type {Attachment} from './context-picker';
+import type {GitDraft} from './code-git';
 
-export type CodeDraft={input:string;mode:'build'|'plan';materials:Attachment[];materialDirty:boolean;target:string;files?:Record<string,{text:string;etag:string|null}>;session?:string;answers?:Record<string,string[][]>;customAnswers?:Record<string,string[]>;intent?:{signature:string;key:string}};
+export type CodeDraft={input:string;mode:'build'|'plan';materials:Attachment[];materialDirty:boolean;target:string;files?:Record<string,{text:string;etag:string|null}>;session?:string;answers?:Record<string,string[][]>;customAnswers?:Record<string,string[]>;intent?:{signature:string;key:string};git?:GitDraft};
 const prefix=(user:string)=>'lumen:code-draft:'+encodeURIComponent(user)+':';
 const key=(user:string,entry:string)=>prefix(user)+encodeURIComponent(entry);
 
@@ -16,6 +17,7 @@ export function readCodeDraft(user:string,entry:string):CodeDraft|undefined {
     if(d.answers&&Object.values(d.answers).some(v=>!Array.isArray(v)||v.some(r=>!Array.isArray(r)||r.some(s=>typeof s!=='string'))))return;
     if(d.customAnswers&&Object.values(d.customAnswers).some(v=>!Array.isArray(v)||v.some(s=>typeof s!=='string')))return;
     if(d.intent&&(typeof d.intent.signature!=='string'||typeof d.intent.key!=='string'))return;
+    if(d.git&&(typeof d.git.branch!=='string'||typeof d.git.base!=='string'))return;
     return d;
   } catch {return;}
 }

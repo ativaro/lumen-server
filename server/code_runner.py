@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_ssh, code_stdio
+    from . import code_git, code_git_actions, code_ssh, code_stdio
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_ssh, code_stdio
+    import code_git, code_git_actions, code_ssh, code_stdio
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -340,7 +340,7 @@ class Projects:
                 'Content-Type': 'application/json', **(headers or {})})
         return urllib.request.urlopen(request, timeout=timeout)
 
-    def run(self, repo, command):
+    def run(self, repo, command, *, title=None):
         engine = self.scope(repo)
         if engine['mode'] != 'build':
             raise HTTPException(403, 'Zum Ausführen von Projektbefehlen bitte Bauen wählen.')
@@ -355,6 +355,7 @@ class Projects:
         value=workload_request(box,'POST','/jobs',dict(command=command,directory=str(repo.working)),trusted=True)
         identity=value['id']
         cached[identity]=dict(id=identity,process=Process(box,identity,None),path=repo.root/'jobs'/'build'/(identity+'.log'))
+        if title:cached[identity]['title']=title
         return identity
 
     def job(self, repo, identity):
@@ -451,6 +452,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(404, dict(detail='Projekt nicht gefunden.'))
         repo = self.server.projects.project(parts[1], parts[2], saved_head=self.headers.get('X-Lumen-Code-Head'))
         action = parts[3]
+        if action=='git' and self.command=='POST':
+            payload=json.loads(b''.join(self.chunks()))
+            title='Git · Repository prüfen' if payload.get('operation')=='inspect' else 'Git · Arbeitsbranch erstellen'
+            return self.json(200,dict(id=self.server.projects.run(repo,code_git_actions.command(payload),title=title)))
         if action=='execution-check' and self.command=='POST':
             payload=json.loads(b''.join(self.chunks()))
             if set(payload)!={'target'} or not isinstance(payload['target'],str):
@@ -615,7 +620,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == 'POST' and len(parts) == 4:
                 return self.json(200, dict(id=self.server.projects.run(repo, json.loads(body)['command'])))
             if len(parts) == 4:
-                return self.json(200, workload_request(self.server.projects.workload(repo),'GET','/jobs'))
+                value=workload_request(self.server.projects.workload(repo),'GET','/jobs')
+                cached=self.server.projects.jobs.get(str(repo.root),{})
+                for row in value['items']:
+                    if cached.get(row['id'],{}).get('title'):row['title']=cached[row['id']]['title']
+                return self.json(200,value)
             job = self.server.projects.job(repo, parts[4])
             if self.command == 'DELETE':
                 self.server.projects.stop(job['process'])
