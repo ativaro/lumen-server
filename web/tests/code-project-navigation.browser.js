@@ -1,4 +1,5 @@
 async page=>{
+ page.removeAllListeners("dialog");
  page.setDefaultTimeout(10000);const origin=new URL(page.url()).origin;if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic fixture only');page.on('dialog',d=>d.accept());
  await page.goto(origin+'/tests/code-chat.html');await page.setViewportSize({width:1440,height:900});
  const prompt=page.getByRole('textbox',{name:'Auftrag für OpenCode',exact:true});await prompt.fill('Entwurf im Spiel');

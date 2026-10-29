@@ -19,6 +19,7 @@ let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,d
 let modelFailures=new URLSearchParams(location.search).has('model-failure')?1:0;
 let openFailures=new URLSearchParams(location.search).has('open-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
+Object.assign(window,{codeWrites:0});
 let uploadFixture:any=null,uploadCount=0;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
@@ -27,7 +28,7 @@ const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
- if(new URLSearchParams(location.search).has('slow-project')&&(path.endsWith('/runtime/models')||path.endsWith('/runtime/turns')||path.endsWith('/message')))await new Promise(resolve=>setTimeout(resolve,4000));
+ if(new URLSearchParams(location.search).has('slow-project')&&(path.endsWith('/runtime/models')||path.endsWith('/runtime/turns')||path.endsWith('/message')))await new Promise(resolve=>setTimeout(resolve,5000));
  if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
  if(path==='/api/me')return Response.json({user:{id:'fixture-user',csrf:'fixture'}});
  if(path==='/api/context/sources')return Response.json({items:[{id:'fixture-source',kind:'file',revision:1,title:'Bild aus Drive.png',supported:true,inspectable:true,reason:''}].filter(row=>(!url.searchParams.get('kind')||row.kind===url.searchParams.get('kind'))&&row.title.toLowerCase().includes((url.searchParams.get('query')||'').toLowerCase())),next_offset:null});
@@ -41,21 +42,30 @@ window.fetch=async(input,init={})=>{
 
  if(path.endsWith('/runtime/models')&&modelFailures-->0)return Response.json({detail:'Eine Verbindung wird gerade geprüft.'},{status:429});
  if(path.endsWith('/runtime/models'))return Response.json({selected:'synthetic/model',items:[{id:'synthetic/model',name:'Testmodell'}]});
- if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{streams.delete(controller);controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
+ if(path.endsWith('/events'))return new Response(new ReadableStream({start(controller){streams.add(controller);controller.enqueue(new TextEncoder().encode(': ready\n\n'));init.signal?.addEventListener('abort',()=>{if(streams.delete(controller))controller.close();},{once:true});}}),{headers:{'Content-Type':'text/event-stream'}});
  if(path.includes('/message/'))return Response.json(messages.find(m=>m.info.id===path.split('/').at(-1)));
  if(path.endsWith('/runtime/status'))return Response.json({head:'a'.repeat(40),changes:false,preview_port:null,mode:'build',execution:execution()});
  if(path.endsWith('/runtime/execution/check'))return probeCase==='host'?Response.json({detail:'Hostschlüssel nicht bestätigt'},{status:409}):Response.json({target:'qa-builder',ready:probeCase==='ready',checks:{python:probeCase==='ready',shell:true,directory:true,owner:true,private:true,writable:true},free_bytes:32*1024**3,tools:['git','python3']});
  if(path.endsWith('/runtime/execution')){if(method==='POST')activeTarget=JSON.parse(String(init.body)).target;return Response.json(execution());}
  if(path.endsWith('/runtime/open'))return openFailures-->0?new Response('upstream disconnected',{status:502}):Response.json({ready:true});
  if(path.endsWith('/runtime/preview'))return Response.json({url:location.origin+'/tests/code-chat.html?preview-content'});
+ if(new URLSearchParams(location.search).has('session-switch')){
+  if(path.endsWith('/engine/session')&&method==='GET')return Response.json([session,{...session,id:'ses_second',title:'Zweites Gespräch'}]);
+  if(path.endsWith('/runtime/turns'))return Response.json({items:[{id:'task_switch',session_id:session.id,state:'failed',created:'2026-10-28T10:00:00Z'}]});
+  if(path==='/api/tasks/task_switch')return Response.json({id:'task_switch',session_id:session.id,state:'failed',revision:1,created:'2026-10-28T10:00:00Z',error:'OLD_SESSION_FAILURE'});
+  if(path.includes('/ses_second/message'))return Response.json([]);
+ }
  if(path.endsWith('/engine/session'))return Response.json(method==='POST'?session:[session]);
  if(path.endsWith('/message')){if(failures){failures--;return Response.json({detail:'Simulierte Verbindungsunterbrechung'},{status:503});}return Response.json(messages);}
  if(path.endsWith('/engine/permission'))return Response.json([]);
  if(path.endsWith('/engine/question'))return Response.json(questions);
  if(path.endsWith('/question/que_fixture/reply')||path.endsWith('/question/que_fixture/reject')){questions=[];task.state='running';emit('question.replied');return Response.json(true);}
  if(path.endsWith('/runtime/turns/stop')){task.state='cancelled';return Response.json(task);}
+ if(path==='/api/tasks/foreign_task'){(window as any).foreignTaskReads=((window as any).foreignTaskReads||0)+1;return Response.json({id:'foreign_task',state:'failed',error:'FOREIGN_SESSION_RESULT',session_id:'another_session'});}
  if(path.endsWith('/runtime/turns')){
+  if(method==='GET'&&new URLSearchParams(location.search).has('foreign-history'))return Response.json({items:[{id:'foreign_task',session_id:'another_session',state:'failed'}]});
   if(method==='GET')return Response.json({items:task?[task]:[]});
+  (window as any).codeWrites++;
   const body=JSON.parse(String(init.body));task={id:'task_fixture',session_id:session.id,prompt:body.prompt,state:'running',title:entry.title};
   delayedUser={info:{id:'msg_new_user',role:'user',time:{created:Date.now()}},parts:[{id:'prt_new_user',type:'text',text:body.prompt}]};
   return Response.json(task);
@@ -79,7 +89,7 @@ function stream(){
 }
 function Fixture(){
  useLanguage();const drafts=useRef(new Map<string,CodeDraft>());const [selected,setSelected]=useState(entry);
- return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;for(const stream of streams){streams.delete(stream);stream.close();}}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
 }
 function ActivityFixture(){
  useLanguage();const [phase,setPhase]=useState('running');

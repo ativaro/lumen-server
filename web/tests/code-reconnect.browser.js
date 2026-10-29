@@ -1,4 +1,5 @@
 async page=>{
+ page.removeAllListeners("dialog");
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture only');
  const assert=(value,message)=>{if(!value)throw Error(message);};

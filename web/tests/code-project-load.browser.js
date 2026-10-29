@@ -1,4 +1,5 @@
 async page=>{
+ page.removeAllListeners("dialog");page.on("dialog",dialog=>dialog.accept());
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Synthetic loopback fixture only');
  await page.goto(origin+'/tests/code-chat.html?slow-project');
