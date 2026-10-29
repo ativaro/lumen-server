@@ -124,6 +124,7 @@ from .inbox_analysis import router as inbox_analysis_router
 from .inbox_chat import router as inbox_chat_router
 from .inbox_handoffs import router as inbox_handoffs_router
 from .inbox_incoming import router as inbox_incoming_router
+from .inbox_sync import router as inbox_sync_router
 from .inbox_attachments import router as inbox_attachments_router
 from .mobile_catalog import router as mobile_catalog_router
 from .note_versions import router as note_versions_router
@@ -334,6 +335,7 @@ app.include_router(inbox_handoffs_router)
 
 app.include_router(inbox_attachments_router)
 app.include_router(inbox_incoming_router)
+app.include_router(inbox_sync_router)
 app.include_router(speech_router)
 app.include_router(media_router)
 app.include_router(audio_records_router)

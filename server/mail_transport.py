@@ -234,7 +234,11 @@ def inbox(
     listing=False,
     search="",
     include_folders=False,
+    inventory=False,
+    batch_size=30,
 ):
+    if not 1<=batch_size<=200:
+        raise ValueError("Invalid header batch size")
     selected_folder = folder_name(folder)
     with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         if listing:
@@ -268,8 +272,9 @@ def inbox(
             ids = [int(v) for v in (values[0] or b"").split()]
             if any(v < 1 or v > 4294967295 for v in ids):
                 raise ValueError("Invalid message identity")
+            inventory_uids=[str(v) for v in sorted(set(ids))] if inventory else None
             ids = sorted(set(v for v in ids if before is None or v < before), reverse=True)
-            selected = ids[:30]
+            selected = ids[:batch_size]
         messages = []
         fetched = {}
         if selected:
@@ -303,7 +308,7 @@ def inbox(
                     **parsed_message(headers[0]),
                 }
             )
-        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > 30 else None, **folder_data}
+        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > batch_size else None, **folder_data, **({"inventory_uids":inventory_uids} if inventory else {})}
 
 
 class DeliveryRefused(ValueError):

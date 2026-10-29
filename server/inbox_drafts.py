@@ -130,7 +130,8 @@ def record(db, identity):
 def source_headers(db, body, user):
     if body.source_id is None:
         return {}
-    source = reference(db, body.source_id, user)
+    # Reply headers are retained private metadata, independent of provider UID availability.
+    source = reference(db, body.source_id, user,available=False)
     headers = source["metadata"]
     msgid = str(headers.get("message_id", ""))
     if not MESSAGE_ID.fullmatch(msgid):

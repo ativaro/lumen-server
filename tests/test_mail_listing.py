@@ -85,3 +85,20 @@ def test_combined_listing_rechecks_private_account_and_app_grants(monkeypatch, t
     assert native.get(path).status_code == 200
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
     assert native.get(path).status_code == 403 and len(seen) == 2
+
+
+def test_sync_inventory_is_metadata_only_and_uses_the_same_bounded_header_fetch(monkeypatch):
+    client=Mailbox()
+    monkeypatch.setattr(mail_transport,'mail_client',lambda *a,**kw:nullcontext(client))
+    result=mail_transport.inbox({}, {'username':'test','password':'test'},inventory=True)
+    assert result['inventory_uids']==[str(i) for i in range(1,37)]
+    assert len(result['messages'])==30 and len(client.fetches)==1
+
+
+def test_background_batch_can_read_more_headers_without_changing_ui_page_size(monkeypatch):
+    client=Mailbox()
+    monkeypatch.setattr(mail_transport,'mail_client',lambda *a,**kw:nullcontext(client))
+    result=mail_transport.inbox({}, {'username':'test','password':'test'},inventory=True,batch_size=200)
+    assert len(result['messages'])==36 and result['before'] is None
+    with pytest.raises(ValueError):
+        mail_transport.inbox({}, {'username':'test','password':'test'},batch_size=201)

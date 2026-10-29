@@ -150,6 +150,9 @@ def test_queued_mail_requires_original_device_grant_and_never_sends_after_revoke
     sent = []
     monkeypatch.setattr(mail_transport, "send", lambda *a: sent.append(a))
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
+    # Exercise dispatch after the eight-second undo window, without sleeping.
+    with connection(user['id']) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s",(draft['id'],))
     inbox_processing.process()
     assert not sent
     with connection(user["id"]) as db:

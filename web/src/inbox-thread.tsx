@@ -23,15 +23,15 @@ function Contribution({entry,choose,disabled,showImages,cache,mailCache}:{entry:
    {entry.draft_id?body.attachments?.map(file=><a className="button" key={file.id} href={'/api/inbox/drafts/'+entry.draft_id+'/attachments/'+file.id} download>{file.name}</a>):<button disabled={disabled} onClick={()=>choose(body)}>{tr('Mit dieser Nachricht arbeiten')}</button>}</>}
  </details>;
 }
-export function InboxThread({anchor,choose,disabled,showImages,cache,children,mailCache}:{anchor:InboxMessage;choose:(item:InboxMessage)=>void;disabled:boolean;showImages:boolean;cache:PhotoThumbnailCache;children:ReactNode;mailCache:InboxMessageCache}){
+export function InboxThread({anchor,choose,disabled,showImages,cache,children,mailCache,generation,blocked}:{anchor:InboxMessage;choose:(item:InboxMessage)=>void;disabled:boolean;showImages:boolean;cache:PhotoThumbnailCache;children:ReactNode;mailCache:InboxMessageCache;generation:number;blocked:boolean}){
  const current=useRef<HTMLDivElement>(null),restore=useRef<{parent:Element;top:number}|null>(null);
- const [items,setItems]=useState<Entry[]>([]),[error,setError]=useState(''),[limited,setLimited]=useState(false);
- useEffect(()=>{const c=new AbortController();void api<{items:Entry[];truncated:boolean}>('/inbox/messages/'+anchor.reference_id+'/thread',undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted){if(current.current){let parent:Element|null=current.current.parentElement;while(parent&&!(parent.scrollHeight>parent.clientHeight&&/auto|scroll/.test(getComputedStyle(parent).overflowY)))parent=parent.parentElement;restore.current={parent:parent||document.scrollingElement!,top:current.current.getBoundingClientRect().top};}setItems(value.items);setLimited(value.truncated);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[anchor.reference_id]);
+ const [items,setItems]=useState<Entry[]>([]),[error,setError]=useState(''),[limited,setLimited]=useState(false),[complete,setComplete]=useState(false);
+ useEffect(()=>{if(blocked)return;const c=new AbortController();void api<{items:Entry[];truncated:boolean;coverage:string}>('/inbox/messages/'+anchor.reference_id+'/thread',undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted){if(current.current){let parent:Element|null=current.current.parentElement;while(parent&&!(parent.scrollHeight>parent.clientHeight&&/auto|scroll/.test(getComputedStyle(parent).overflowY)))parent=parent.parentElement;restore.current={parent:parent||document.scrollingElement!,top:current.current.getBoundingClientRect().top};}setItems(value.items);setLimited(value.truncated);setComplete(value.coverage==='complete');}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[anchor.reference_id,generation,blocked]);
  useLayoutEffect(()=>{if(restore.current&&current.current){restore.current.parent.scrollTop+=current.current.getBoundingClientRect().top-restore.current.top;restore.current=null;}},[items]);
- const timeline=items.some(item=>item.reference_id===anchor.reference_id)?items:[anchor];
+ const timeline=!blocked&&items.some(item=>item.reference_id===anchor.reference_id)?items:[anchor];
  return <section className="li-conversation" aria-label={tr('Gesprächsverlauf')}>
-  {items.length>1&&<p className="muted">{items.length} {tr('Nachrichten im bekannten Verlauf')}</p>}
-  {limited&&<p role="status">{tr('Der Verlauf ist auf 100 Beiträge begrenzt.')}</p>}{error&&<p role="alert">{tr('Verlauf konnte nicht geladen werden.') } {error}</p>}
+  {!blocked&&items.length>1&&<p className="muted">{items.length} {tr(complete?'Nachrichten im Verlauf':'Nachrichten im bekannten Verlauf')}</p>}
+  {!blocked&&limited&&<p role="status">{tr('Der Verlauf ist auf 100 Beiträge begrenzt.')}</p>}{error&&<p role="alert">{tr('Verlauf konnte nicht geladen werden.') } {error}</p>}
   {timeline.map(item=>item.reference_id===anchor.reference_id?<div ref={current} className="li-contribution-current" key={item.reference_id}>{children}</div>:<Contribution mailCache={mailCache} key={item.reference_id} entry={item} choose={choose} disabled={disabled} showImages={showImages} cache={cache}/>)}
  </section>;
 }

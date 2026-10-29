@@ -95,12 +95,15 @@ def remember_result(db, account, user, result):
     return result
 
 
-def reference(db, identity, user):
+def reference(db, identity, user, *, available=True):
     task_lock(db, user)
     row = db.execute("SELECT * FROM inbox_message_states WHERE id=%s", (identity,)).fetchone()
     if not row:
         raise HTTPException(404, "Originalnachricht nicht gefunden.")
     owned(db, row["account_id"], user)
+    from .inbox_sync import valid_reference
+    if available:
+        valid_reference(db,row)
     return row
 
 
@@ -234,12 +237,21 @@ def thread(identity: UUID, user=Depends(current_user)):
         seed = reference(db, identity, user)
         rows = db.execute(
             r"""
-          WITH RECURSIVE source AS MATERIALIZED (
+          WITH RECURSIVE snapshots AS MATERIALIZED (
+            SELECT account_id,folder,validity,checked_at,uids || '{}'::jsonb AS uids
+            FROM inbox_sync_folders WHERE account_id=%s
+          ), source AS MATERIALIZED (
             SELECT m.id,m.metadata||jsonb_build_object('reference_id',m.id,'account_id',m.account_id,
               'folder',m.folder,'uid',m.uid,'validity',m.validity::text,'reference_revision',m.revision) AS item,
               ARRAY(SELECT r[1] FROM regexp_matches(concat_ws(' ',m.metadata->>'message_id',m.metadata->>'in_reply_to',m.metadata->>'references'),
                 '(<[^<>[:space:]]+@[^<>[:space:]]+>)','g') r)||ARRAY['source:'||m.id::text] AS links
-            FROM inbox_message_states m WHERE m.account_id=%s
+            FROM inbox_message_states m LEFT JOIN snapshots snap ON snap.account_id=m.account_id AND snap.folder=m.folder
+            LEFT JOIN inbox_sync_state sync ON sync.account_id=m.account_id
+            WHERE m.account_id=%s AND (
+              m.updated>coalesce(snap.checked_at,'infinity'::timestamptz)
+              OR (((snap.validity IS NULL AND snap.checked_at IS NULL) OR snap.validity=m.validity)
+              AND (snap.uids IS NULL OR snap.uids ? m.uid::text))
+            ) AND (sync.discovered IS NULL OR sync.folders_truncated OR snap.folder IS NOT NULL)
             UNION ALL
             SELECT d.id,jsonb_build_object('reference_id',d.id,'draft_id',d.id,'account_id',d.account_id,
               'subject',d.subject,'sender',a.address,'to',(SELECT string_agg(value,', ') FROM jsonb_array_elements_text(d.recipients)),'sent',coalesce(d.started,d.created)::text,
@@ -259,7 +271,7 @@ def thread(identity: UUID, user=Depends(current_user)):
           ORDER BY coalesce(nullif(s.item->>'message_id',''),s.id::text),(s.id=%s) DESC,(s.item ? 'draft_id'),s.id
           ) unique_messages ORDER BY (id=%s) DESC,id LIMIT 101
         """,
-            (seed["account_id"], seed["account_id"], identity, identity, identity),
+            (seed["account_id"],seed["account_id"], seed["account_id"], identity, identity, identity),
         ).fetchall()
         items = [r["item"] for r in rows[:100]]
         from email.utils import parsedate_to_datetime
@@ -275,4 +287,6 @@ def thread(identity: UUID, user=Depends(current_user)):
                     return 0
 
         items.sort(key=lambda item: (time(item), str(item["reference_id"])))
-        return dict(items=items, truncated=len(rows) > 100, coverage="known_headers")
+        from .inbox_sync import public as sync_public
+        state=db.execute("SELECT * FROM inbox_sync_state WHERE account_id=%s",(seed["account_id"],)).fetchone()
+        return dict(items=items, truncated=len(rows) > 100, coverage="complete" if sync_public(state,db)["complete"] else "known_headers")
