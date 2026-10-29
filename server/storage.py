@@ -323,7 +323,8 @@ class Objects(RawObjects):
         row = target(self.row["id"])
         if os.getenv("LUMEN_EXTERNAL_CONTENT_ONLY") == "true":
             dedicated(row)
-        with connection() as db, storage_errors():
+        # The session lock spans the committed reservation and object I/O; close it, never pool it.
+        with connection(pooled=False) as db, storage_errors():
             # one writer per filesystem (or S3 target); sufficient for small VMs.
             resource = "s3:" + row["id"]
             if row["kind"] in ("local", "filesystem"):

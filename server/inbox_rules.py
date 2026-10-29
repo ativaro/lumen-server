@@ -4,6 +4,7 @@ from uuid import UUID
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from psycopg.types.json import Jsonb
 
@@ -119,10 +120,10 @@ def save(body, user, update):
         if update and (body.revision < 1 or previous["revision"] != body.revision):
             raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
         if previous and not update:
-            if {k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")} != {
+            if jsonable_encoder({k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")}) != jsonable_encoder({
                 **body.model_dump(mode="python"),
                 "revision": previous["revision"],
-            }:
+            }):
                 raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
             return record(previous)
         validity = (

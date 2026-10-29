@@ -70,6 +70,33 @@ def test_storage_policy_reserve_encryption_and_serialization(monkeypatch, tmp_pa
     assert e.value.status_code == 507
 
 
+def test_writer_session_lock_releases_after_success_and_object_failure(monkeypatch, tmp_path, isolated_database):
+    from fastapi import HTTPException
+    from server import storage
+    from server.db import connection
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    store = storage.Objects(storage.target('local-data'))
+    store.put('first', io.BytesIO(b'one'))
+    resource = 'filesystem:' + str((tmp_path/'files').stat().st_dev)
+    def released():
+        with connection(pooled=False) as db:
+            assert db.execute('SELECT pg_try_advisory_lock(hashtextextended(%s,0)) ok', (resource,)).fetchone()['ok']
+    released()
+    original = storage.RawObjects.put
+    def fail(*args, **kwargs):
+        raise HTTPException(502, 'Synthetic object transport failed')
+    monkeypatch.setattr(storage.RawObjects, 'put', fail)
+    with pytest.raises(HTTPException) as error:
+        store.put('second', io.BytesIO(b'two'))
+    assert error.value.status_code == 502
+    released()
+    monkeypatch.setattr(storage.RawObjects, 'put', original)
+    store.put('second', io.BytesIO(b'two'))
+    released()
+    with store.open('second') as value:
+        assert value.read() == b'two'
+
+
 def test_vault_requires_storage_and_verified_legacy_migration(monkeypatch, tmp_path, isolated_database):
     import hashlib
     import json

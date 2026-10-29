@@ -1,5 +1,5 @@
 export async function prepareInboxOffline(){
- if(!isSecureContext||!navigator.serviceWorker||!indexedDB||!crypto.subtle)throw Error('Dieser Browser unterstützt den geschützten Offlinebetrieb nicht.');
+ if(!isSecureContext||!navigator.serviceWorker||!('indexedDB' in window)||!crypto.subtle)throw Error('Dieser Browser unterstützt den geschützten Offlinebetrieb nicht.');
  const registration=await navigator.serviceWorker.register('/inbox-offline-sw.js',{scope:'/'});
  const worker=registration.active||registration.installing||registration.waiting;
  if(!worker)throw Error('Offlinebetrieb konnte nicht vorbereitet werden.');

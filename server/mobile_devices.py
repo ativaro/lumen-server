@@ -9,6 +9,11 @@ from .identity import digest
 AREAS = ('notes', 'memory', 'memory_sync', 'drive', 'drive_sharing', 'photos', 'vault_sync', 'tasks', 'artifacts', 'projects', 'code', 'notifications', 'translate', 'media', 'services', 'inbox', 'household', 'backup', 'device_control')
 PHOTO_KINDS = ('photo_process', 'photo_analyze', 'photo_edit', 'photo_ocr')
 TOOL_AREAS = {
+    **{name: ('inbox',) for name in (
+        'lumen_inbox_accounts', 'lumen_inbox_folders', 'lumen_inbox_organized', 'lumen_inbox_read', 'lumen_inbox_attachment_read',
+        'lumen_inbox_search', 'lumen_inbox_thread', 'lumen_inbox_recipients', 'lumen_inbox_labels',
+        'lumen_inbox_organize', 'lumen_inbox_rule_prepare', 'lumen_inbox_draft',
+    )},
     "lumen_inbox_calendars": ("inbox",),
     "lumen_inbox_calendar_events": ("inbox",),
     "lumen_inbox_calendar_propose": ("inbox",),

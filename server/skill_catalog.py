@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
 
 router = APIRouter(prefix='/api/skills')
-SHARED = ('lumen-service-access', 'lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents')
+SHARED = ('lumen-service-access', 'lumen-memory', 'lumen-audio', 'lumen-project-tasks', 'lumen-documents', 'lumen-inbox')
 ROOT = Path(__file__).with_name('skills')
 
 
