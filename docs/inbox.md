@@ -117,6 +117,14 @@ Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
 
 ## Grenzen und Anschluss
 
+HTML-Mails werden als strukturierter, zum Theme passender Lesetext mit Absätzen,
+Überschriften, Tabellen und Linkbeschriftungen angezeigt. Nur explizit erlaubte
+Elemente werden neu erzeugt; fremde Skripte, Formulare, Styles und eingebettete
+Frames gelangen nicht in die Oberfläche. Externe Bilder bleiben hinter der
+vorhandenen Bildfreigabe und dem geschützten Serverabruf. Der reine Nachrichtentext
+bleibt für Lumen, Antwortentwürfe und Weitergaben verfügbar; HTML wird nicht in
+den Nachrichtenmetadaten gespeichert.
+
 Google und Microsoft bieten eine direkte Anmeldung unter Konten. Inbox öffnet den
 Systembrowser; nach der Anmeldung wird die erkannte E-Mail-Adresse in der ursprünglichen
 Inbox-Sitzung ausdrücklich bestätigt. Passwortanmeldung und CalDAV bleiben für andere

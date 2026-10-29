@@ -63,6 +63,25 @@ def test_very_long_body_is_incremental_and_explicitly_truncated():
     assert "<0." + str(mail_parts.TEXT_LIMIT) + ">" in client.calls[-1]
 
 
+@pytest.mark.parametrize("with_plain", [True, False])
+def test_html_presentation_keeps_plain_text_and_only_reads_body_parts(monkeypatch, with_plain):
+    html = b'<h2>Weekly news</h2><p>A <a href="https://example.test/long-tracking-link">readable link</a>.</p><img src="https://example.test/picture.png"><script>untrusted()</script>'
+    bodies = {"1": b"Original plain text", "2": html}
+    specs = [dict(section=section, mime=mime, attachment=False, size=len(bodies[section]), charset="utf-8", encoding="7bit") for section, mime in (("1", "text/plain"), ("2", "text/html")) if with_plain or section == "2"]
+    monkeypatch.setattr(mail_parts, "parts", lambda _: specs)
+    calls = []
+    def read_part(client, uid, section, offset, amount):
+        calls.append(section)
+        return bodies[section][offset:offset + amount]
+    monkeypatch.setattr(mail_parts, "raw_part", read_part)
+    result = mail_parts.read(Mailbox(), 42)
+    assert result["body_html"] == html.decode()
+    assert result["body"] == "Original plain text" if with_plain else "Weekly news" in result["body"]
+    assert "untrusted()" not in result["body"]
+    assert result["external_images"] == [{"src": "https://example.test/picture.png", "alt": ""}]
+    assert calls == (["1", "2"] if with_plain else ["2"])
+
+
 @pytest.mark.parametrize("encoding", ["base64", "quoted-printable", "binary"])
 def test_attachment_chunk_boundaries_preserve_exact_bytes(monkeypatch, encoding):
     import quopri

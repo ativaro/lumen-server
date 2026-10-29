@@ -1,0 +1,18 @@
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Inbox reading regression · synthetic data</title></head><body><div id="root"></div><script type="module">
+import React from 'react';import {createRoot} from 'react-dom/client';import {Inbox} from '../src/inbox.tsx';
+import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';
+const mobile=new URLSearchParams(location.search).has('mobile');
+const body_html=`<div style="display:none">HIDDEN PREHEADER</div><h2>Dein Wochenüberblick</h2><p>Die wichtigsten Entwicklungen, verständlich aufbereitet.</p><h3>Ein guter Plan beginnt mit Überblick</h3><p>Diese Woche gibt es neue Werkzeuge und Ideen. <a href="https://example.test/article?tracking=${'x'.repeat(300)}">Den ganzen Artikel lesen</a></p><ul><li>Klare Prioritäten setzen</li><li>Ergebnisse gemeinsam prüfen</li></ul><table width="2000"><tr><th>Thema</th><th>Status</th></tr><tr><td>Recherche</td><td>Abgeschlossen</td></tr></table><img src="https://example.test/picture.png" alt="Bild zur Wochenübersicht"><script>document.body.dataset.mailUnsafe='yes'<\/script><iframe src="https://example.test/frame"></iframe><form action="https://example.test/send"><input name="secret"></form><p onclick="document.body.dataset.mailUnsafe='yes'"><a href="javascript:alert(1)">Unsafe link</a><a href="data:text/html,unsafe">Data link</a></p><svg onload="document.body.dataset.mailUnsafe='yes'"></svg>`;
+const rows=Array.from({length:8},(_,i)=>({reference_id:'message-'+i,reference_revision:1,account_id:'account',folder:'INBOX',uid:i+1,validity:'1',subject:i?'Ein längerer Betreff mit wichtigen Informationen für Deinen Überblick':'Neue Ideen und Werkzeuge für Deine Woche – der ausführliche Überblick',sender:i?'Team Nordlicht <team@example.test>':'Wochenpost <news@example.test>',sent:'2026-10-29T06:10:00Z',to:'synthetic@example.test',body:'Original plain text',body_html,unread:false,favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,external_images:[{src:'https://example.test/picture.png',alt:'Bild zur Wochenübersicht'}]}));
+window.fetch=async(input,init={})=>{const url=new URL(input,location.origin),p=url.pathname;
+ if(p==='/api/inbox/accounts')return Response.json([{id:'account',title:'Persönliche Post',address:'synthetic@example.test',preferences:{},revision:1,auth_provider:'google'}]);
+ if(p==='/api/inbox/preferences')return Response.json({poll_minutes:0,load_images:false,default_account:'account'});
+ if(p.endsWith('/folders'))return Response.json({folders:[{id:'INBOX',name:'Posteingang'}]});
+ if(p==='/api/inbox/accounts/account/messages')return Response.json({messages:rows,before:null});
+ if(p.endsWith('/reference'))return Response.json(rows[0]);
+ if(p.endsWith('/analyses'))return Response.json([]);
+ if(p.startsWith('/api/inbox/messages/'))return Response.json(rows.find(r=>p.endsWith(r.reference_id))||rows[0]);
+ throw Error('Unexpected fixture request '+p);
+};
+createRoot(document.getElementById('root')).render(mobile?React.createElement('iframe',{title:'390px mobile acceptance',src:'/tests/inbox-reading.html?frame=1',style:{width:390,height:844,border:0}}):React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement(Inbox,{canCreate:true,admin:false,onDirty:()=>{},initial:{id:'message-0',kind:'inbox_message'}}))));
+</script></body></html>

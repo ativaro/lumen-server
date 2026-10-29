@@ -130,27 +130,33 @@ def read(client, uid, attachment=None):
     headers = next((v for k, v in result.items() if k.startswith(b"BODY[HEADER")), b"")
     message = parsed_message(headers)
     candidates = [p for p in structure if not p["attachment"] and p["mime"] in ("text/plain", "text/html")]
-    candidate = next(
-        (p for p in candidates if p["mime"] == "text/plain"), candidates[0] if candidates else None
-    )
-    text, truncated, images = "", False, []
-    if candidate:
+    plain = next((p for p in candidates if p["mime"] == "text/plain"), None)
+    html = next((p for p in candidates if p["mime"] == "text/html"), None)
+    text, body_html, truncated, images = "", "", False, []
+    for candidate in [p for p in (plain, html) if p]:
         raw = raw_part(client, uid, candidate["section"], 0, min(candidate["size"], TEXT_LIMIT))
-        truncated = len(raw) < candidate["size"]
-        decoded = decode(raw, candidate["encoding"], final=not truncated)
+        cut = len(raw) < candidate["size"]
+        decoded = decode(raw, candidate["encoding"], final=not cut)
         try:
             codecs.lookup(candidate["charset"])
             charset = candidate["charset"]
         except LookupError:
             charset = "utf-8"
-        text = decoded.decode(charset, "replace")
+        content = decoded.decode(charset, "replace")
+        truncated |= cut or len(content) > 120000
         if candidate["mime"] == "text/html":
+            body_html = content[:120000]
             parser = MailText()
-            parser.feed(text)
-            text, images = "".join(parser.parts), parser.images
+            parser.feed(body_html)
+            images = parser.images
+            if plain is None:
+                text = "".join(parser.parts)
+        else:
+            text = content
     return dict(
         message,
         body=text[:120000],
+        body_html=body_html,
         truncated=truncated or len(text) > 120000,
         external_images=images,
         unread=b"\\Seen" not in result.get(b"FLAGS", ()),
