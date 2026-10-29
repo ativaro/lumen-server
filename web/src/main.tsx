@@ -1093,8 +1093,10 @@ function App() {
             {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
               openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
-              openResource={async (kind: ResourceKind, id: string) => {
-                if (kind === "project_task") {
+              openResource={async (kind: ResourceKind|"inbox"|"calendar", id: string) => {
+                if (kind === "inbox" || kind === "calendar") {
+                  if(go("inbox"))setJump({id,kind:kind==="inbox"?"inbox_message":"calendar"});
+                } else if (kind === "project_task") {
                   const value = await api<{item:{id:string};project:import("./project-collections").Project}>("/project-collections/resources/project-task/" + id);
                   setPlannedProjectTask({id:value.item.id,project:value.project});
                 } else if (kind === "conversation") {

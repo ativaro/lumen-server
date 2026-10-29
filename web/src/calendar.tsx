@@ -12,7 +12,7 @@ import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarI
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
-export function CalendarView({ canCreate, onDirty, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event:string} }) {
+export function CalendarView({ canCreate, onDirty, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
   const [proposals,setProposals]=useState<CalendarProposal[]>([]),[proposal,setProposal]=useState<CalendarProposal|null>(null);
   const [events, setEvents] = useState<Appointment[]>([]);
@@ -78,6 +78,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
   }, [source?.reference_id, calendars.length]);
   useEffect(()=>{
     if(!initial||!calendars.length)return;
+    if(!initial.event){setVisible([initial.calendar]);setView("agenda");return;}
     const c=new AbortController();
     void api<Appointment>("/calendar/local/"+initial.calendar+"/events/"+initial.event,undefined,undefined,c.signal).then(event=>{
       if(!c.signal.aborted)editEvent(event);

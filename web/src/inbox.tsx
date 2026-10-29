@@ -27,8 +27,8 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
 }) {
   const route=initial===undefined?readAppRoute().jump:initial;
   const resolvedRef=useRef<string|null>(null);
-  const calendarRef=route?.kind==="calendar_event"?route.id:null,eventRef=route?.kind==="calendar_event"?route.task:null;
-  useEffect(()=>{if(calendarRef&&eventRef)setArea("calendar");},[calendarRef,eventRef]);
+  const calendarRef=["calendar","calendar_event"].includes(route?.kind||"")?route?.id:null,eventRef=route?.kind==="calendar_event"?route.task:null;
+  useEffect(()=>{if(calendarRef)setArea("calendar");},[calendarRef,eventRef]);
   const [messageRef,setMessageRef]=useState<string|null>(null);
   const mailRef=route?.kind==="inbox_message"?route.id:null;
   useEffect(()=>{
@@ -78,7 +78,7 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
       {area==="mail" && (drafting
         ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
         : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
-      {area==="calendar" && <CalendarView initial={calendarRef&&eventRef?{calendar:calendarRef,event:eventRef}:undefined} canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
+      {area==="calendar" && <CalendarView initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty}/>}

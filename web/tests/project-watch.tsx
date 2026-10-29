@@ -12,7 +12,7 @@ function Fixture(){
  return <main className="panorama" style={{padding:24,maxWidth:1000,margin:'auto'}}>
   <ProjectJournal project={project} links={[]} hasMore={false} busy={false} editable={true}
    question="" setQuestion={()=>{}} view={view} setView={setView} ask={()=>{}} edit={()=>{}} archive={()=>{}}
-   pick={()=>{}} open={ref=>setOpened(ref.kind+':'+ref.resource_id)} unlink={()=>{}} more={()=>{}}
+   openExternal={(kind,id)=>setOpened(kind+':'+id)} pick={()=>{}} open={ref=>setOpened(ref.kind+':'+ref.resource_id)} unlink={()=>{}} more={()=>{}}
    onTasksDirty={()=>{}} tasksChanged={()=>{}} members={()=>{}} startAnalysis={()=>{}}/>
   <p role="status" data-testid="opened">{opened}</p>
  </main>;

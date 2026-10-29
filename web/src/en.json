@@ -5290,5 +5290,14 @@
   "Prüfe die Auswirkungen auf das Projektziel.": "Check the impact on the project goal.",
   "Aufgabe öffnen": "Open task",
   "Projektziel speichern": "Save project goal",
-  "Speichere zuerst ein Projektziel.": "Save a project goal first."
+  "Speichere zuerst ein Projektziel.": "Save a project goal first.",
+  "Inbox und Kalender einbeziehen": "Include Inbox and calendars",
+  "Nur die gewählten Inhalte werden im Beobachtungsauftrag an dein eingerichtetes Modell übergeben. Lumen sendet keine Mail und ändert keine Termine.": "Only the selected contents are sent to your configured model for this watch. Lumen does not send mail or change events.",
+  "Konto nicht verfügbar": "Account unavailable",
+  "Kalender nicht verfügbar": "Calendar unavailable",
+  "5 aktuelle Nachrichten": "5 latest messages",
+  "Mailordner hinzufügen": "Add mail folder",
+  "Kalenderzeitraum hinzufügen": "Add calendar period",
+  "Bis (ausschließlich)": "Until (exclusive)",
+  "Höchstens 90 Tage pro Kalenderzeitraum.": "At most 90 days per calendar period."
 }

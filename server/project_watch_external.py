@@ -1,0 +1,128 @@
+"""Read-only, explicitly selected external sources for the project watcher."""
+
+import hashlib
+import json
+from datetime import date
+from typing import Annotated, Literal
+from uuid import UUID, NAMESPACE_URL, uuid5
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+
+
+class MailFolder(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['inbox']
+    account_id: UUID
+    folder: str = Field(min_length=1, max_length=1400)
+
+    @field_validator('folder')
+    @classmethod
+    def valid_folder(cls, value):
+        from .mail_transport import folder_name
+        folder_name(value)
+        return value
+
+
+class CalendarWindow(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['calendar']
+    calendar_id: UUID
+    start: date
+    end: date
+
+    @model_validator(mode='after')
+    def valid_window(self):
+        if not 0 < (self.end - self.start).days <= 90:
+            raise ValueError('Bitte einen Kalenderzeitraum von 1–90 Tagen wählen.')
+        return self
+
+
+Selection = Annotated[MailFolder | CalendarWindow, Field(discriminator='kind')]
+selection_type = TypeAdapter(Selection)
+
+
+def identity(selection):
+    return str(uuid5(NAMESPACE_URL, 'lumen:project-watch:' + json.dumps(
+        selection.model_dump(mode='json'), sort_keys=True, separators=(',', ':'))))
+
+
+def local_ids(values):
+    return [str(value) for value in values if isinstance(value, (UUID, str))]
+
+
+def selections(values):
+    return [selection_type.validate_python(value) for value in values if isinstance(value, dict)]
+
+
+def authorize(db, user, selection, expected=None):
+    if isinstance(selection, CalendarWindow):
+        from .calendar_shared import guard
+        return guard(db, selection.calendar_id, user)['revision']
+    from .inbox import owned, target
+    account = owned(db, selection.account_id, user)
+    target(account['imap_target'], 'imap')
+    revision = account.get('revision', 1)
+    if expected and revision != expected['account_revision']:
+        raise RuntimeError('Die beobachtete Kontoanbindung wurde geändert.')
+    return revision
+
+
+def message_source(selection, value):
+    if value.get('truncated'):
+        raise RuntimeError('Die Nachricht überschreitet das Lesebudget der Beobachtung.')
+    body = json.dumps({key: value.get(key, '') for key in ('subject', 'sender', 'sent', 'body')},
+                      ensure_ascii=False, sort_keys=True)
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    record = dict(id=str(value['reference_id']), uid=value['uid'], validity=str(value['validity']),
+                  sha256=digest, revision=int(digest[:12], 16) + 1)
+    source = dict(id=record['id'], kind='inbox', anchor_id=identity(selection),
+                  title=value.get('subject', ''), revision=record['revision'], body=body)
+    return record, source
+
+
+def capture(db, user, selection, *, expected=None, previous=None, refresh=True, content=True):
+    revision = authorize(db, user, selection, expected)
+    if expected is not None and not refresh and not content:
+        return expected, []
+    if isinstance(selection, CalendarWindow):
+        from .calendar_shared import read_events
+        page = read_events(db, selection.calendar_id, selection.start, selection.end, None, user)
+        if page['next'] is not None:
+            raise RuntimeError('Der Kalenderzeitraum enthält zu viele Termine. Bitte die Auswahl verkleinern.')
+        entries = sorted(({
+            key: item.get(key) for key in ('id', 'title', 'start', 'end', 'description', 'location')
+        } for item in page['items']), key=lambda item: (str(item['id']), str(item['start'])))
+        body = json.dumps(entries, default=str, ensure_ascii=False, sort_keys=True)
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        snapshot = dict(id=identity(selection), sha256=digest,
+                        entries=sorted({str(item['id']) for item in entries}))
+        if expected is not None and not refresh and snapshot != expected:
+            raise RuntimeError('Der beobachtete Kalender wurde inzwischen geändert.')
+        absent = sorted(set((previous or {}).get('entries', [])) - set(snapshot['entries']))
+        source = dict(id=str(selection.calendar_id), kind='calendar', anchor_id=identity(selection),
+                      title='Kalender: ' + str(selection.start) + ' – ' + str(selection.end),
+                      revision=int(digest[:12], 16) + 1,
+                      body=body + ('\nNicht mehr im gewählten Zeitraum vorhanden: ' + ', '.join(absent) if absent else ''))
+        return snapshot, [source] if content else []
+    from .inbox import read_mail
+    if refresh:
+        page = read_mail(selection.account_id, user, folder=selection.folder)
+        chosen = page['messages'][:5]
+    elif expected is not None:
+        chosen = expected['entries']
+    else:
+        raise RuntimeError('Der beobachtete Nachrichtenstand fehlt.')
+    records, sources = [], []
+    for item in chosen:
+        value = read_mail(selection.account_id, user, uid=item['uid'], validity=item['validity'], folder=selection.folder)
+        if value['uid'] != item['uid'] or str(value['validity']) != str(item['validity']) or value['folder'] != selection.folder:
+            raise HTTPException(409, 'Die beobachtete Nachrichtenquelle wurde geändert.')
+        record, source = message_source(selection, value)
+        records.append(record)
+        if content:
+            sources.append(source)
+    snapshot = dict(id=identity(selection), account_revision=revision, entries=records)
+    if expected is not None and not refresh and snapshot != expected:
+        raise RuntimeError('Die beobachteten Nachrichten wurden inzwischen geändert.')
+    return snapshot, sources

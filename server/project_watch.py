@@ -15,6 +15,7 @@ from .project_collections import project as collection
 from .db import connection
 from .findings import Finding
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from . import project_watch_external as external
 
 router = APIRouter(prefix="/api/projects")
 
@@ -24,7 +25,7 @@ class Watch(BaseModel):
     revision: int = Field(ge=0)
     project_revision: int = Field(ge=0)
     enabled: bool
-    source_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    source_ids: list[UUID | external.Selection] = Field(default_factory=list, max_length=20)
     prompt: str | None = Field(default=None, min_length=1, max_length=4000)
     timezone: str = Field(default="Europe/Zurich", max_length=80)
     quiet_start: int = Field(default=22, ge=0, le=23)
@@ -38,7 +39,7 @@ def owned(db, project_id, lock=False):
     ).fetchone()
 
 
-def capture(db, project_id, source_ids, *, content=True, previous=None):
+def capture(db, project_id, source_ids, *, content=True, previous=None, expected=None, refresh=True):
     if collection(db, project_id)["role"] not in ("manager", "editor"):
         raise HTTPException(403, "Mitdenken benötigt weiterhin Bearbeitungsrechte am Projekt.")
     rows = db.execute(
@@ -51,11 +52,12 @@ def capture(db, project_id, source_ids, *, content=True, previous=None):
         raise RuntimeError("Bitte ein aktives Projekt mit gespeichertem Ziel wählen.")
     if len(rows) > 200:
         raise RuntimeError("Mitdenken unterstützt derzeit höchstens 200 Projekteinträge.")
+    ids = external.local_ids(source_ids)
     notes = db.execute(
         "SELECT id,title,body,revision FROM documents WHERE id=ANY(%s::uuid[]) AND kind='note' AND NOT deleted AND ai_allowed ORDER BY id",
-        (source_ids,),
+        (ids,),
     ).fetchall()
-    selected = {str(x) for x in source_ids}
+    selected = set(ids)
     archived = {r["id"] for r in rows if r["archived"]}
     tasks = [dict(id=r["id"], title=r["title"], revision=r["revision"], kind="project_task",
                   body=json.dumps({k: r[k] for k in ("title", "notes", "done", "due")},
@@ -66,7 +68,7 @@ def capture(db, project_id, source_ids, *, content=True, previous=None):
         """SELECT a.id AS anchor_id,f.id,f.family,f.name,f.version,f.sha256 FROM files a
         JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
         WHERE a.id=ANY(%s::uuid[]) AND a.purpose='user' AND NOT a.trashed
-        AND f.current AND f.purpose='user' AND NOT f.trashed ORDER BY a.id""", (source_ids,),
+        AND f.current AND f.purpose='user' AND NOT f.trashed ORDER BY a.id""", (ids,),
     ).fetchall()
     sources = [dict(n, kind="note") for n in notes] + tasks + [
         dict(id=f['id'], anchor_id=f['anchor_id'], family=f['family'], title=f['name'], revision=f['version'], kind='file')
@@ -97,6 +99,16 @@ def capture(db, project_id, source_ids, *, content=True, previous=None):
             if value.get('next_offset') is not None or value.get('truncated'):
                 raise RuntimeError('Diese Datei überschreitet das Lesebudget der Beobachtung. Es wurde kein vollständiger Vergleich erstellt.')
             source.update(title=value['title'], body=value['text'])
+    selected_external = external.selections(source_ids)
+    if selected_external:
+        user = dict(id=db.execute('SELECT lumen_uid() AS id').fetchone()['id'])
+        snapshot['external'] = []
+        for selection in selected_external:
+            saved = next((item for item in (expected or {}).get('external', []) if item['id'] == external.identity(selection)), None)
+            old = next((item for item in (previous or {}).get('external', []) if item['id'] == external.identity(selection)), None)
+            state, values = external.capture(db, user, selection, expected=saved, previous=old, refresh=refresh, content=content)
+            snapshot['external'].append(state)
+            sources.extend(values)
     context = json.dumps(
         dict(
             project=[r for r in rows if r["id"] not in archived and r["parent_id"] not in archived],
@@ -112,7 +124,7 @@ def capture(db, project_id, source_ids, *, content=True, previous=None):
     return snapshot, context, sources
 
 
-def validate(db, task, *, content=False):
+def validate(db, task, *, content=False, refresh=False):
     routine = db.execute("SELECT project_id,source_ids FROM routines WHERE id=%s", (task["routine_id"],)).fetchone()
     if not routine or not routine["project_id"]:
         raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
@@ -123,7 +135,7 @@ def validate(db, task, *, content=False):
             (task['routine_id'], task['id'])).fetchone()
         previous = row['watch_snapshot'] if row else None
     snapshot, context, sources = capture(db, routine["project_id"], routine["source_ids"],
-                                         content=content, previous=previous)
+                                         content=content, previous=previous, expected=task['watch_snapshot'], refresh=refresh)
     if snapshot != task["watch_snapshot"]:
         raise RuntimeError(
             "Quellen oder Projekt wurden inzwischen geändert. Die nächste Prüfung verwendet die neue Fassung."
@@ -164,15 +176,16 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
         row = owned(db, project_id, lock=True)
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Mitdenken wurde inzwischen geändert. Bitte neu laden.")
-        source_ids = [str(x) for x in body.source_ids]
+        source_ids = body.model_dump(mode='json')['source_ids']
         if body.enabled:
-            if not body.source_ids or len(set(body.source_ids)) != len(body.source_ids):
+            if not source_ids or len({json.dumps(value, sort_keys=True) for value in source_ids}) != len(source_ids):
                 raise HTTPException(422, "Bitte 1–20 unterschiedliche Quellen wählen.")
             try:
                 snapshot, _, sources = capture(db, project_id, source_ids, content=False)
-                normalized = [str(s.get('family', s['id'])) for s in sources]
+                families = {str(s['anchor_id']): str(s['family']) for s in sources if s['kind'] == 'file'}
+                normalized = [families.get(value, value) if isinstance(value, str) else value for value in source_ids]
                 if normalized != source_ids:
-                    if len(set(normalized)) != len(normalized):
+                    if len({json.dumps(value, sort_keys=True) for value in normalized}) != len(normalized):
                         raise RuntimeError('Eine beobachtete Quelle ist nicht eindeutig verfügbar.')
                     capture(db, project_id, normalized, content=False)
                 source_ids = normalized
@@ -208,15 +221,17 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
 
 
 def dispatch(db, routine, now):
+    ids = external.local_ids(routine['source_ids'])
     latest = db.execute(
         """SELECT COALESCE(max(e.id),0) AS n FROM events e WHERE
         (e.project_id=%s AND e.kind='project.changed')
         OR (e.kind='document.changed' AND e.payload->>'id'=ANY(%s::text[]))
         OR (e.kind LIKE 'file.%%' AND EXISTS(SELECT 1 FROM files f WHERE f.id=ANY(%s::uuid[])
             AND (e.payload->>'family'=f.family::text OR e.payload->>'id'=f.id::text)))""",
-        (routine["project_id"], routine["source_ids"], routine['source_ids']),
+        (routine["project_id"], ids, ids),
     ).fetchone()["n"]
-    if latest <= routine["last_event"]:
+    has_external = bool(external.selections(routine['source_ids']))
+    if latest <= routine["last_event"] and not has_external:
         return
     try:
         destination = personal_owner({"id": routine["user_id"]})
@@ -239,7 +254,9 @@ def dispatch(db, routine, now):
         db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, routine['id']))
         return
     task_id = uuid4()
-    occurrence = f"watch:{routine['id']}:{routine['revision']}:{latest}"
+    import hashlib
+    version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()[:32] if has_external else str(latest)
+    occurrence = f"watch:{routine['id']}:{routine['revision']}:{version}"
     inserted = db.execute(
         """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
         routine_id,routine_revision,context_ids,conversation_id,watch_snapshot)
@@ -267,7 +284,7 @@ def dispatch(db, routine, now):
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
-    kind: Literal["note", "project_task", "file"] = "note"
+    kind: Literal["note", "project_task", "file", "inbox", "calendar"] = "note"
     revision: int = Field(ge=1)
     quote: str = Field(min_length=8, max_length=1000)
 
@@ -326,9 +343,11 @@ def record(db, task, evaluation):
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(routine["project_id"]),))
     for row in db.execute("""SELECT data_owner FROM documents WHERE id=ANY(%s::uuid[])
         UNION SELECT data_owner FROM files WHERE id=ANY(%s::uuid[]) ORDER BY data_owner""",
-        (task["context_ids"], routine['source_ids'])).fetchall():
+        (task["context_ids"], external.local_ids(routine['source_ids']))).fetchall():
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(row["data_owner"]),))
-    validate(db, task)
+    for identity in sorted({str(s.calendar_id) for s in external.selections(routine['source_ids']) if isinstance(s, external.CalendarWindow)}):
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('shared-calendar:' + identity,))
+    validate(db, task, refresh=True)
     old = {
         r["key"]: r
         for r in db.execute(

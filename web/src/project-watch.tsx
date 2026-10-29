@@ -3,18 +3,19 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type {Overview} from './projects';
 import "./project-watch.css";
+import {WatchExternalSources,type ExternalSource} from "./project-watch-sources";
 
 type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" | "file" };
-type Routine = { id: string; revision: number; enabled: boolean; source_ids: string[];
+type Routine = { id: string; revision: number; enabled: boolean; source_ids: (string|ExternalSource)[];
   prompt: string; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
-  evidence: { id: string; kind?: "note" | "project_task" | "file"; revision: number; quote: string }[] };
+  evidence: { id: string; kind?: "note" | "project_task" | "file" | "inbox" | "calendar"; revision: number; quote: string }[] };
 
-export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile}: {
+export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile, openExternal}: {
   projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;
-  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;
+  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;openExternal?:(kind:"inbox"|"calendar",id:string)=>void;
 }) {
   const [data,setData]=useState<Overview|null>(null),[goal,setGoal]=useState('');
   const [watchDirty,setWatchDirty]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState('');
@@ -47,7 +48,7 @@ export function ProjectAttention({projectId, disabled, onDirty, openNote, openPr
       <ProjectWatch projectId={projectId} projectRevision={data.project.revision} goal={data.project.goal}
         notes={data.notes} files={data.files} tasks={data.items.filter(item=>item.kind==='manual'&&!item.archived&&!data.items.some(parent=>parent.id===item.parent_id&&parent.archived))}
         disabled={disabled||saving||goalDirty} onDirty={setWatchDirty}/>
-      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask} openFile={openFile}/>
+      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask} openFile={openFile} openExternal={openExternal}/>
     </>}
   </section>;
 }
@@ -58,6 +59,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
 }) {
   const [state, setState] = useState<WatchState | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [external,setExternal]=useState<ExternalSource[]>([]);
   const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true})), ...files.map(f=>({id:f.anchor_id,title:f.name,kind:'file' as const,ai_allowed:true}))];
   const [prompt, setPrompt] = useState("");
   const [quiet, setQuiet] = useState([22, 7]);
@@ -70,7 +72,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
     api<WatchState>(`/projects/${projectId}/watch`, undefined, undefined, controller.signal).then(value => {
       if (controller.signal.aborted) return;
       setPrompt(value.routine?.prompt || "Prüfe die Auswirkungen auf das Projektziel.");
-      setState(value); setSelected(value.routine?.source_ids || []); setDirty(false); setError("");
+      setState(value); setSelected((value.routine?.source_ids || []).filter((s):s is string=>typeof s==="string")); setExternal((value.routine?.source_ids || []).filter((s):s is ExternalSource=>typeof s!=="string")); setDirty(false); setError("");
       if (value.routine) { setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
@@ -80,7 +82,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
     try {
       const routine = await api<Routine>(`/projects/${projectId}/watch`, {
         revision: state?.routine?.revision || 0, project_revision: projectRevision, enabled,
-        source_ids: selected, prompt, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
+        source_ids: [...selected,...external], prompt, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
       }, "PUT");
       setState({routine, latest: null}); setDirty(false);
     } catch (e) { setError((e as Error).message); }
@@ -107,6 +109,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       {selected.some(id => !sources.some(note => note.id === id && note.ai_allowed)) &&
         <p role="alert">{tr("Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.")} <button type="button"
           onClick={() => { setSelected(ids => ids.filter(id => sources.some(n => n.id === id && n.ai_allowed))); setDirty(true); }}>{tr("Auswahl bereinigen")}</button></p>}
+      <WatchExternalSources value={external} change={value=>{setExternal(value);setDirty(true);}}/>
       <label>{tr("Worauf soll Lumen achten?")}<textarea value={prompt} maxLength={4000} rows={3}
         onChange={e => { setPrompt(e.target.value); setDirty(true); }} /></label>
       <div className="watch-clock">
@@ -116,7 +119,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       </div>
       <small>{tr("Gleiche Stunden schalten die Ruhezeit aus. Höchstens 24 automatische Läufe pro Tag über alle Routinen.")}</small>
       <div className="watch-actions">
-        <button className="primary" disabled={!goal.trim() || !prompt.trim() || !selected.length || selected.length > 20 || selected.some(id => !sources.some(n => n.id === id && n.ai_allowed))}
+        <button className="primary" disabled={!goal.trim() || !prompt.trim() || !selected.length && !external.length || selected.length+external.length > 20 || selected.some(id => !sources.some(n => n.id === id && n.ai_allowed))}
           onClick={() => save(true)}>{tr(state?.routine?.enabled ? "Auswahl speichern und erneut prüfen" : "Mitdenken aktivieren")}</button>
         {state?.routine?.enabled && <button className="secondary" onClick={() => save(false)}>{tr("Mitdenken pausieren")}</button>}
         <button className="text-button" onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setReload(v => v + 1); }}>{tr("Prüfstatus aktualisieren")}</button>
@@ -125,8 +128,8 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
   </section>;
 }
 
-export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, configure }: {
-  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; configure?: () => void;
+export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, openExternal, configure }: {
+  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; openExternal?:(kind:"inbox"|"calendar",id:string)=>void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [loaded, setLoaded] = useState(false), [history, setHistory] = useState(false);
@@ -165,7 +168,7 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
       <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
-        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")} · {tr("Fassung")} {source.revision}</button>
+        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}

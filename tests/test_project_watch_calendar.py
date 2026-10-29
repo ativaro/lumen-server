@@ -1,0 +1,75 @@
+import json
+from uuid import uuid4
+
+from server.worker import execute
+from test_auth import account
+from test_calendar_sharing import event_body
+from test_projects import collection, save
+from test_project_watch import due
+
+
+def fixture():
+    client,user=account()
+    project=collection(client)['id']
+    root=client.get('/api/projects/'+project).json()['project']
+    root=save(client,project,root,goal='Terminänderungen rechtzeitig berücksichtigen.').json()
+    calendar=client.post('/api/calendar/local',json=dict(id=str(uuid4()),title='Testkalender')).json()
+    url='/api/calendar/local/'+calendar['id']
+    event=client.post(url+'/events',json=event_body()).json()
+    selection=dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')
+    response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],
+        enabled=True,source_ids=[selection],quiet_start=0,quiet_end=0))
+    assert response.status_code==200,response.text
+    return client,project,url,event,response.json()
+
+
+def test_calendar_updates_removal_and_archival(isolated_database,monkeypatch):
+    client,project,url,event,routine=fixture()
+    monkeypatch.setattr('server.worker.respond',lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])))
+    execute(due(routine)[0]['id'])
+    assert len(due(routine))==1
+    payload=event_body();payload.update({k:event[k] for k in payload});payload['title']='Termin verschoben'
+    response=client.put(url+'/events/'+event['id'],json=payload);response.raise_for_status();updated=response.json()
+    def answer(task,context,check,progress):
+        check()
+        source=next(s for s in json.loads(context)['sources'] if s['kind']=='calendar')
+        quote='Termin verschoben' if 'Termin verschoben' in source['body'] else 'Nicht mehr im gewählten Zeitraum vorhanden'
+        return json.dumps(dict(summary='Termin prüfen',findings=[dict(key=source['anchor_id']+':schedule',
+            title='Terminänderung',detail='Kalenderstand geändert.',next_step='Plan prüfen.',
+            evidence=[dict(id=source['id'],kind='calendar',revision=source['revision'],quote=quote)])]))
+    monkeypatch.setattr('server.worker.respond',answer)
+    task=due(routine)[0];execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    assert client.get('/api/projects/'+project+'/suggestions').json()[0]['evidence'][0]['kind']=='calendar'
+    assert len(due(routine))==2
+    client.delete(url+'/events/'+event['id']+'?revision='+str(updated['revision'])).raise_for_status()
+    task=due(routine)[0];execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    client.put(url,json=dict(revision=1,title='Testkalender',archived=True)).raise_for_status()
+    due(routine)
+    assert not client.get('/api/projects/'+project+'/watch').json()['routine']['enabled']
+
+
+def test_foreign_calendar_and_invalid_window_rejected(isolated_database):
+    client,project,url,event,routine=fixture()
+    stranger,_=account()
+    other_project=collection(stranger)['id']
+    root=stranger.get('/api/projects/'+other_project).json()['project']
+    root=save(stranger,other_project,root,goal='Privat').json()
+    payload=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=routine['source_ids'])
+    assert stranger.put('/api/projects/'+other_project+'/watch',json=payload).status_code==404
+    payload['source_ids'][0]['end']='2027-11-01'
+    assert stranger.put('/api/projects/'+other_project+'/watch',json=payload).status_code==422
+
+
+def test_archived_calendar_cannot_publish_during_model_run(isolated_database,monkeypatch):
+    client,project,url,event,routine=fixture()
+    def answer(task,context,check,progress):
+        assert 'Teamtermin' in context
+        client.put(url,json=dict(revision=1,title='Testkalender',archived=True)).raise_for_status()
+        check()
+        raise AssertionError('Archived calendar remained readable')
+    monkeypatch.setattr('server.worker.respond',answer)
+    task=due(routine)[0];execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
+    assert client.get('/api/projects/'+project+'/suggestions').json()==[]

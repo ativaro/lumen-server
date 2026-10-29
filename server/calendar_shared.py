@@ -287,19 +287,23 @@ def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
 
 @router.get("/{identity}/events")
 def events(identity: UUID, start: date, end: date, after: UUID | None = None, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        return read_events(db, identity, start, end, after, user)
+
+
+def read_events(db, identity, start, end, after, user):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(400, "Bitte einen Zeitraum von höchstens einem Jahr wählen.")
-    with connection(user["id"]) as db:
-        guard(db, identity, user)
-        rows = db.execute(
-            """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('weekly','monthly'))
-               AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
-            (identity, timestamp(end), timestamp(start), after, after),
-        ).fetchall()
-        return dict(
-            items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
-            next=rows[199]["id"] if len(rows) > 200 else None,
-        )
+    guard(db, identity, user)
+    rows = db.execute(
+        """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('weekly','monthly'))
+           AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
+        (identity, timestamp(end), timestamp(start), after, after),
+    ).fetchall()
+    return dict(
+        items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
+        next=rows[199]["id"] if len(rows) > 200 else None,
+    )
 
 
 def save_event(db, identity, body, user, update):

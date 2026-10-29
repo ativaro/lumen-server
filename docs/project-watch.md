@@ -91,3 +91,19 @@ keine Veröffentlichung oder Produktivmigration gehört zu diesem Nachweis.
 Browserfixture, Datenbank, lokale Modellprozesse und TLS-Testcontainer wurden
 entfernt bzw. beendet. Der zuvor gestoppte Entwicklungs-PostgreSQL wird nach den
 Prüfungen wieder gestoppt.
+
+## Gewählte Inbox- und Kalenderquellen
+
+Im Projektjournal können zusätzlich ein vorhandenes Mailkonto mit genau einem Ordner
+und ein zugänglicher Lumen-Kalender mit einem Zeitraum von höchstens90 Tagen gewählt werden.
+Je Ordner werden höchstens die fünf aktuellen Nachrichten vollständig gelesen;
+Lesestatusänderungen allein lösen keine neue Analyse aus. Termine werden über denselben
+Kalenderleser wie in Inbox geladen. Eine Entfernung aus dem Zeitraum bedeutet nicht
+automatisch eine Absage. Der Modellauftrag muss sich auf die tatsächlich gelieferten Belege stützen.
+
+Die Auswahl wird in der vorhandenen Routine gespeichert, ohne neue Zugangsdaten,
+Datenübernahme oder Kopie der Mailtexte. Der vorhandene verschlüsselte Zugang und
+aktuelle Kalenderrechte werden erneut geprüft. Widerruf stoppt die Beobachtung.
+Vor Veröffentlichung werden Inhalte nochmals verglichen; Teiltexte werden abgewiesen.
+Die Beobachtung sendet keine Mail und verändert keine Termine. Externe CalDAV-Konten
+sind weiterhin in Inbox nutzbar; dieser Kalenderbeobachtungsweg verwendet Lumen-Kalender.

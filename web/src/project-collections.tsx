@@ -24,7 +24,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   openQuestion: (task:Task)=>void;
   beforeQuestion?:()=>boolean;
   initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
-  openResource: (kind: ResourceKind, id: string) => Promise<void>;
+  openResource: (kind: ResourceKind|"inbox"|"calendar", id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
   const [analysisPurpose,setAnalysisPurpose]=useState<"analysis"|"research"|null>(null),[analysisDirty,setAnalysisDirty]=useState(false);
@@ -229,6 +229,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
+            openExternal={(kind,id)=>{if(!tasksDirty||confirm(tr("Ungespeicherte Änderungen verwerfen?")))void action(()=>openResource(kind,id));}}
             open={openReference}
             unlink={ref => void action(() => changeLink(ref,true))} more={() => void action(moreLinks)}/>}
 
