@@ -5415,5 +5415,6 @@
   "Nachrichten im bekannten Verlauf": "messages in the known conversation",
   "Mit dieser Nachricht arbeiten": "Work with this message",
   "Der Verlauf ist auf 100 Beiträge begrenzt.": "The conversation is limited to 100 contributions.",
-  "Verlauf konnte nicht geladen werden.": "Could not load conversation."
+  "Verlauf konnte nicht geladen werden.": "Could not load conversation.",
+  "Zitierten Text anzeigen": "Show quoted text"
 }

@@ -101,4 +101,5 @@ def test_thread_caps_cycles_and_deduplicates_folder_copies(monkeypatch, tmp_path
     result = client.get("/api/inbox/messages/" + str(rows[0]["reference_id"]) + "/thread")
     assert result.status_code == 200, result.text
     assert len(result.json()["items"]) == 100 and result.json()["truncated"]
+    assert any(r["reference_id"] == str(rows[0]["reference_id"]) for r in result.json()["items"])
     assert len({r["message_id"] for r in result.json()["items"]}) == 100

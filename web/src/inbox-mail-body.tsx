@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { quotedTail } from "./mail-quotes";
 import { tr } from "./i18n";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 
@@ -13,7 +14,7 @@ function link(value: string | null): string | undefined {
   } catch { /* Relative and malformed destinations are not mail links. */ }
 }
 
-export function InboxMailBody({ html, text, images, message, showImages, cache }: { html?: string; text?: string; images: Image[]; message: string; showImages: boolean; cache: PhotoThumbnailCache }) {
+export function InboxMailBody({ html, text, images, message, showImages, cache, collapseQuotes=false }: { html?: string; text?: string; images: Image[]; message: string; showImages: boolean; cache: PhotoThumbnailCache;collapseQuotes?:boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [loaded, setLoaded] = useState(0), [height, setHeight] = useState(180);
   useEffect(() => {
@@ -52,8 +53,15 @@ export function InboxMailBody({ html, text, images, message, showImages, cache }
     try { sanitize(template.content, 0); }
     catch { doc.body.textContent = text || tr("Diese Nachricht konnte nicht dargestellt werden."); return; }
     const base = doc.createElement("style");
-    base.textContent = "html{color-scheme:light;background:#fff;overflow:hidden}*{box-sizing:border-box}body{margin:0;color:#222;font:14px Arial,sans-serif;overflow-wrap:anywhere}table{max-width:100%}img{max-width:100%}button{font:inherit;padding:6px;cursor:pointer}";
+    base.textContent = "html{color-scheme:light;background:#fff;overflow:hidden}*{box-sizing:border-box}body{margin:0;color:#222;font:14px Arial,sans-serif;overflow-wrap:anywhere}table{max-width:100%}img{max-width:100%}button{font:inherit;padding:6px;cursor:pointer}details.li-quoted{margin:16px 0;color:#555}details.li-quoted>summary{cursor:pointer;min-height:32px}";
     doc.body.replaceChildren(base, doc.importNode(template.content, true));
+    if(collapseQuotes){for(const block of Array.from(doc.body.querySelectorAll('blockquote'))){
+      if(block.parentElement?.closest('blockquote'))continue;
+      const rest=doc.body.cloneNode(true) as HTMLElement;for(const quote of rest.querySelectorAll('blockquote,style'))quote.remove();
+      if(!rest.textContent?.trim())continue;
+      const details=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent=tr('Zitierten Text anzeigen');details.className='li-quoted';
+      block.replaceWith(details);details.append(summary,block);
+    }}
     let available = 0;
     const resize = () => {
       if (available !== element.clientWidth) { available = element.clientWidth; doc.body.style.zoom = "1"; }
@@ -86,7 +94,8 @@ export function InboxMailBody({ html, text, images, message, showImages, cache }
     const observer = new IntersectionObserver(entries => { for (const entry of entries) if (entry.isIntersecting) { observer.unobserve(entry.target); void load(entry.target as HTMLImageElement); } }, { rootMargin: "300px" });
     for (const img of doc.querySelectorAll<HTMLImageElement>("img[data-lumen-image]")) observer.observe(img);
     return () => { controller.abort(); observer.disconnect(); size.disconnect(); for (const url of urls) URL.revokeObjectURL(url); };
-  }, [html, text, images, message, showImages, cache, loaded]);
+  }, [html, text, images, message, showImages, cache, loaded, collapseQuotes]);
+  const quoted=collapseQuotes?quotedTail(text||""):{main:text,quote:""};
   return html ? <iframe ref={frame} className="li-mail-frame" title={tr("Nachrichteninhalt")} src="/inbox-message.html" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer" height={height} onLoad={() => setLoaded(value => value + 1)} />
-    : <div className="li-mail-document li-mail-plain" aria-label={tr("Nachrichteninhalt")}>{text}</div>;
+    : <div className="li-mail-document li-mail-plain" aria-label={tr("Nachrichteninhalt")}>{quoted.main}{quoted.quote&&<details className="li-quoted"><summary>{tr("Zitierten Text anzeigen")}</summary><div>{quoted.quote}</div></details>}</div>;
 }

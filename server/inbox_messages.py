@@ -253,12 +253,13 @@ def thread(identity: UUID, user=Depends(current_user)):
             UNION
             SELECT s.id,s.links FROM source s JOIN linked l ON s.links&&l.links
           )
-          SELECT DISTINCT ON(coalesce(nullif(s.item->>'message_id',''),s.id::text)) s.item
+          SELECT item FROM (
+          SELECT DISTINCT ON(coalesce(nullif(s.item->>'message_id',''),s.id::text)) s.id,s.item
           FROM source s JOIN linked l ON l.id=s.id
           ORDER BY coalesce(nullif(s.item->>'message_id',''),s.id::text),(s.id=%s) DESC,(s.item ? 'draft_id'),s.id
-          LIMIT 101
+          ) unique_messages ORDER BY (id=%s) DESC,id LIMIT 101
         """,
-            (seed["account_id"], seed["account_id"], identity, identity),
+            (seed["account_id"], seed["account_id"], identity, identity, identity),
         ).fetchall()
         items = [r["item"] for r in rows[:100]]
         from email.utils import parsedate_to_datetime
