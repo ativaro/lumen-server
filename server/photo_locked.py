@@ -19,9 +19,7 @@ from .photos import ELIGIBLE
 from .storage import Objects, target
 
 router = APIRouter(prefix="/api/photos/locked")
-MAX_PLAIN = 64 * 1024**2
 CHUNK = 1024**2
-MAX_ENVELOPE = MAX_PLAIN + 278552 + 1024
 
 
 def decoded(value, minimum, maximum):
@@ -65,11 +63,40 @@ class Passkey(BaseModel):
         return decoded(value, *limits[info.field_name])
 
 
+class DepositPrivate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    iv: str = Field(max_length=24)
+    ciphertext: str = Field(max_length=5500)
+
+    @field_validator("iv", "ciphertext")
+    @classmethod
+    def valid_bytes(cls, value, info):
+        return decoded(value, *( (12, 12) if info.field_name == "iv" else (1024, 4096) ))
+
+
+class Deposit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_key: str = Field(max_length=600)
+    private_key: DepositPrivate
+
+    @field_validator("public_key")
+    @classmethod
+    def valid_public(cls, value):
+        from cryptography.hazmat.primitives.serialization import load_der_public_key
+        from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+        decoded(value, 422, 422)
+        key = load_der_public_key(base64.b64decode(value))
+        if not isinstance(key, RSAPublicKey) or key.key_size != 3072 or key.public_numbers().e != 65537:
+            raise ValueError("Ungültiger Einwurfschlüssel")
+        return value
+
+
 class Setup(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
     recovery: Recovery
     passkey: Passkey
+    deposit: Deposit | None = None
 
 
 def lock_record(db):
@@ -93,8 +120,23 @@ def setup(body: Setup, user=Depends(current_user)):
         if db.execute("SELECT 1 FROM photo_locks").fetchone():
             raise HTTPException(409, "Der gesperrte Ordner ist bereits eingerichtet. Bitte neu laden.")
         owner = personal_owner(user)
-        return public_file(db.execute("""INSERT INTO photo_locks(id,user_id,data_owner,recovery,passkey)
-          VALUES(%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], owner, Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()))).fetchone())
+        return public_file(db.execute("""INSERT INTO photo_locks(id,user_id,data_owner,recovery,passkey,deposit)
+          VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""", (body.id, user["id"], owner, Jsonb(body.recovery.model_dump()), Jsonb(body.passkey.model_dump()), Jsonb(body.deposit.model_dump()) if body.deposit else None)).fetchone())
+
+
+class EnableDeposit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(ge=1)
+    deposit: Deposit
+
+
+@router.put("/deposit")
+def enable_deposit(body: EnableDeposit, user=Depends(current_user)):
+    with connection(user["id"]) as db:
+        row = db.execute("UPDATE photo_locks SET deposit=%s,revision=revision+1 WHERE revision=%s AND deposit IS NULL RETURNING *", (Jsonb(body.deposit.model_dump()), body.revision)).fetchone()
+        if not row:
+            raise HTTPException(409, "Der gesperrte Ordner wurde inzwischen geändert. Bitte neu laden.")
+        return public_file(row)
 
 
 class NewPasskey(BaseModel):
@@ -135,19 +177,30 @@ async def upload(identity: UUID, request: Request, user=Depends(current_user)):
     with tempfile.TemporaryFile() as out:
         size = 0
         digest = hashlib.sha256()
+        prefix = bytearray()
+        expected = None
+        meta = preview = 0
         async for chunk in request.stream():
             size += len(chunk)
-            if size > MAX_ENVELOPE:
-                raise HTTPException(413, "Maximal 64 MiB pro geschütztem Foto.")
+            prefix.extend(chunk[:max(0, 24 - len(prefix))])
+            if expected is None and len(prefix) == 24:
+                magic = bytes(prefix[:8])
+                meta, preview, plain = struct.unpack(">IIQ", prefix[8:])
+                if magic not in (b"LMPHOT01", b"LMPHOT02"):
+                    raise HTTPException(422, "Eine verschlüsselte Fotodatei wird benötigt.")
+                if not ( (400 if magic == b"LMPHOT02" else 16) <= meta <= 16384 and 16 <= preview <= 262144 and 1 <= plain <= 2**53-1 and (plain+CHUNK-1)//CHUNK <= 0xfffffffe):
+                    raise HTTPException(422, "Die verschlüsselte Fotodatei ist unvollständig.")
+                if magic == b"LMPHOT02" and not vault["deposit"]:
+                    raise HTTPException(422, "Einwurfschlüssel fehlt.")
+                expected = 24 + meta + preview + plain + ((plain + CHUNK - 1)//CHUNK)*16
+                with connection(user["id"]) as db:
+                    if not db.execute("SELECT 1 FROM photo_locked_assets WHERE id=%s", (identity,)).fetchone():
+                        check_quota(db, vault["data_owner"], expected)
+            if expected is not None and size > expected:
+                raise HTTPException(422, "Die verschlüsselte Fotodatei ist unvollständig.")
             out.write(chunk)
             digest.update(chunk)
-        out.seek(0)
-        header = out.read(24)
-        if len(header) != 24 or header[:8] != b"LMPHOT01":
-            raise HTTPException(422, "Eine verschlüsselte Fotodatei wird benötigt.")
-        meta, preview, plain = struct.unpack(">IIQ", header[8:])
-        expected = 24 + meta + preview + plain + ((plain + CHUNK - 1)//CHUNK)*16
-        if not (16 <= meta <= 16384 and 16 <= preview <= 262144 and 1 <= plain <= MAX_PLAIN and size == expected):
+        if expected is None or size != expected:
             raise HTTPException(422, "Die verschlüsselte Fotodatei ist unvollständig.")
         out.seek(0)
         return await run_in_threadpool(persist, identity, out, size, digest.hexdigest(), 24 + meta + preview, vault, user)

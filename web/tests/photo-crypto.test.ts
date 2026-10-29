@@ -29,3 +29,28 @@ await assert.rejects(()=>decryptPhoto(key,vault,id,data.slice(0,-1)));
 const cancelled=new AbortController();cancelled.abort();
 await assert.rejects(()=>decryptPhoto(key,vault,id,data,cancelled.signal));
 console.log('PASS: recovery, chunk roundtrip, names hidden, wrong key/context, tampering, truncation, cancellation');
+
+// The public key alone can deposit, but cannot decrypt even a header or the private key.
+const {createDeposit,depositPublic,depositPrivate}=await import('../src/photo-crypto.ts');
+const deposit=await createDeposit(key,vault), publicKey=await depositPublic(deposit), reader=await depositPrivate(key,vault,deposit);
+assert.deepEqual(publicKey.usages,['encrypt']);assert.deepEqual(reader.usages,['decrypt']);assert.equal(reader.extractable,false);
+await assert.rejects(()=>depositPrivate(wrongKey,vault,deposit));
+await assert.rejects(()=>depositPrivate(key,crypto.randomUUID(),deposit));
+const depositedId=crypto.randomUUID(), deposited=await encryptPhoto(null,vault,depositedId,new Blob([bytes]),meta,new Blob([bytes.slice(0,5)]),undefined,publicKey);
+const depositedData=await deposited.arrayBuffer();
+assert.equal(new TextDecoder().decode(depositedData.slice(0,8)),'LMPHOT02');
+await assert.rejects(()=>decryptHeader(key,vault,depositedId,depositedData));
+await assert.rejects(()=>decryptPhoto(key,vault,depositedId,depositedData,undefined,publicKey));
+const depositedPlain=await decryptPhoto(key,vault,depositedId,depositedData,undefined,reader);
+assert.deepEqual(new Uint8Array(await depositedPlain.blob.arrayBuffer()),bytes);
+await assert.rejects(()=>decryptPhoto(key,vault,crypto.randomUUID(),depositedData,undefined,reader));
+const corruptedWrap=depositedData.slice(0);new Uint8Array(corruptedWrap)[30]^=1;
+await assert.rejects(()=>decryptPhoto(key,vault,depositedId,corruptedWrap,undefined,reader));
+const otherReader=await depositPrivate(key,vault,await createDeposit(key,vault));
+await assert.rejects(()=>decryptPhoto(key,vault,depositedId,depositedData,undefined,otherReader));
+const large=new Blob([new Uint8Array(65*CHUNK+7)]), largeId=crypto.randomUUID();
+const largeEncrypted=await encryptPhoto(null,vault,largeId,large,{...meta,size:large.size},new Blob([bytes.slice(0,5)]),undefined,publicKey);
+const largePlain=await decryptPhoto(key,vault,largeId,await largeEncrypted.arrayBuffer(),undefined,reader);
+assert.equal(largePlain.blob.size,large.size);
+assert.deepEqual(await crypto.subtle.digest('SHA-256',await largePlain.blob.arrayBuffer()),await crypto.subtle.digest('SHA-256',await large.arrayBuffer()));
+console.log('PASS: public-only deposit, private-key authentication, isolated read access, wrapped-key tampering, 65 MiB byte-exact roundtrip');

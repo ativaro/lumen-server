@@ -1,0 +1,39 @@
+<!doctype html><html lang="de" data-theme="graphite"><head><meta charset="utf-8"><title>Locked Photos regression · synthetic data</title></head><body data-theme="graphite"><main class="panorama" id="root" style="max-width:1100px;margin:24px auto;padding:24px"></main><script type="module">
+import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
+import LockedPhotos from '../src/photo-locked.tsx';
+import {master,newRecovery,wrapRecovery,createDeposit,encryptPhoto} from '../src/photo-crypto.ts';
+import '@fontsource/dm-sans/400.css';import '../src/appearance.css';import '../src/style.css';import '../src/photos.css';import '../src/panorama.css';
+const nativeFetch=window.fetch.bind(window), vault=crypto.randomUUID(), raw=crypto.getRandomValues(new Uint8Array(32)), key=await master(raw), recovery=newRecovery();
+const image=await(await nativeFetch('data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGklEQVR4nGPULV7FQApgIkk1w6gG4sBwCFYAEPABYj58HkcAAAAASUVORK5CYII=')).blob();
+const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');
+let config={id:vault,revision:1,recovery:await wrapRecovery(raw,recovery,vault),passkey:{},deposit:null};
+const source={id:crypto.randomUUID(),name:'Synthetic.png',mime:'image/png',revision:1,size:image.size,can_write:true,created:'2026-10-29',sha256:await sha(image)};
+const stored=new Map(), moved=[], reads=[];let corrupt=false;
+window.__lockedTest={recovery,moved,reads,stored,source,corrupt:()=>{corrupt=true;}};
+window.fetch=async(input,options={})=>{
+ if(options.signal?.aborted)throw new DOMException('Aborted','AbortError');
+ const url=new URL(input,location.origin),path=url.pathname, method=options.method??'GET';
+ if(!path.startsWith('/api/'))return nativeFetch(input,options);
+ if(path==='/api/photos/locked'&&method==='GET')return Response.json(config);
+ if(path==='/api/photos/locked/deposit'){config={...config,deposit:JSON.parse(options.body).deposit,revision:2};return Response.json(config);}
+ if(path==='/api/files/'+source.id)return Response.json(source);
+ if(path==='/api/files/'+source.id+'/content')return new Response(image);
+ if(path==='/api/files'&&method==='POST'){const f=options.body.get('file');window.__lockedTest.returned=f;return Response.json({id:'returned-file'});}
+ if(path==='/api/photos/locked/assets')return Response.json({items:[...stored.keys()].filter(id=>!stored.get(id).trashed).map(id=>({id,revision:1,trashed:false})),next_cursor:null});
+ const match=path.match(/\/api\/photos\/locked\/assets\/([^/]+)(?:\/(.+))?$/);
+ if(match){const [,id,action]=match;
+  if(method==='PUT'){stored.set(id,{blob:options.body});return Response.json({id});}
+  if(action==='move-in'){moved.push(id);return Response.json({id});}
+  if(action==='move-out'){stored.get(id).trashed=true;return Response.json({id:'returned-file'});}
+  if(action==='content'||action==='header'){
+   reads.push(action);let b=stored.get(id).blob;
+   if(corrupt&&action==='content'){corrupt=false;const bytes=new Uint8Array(await b.arrayBuffer());bytes[bytes.length-1]^=1;b=new Blob([bytes]);}
+   if(action==='header'){const head=new DataView(await b.slice(0,24).arrayBuffer());b=b.slice(0,24+head.getUint32(8)+head.getUint32(12));}
+   return new Response(b);
+  }
+ }
+ throw Error('Unhandled synthetic API '+method+' '+path);
+};
+function Check(){const [incoming,setIncoming]=useState([source]);return React.createElement(LockedPhotos,{user:'synthetic-user',writable:true,incoming,moved:()=>setIncoming([]),cancelIncoming:()=>setIncoming([])});}
+createRoot(document.getElementById('root')).render(React.createElement(Check));
+</script></body></html>

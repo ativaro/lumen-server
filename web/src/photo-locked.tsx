@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { LockKeyhole, KeyRound, Plus, X, Trash2 } from "lucide-react";
+import { createSHA256 } from "hash-wasm";
 import { api, csrf } from "./api";
 import { tr } from "./i18n";
 import type { Photo } from "./photos";
 import { enroll, unlockPasskey, type Wrapper } from "./vault-passkey";
-import { b64, unb64, master, newRecovery, confirmsRecovery, wrapRecovery, recover, encryptPhoto, decryptHeader, decryptPhoto, photoPreview, type Recovery, type PhotoMeta } from "./photo-crypto";
+import { b64, unb64, master, newRecovery, confirmsRecovery, wrapRecovery, recover, encryptPhoto, decryptHeader, decryptPhoto, photoPreview, createDeposit, depositPublic, depositPrivate, type Deposit, type Recovery, type PhotoMeta } from "./photo-crypto";
 
-type Config = { id: string; user_id: string; revision: number; recovery: Recovery; passkey: Wrapper };
+type Config = { id: string; user_id: string; revision: number; recovery: Recovery; passkey: Wrapper; deposit: Deposit | null };
 type Asset = { id: string; revision: number; created: string; trashed: boolean };
 type Card = Asset & { meta: PhotoMeta; url: string };
 type Page = { items: Asset[]; next_cursor: string | null };
@@ -30,14 +31,16 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   const transfers=useRef(new Map<string,{id:string; encrypted:Blob; sha256:string}>());
   const restored=useRef(new Map<string,{id:string;sha256:string}>());
   const key=useRef<CryptoKey | null>(null), staged=useRef<Setup | null>(null), requests=useRef(new AbortController());
+  const privateKey=useRef<CryptoKey | null>(null);
   const generation=useRef(0), urls=useRef(new Set<string>()), dialog=useRef<HTMLDialogElement>(null);
   const fileInput=useRef<HTMLInputElement>(null), live=useRef(true), lastInput=useRef(Date.now());
   function revoke(url: string) { URL.revokeObjectURL(url); urls.current.delete(url); }
   function makeURL(blob: Blob) { const url=URL.createObjectURL(blob);urls.current.add(url);return url; }
   function lock() {
-    generation.current++;requests.current.abort();requests.current=new AbortController();key.current=null;
+    generation.current++;requests.current.abort();requests.current=new AbortController();key.current=null;privateKey.current=null;
     staged.current?.raw.fill(0);staged.current=null;
     for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();
+    transfers.current.clear();restored.current.clear();
     setSetup(null);setConfirmation("");setRecovery("");setUnlocked(false);setCards([]);setOpened(null);setReturning(null);setNotice("");setBusy(false);setProgress("");
   }
   useEffect(()=>{
@@ -65,7 +68,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
         for(const asset of page.items) {
           const response=await fetch(`/api${path}/assets/${asset.id}/header`,{signal:c.signal});
           if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
-          const opened=await decryptHeader(currentKey,config.id,asset.id,await response.arrayBuffer());
+          const opened=await decryptHeader(currentKey,config.id,asset.id,await response.arrayBuffer(),privateKey.current??undefined);
           c.signal.throwIfAborted();if(version!==generation.current)return;
           loaded.push({...asset,meta:opened.meta,url:makeURL(opened.preview)});
         }
@@ -100,10 +103,12 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     await run(async(signal,version)=>{
       const wrapped=await wrapRecovery(pending.raw,pending.code,pending.id);
       const credential=await passkey(pending.raw,pending.id,signal);
-      const created=await api<Config>(path,{id:pending.id,recovery:wrapped,passkey:credential},undefined,signal);
-      signal.throwIfAborted();const newKey=await master(pending.raw);
+      const newKey=await master(pending.raw), deposit=await createDeposit(newKey,pending.id);
       signal.throwIfAborted();if(version!==generation.current)return;
-      key.current=newKey;pending.raw.fill(0);staged.current=null;
+      const created=await api<Config>(path,{id:pending.id,recovery:wrapped,passkey:credential,deposit},undefined,signal);
+      signal.throwIfAborted();const reader=await depositPrivate(newKey,pending.id,deposit);
+      signal.throwIfAborted();if(version!==generation.current)return;
+      key.current=newKey;privateKey.current=reader;pending.raw.fill(0);staged.current=null;
       setSetup(null);setConfirmation("");setConfig(created);setUnlocked(true);
     });
   }
@@ -120,7 +125,16 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       try {
         // AES-GCM authentication verifies the selected key wrapper before importing the key.
         signal.throwIfAborted();const openedKey=await master(raw);if(version!==generation.current)return;
-        key.current=openedKey;setUnlocked(true);setRecovery("");setShowRecovery(false);lastInput.current=Date.now();
+        let current=config;
+        if(!current.deposit) {
+          const deposit=await createDeposit(openedKey,current.id);
+          signal.throwIfAborted();if(version!==generation.current)return;
+          try {current=await api<Config>(path+"/deposit",{revision:current.revision,deposit},"PUT",signal);}
+          catch(error) {signal.throwIfAborted();const latest=await api<Config>(path,undefined,undefined,signal);if(!latest.deposit)throw error;current=latest;}
+        }
+        const reader=await depositPrivate(openedKey,current.id,current.deposit!);
+        signal.throwIfAborted();if(version!==generation.current)return;
+        key.current=openedKey;privateKey.current=reader;setConfig(current);setUnlocked(true);setRecovery("");setShowRecovery(false);lastInput.current=Date.now();
       } finally{raw.fill(0);}
     });
   }
@@ -133,7 +147,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       for(const file of chosen) {
         signal.throwIfAborted();setProgress(`${done+1} / ${chosen.length} · ${file.name}`);
         const preview=await photoPreview(file), id=crypto.randomUUID();
-        const encrypted=await encryptPhoto(currentKey,config.id,id,file,{name:file.name,type:file.type,size:file.size,modified:file.lastModified},preview,signal);
+        const encrypted=await encryptPhoto(currentKey,config.id,id,file,{name:file.name,type:file.type,size:file.size,modified:file.lastModified},preview,signal,await depositPublic(config.deposit!));
         signal.throwIfAborted();
         const response=await fetch(`/api${path}/assets/${id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:encrypted});
         if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(tr(typeof detail?.detail==="string" ? detail.detail : "Geschütztes Foto konnte nicht gespeichert werden."));}
@@ -144,9 +158,12 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     if(fileInput.current)fileInput.current.value="";
   }
   async function digest(blob:Blob) {
-    const bytes=await blob.arrayBuffer();
-    try {return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");}
-    finally {new Uint8Array(bytes).fill(0);}
+    const hash=await createSHA256();hash.init();
+    for(let offset=0;offset<blob.size;offset+=1024*1024) {
+      const bytes=new Uint8Array(await blob.slice(offset,offset+1024*1024).arrayBuffer());
+      try {hash.update(bytes);} finally {bytes.fill(0);}
+    }
+    return hash.digest("hex");
   }
   async function contentBlob(url:string,signal:AbortSignal) {
     const response=await fetch(url,{signal,cache:"no-store"});
@@ -154,8 +171,8 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     return response.blob();
   }
   async function moveIn() {
-    if(!config||!key.current||!incoming.length||incoming.some(p=>!p.can_write))return;
-    const currentKey=key.current, chosen=[...incoming];
+    if(!config?.deposit||!incoming.length||incoming.some(p=>!p.can_write))return;
+    const chosen=[...incoming];
     await run(async(signal,version)=>{
       let count=0;
       try {for(const photo of chosen) {
@@ -168,14 +185,13 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
           if(await digest(original)!==file.sha256)throw Error(tr("Übertragungsprüfung fehlgeschlagen."));
           const image=new File([original],file.name,{type:file.mime,lastModified:new Date(file.created).getTime()});
           const preview=await photoPreview(image),id=crypto.randomUUID();
-          const encrypted=await encryptPhoto(currentKey,config.id,id,image,{name:image.name,type:image.type,size:image.size,modified:image.lastModified},preview,signal);
+          const encrypted=await encryptPhoto(null,config.id,id,image,{name:image.name,type:image.type,size:image.size,modified:image.lastModified},preview,signal,await depositPublic(config.deposit!));
           transfer={id,encrypted,sha256:file.sha256};transfers.current.set(photo.id,transfer);
         }
         const response=await fetch(`/api${path}/assets/${transfer.id}`,{method:"PUT",signal,headers:{"Content-Type":"application/octet-stream","X-Lumen-CSRF":csrf},body:transfer.encrypted});
         if(!response.ok){const detail=await response.json().catch(()=>null);throw Error(typeof detail?.detail==="string"?detail.detail:tr("Geschütztes Foto konnte nicht gespeichert werden."));}
         const stored=await contentBlob(`/api${path}/assets/${transfer.id}/content`,signal);
-        const checked=await decryptPhoto(currentKey,config.id,transfer.id,await stored.arrayBuffer(),signal);
-        if(await digest(checked.blob)!==transfer.sha256)throw Error(tr("Übertragungsprüfung fehlgeschlagen."));
+        if(await digest(stored)!==await digest(transfer.encrypted))throw Error(tr("Übertragungsprüfung fehlgeschlagen."));
         signal.throwIfAborted();
         await api(`${path}/assets/${transfer.id}/move-in`,{source_id:photo.id,revision:photo.revision,sha256:transfer.sha256},undefined,signal);
         if(version!==generation.current)return;
@@ -191,7 +207,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       let output=restored.current.get(card.id);
       if(!output) {
         const encrypted=await contentBlob(`/api${path}/assets/${card.id}/content`,signal);
-        const plain=await decryptPhoto(currentKey,config.id,card.id,await encrypted.arrayBuffer(),signal);
+        const plain=await decryptPhoto(currentKey,config.id,card.id,await encrypted.arrayBuffer(),signal,privateKey.current??undefined);
         const checksum=await digest(plain.blob), form=new FormData();
         form.set("photos","true");form.set("request_id",card.id);form.set("sha256",checksum);
         form.set("file",new File([plain.blob],returnName.trim(),{type:plain.meta.type,lastModified:plain.meta.modified}));
@@ -208,7 +224,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
     await run(async(signal,version)=>{
       const response=await fetch(`/api${path}/assets/${card.id}/content`,{signal});
       if(!response.ok)throw Error(tr("Geschütztes Foto konnte nicht geladen werden."));
-      const result=await decryptPhoto(currentKey,config.id,card.id,await response.arrayBuffer(),signal);
+      const result=await decryptPhoto(currentKey,config.id,card.id,await response.arrayBuffer(),signal,privateKey.current??undefined);
       if(version===generation.current)setOpened({meta:result.meta,url:makeURL(result.blob)});
     });
   }
@@ -219,7 +235,7 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
   const passkeyAvailable=passkeyHost&&!embedded;
   return <section className="photo-locked">
     <header className="photos-section-title"><div><h2>{tr("Gesperrter Ordner")}</h2><p>{tr("Nur für dich. Fotos, Dateinamen und Vorschauen werden im Browser verschlüsselt.")}</p></div>{unlocked&&<button onClick={lock}><LockKeyhole size={18}/>{tr("Jetzt sperren")}</button>}</header>
-    {!!incoming.length&&<div className="photo-lock-panel"><p>{incoming.length} {tr("Fotos zum Verschieben ausgewählt.")}</p><p>{tr("Nach dem Entsperren werden die Originale verschlüsselt übertragen und aus Drive entfernt. Albenzuordnungen, Favoriten, Bildnotizen und Analyseergebnisse werden entfernt. Separate Kopien, Notizen und Backups bleiben unverändert.")}</p><div className="inline-actions"><button className="primary" disabled={busy||!unlocked} onClick={()=>void moveIn()}>{tr("Ausgewählte Fotos verschieben")}</button><button disabled={busy} onClick={cancelIncoming}>{tr("Abbrechen")}</button></div></div>}
+    {!!incoming.length&&<div className="photo-lock-panel"><p>{incoming.length} {tr(incoming.length===1 ? "Foto zum Verschieben ausgewählt." : "Fotos zum Verschieben ausgewählt.")}</p><p>{tr("Die Originale werden ohne Entsperren verschlüsselt übertragen und aus Drive entfernt. Albenzuordnungen, Favoriten, Bildnotizen und Analyseergebnisse werden entfernt. Separate Kopien, Notizen und Backups bleiben unverändert.")}</p>{config&&!config.deposit&&<p>{tr("Bitte einmal entsperren, um das Verschieben ohne Entsperren einzurichten. Bestehende Fotos bleiben unverändert.")}</p>}<div className="inline-actions"><button className="primary" disabled={busy||!config?.deposit||incoming.some(p=>!p.can_write)} onClick={()=>void moveIn()}>{tr("Ausgewählte Fotos verschieben")}</button><button disabled={busy} onClick={cancelIncoming}>{tr("Abbrechen")}</button></div></div>}
     {!passkeyHost&&<p role="alert">{tr("Passkeys benötigen einen Hostnamen über HTTPS oder localhost. Mit einer IP-Adresse ist nur die Wiederherstellung möglich.")}</p>}
     {!secure ? <p role="alert">{tr("Für den gesperrten Ordner ist HTTPS oder localhost erforderlich.")}</p> : config===undefined ? <p role="status">{tr("Wird geladen …")}</p> : !config ? <div className="photo-lock-panel">
       <LockKeyhole size={32}/><h3>{tr("Dein privater Fotoordner")}</h3><p>{tr("Du brauchst einen Passkey mit sicherer Schlüsselableitung und deinen Wiederherstellungsschlüssel. Lumen kann verlorene Schlüssel nicht zurücksetzen.")}</p>
@@ -237,14 +253,14 @@ export default function LockedPhotos({ user, writable=false, incoming=[], moved,
       <div className="photos-actions"><input ref={fileInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={e=>void upload(e.target.files)}/><button disabled={busy} onClick={()=>fileInput.current?.click()}><Plus size={18}/>{tr("Geschützte Fotos hinzufügen")}</button>
         <button disabled={busy} onClick={()=>{setTrash(v=>!v);setCursor(null);setHistory([]);}}><Trash2 size={18}/>{tr(trash ? "Geschützte Fotos anzeigen" : "Geschützten Papierkorb öffnen")}</button>
         {!embedded&&<button disabled={busy} onClick={()=>{setShowRecovery(v=>!v);setRecovery("");}}>{tr("Passkey ersetzen")}</button>}</div>
-      <p className="photo-lock-hint">{tr("JPEG, PNG und WebP bis 64 MiB. Dateien von deinem Gerät werden verschlüsselt hochgeladen. Bereits in Drive gespeicherte Kopien bleiben dort unverändert.")}</p>
+      <p className="photo-lock-hint">{tr("JPEG, PNG und WebP. Dateien von deinem Gerät werden verschlüsselt hochgeladen. Bereits in Drive gespeicherte Kopien bleiben dort unverändert.")}</p>
       {showRecovery&&!embedded&&<form className="photo-lock-panel" onSubmit={e=>{e.preventDefault();void run(async(signal,version)=>{const raw=await recover(config.recovery,recovery,config.id);try{const wrapper=await passkey(raw,config.id,signal);const updated=await api<Config>(path,{revision:config.revision,passkey:wrapper},"PATCH",signal);if(version===generation.current){setConfig(updated);setRecovery("");setShowRecovery(false);}}finally{raw.fill(0);}});}}><label>{tr("Wiederherstellungsschlüssel")}<input type="password" autoComplete="off" required value={recovery} onChange={e=>setRecovery(e.target.value)}/></label><button disabled={busy||!recovery}>{tr("Neuen Passkey einrichten")}</button></form>}
       {returning&&<div className="photo-lock-panel" role="group" aria-label={tr("Zurück in Photos")}><strong>{returning.meta.name}</strong><label>{tr("Dateiname in Photos")}<input value={returnName} maxLength={200} disabled={busy||restored.current.has(returning.id)} onChange={e=>setReturnName(e.target.value)}/></label><p>{tr("Das Bild wird entschlüsselt im Photos-Verzeichnis dieses Projekts gespeichert und ist dort für dessen Mitglieder sichtbar. Die geschützte Fassung kommt in den geschützten Papierkorb.")}</p><button disabled={busy||!returnName.trim()} onClick={()=>void moveOut(returning)}>{tr("Jetzt zurück in Photos verschieben")}</button><button disabled={busy} onClick={()=>setReturning(null)}>{tr("Abbrechen")}</button></div>}
-      {progress&&<p role="status">{progress}</p>}
       {!busy&&!cards.length&&<p>{tr(trash ? "Der geschützte Papierkorb ist leer." : "Noch keine geschützten Fotos.")}</p>}
       <div className="photos-grid photo-locked-grid">{cards.map(card=><article className="photos-card" key={card.id}><button className="photo-locked-open" disabled={busy} onClick={()=>open(card)}><img src={card.url} alt=""/><strong>{card.meta.name}</strong></button>{!trash&&writable&&<button disabled={busy||!["image/jpeg","image/png"].includes(card.meta.type)} title={tr("Zurück ins eingestellte Photos-Verzeichnis (JPEG oder PNG)")} onClick={()=>{setReturning(card);setReturnName(card.meta.name);setError("");setNotice("");}}>{tr("Zurück in Photos")}</button>}<button disabled={busy} onClick={()=>run(async(signal,version)=>{await api(`${path}/assets/${card.id}`,{trashed:!card.trashed,revision:card.revision},"PATCH",signal);if(version===generation.current)setRevision(n=>n+1);})}>{tr(card.trashed ? "Wiederherstellen" : "In den Papierkorb")}</button></article>)}</div>
       <div className="photos-actions">{history.length>0&&<button disabled={busy} onClick={()=>{setCursor(history[history.length-1]);setHistory(v=>v.slice(0,-1));}}>{tr("Zurück")}</button>}{next&&<button disabled={busy} onClick={()=>{setHistory(v=>[...v,cursor]);setCursor(next);}}>{tr("Weitere Fotos")}</button>}</div>
     </>}
+    {progress&&<p role="status">{progress}</p>}
     {notice&&<p role="status">{notice}</p>}
     {busy&&!progress&&<p role="status">{tr("Wird geladen …")}</p>}{error&&<p className="error" role="alert">{error}</p>}
     <dialog className="photo-locked-dialog" ref={dialog} onClose={closePhoto} aria-label={opened?.meta.name}><header><h2>{opened?.meta.name}</h2><button onClick={closePhoto} aria-label={tr("Foto schließen")}><X size={20}/></button></header>{opened&&<><img src={opened.url} alt={opened.meta.name}/><a href={opened.url} download={opened.meta.name}>{tr("Entschlüsselte Kopie herunterladen")}</a></>}</dialog>

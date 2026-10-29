@@ -1,48 +1,25 @@
-# Gesperrter Fotoordner · 08.10.2026
+# Gesperrter Fotoordner
 
-Nutzerentscheidung: Passkey und Wiederherstellungsschlüssel, kein PIN-Zugang. Die Funktion gehört zu Lumen Fotos und ist immer persönlich, auch wenn andere Fotobibliotheken oder einzelne Originale freigegeben sind.
+## Bedienung
 
-## Bedienung und Grenzen
+Der Ordner ist persönlich. Anzeigen, Download und Zurückverschieben nach Photos erfordern den Passkey oder Wiederherstellungsschlüssel. Beim Verlassen der Ansicht, bei verborgenem Browser-Tab und nach fünf Minuten ohne Eingabe wird gesperrt. Passkeys benötigen einen unterstützten PRF-Authenticator und einen sicheren Ursprung mit gültigem Hostnamen. Verlorene Passkeys und verlorener Recovery-Schlüssel sind zusammen nicht serverseitig zurücksetzbar.
 
-Einrichten: zufälligen Wiederherstellungsschlüssel außerhalb von Lumen sichern, letzte acht Zeichen bestätigen, kompatiblen PRF-Passkey anlegen. Danach JPEG/PNG/WebP vom Gerät hinzufügen, ansehen, entschlüsselt herunterladen, in den eigenen geschützten Papierkorb verschieben und wiederherstellen. Ein Ersatz-Passkey kann mit dem Wiederherstellungsschlüssel eingerichtet werden. Der gesperrte Ordner sperrt beim Verlassen der Ansicht, bei verborgenem Browser-Tab und nach fünf Minuten ohne Eingabe.
+Ausgewählte Photos lassen sich nach einmaliger Einrichtung auch bei gesperrtem Ordner hineinverschieben. Bei bereits eingerichteten Ordnern ist dafür einmaliges Entsperren erforderlich: Der Browser erzeugt einen Einwurfschlüssel. Bestehende Fotos, Passkeys und Wiederherstellungsschlüssel werden dabei nicht umgeschrieben. Neue Ordner erhalten den Schlüssel direkt bei der Einrichtung.
 
-Dateien vom Gerät werden im Browser verschlüsselt hochgeladen; davon unabhängige
-Klartextkopien bleiben erhalten. Zusätzlich ist das bewusste **Verschieben** aus
-Photos vorhanden: erst verschlüsseln und zurücklesen, dann das autorisierte
-Original sowie seine Vorschauen/Metadaten aus dem sichtbaren Bestand nehmen.
-Mehrversionige Dateien und noch laufende Fotoaufträge werden dafür abgewiesen.
-Alben, Favoriten, Bildnotizen und Analysen dieses Originals werden entfernt;
-separate Kopien, Notizen und Backups nicht. Dies ist keine Garantie physischer
-Löschung aller alten Datenträgerblöcke.
+Der Browser verschlüsselt die Originale, Metadaten und Vorschauen, lädt das Ergebnis hoch und vergleicht die zurückgelesenen verschlüsselten Bytes. Erst danach wird die Quelle aus Drive entfernt. Albenzuordnungen, Favoriten, Bildnotizen und Analyseergebnisse werden entfernt; separate Kopien, Notizen und Backups bleiben erhalten. Versionsreihen und aktive Fotoaufträge verhindern weiterhin das Verschieben. Bei Fehlern bleibt die Quelle erhalten.
 
-**Zurück in Photos** entschlüsselt in eine neue normale Datei; anschließend
-landet die geschützte Fassung im geschützten Papierkorb. Maßgeblich sind die
-Rechte des tatsächlichen Zielordners, nicht eine pauschale Projektmitgliedschaft.
-Kein vorhandener Pictus-Tresor wurde automatisch migriert. Videos, Dateien über
-64 MiB und endgültiges Leeren des geschützten Papierkorbs bleiben außerhalb
-dieses Vertrags. Papierkorbdateien belegen weiterhin Speicher.
+JPEG, PNG und WebP haben im gesperrten Ordner keine feste 64-MiB-Grenze mehr. Speicherquota, freie Speicherkapazität, die vorhandene Übertragungsfrist und Browserressourcen begrenzen weiterhin die praktisch mögliche Dateigrösse. Das ist keine Änderung der Grenzen anderer Verarbeitungs-, Import- oder Analysefunktionen. Hinzufügen vom Gerät lässt vorhandene Drive-Kopien unverändert. Die Rückübertragung verwendet den vorhandenen Photos-Dateiupload und dessen Formatunterstützung.
 
-Passkeys benötigen einen Hostnamen über HTTPS oder localhost und PRF-Unterstützung. Ein HTTPS-Zertifikat für eine IP-Adresse macht diese noch nicht zu einer gültigen WebAuthn-RP-ID. Recovery bleibt auf sicheren Ursprüngen verfügbar. Bei Wechsel des Ursprungs ist zunächst Recovery nötig. Verlorene Passkeys und verlorener Recovery-Schlüssel sind zusammen nicht serverseitig zurücksetzbar.
+## Schlüssel und Format
 
-## Daten und Sicherung
+Der bestehende 256-Bit-Masterschlüssel bleibt durch Passkey-PRF und einen separaten Recovery-Schlüssel geschützt. Der zusätzliche RSA-OAEP-3072-Einwurfschlüssel verwendet SHA-256. Nur der öffentliche SPKI-Schlüssel darf im gesperrten Zustand zum Verschlüsseln dienen. Der private PKCS8-Schlüssel ist durch einen separaten, aus dem Masterschlüssel abgeleiteten AES-256-GCM-Schlüssel verschlüsselt. AAD bindet ihn an den persönlichen Ordner. Einmal gesetzte Einwurfschlüssel sind serverseitig nicht austauschbar; Passkey-Ersatz lässt sie unverändert. Migration 178 ergänzt ausschliesslich eine nullable JSONB-Spalte und verändert keine vorhandenen Fotoobjekte.
 
-Ein zufälliger 256-Bit-Masterschlüssel wird clientseitig separat durch Passkey-PRF und zufälligen 256-Bit-Recovery-Schlüssel umhüllt. Foto-Passkeys haben einen eigenen User-Handle `photo:<vault UUID>`; der bestehende Lumen-Vault-Handle bleibt unverändert.
+Neue Einwürfe verwenden `LMPHOT02`: 24-Byte-Grössenheader, 384 Byte RSA-OAEP-umhüllter zufälliger Fotoschlüssel, verschlüsselte JSON-Metadaten, verschlüsselte JPEG-Vorschau und authentifizierte Originalteile bis 1 MiB. Das Metadatenlängenfeld umfasst die Schlüsselhülle. RSA-Label und AES-GCM-AAD binden Format, Ordner und Asset; AAD zusätzlich Teilnummer und Originalgrösse. Der Fotoschlüssel wird über HKDF kontextgebunden abgeleitet. Jede Verschlüsselung verwendet eine frische Asset-UUID. Vorhandene `LMPHOT01`-Fotos bleiben lesbar, ohne Umverschlüsselung.
 
-`LMPHOT01` enthält einen 24-Byte-Größenheader, verschlüsselte JSON-Metadaten, eine verschlüsselte JPEG-Vorschau und Originalteile bis 1 MiB. Pro frischer Asset-UUID entsteht über HKDF ein eigener AES-256-GCM-Schlüssel. IV 0, 1 und 2+ trennen Metadaten, Vorschau und Originalteile. AAD bindet Formatversion, Tresor, Asset, Teilnummer und Originalgröße. Bestehende Asset-IDs lassen sich nicht überschreiben. Envelopeformat, Anzahl, Größen und Uploadzeit sind serverseitig sichtbar, Dateiname, Bildinhalt und GPS nicht.
+Der Server speichert ausschliesslich verschlüsselte Inhalte und Schlüsselhüllen. Er validiert Header, Grösse, Quota, Eigentümerschaft und unveränderliche Asset-IDs. Das bestehende GC-Journal schützt die Veröffentlichung. Der Browser entfernt beim Sperren Schlüsselreferenzen und Vorschau-URLs und bricht laufende Requests ab. Anzahl, Grössen und Zeitpunkte bleiben serverseitig sichtbar. Vertrauenswürdiger ausgelieferter Clientcode und ein nicht kompromittiertes Gerät bleiben Voraussetzung.
 
-Die Schlüsselhüllen liegen in `photo_locks`. Ciphertext liegt über den vorhandenen Dateispeicher und die Quota der persönlichen internen Speicherzuordnung in `files` mit `purpose=photo_locked`; `photo_locked_assets` verwaltet Auswahl und Papierkorb. Der Server dekodiert diese Inhalte nicht. Vorschauen werden nur clientseitig entschlüsselt. Schlüssel sind während der Sitzung nicht exportierbare CryptoKeys; beim Sperren werden Referenzen entfernt, Requests abgebrochen und Blob-URLs widerrufen. Wie bei jeder Webanwendung setzt das vertrauenswürdigen ausgelieferten Clientcode und ein nicht kompromittiertes Browsergerät voraus.
+Eine Sicherung benötigt Datenbank, Speicherobjekte und den separat aufbewahrten Recovery-Schlüssel. Beim Rollback auf alten Code müssen neue `LMPHOT02`-Objekte erhalten bleiben; alter Code kann sie nicht anzeigen. Das ist kein Anlass, Datenbank oder Fotos automatisch auf den alten Stand zurückzusetzen.
 
-Sicherung umfasst PostgreSQL einschließlich neuer Tabellen, die vorhandenen Speicherobjekte und den **separat** aufbewahrten Recovery-Schlüssel. Eine reine Quellcodesicherung reicht nicht. Ein vollständiger unabhängiger Wiederherstellungs-/Migrationslauf bleibt Teil des offenen E-Umfangs.
+## Prüfung und Auslieferung
 
-Upload verwendet den bestehenden globalen Slot und 180-Sekunden-Timeout; die Rohdaten werden beim Lesen begrenzt. Ein dauerhaftes GC-Journal vor dem Objektschreiben wird während Veröffentlichung gesperrt. Dateizeilen und Entfernen des GC-Markers committen atomar. Fehlschlag/Absturz lässt einen bereinigbaren Ciphertext-Upload zurück, keinen Klartext und keine unquotierte dauerhafte Veröffentlichung.
-
-## Historische Nachweise vom 08.10.2026
-
-- 29 Backendtests für Fotos, Sammlungen, gesperrte Dateien, Drive-Organisation/Sync, Speicherschutz und Vault-Sync bestanden. Nach Zusammenführung des Gedächtnis-Stands `f4a52f9`: 31 Tests einschließlich Gedächtnis-Abgleich bestanden; Web-Build sowie Drive-/Auftragsrückweg und Sammlungs-Browserpfad nochmals grün.
-- `npm run test:photos`: echter mehrteiliger verschlüsselter Roundtrip, Recovery, falscher Schlüssel/Kontext, Manipulation, Abschneiden und Abbruch.
-- `npm run test:vault`: vorhandene KDBX-/PRF-Verträge weiter grün.
-- Echter Chromium-Browser mit virtuellem PRF-Authenticator: Einrichtung, Upload, Vorschau, bytegleicher Originaldownload, Sperren, Passkey-Unlock, Recovery, Papierkorb/Wiederherstellen, Sperre beim Verlassen. Koexistenz mit einem bestehenden Vault-Handle durch erneute erfolgreiche PRF-Ableitung nachgewiesen. Kein Test eines physischen Authenticators in diesem Schritt.
-- Unabhängiger Quellreview: LP-1 (gemeinsamer Passkey-Handle) und LP-2 (unveröffentlichte Objekte) behoben und nachgeprüft. Streaming-Anschluss ebenfalls geprüft.
-
-Die Migrationen heißen nach Abstimmung mit dem Gedächtnis-Agenten `072_photo_albums.sql` und `073_photo_locked.sql`. Der damalige Bericht enthielt noch keine Installation oder Veröffentlichung;
-er ist kein Beleg über den heutigen Laufzeitstand.
+Aktueller Stand, konkrete Prüfergebnisse und installierte Revisionen stehen im laufenden Reader-Abnahmebeleg unter „Photos: Einwurf ohne Entsperren“. Synthetische Browserdaten und temporäre Testdatenbanken ersetzen keine Prüfung mit einem physischen Authenticator. Pictus-Tresormigration, Videos und endgültiges Leeren des geschützten Papierkorbs sind nicht Bestandteil dieser Änderung.

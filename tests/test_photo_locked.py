@@ -210,3 +210,57 @@ def test_move_in_revokes_previews_and_rejects_versions_readers_and_active_jobs(m
             pass
     collect_deleted()
     assert owner.get(route+'/content').content==envelope()
+
+
+def deposit_config():
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    return {'public_key':base64.b64encode(key.public_key().public_bytes(Encoding.DER,PublicFormat.SubjectPublicKeyInfo)).decode(),
+            'private_key':{'iv':base64.b64encode(bytes(12)).decode(),'ciphertext':base64.b64encode(bytes(1800)).decode()}}
+
+
+def test_public_deposit_is_private_write_once_and_revision_checked(monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account();other,_=account()
+    owner.post('/api/photos/locked',json=config()).raise_for_status()
+    initial=owner.get('/api/photos/locked').json()
+    deposit=deposit_config(); body={'revision':initial['revision'],'deposit':deposit}
+    assert other.put('/api/photos/locked/deposit',json=body).status_code==409
+    invalid={**deposit,'public_key':base64.b64encode(bytes(422)).decode()}
+    assert owner.put('/api/photos/locked/deposit',json={**body,'deposit':invalid}).status_code==422
+    result=owner.put('/api/photos/locked/deposit',json=body)
+    assert result.status_code==200,result.text
+    assert result.json()['deposit']==deposit
+    assert result.json()['recovery']==initial['recovery']
+    assert owner.put('/api/photos/locked/deposit',json={**body,'revision':result.json()['revision']}).status_code==409
+    assert other.get('/api/photos/locked').json() is None
+    replacement=owner.patch('/api/photos/locked',json={'revision':result.json()['revision'],'passkey':config()['passkey']})
+    assert replacement.status_code==200 and replacement.json()['deposit']==deposit
+
+
+def test_public_deposit_envelope_over_64mib_and_quota(monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account()
+    from server.db import connection
+    with connection() as db:
+        db.execute("INSERT INTO storage_classes VALUES('photos','local-data') ON CONFLICT(name) DO NOTHING")
+    setup=config();setup['deposit']=deposit_config()
+    owner.post('/api/photos/locked',json=setup).raise_for_status()
+    size=65*1024**2+7
+    body=b'LMPHOT02'+struct.pack('>IIQ',416,32,size)+bytes(416+32+size+((size+1024**2-1)//1024**2)*16)
+    route='/api/photos/locked/assets/'+str(uuid4())
+    response=owner.put(route,content=body,headers={'Content-Type':'application/octet-stream'})
+    assert response.status_code==200,response.text
+    assert owner.get(route+'/header').content==body[:24+416+32]
+    import hashlib
+    assert hashlib.sha256(owner.get(route+'/content').content).digest()==hashlib.sha256(body).digest()
+    # A falsely announced size or a quota failure never publishes an asset.
+    assert owner.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:-1],headers={'Content-Type':'application/octet-stream'}).status_code==422
+    from server import photo_locked
+    def quota(*_):
+        from fastapi import HTTPException
+        raise HTTPException(413,'Quota')
+    monkeypatch.setattr(photo_locked,'check_quota',quota)
+    assert owner.put('/api/photos/locked/assets/'+str(uuid4()),content=body[:24],headers={'Content-Type':'application/octet-stream'}).status_code==413
+    assert len(owner.get('/api/photos/locked/assets').json()['items'])==1
