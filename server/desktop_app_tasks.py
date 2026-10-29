@@ -116,11 +116,11 @@ def access(db, identity, user):
     return _guard(db, identity, True, device, csrf, user=user, executing=False)
 
 
-def lock(db, identity):
+def lock(db, identity, *, executing=True):
     """Async execution/publication: recheck the stored session under connection(actor_id)."""
     # Serialize SHARE-to-UPDATE upgrades before taking any session/task row locks.
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))', ('desktop-task:' + str(identity),))
-    return _guard(db, identity, False)
+    return _guard(db, identity, False, executing=executing)
 
 
 def worker_lock(db, identity):

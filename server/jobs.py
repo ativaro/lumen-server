@@ -533,9 +533,9 @@ def get_task(identity: UUID, user=Depends(current_user), *, transaction=None):
         return _task_result(db, identity, user, TASK_SELECT)
 
 
-def _control_access(db, identity, user):
+def _control_access(db, identity, user, *, executing=True):
     from . import desktop_app_tasks
-    bound = desktop_app_tasks.lock(db, identity)
+    bound = desktop_app_tasks.lock(db, identity) if executing else desktop_app_tasks.lock(db, identity, executing=False)
     desktop_app_tasks.access(db, identity, user)
     return bound
 
@@ -578,9 +578,9 @@ def dismiss_task(identity: UUID, user=Depends(current_user)):
     if row["state"] not in ("completed", "cancelled", "failed", "interrupted"):
         raise HTTPException(409, "Auftrag ist noch aktiv.")
     with connection(user["id"]) as db:
-        _control_access(db, identity, user)
+        _control_access(db, identity, user, executing=False)
         db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (identity,))
-        _control_access(db, identity, user)
+        _control_access(db, identity, user, executing=False)
     return {"ok": True}
 
 
