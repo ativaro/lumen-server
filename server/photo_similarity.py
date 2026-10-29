@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from .auth import current_user
 from .db import connection
-from .photos import ELIGIBLE, PROJECTION, original, with_live_videos
+from .photos import ELIGIBLE, PROJECTION, original, with_photo_details
 
 router = APIRouter(prefix="/api/photos")
 ATTEMPTED = "EXISTS(SELECT 1 FROM tasks t WHERE t.media_file=f.id AND starts_with(t.idempotency_key,'photo-compare-v1:'))"
@@ -98,5 +98,5 @@ def similar(identity: UUID, user=Depends(current_user)):
                 value,
             ),
         ).fetchall()
-        with_live_videos(db, rows[:30])
+        with_photo_details(db, rows[:30])
     return {"prepared": True, "comparable": True, "items": rows[:30], "more": len(rows) > 30}

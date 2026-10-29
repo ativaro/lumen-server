@@ -27,16 +27,30 @@ PLACE = "floor((p.metadata->>'latitude')::numeric * 10)::int::text || ':' || flo
 PROJECTION = """SELECT f.id,lumen_data_role(f.data_owner) IN ('manager','editor') AS can_write,f.name,f.mime,f.size,f.created,f.version,f.family,f.revision,f.folder_id,f.trashed,
  EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family) AS favorite,
  p.width,p.height,p.metadata,p.processed_at,
- (p.thumbnail_id IS NOT NULL) AS ready,
- (SELECT json_build_object('id',t.id,'state',t.state,'error',t.error)
-  FROM tasks t WHERE (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
-    OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i WHERE i.file_id=f.id AND i.import_id=t.photo_import_id))
-  ORDER BY (t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC LIMIT 1) AS task
+ (p.thumbnail_id IS NOT NULL) AS ready, NULL::json AS task
  FROM files f LEFT JOIN photos p ON p.file_id=f.id"""
 
 
-def with_live_videos(db, rows):
+def with_photo_details(db, rows):
+    if not rows:
+        return rows
+    ids = [row['id'] for row in rows]
+    # Read the authorized task set once, rather than rescanning it for each tile.
+    status = db.execute("""WITH candidates AS MATERIALIZED (
+        SELECT id,media_file,photo_import_id,kind,state,error,created FROM tasks
+        WHERE (media_file=ANY(%s::uuid[]) AND kind IN ('photo_process','photo_analyze','photo_ocr'))
+        OR (kind='photo_import' AND photo_import_id IN (
+          SELECT import_id FROM photo_import_items WHERE file_id=ANY(%s::uuid[])))
+      ) SELECT DISTINCT ON (f.id) f.id AS file_id,t.id,t.state,t.error
+      FROM unnest(%s::uuid[]) f(id) JOIN candidates t
+      ON (t.media_file=f.id AND t.kind IN ('photo_process','photo_analyze','photo_ocr'))
+      OR (t.kind='photo_import' AND EXISTS(SELECT 1 FROM photo_import_items i
+          WHERE i.file_id=f.id AND i.import_id=t.photo_import_id))
+      ORDER BY f.id,(t.state IN ('queued','running','paused','pause_requested')) DESC,t.created DESC,t.id DESC""",
+      (ids, ids, ids)).fetchall()
+    tasks = {row['file_id']: {key: row[key] for key in ('id', 'state', 'error')} for row in status}
     for row in rows:
+        row['task'] = tasks.get(row['id'])
         row["live_video_id"] = None
     stills = [row for row in rows if row["mime"] in ("image/jpeg", "image/heic", "image/heif")]
     if stills:
@@ -168,7 +182,7 @@ def library(
             + " ORDER BY f.created DESC,f.id DESC LIMIT %s",
             (*args, limit + 1),
         ).fetchall()
-        with_live_videos(db, rows[:limit])
+        with_photo_details(db, rows[:limit])
     return {
         "items": rows[:limit],
         "next_cursor": str(rows[limit - 1]["id"]) if len(rows) > limit else None,
@@ -314,7 +328,7 @@ def detail(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         row = db.execute(PROJECTION + " WHERE f.id=%s AND " + ELIGIBLE, (identity,)).fetchone()
         if row:
-            with_live_videos(db, [row])
+            with_photo_details(db, [row])
     if not row:
         raise HTTPException(404, "Dieses Foto ist nicht mehr in Lumen Drive verfügbar.")
     return {**row, "processor_ready": ready()}
