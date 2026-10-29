@@ -16,9 +16,9 @@ from .db import connection
 from .inbox import task_lock
 
 router = APIRouter(prefix="/api/inbox/chat")
-Area = Literal["mail", "calendar", "tasks", "contacts", "rules", "accounts", "preferences"]
+Area = Literal["mail", "drafts", "calendar", "tasks", "contacts", "rules", "accounts", "preferences"]
 LABELS = dict(mail="Post", calendar="Kalender", tasks="Aufgaben", contacts="Kontakte",
-              rules="Regeln", accounts="Konten", preferences="Einstellungen")
+              rules="Regeln", accounts="Konten", preferences="Einstellungen", drafts="Nachricht schreiben")
 
 
 class Scope(BaseModel):
@@ -62,6 +62,18 @@ def source(db, scope, user, *, metadata=False):
             mail = message(scope.resource, user)
             title = mail["subject"] or title
             value = {k: mail.get(k) for k in ("reference_id", "subject", "sender", "to", "sent", "body", "attachments", "truncated")}
+    elif scope.area == 'drafts':
+        from .inbox_drafts import public
+        if not scope.resource:
+            raise HTTPException(422, 'Bitte den geöffneten Entwurf auswählen.')
+        row = db.execute('SELECT * FROM mail_drafts WHERE id=%s', (scope.resource,)).fetchone()
+        if not row:
+            raise HTTPException(404, 'Entwurf nicht gefunden.')
+        inbox.owned(db, row['account_id'], user)
+        title = row['subject'] or title
+        if not metadata:
+            draft = public(row)
+            value = {k: draft.get(k) for k in ('id', 'revision', 'subject', 'body', 'recipients', 'cc', 'source_id')}
     elif scope.area == "tasks":
         if scope.resource:
             value = inbox.inbox_task(scope.resource, user)
@@ -241,7 +253,8 @@ def save(identity: UUID, body: Save, user=Depends(current_user)):
         if task["state"] != "completed":
             raise HTTPException(409, "Bitte die fertige Antwort abwarten.")
         scope = Scope(**proof["scope"])
-        query = {"app": "inbox", "mail": str(scope.resource)} if scope.area == "mail" and scope.resource else {"app": "inbox", "area": scope.area}
+        query = ({"app": "inbox", "mail": str(scope.resource)} if scope.area == "mail" and scope.resource else
+                 {"app": "inbox", "draft": str(scope.resource)} if scope.area == 'drafts' else {"app": "inbox", "area": scope.area})
         source_url = origin() + "/?" + urlencode(query)
         actor_user = grant(db, user, "notes" if body.target == "note" else "projects")
         if body.target == "note":

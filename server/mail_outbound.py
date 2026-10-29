@@ -36,6 +36,8 @@ def prepare(draft, address):
         if draft.get(key):
             message[header] = draft[key]
     message.set_content(draft["body"], cte="quoted-printable")
+    if draft.get('body_html'):
+        message.add_alternative(draft['body_html'], subtype='html', cte='quoted-printable')
     files = draft.get("_attachments", [])
     if not files:
         raw = message.as_bytes(policy=policy.SMTP)

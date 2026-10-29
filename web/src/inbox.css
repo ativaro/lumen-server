@@ -169,3 +169,43 @@
  .li-mail-columns>.li-chat-pane-switch{padding:16px 24px 0;margin-bottom:0}.li-chat-turns{max-height:none;overflow:visible}
 }
 @media(max-width:600px){.li-mail-columns>.li-chat{padding:24px 16px}.li-mail-columns>.li-chat-pane-switch{padding:16px 16px 0}.li-chat-composer textarea{font-size:16px}}
+/* One writing surface for inline replies, new messages and saved drafts. */
+.li-compose{min-width:0;color:var(--text)}
+.li-compose-focus{width:100%;max-width:1100px;margin:0 auto}
+.li-compose-inline{margin-top:24px;border:1px solid var(--line);border-radius:var(--radius);background:var(--window)}
+.li-compose fieldset{padding:0;margin:0;border:0;min-width:0}
+.li-compose-head,.li-compose-head>div,.li-compose-footer{display:flex;align-items:center;gap:12px}
+.li-compose-head{padding:12px 0;border-bottom:1px solid var(--line)}
+.li-compose-inline .li-compose-head{padding:12px 20px}.li-compose-head>div{flex:1}
+.li-compose-head button,.li-compose-footer>button{border:0;background:transparent;padding:8px;flex-shrink:0}
+.li-compose-saved{display:inline-flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+.li-compose-fields{border-bottom:1px solid var(--line)}
+.li-compose-inline .li-compose-fields{padding:0 20px}
+.inbox-app .li-compose-fields label{display:flex;flex-direction:row;align-items:center;gap:16px;margin:0;flex:1;min-height:48px}
+.li-compose-fields label>span{flex:0 0 46px}
+.inbox-app .li-compose-fields input,.inbox-app .li-compose-fields select{flex:1;background:transparent;border:0;border-radius:0;box-shadow:none;padding:12px 0;min-width:0;font-size:14px}
+.li-compose-fields input:focus-visible,.li-compose-fields select:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.li-compose-fields>label+label,.li-compose-subject{border-top:1px solid var(--line)}
+.li-compose-to{display:flex;align-items:center;gap:8px}.li-compose-to>button{border:0;background:transparent;color:var(--muted);padding:6px;font-size:12px}
+.li-compose-from{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted);min-height:42px;margin:0}.li-compose-from>span{font-size:14px;color:var(--text)}
+.li-mail-rich{min-height:300px;font-size:16px;line-height:1.8;outline:none;padding:24px 0;overflow-wrap:anywhere}
+.li-compose-inline .li-mail-rich{min-height:200px;padding:24px 20px}
+.li-mail-rich:focus-visible{box-shadow:inset 2px 0 var(--accent)}
+.li-mail-rich p{margin:0 0 1em;min-height:1em}.li-mail-rich p:last-child{margin-bottom:0}
+.li-mail-rich blockquote{border-left:2px solid var(--line);margin:12px 0;padding-left:16px}.li-mail-rich a{color:var(--accent);text-decoration:underline}.li-mail-rich pre{white-space:pre-wrap}
+.li-compose-format{display:flex;align-items:center;gap:4px;padding:8px 0;border-top:1px solid var(--line)}
+.li-compose-inline .li-compose-format{padding:8px 12px}.li-compose-format button{background:transparent;border:0;padding:8px;min-width:38px}.li-compose-format button[aria-pressed=true]{background:var(--soft)}
+.li-compose-footer{border-top:1px solid var(--line);padding:16px 0;flex-wrap:wrap}.li-compose-footer>span{flex:1;font-size:12px;color:var(--muted)}
+.li-compose-inline .li-compose-footer{padding:16px 20px}
+.li-compose-send{display:flex;align-items:stretch;flex-shrink:0;position:relative}
+.inbox-app .li-compose-send>button{min-height:44px;border-radius:calc(var(--radius)*.6) 0 0 calc(var(--radius)*.6);padding:10px 18px;white-space:nowrap}
+.li-compose-send>details>summary{display:flex;align-items:center;justify-content:center;min-height:44px;min-width:40px;cursor:pointer;background:var(--accent);color:var(--on-accent);border-left:1px solid var(--line);border-radius:0 calc(var(--radius)*.6) calc(var(--radius)*.6) 0;list-style:none}
+.li-compose-send summary::-webkit-details-marker{display:none}.li-compose-send summary:focus-visible,.li-original>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.li-compose-menu{position:absolute;z-index:20;right:0;top:calc(100% + 8px);width:280px;max-width:calc(100vw - 48px);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 36px #0003;padding:16px;display:grid;gap:12px}
+.li-compose-inline .li-compose-menu{top:auto;bottom:calc(100% + 8px);left:0;right:auto}.li-compose-menu label{margin:0}.li-compose-menu button{justify-content:flex-start}.li-compose-menu strong{font-weight:500}
+.li-compose-files{display:flex;gap:8px;flex-wrap:wrap;padding:12px 0}.li-compose-inline .li-compose-files{padding:12px 20px}.li-compose-files>span{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;max-width:100%}.li-compose-files a{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}.li-compose-files button{border:0;padding:4px;background:transparent;min-height:30px}
+.li-compose-source-files{padding:12px}.li-compose-source-files button{margin:8px}.li-compose-error{padding:12px;border-left:2px solid var(--error);margin:12px 0}.li-compose-error p{margin:0 0 8px}
+.li-compose-result{padding:32px 20px}.li-compose-result button{margin:8px 8px 0 0}.li-compose-result p{overflow-wrap:anywhere}
+.li-original>summary{display:none}.li-original:not([open])>summary{display:block;cursor:pointer;min-height:44px;color:var(--muted);font-size:13px;padding:12px 0;border-bottom:1px solid var(--line)}
+.li-original[open]:has(+.li-compose)>summary{display:block;cursor:pointer;color:var(--muted);margin-bottom:20px}
+@media(max-width:600px){.li-compose-head{flex-wrap:wrap;gap:8px}.li-compose-saved{order:3;flex-basis:100%}.li-compose-inline .li-compose-head{padding:12px}.li-compose-inline .li-compose-fields{padding:0 12px}.li-compose-inline .li-mail-rich{padding:20px 12px}.li-compose-inline .li-compose-footer{padding:12px}.li-compose-footer>span{flex-basis:calc(100% - 44px);order:2}.li-compose-footer>button{margin-left:auto}.inbox-app .li-compose-fields input,.inbox-app .li-compose-fields select{font-size:16px}.li-compose-fields label{gap:8px!important}.li-compose-fields label>span{flex-basis:28px}.li-compose-fields .li-compose-subject>span{flex-basis:46px}.li-compose-to{gap:0}.li-compose-to>button{padding:4px;min-width:32px}.li-compose-focus>.li-pagehead{gap:12px}.li-compose-focus>.li-pagehead h2{font-size:22px}.li-compose-menu{right:-4px}.li-compose-send>button{padding:10px 12px!important}}

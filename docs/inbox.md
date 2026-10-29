@@ -46,12 +46,33 @@ ohne einen zweiten Modellauftrag zu starten. Änderungen am Werkzeug und
 entzogene Code-Rechte werden abgewiesen. Anhänge sind über
 `lumen_inbox_attachment_read` im gemeinsamen isolierten Dokumentleser zugänglich.
 
-Antworten bleiben bearbeitbare Entwürfe. Erst die einmalige Bestätigung der
-konkreten Empfänger und Nachricht gibt den vorhandenen SMTP-Versand frei;
-„Wartet auf Versand“ behauptet keine Zustellung. Automatische, auf Text begrenzte
-Kurzanalysen bleiben getrennt erhalten und sind rechts unter „Frühere Kurzanalysen“
-auffindbar. Ungespeicherte Eingaben sperren die Quellenwechsel, bis sie übernommen
-oder verworfen wurden.
+## Schreiben und Antworten
+
+Antworten öffnen direkt unter der Originalmail; das Original bleibt aufklappbar.
+Neue Nachrichten haben einen ruhigen Schreibplatz. Beide verwenden denselben
+Editor mit Fett/Kursiv, Anhängen, Cc/Bcc und direktem **Senden**. Der separate
+Schritt „Speichern und prüfen“ entfällt. „Senden“ gibt genau die angezeigte,
+zuletzt gespeicherte Revision einschließlich Empfängern, Konto und Anhängen frei.
+
+Eingaben werden nach kurzer Schreibpause automatisch gespeichert, auch mit noch
+unvollständigen Empfängern. Unvollständige Adressen blockieren den Versand.
+Schließen behält den Entwurf. Bei Speicherfehlern bleiben Eingaben sichtbar und
+Quellenwechsel gesperrt; bestätigte Speicherung überschreibt keine inzwischen
+weitergeschriebenen Zeichen. Wiederholungen nach verlorenen Antworten verwenden
+dieselbe ID und Revision. Konkurrierende Änderungen werden abgewiesen.
+
+Direkter Versand erhält ein echtes Rückgängig-Fenster von acht Sekunden; erst
+danach darf der Worker senden. „Später senden“ bleibt optional. Der Entwurf im
+Papierkorb behält Text und Anhänge und lässt sich wiederherstellen. Bereits
+begonnener oder unklarer Versand wird nicht automatisch erneut ausgelöst.
+
+Lumen ist zuschaltbar. Beim Schreiben liest der normale Assistant-Auftrag die
+aktuell gespeicherte Entwurfsfassung; laufende Eingaben werden davor gespeichert.
+Bcc-Adressen gehen nicht in diesen Gesprächskontext. Ein Ergebnis wird erst mit
+„In Nachricht übernehmen“ in den Editor kopiert. Es sendet keine Mail. Beim
+Lesen öffnet „Als Antwort bearbeiten“ denselben Inline-Editor. Kurzanalysen bleiben
+rechts unter „Frühere Kurzanalysen“ erhalten. Serverbestätigung bedeutet Annahme
+durch den Mailserver, keine bestätigte Zustellung beim Empfänger.
 
 ## Mailkonto einrichten
 
@@ -105,7 +126,7 @@ Benachrichtigungen arbeiten in begrenzten Batches und behalten ihren Fortschritt
 
 Antworten, Allen antworten und Weiterleiten erstellen einen bearbeitbaren Entwurf.
 CC/BCC, Signatur, lokale Anhänge und bewusst ausgewählte Originalanhänge erscheinen
-in der Versandprüfung. Speichern versendet nichts. Die persönliche Freigabe bindet
+direkt im Editor. Automatisches Speichern versendet nichts. Die persönliche Freigabe bindet
 die angezeigte Entwurfsversion, Anhänge, das Konto und die aktuelle Gerätefreigabe.
 Sofortiger und geplanter Versand laufen über die vorhandene Hintergrundwarteschlange.
 Ein wartender Versand lässt sich bis zum Sendebeginn aufheben.
@@ -116,8 +137,8 @@ verbindlich. Eine bekannte Ablehnung vor DATA führt zur erneuten Prüfung; ein
 Verbindungsabbruch nach möglichem Sendebeginn bleibt unklar und wird niemals
 automatisch erneut gesendet. „Vom Mailserver angenommen“ bestätigt keine Zustellung.
 Der Versandverlauf in Inbox ist unabhängig vom Gesendet-Ordner des Anbieters.
-Gesendete Anhänge bleiben als private Kopien gespeichert; das Verwerfen eines
-offenen Entwurfs gibt dessen Anhangspeicher über die bestehende GC frei.
+Gesendete Anhänge bleiben als private Kopien gespeichert. Entwürfe im Papierkorb
+behalten Text und Anhänge und können wiederhergestellt werden.
 
 ## Nachricht und Anhänge
 

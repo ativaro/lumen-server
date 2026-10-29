@@ -57,6 +57,8 @@ def test_attachment_private_store_versioned_approval_and_exact_stream(inbox_targ
     monkeypatch.setattr(mail_transport, "send", lambda *a: sent.append(a))
     response = owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2})
     assert response.json()["state"] == "queued" and not sent
+    with connection(user["id"]) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (row["id"],))
     inbox_processing.process()
     assert len(sent) == 1 and sent[0][2]["_attachments"][0]["name"] == "proof.bin"
     assert owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2}).status_code == 409

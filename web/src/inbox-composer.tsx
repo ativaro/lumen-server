@@ -1,0 +1,126 @@
+import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { ArrowLeft, Check, ChevronDown, Clock, Download, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
+import { api, csrf } from "./api";
+import { tr } from "./i18n";
+import type { InboxAccount } from "./inbox-accounts";
+
+const MailText=lazy(()=>import("./mail-text").then(module=>({default:module.MailText})));
+export type MailDraft={id:string;revision:number;account_id:string;recipients:string[];cc:string[];bcc:string[];
+  subject:string;body:string;body_html?:string|null;recipient_text?:{to:string;cc:string;bcc:string}|null;
+  source_id?:string|null;sender_name?:string;attachments?:{id:string;name:string;size:number}[];
+  state?:string;scheduled_at?:string|null;detail?:string;};
+export type ComposeIntent=Partial<MailDraft>&{token:string;mode?:"reply"|"reply_all"|"forward";source_attachments?:{id:number;name:string;size:number}[]};
+export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)=>void};
+export const draftStatus:Record<string,string>={pending:"Entwurf",queued:"Wird gesendet …",scheduled:"Geplant",sending:"Wird gesendet …",accepted:"Vom Mailserver angenommen",uncertain:"Versand unklar – im Postfach prüfen",declined:"Im Papierkorb"};
+function formOf(draft:ComposeIntent,accounts:InboxAccount[]){
+  const account=draft.account_id||accounts[0]?.id||"";
+  return {id:draft.id||crypto.randomUUID(),account_id:account,toText:draft.recipient_text?.to??draft.recipients?.join(", ")??"",
+    ccText:draft.recipient_text?.cc??draft.cc?.join(", ")??"",bccText:draft.recipient_text?.bcc??draft.bcc?.join(", ")??"",
+    subject:draft.subject||"",body:draft.body??accounts.find(a=>a.id===account)?.preferences.signature??"",body_html:draft.body_html||null,source_id:draft.source_id||null};
+}
+type Form=ReturnType<typeof formOf>;
+function payload(value:Form){return{id:value.id,account_id:value.account_id,recipients:[],cc:[],bcc:[],subject:value.subject,body:value.body,body_html:value.body_html,
+  source_id:value.source_id,recipient_text:{to:value.toText,cc:value.ccText,bcc:value.bccText}};}
+
+export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,onSaved,onClose,controller}:{
+  initial:ComposeIntent;accounts:InboxAccount[];canCreate:boolean;inline?:boolean;onDirty:(dirty:boolean)=>void;
+  onSaved?:(draft:MailDraft)=>void;onClose:()=>void;controller?:MutableRefObject<MailComposerHandle|null>;
+}){
+  const [form,setForm]=useState(()=>formOf(initial,accounts)),[draft,setDraft]=useState<MailDraft|null>(()=>initial.revision?initial as MailDraft:null);
+  const formRef=useRef(form);formRef.current=form;
+  const server=useRef(draft),first=useRef<ReturnType<typeof payload>|null>(null),savedHash=useRef(initial.revision?JSON.stringify(payload(form)):"");
+  const retry=useRef<{value:ReturnType<typeof payload>;revision:number}|null>(null);
+  const inFlight=useRef<Promise<MailDraft>|null>(null),alive=useRef(true),acting=useRef(false);
+  const callbacks=useRef({onDirty,onSaved,onClose});callbacks.current={onDirty,onSaved,onClose};
+  const [saving,setSaving]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false);
+  const [details,setDetails]=useState(!inline),[cc,setCc]=useState(!!form.ccText),[bcc,setBcc]=useState(!!form.bccText),[at,setAt]=useState("");
+  const [queue,setQueue]=useState<{id:string;file:File}[]>([]),[uploading,setUploading]=useState(false),[forwarded,setForwarded]=useState<Set<number>>(new Set());
+  const picker=useRef<HTMLInputElement>(null),abort=useRef<AbortController|null>(null),imports=useRef(new Map<number,string>()),sendIntent=useRef<{revision:number;send_at:string|null}|null>(null);
+  const state=draft?.state||"pending",editing=state==="pending",hash=JSON.stringify(payload(form));
+  function update(change:Partial<Form>){const next={...formRef.current,...change};formRef.current=next;setForm(next);}
+  function accept(value:MailDraft){server.current=value;if(alive.current){setDraft(value);callbacks.current.onSaved?.(value);}return value;}
+  async function persist():Promise<MailDraft>{
+    if(inFlight.current)return inFlight.current;
+    const snapshot=payload(formRef.current),signature=JSON.stringify(snapshot);
+    if(!retry.current&&server.current&&savedHash.current===signature)return server.current;
+    if(!server.current)first.current ||= snapshot;
+    const submitted=retry.current?.value||(server.current?snapshot:first.current!);
+    setSaving(true);
+    const operation=(async()=>{
+      const previous=server.current;
+      if(previous)retry.current ||= {value:submitted,revision:previous.revision};
+      const value=await api<MailDraft>("/inbox/drafts"+(previous?"/"+previous.id:""),{...submitted,revision:retry.current?.revision||previous?.revision||0},previous?"PUT":"POST");
+      savedHash.current=JSON.stringify(submitted);first.current=null;retry.current=null;accept(value);if(alive.current)setError("");return value;
+    })();inFlight.current=operation;
+    try{return await operation;}finally{inFlight.current=null;if(alive.current)setSaving(false);}
+  }
+  async function flush(){
+    if(inFlight.current)await inFlight.current;
+    let value=await persist();
+    if(savedHash.current!==JSON.stringify(payload(formRef.current)))value=await persist();
+    return value;
+  }
+  if(controller)controller.current={flush,apply:body=>{if(editing&&!acting.current)update({body,body_html:null});}};
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;abort.current?.abort();if(controller)controller.current=null;callbacks.current.onDirty(false);};},[]);
+  useEffect(()=>{callbacks.current.onDirty(editing&&(hash!==savedHash.current||saving||busy||!!queue.length));},[hash,saving,busy,draft?.revision,editing,queue.length]);
+  useEffect(()=>{
+    if(!canCreate||!editing||busy)return;
+    const timer=setTimeout(()=>{void persist().catch(e=>{if(alive.current)setError((e as Error).message);});},server.current?750:0);
+    return()=>clearTimeout(timer);
+  },[hash,canCreate,editing,busy,draft?.revision]);
+  useEffect(()=>{
+    if(!draft||!["queued","sending"].includes(state))return;
+    const c=new AbortController();let pending=false;
+    const timer=setInterval(()=>{if(pending||document.hidden)return;pending=true;void api<MailDraft>("/inbox/drafts/"+draft.id,undefined,undefined,c.signal)
+      .then(value=>{if(!c.signal.aborted&&!acting.current)accept(value);}).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{pending=false;});},1000);
+    return()=>{c.abort();clearInterval(timer);};
+  },[draft?.id,state]);
+  async function act(fn:()=>Promise<void>){if(acting.current)return;acting.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}finally{acting.current=false;if(alive.current)setBusy(false);}}
+  async function send(sendAt:string|null){
+    if(queue.length)throw Error(tr("Warte, bis alle Anhänge übertragen sind."));
+    if(!formRef.current.toText.trim()||!formRef.current.subject.trim()||!formRef.current.body.trim())throw Error(tr("Empfänger, Betreff und Nachricht vor dem Senden ergänzen."));
+    const value=await flush();
+    sendIntent.current ||= {revision:value.revision,send_at:sendAt};
+    const request=sendIntent.current;
+    try{accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/approve",request));sendIntent.current=null;}
+    catch(e){const latest=await api<MailDraft>("/inbox/drafts/"+value.id);accept(latest);sendIntent.current=null;throw e;}
+  }
+  async function attach(items=queue){
+    const c=new AbortController();abort.current=c;setUploading(true);
+    try{let value=await flush();for(const item of items){
+      const response=await fetch("/api/inbox/drafts/"+value.id+"/attachments/"+item.id+"?"+new URLSearchParams({revision:String(value.revision),name:item.file.name,size:String(item.file.size)}),{
+        method:"POST",headers:{"Content-Type":"application/octet-stream",...(csrf?{"X-Lumen-CSRF":csrf}:{})},body:item.file,signal:c.signal});
+      const data=await response.json();if(!response.ok)throw Error(typeof data.detail==="string"?data.detail:tr("Anhang konnte nicht gespeichert werden."));value=accept(data);setQueue(old=>old.filter(v=>v.id!==item.id));
+    }}catch(e){if(c.signal.aborted)throw Error(tr("Upload unterbrochen. Bereits gespeicherte Anhänge bleiben erhalten."));throw e;}finally{abort.current=null;setUploading(false);}
+  }
+  const blocked=busy||!canCreate,title=inline?tr(initial.mode==="forward"?"Weiterleiten":"Antworten"):tr("Neue Nachricht");
+  const sender=accounts.find(a=>a.id===form.account_id);
+  const saved=!!draft&&savedHash.current===hash&&!saving;
+  const sendControls=<div className="li-compose-send"><button type="button" className="primary" disabled={blocked||!ready||!form.toText.trim()||!form.subject.trim()||!form.body.trim()||!!queue.length} onClick={()=>void act(()=>send(null))}><Send size={17}/>{tr("Senden")}</button><details><summary aria-label={tr("Später senden")}><ChevronDown size={17}/></summary><div className="li-compose-menu"><strong>{tr("Später senden")}</strong><button type="button" disabled={blocked} onClick={()=>void act(async()=>{const date=new Date();date.setDate(date.getDate()+1);date.setHours(9,0,0,0);await send(date.toISOString());})}>{tr("Morgen, 09:00")}</button><label>{tr("Zeitpunkt wählen")}<input type="datetime-local" value={at} onChange={e=>setAt(e.target.value)}/></label><button type="button" disabled={blocked||!at} onClick={()=>void act(()=>send(new Date(at).toISOString()))}>{tr("Für diesen Zeitpunkt planen")}</button></div></details></div>;
+  return <section className={"li-compose"+(inline?" li-compose-inline":" li-compose-focus")} aria-label={tr("Nachricht schreiben")}>
+    {!inline&&<header className="li-pagehead"><div><h2>{title}</h2></div>{editing&&sendControls}</header>}
+    {error&&<div className="li-compose-error" role="alert"><p>{error}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
+    {editing?<><header className="li-compose-head"><div>{inline&&<><Reply size={17}/><span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></>}</div><span className="li-compose-saved" role="status">{saved&&<Check size={14}/>} {tr(saving?"Speichert …":saved?"Entwurf gespeichert":"Noch nicht gespeichert")}</span><button type="button" disabled={blocked||!!queue.length} aria-label={tr("Schließen und als Entwurf behalten")} onClick={()=>void act(async()=>{await flush();callbacks.current.onClose();})}><X size={17}/></button></header>
+      <fieldset disabled={blocked}><div className="li-compose-fields">
+        {details&&(accounts.length>1?<label><span>{tr("Von")}</span><select value={form.account_id} onChange={e=>update({account_id:e.target.value})}>{accounts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>:<p className="li-compose-from">{tr("Von")} <span>{sender?.address}</span></p>)}
+        <div className="li-compose-to"><label><span>{tr("An")}</span><input autoComplete="off" aria-label={tr("Empfänger")} placeholder={tr("Name oder E-Mail")} maxLength={25500} value={form.toText} onChange={e=>update({toText:e.target.value})}/></label><button type="button" aria-expanded={cc} onClick={()=>setCc(v=>!v)}>Cc</button><button type="button" aria-expanded={bcc} onClick={()=>setBcc(v=>!v)}>Bcc</button></div>
+        {(cc||!!form.ccText)&&<label><span>Cc</span><input aria-label="Cc" maxLength={25500} value={form.ccText} onChange={e=>update({ccText:e.target.value})}/></label>}
+        {(bcc||!!form.bccText)&&<label><span>Bcc</span><input aria-label="Bcc" maxLength={25500} value={form.bccText} onChange={e=>update({bccText:e.target.value})}/></label>}
+        {details&&<label className="li-compose-subject"><span>{tr("Betreff")}</span><input aria-label={tr("Betreff")} placeholder={tr("Betreff")} maxLength={200} value={form.subject} onChange={e=>update({subject:e.target.value})}/></label>}
+      </div>
+      <Suspense fallback={<p role="status">{tr("Nachricht wird geladen …")}</p>}><MailText html={form.body_html} text={form.body} readOnly={blocked} onReady={()=>setReady(true)} onChange={update}>
+        <button type="button" disabled={blocked||!!queue.length} onClick={()=>picker.current?.click()}><Paperclip size={17}/>{tr("Anhängen")}</button>
+      </MailText></Suspense>
+      <input hidden ref={picker} type="file" multiple aria-label={tr("Anhänge auswählen")} onChange={e=>{const files=Array.from(e.target.files||[]).map(file=>({id:crypto.randomUUID(),file}));e.target.value="";setQueue(files);if(files.length)void act(()=>attach(files));}}/>
+      {!!initial.source_attachments?.length&&<details className="li-compose-source-files"><summary>{tr("Anhänge der Originalmail")}</summary>{initial.source_attachments.map(file=><button type="button" key={file.id} disabled={busy||forwarded.has(file.id)} onClick={()=>void act(async()=>{const value=await flush();let operation=imports.current.get(file.id);if(!operation){operation=crypto.randomUUID();imports.current.set(file.id,operation);}accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/source-attachments/"+file.id,{revision:value.revision,source_id:value.source_id,operation_id:operation}));setForwarded(old=>new Set([...old,file.id]));})}>{file.name} · {tr(forwarded.has(file.id)?"Übernommen":"Anhang übernehmen")}</button>)}</details>}
+      {!!draft?.attachments?.length&&<div className="li-compose-files">{draft.attachments.map(file=><span key={file.id}><a href={"/api/inbox/drafts/"+draft.id+"/attachments/"+file.id} download><Download size={14}/>{file.name}</a><button type="button" aria-label={tr("Anhang entfernen")+": "+file.name} disabled={busy} onClick={()=>void act(async()=>{const value=await flush();accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/attachments/"+file.id+"?revision="+value.revision,undefined,"DELETE"));})}><X size={14}/></button></span>)}</div>}
+      {!!queue.length&&<p className="li-notice">{tr(uploading?"Anhänge werden hochgeladen …":"Anhänge noch nicht übertragen")}{!uploading&&<button type="button" disabled={busy} onClick={()=>void act(()=>attach())}>{tr("Übertragung erneut versuchen")}</button>}</p>}
+      </fieldset>
+      <footer className="li-compose-footer">{inline&&sendControls}<span>{tr("Nicht gesendet? Bleibt als Entwurf.")}</span>{uploading?<button type="button" onClick={()=>abort.current?.abort()}>{tr("Hochladen abbrechen")}</button>:<button type="button" disabled={blocked} aria-label={tr("Entwurf in den Papierkorb")} onClick={()=>void act(async()=>{const value=await flush();accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/decline",{revision:value.revision}));})}><Trash2 size={17}/></button>}</footer>
+    </>:<div className="li-compose-result" role="status"><h3>{tr(draftStatus[state]||state)}</h3><p>{draft?.recipients.join(", ")} · {draft?.subject}</p>{draft?.detail&&<p>{tr(draft.detail)}</p>}
+      {state==="scheduled"&&draft?.scheduled_at&&<p><Clock size={16}/> {new Date(draft.scheduled_at).toLocaleString()}</p>}
+      {["queued","scheduled","declined"].includes(state)&&<button disabled={busy||!canCreate} onClick={()=>void act(async()=>{const value=await api<MailDraft>("/inbox/drafts/"+draft!.id+(state==="declined"?"/restore":"/cancel"),{revision:draft!.revision});sendIntent.current=null;accept(value);})}>{tr(state==="declined"?"Wiederherstellen":state==="queued"?"Rückgängig":"Zurück zum Entwurf")}</button>}
+      <button disabled={busy} onClick={()=>callbacks.current.onClose()}><ArrowLeft size={16}/>{tr(inline?"Zur Nachricht":"Zur Post")}</button>
+    </div>}
+  </section>;
+}

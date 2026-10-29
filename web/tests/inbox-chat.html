@@ -15,7 +15,8 @@ document.body.classList.add('panorama');
 if(params.has('mobile'))document.body.classList.add('mobile-app');
 const message={reference_id:id,reference_revision:1,account_id:account,folder:'INBOX',uid:1,validity:'1',subject:'Freigabe für das Empfangsmöbel',sender:'Lea Muster <lea@nordlicht.example>',to:'alex@example.test',sent:'2026-10-29T09:00:00Z',body:'Hallo Alex,\n\nanbei die überarbeitete Offerte. Bitte prüfe Variante A bis Freitag. Für Rückfragen habe ich morgen um 14 Uhr Zeit.\n\nHerzliche Grüße\nLea',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,unread:false,attachments:[],external_images:[]};
 const accounts=[{id:account,title:'Privat',address:'alex@example.test',preferences:{archive_folder:'Archive',trash_folder:'Trash',sent_folder:'Sent',signature:''}}];
-const requests=[],tasks=[],drafts=new Map();let reads=0;
+const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false;
+const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 window.fetch=async(url,options={})=>{
  const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=options.body?JSON.parse(options.body):null;
@@ -30,9 +31,9 @@ window.fetch=async(url,options={})=>{
  if(path.endsWith('/handoff'))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+body.project_id,mode:body.target==='project'?'link':'copy'});
  if(path==='/api/inbox/projects')return response([{id,revision:1,title:'Empfangsbereich'},{id:account,revision:3,title:'Jahresplanung'}]);
  if(path==='/api/inbox/chat/tools')return response([{id,revision:2,title:'Fristen prüfen',description:'Offene Fristen im Inhalt finden.'}]);
- if(path==='/api/inbox/chat'&&method==='GET')return response(tasks.at(-1)||null);
+ if(path==='/api/inbox/chat'&&method==='GET'){const q=new URL(url,location.origin).searchParams;return response(tasks.filter(t=>t.scope===q.get('area')+':'+q.get('resource')).at(-1)||null);}
  if(path==='/api/inbox/chat'&&method==='POST'){
-  reads=0;const task={id:crypto.randomUUID(),conversation_id:tasks[0]?.id||null,parent_id:body.parent_id,kind:'assistant',state:'running',revision:1,prompt:body.prompt,result:null,created:'2026-10-29T09:01:00Z',can_write:true,attachments:[]};task.conversation_id ||= task.id;tasks.push(task);return response(task);
+  reads=0;const task={id:crypto.randomUUID(),conversation_id:tasks[0]?.id||null,parent_id:body.parent_id,kind:'assistant',state:'running',revision:1,prompt:body.prompt,result:null,created:'2026-10-29T09:01:00Z',can_write:true,attachments:[],scope:body.area+':'+body.resource};task.conversation_id ||= task.id;tasks.push(task);return response(task);
  }
  if(path.startsWith('/api/tasks/')){
   if(path.endsWith('/history'))return response(tasks.slice(0,-1));
@@ -42,8 +43,18 @@ window.fetch=async(url,options={})=>{
  }
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/save$/))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+id,project_id:body.project_id,revision:1});
  if(path.match(/^\/api\/inbox\/chat\/[^/]+\/undo$/))return response({ok:true});
- if(path==='/api/inbox/drafts'&&method==='POST'){const value={...body,revision:1,state:'pending'};drafts.set(body.id,value);return response(value);}
- if(path.startsWith('/api/inbox/drafts/')){const draft=drafts.get(path.split('/')[4]);if(path.endsWith('/approve'))return response({...draft,state:'queued',revision:draft.revision+1});const value={...body,revision:body.revision+1,state:'pending'};drafts.set(body.id,value);return response(value);}
+ if(path==='/api/inbox/drafts'&&method==='GET')return response([...drafts.values()]);
+ if(path==='/api/inbox/drafts'&&method==='POST'){
+  if(params.has('slow'))await new Promise(resolve=>setTimeout(resolve,1800));
+  const value=drafts.get(body.id)||{...canonical(body),revision:1,state:'pending'};drafts.set(body.id,value);return response(value);
+ }
+ if(path.startsWith('/api/inbox/drafts/')){
+  const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET')return response(draft);
+  if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1};drafts.set(key,value);return response(value);}
+  if(path.endsWith('/decline')||path.endsWith('/restore')||path.endsWith('/cancel')){const value={...draft,state:path.endsWith('/decline')?'declined':'pending',revision:draft.revision+1};drafts.set(key,value);return response(value);}
+  if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}
+  const value={...draft,...canonical(body),revision:draft.revision+1,state:'pending'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
+ }
  if(path==='/api/inbox/contacts')return response({items:[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'',note:'',favorite:false}],next:null});
  if(path==='/api/inbox/tasks')return response({items:[],next:null});
  if(path==='/api/calendar/local'||path==='/api/calendar/proposals'||path==='/api/calendar/accounts'||path==='/api/inbox/targets'||path==='/api/inbox/rules')return response([]);

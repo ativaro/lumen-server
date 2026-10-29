@@ -69,6 +69,8 @@ def test_mail_account_read_and_exact_approval_without_admin_or_other_users(
     assert client.post(path, json={"revision": 1}).json()["state"] == "queued" and not sent
     from server.inbox_processing import process
 
+    with connection(user["id"]) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body["id"],))
     process()
     assert len(sent) == 1
     assert sent[0][2]["body"] == body["body"]

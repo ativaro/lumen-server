@@ -83,7 +83,7 @@ def public_task(row):
         from urllib.parse import urlencode
         from .desktop_app_session import origin
         scope = inbox["scope"]
-        query = {"app": "inbox", "mail": scope["resource"]} if scope["area"] == "mail" and scope["resource"] else {"app": "inbox", "area": scope["area"]}
+        query = {"app": "inbox", {"mail": "mail", "drafts": "draft"}[scope["area"]]: scope["resource"]} if scope["area"] in ("mail", "drafts") and scope["resource"] else {"app": "inbox", "area": scope["area"]}
         result["inbox_context"] = dict(title=inbox["title"], url=origin()+"/?"+urlencode(query))
         # Internal copies are inherited server-side; existing clients keep their source contract.
         result["attachments"] = [ref for ref in row["attachments"] if ref["kind"] != "inbox"]

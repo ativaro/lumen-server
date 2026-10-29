@@ -30,6 +30,10 @@ def test_edit_review_cas_cc_bcc_and_once_only_send(monkeypatch, tmp_path, isolat
     assert foreign.put(path, json={**body, "revision": 2}).status_code == 404
     assert owner.post(path + "/approve", json={"revision": 2}).json()["state"] == "queued"
     from server.inbox_processing import process
+    from server.db import connection
+
+    with connection(user['id']) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body['id'],))
 
     process()
     assert sent[0][2]["cc"] == ["b@example.test"] and sent[0][2]["bcc"] == ["c@example.test"]

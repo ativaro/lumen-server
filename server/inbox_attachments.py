@@ -254,12 +254,3 @@ def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
             "X-Content-Type-Options": "nosniff",
         },
     )
-
-
-def discard(db, identity):
-    rows = db.execute(
-        "UPDATE inbox_draft_attachments SET removed=true WHERE draft_id=%s AND NOT removed RETURNING target_id,object_key",
-        (identity,),
-    ).fetchall()
-    for row in rows:
-        storage._register_publication(db, row["target_id"], row["object_key"])

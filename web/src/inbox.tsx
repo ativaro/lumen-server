@@ -12,7 +12,8 @@ import { InboxRules } from "./inbox-rules";
 import { InboxPreferences } from "./inbox-preferences";
 import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
 import { InboxMail, type InboxMessage } from "./inbox-mail";
-import { InboxDrafts, type ComposeIntent } from "./inbox-drafts";
+import { InboxDrafts } from "./inbox-drafts";
+import type { ComposeIntent, MailDraft, MailComposerHandle } from "./inbox-composer";
 import { InboxChat, type InboxScope } from "./inbox-chat";
 import "./inbox.css";
 
@@ -40,11 +41,12 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
       if(!c.signal.aborted){resolvedRef.current=mailRef;setAccount(m.account_id);setArea("mail");setBox("inbox");setMessageRef(mailRef);}
     }).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();
   },[mailRef]);
-  function selectedMessage(id:string|null){resolvedRef.current=id;onNavigate?.(id?{id,kind:"inbox_message"}:null);}
+  function selectedMessage(id:string|null){resolvedRef.current=id;setMessageRef(id);onNavigate?.(id?{id,kind:"inbox_message"}:null);}
   const [accounts, setAccounts] = useState<InboxAccount[]>([]), [account, setAccount] = useState("");
   const [area, setArea] = useState(() => {const value=new URLSearchParams(location.search).get("area");return ["calendar","tasks","contacts","rules","accounts","preferences"].includes(value||"")?value!:"mail";}), [box, setBox] = useState("inbox");
   const [chatDirty,setChatDirty]=useState(false),[context,setContext]=useState<InboxScope|null>(null),[pane,setPane]=useState("Inhalt"),[chatOpen,setChatOpen]=useState(false);
-  const [intent, setIntent] = useState<ComposeIntent | null>(null);
+  const [intent, setIntent] = useState<ComposeIntent | null>(null),[composeDraft,setComposeDraft]=useState<MailDraft|null>(null);
+  const composerController=useRef<MailComposerHandle|null>(null);
   const [material, setMaterial] = useState<{kind:"task"|"event";message:InboxMessage}|null>(null);
   const [sectionDirty, setSectionDirty] = useState(false), [mailBusy, setMailBusy] = useState(false), [detail, setDetail] = useState(false), [error, setError] = useState("");
   const dirty = sectionDirty || chatDirty;
@@ -60,10 +62,21 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
   useEffect(() => { void refresh().catch(e => setError(e.message)); }, []);
   function compose(values: Partial<ComposeIntent> = {}) {
     if (!accounts.length) { setArea("accounts"); return; }
-    setIntent({ ...values, token: crypto.randomUUID() }); setArea("mail"); setBox("drafts"); setDetail(true);
+    const next={...values,id:values.id||crypto.randomUUID(),account_id:values.account_id||account,token:crypto.randomUUID()};
+    const show=(reference?:InboxMessage)=>{
+      setIntent(next);setComposeDraft(values.revision?values as MailDraft:null);setArea("mail");setDetail(true);
+      if(reference){setAccount(reference.account_id);setBox("inbox");setMessageRef(reference.reference_id);resolvedRef.current=reference.reference_id;onNavigate?.({id:reference.reference_id,kind:"inbox_message"});}
+      else{setBox("drafts");onNavigate?.({id:next.id,kind:"inbox_draft"});}
+    };
+    if(values.source_id)void api<InboxMessage>("/inbox/messages/"+values.source_id+"/reference").then(show).catch(()=>show());
+    else show();
   }
-  const drafting = !!intent || ["drafts", "scheduled", "outbox"].includes(box) || (box === "sent" && !accounts.find(a => a.id === account)?.preferences.sent_folder);
-  const chatAvailable=area!=="mail"||(!drafting&&detail);
+  function closeCompose(){setIntent(null);setComposeDraft(null);if(box==="drafts"){selectedMessage(null);setBox("inbox");}setSectionDirty(false);}
+  const draftRef=route?.kind==="inbox_draft"?route.id:null;
+  useEffect(()=>{if(!draftRef||intent?.id===draftRef)return;const c=new AbortController();void api<MailDraft>("/inbox/drafts/"+draftRef,undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)compose(value);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[draftRef,accounts.length]);
+  const drafting = (!!intent&&box==="drafts") || ["drafts", "scheduled", "outbox"].includes(box) || (box === "sent" && !accounts.find(a => a.id === account)?.preferences.sent_folder);
+  const ownChat=area!=="mail"||drafting;
+  const chatAvailable=area!=="mail"||(drafting?!!composeDraft:detail);
   function closeChat(){setChatOpen(false);chatToggle.current?.focus({preventScroll:true});}
   return <div className="inbox-app" data-view={area} data-detail={detail}>
     <header className="li-header"><AppIcon name="inbox" size={32}/><h1>Lumen Inbox</h1><button ref={chatToggle} className="li-chat-toggle" disabled={!chatAvailable} aria-expanded={chatOpen&&chatAvailable} aria-controls="inbox-lumen-chat" onClick={()=>{setChatOpen(v=>!v);setPane("Lumen");}}><LumenHalo/>{tr(chatOpen&&chatAvailable?"Lumen ausblenden":"Mit Lumen")}</button></header>
@@ -74,25 +87,25 @@ export function Inbox({ canCreate, admin, onDirty, embedded = false, initial, on
         { id:"tasks", label:"Aufgaben", icon:ListTodo }, { id:"contacts", label:"Kontakte", icon:ContactRound },
         { id:"rules", label:"Regeln", icon:ListFilter }, { id:"accounts", label:"Konten", icon:AtSign },
         { id:"preferences", label:"Einstellungen", icon:Settings2 },
-      ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setArea(id); setMaterial(null);setMessageRef(null);selectedMessage(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
+      ].map(({ id, label, icon:Icon }) => <button key={id} disabled={dirty || mailBusy} aria-pressed={area===id} onClick={() => { setIntent(null);setComposeDraft(null);setArea(id); setMaterial(null);setMessageRef(null);selectedMessage(null); }}><Icon size={17}/>{tr(label)}</button>)}</div>
       {area==="mail" && <div className="li-mailboxes"><label>{tr("Mailkonto")}<select value={account} disabled={dirty || mailBusy} onChange={e => {setMessageRef(null);setAccount(e.target.value);}}><option value="">{tr("Konto auswählen")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
-        <label className="li-mailbox-select">{tr("Postansicht")}<select value={box} disabled={dirty || mailBusy} onChange={e=>{setIntent(null);setMessageRef(null);setBox(e.target.value);}}>{mailViews.map(({id,label})=><option key={id} value={id}>{tr(label)}</option>)}</select></label>
-        {mailViews.map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null); setMessageRef(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
+        <label className="li-mailbox-select">{tr("Postansicht")}<select value={box} disabled={dirty || mailBusy} onChange={e=>{setIntent(null);setComposeDraft(null);selectedMessage(null);setBox(e.target.value);}}>{mailViews.map(({id,label})=><option key={id} value={id}>{tr(label)}</option>)}</select></label>
+        {mailViews.map(({id,label,icon:Icon}) => <button key={id} disabled={dirty || mailBusy} aria-pressed={box===id} onClick={() => { setIntent(null);setComposeDraft(null);selectedMessage(null); setBox(id); }}><Icon size={16}/>{tr(label)}</button>)}
       </div>}
     </nav><section className="li-stage">
-      {area!=="mail"&&chatOpen&&<div className="li-chat-pane-switch"><button aria-pressed={pane==="Inhalt"} onClick={()=>setPane("Inhalt")}>{tr("Inhalt")}</button><button aria-pressed={pane==="Lumen"} onClick={()=>setPane("Lumen")}>Lumen</button></div>}
-      <div className={area!=="mail"?"li-with-chat":""} data-pane={chatOpen?pane:"Inhalt"} data-chat-open={chatOpen}><fieldset className="li-area-content" disabled={area!=="mail"&&chatDirty}>
+      {ownChat&&chatOpen&&<div className="li-chat-pane-switch"><button aria-pressed={pane==="Inhalt"} onClick={()=>setPane("Inhalt")}>{tr("Inhalt")}</button><button aria-pressed={pane==="Lumen"} onClick={()=>setPane("Lumen")}>Lumen</button></div>}
+      <div className={ownChat?"li-with-chat":""} data-pane={chatOpen?pane:"Inhalt"} data-chat-open={chatOpen}><fieldset className="li-area-content" disabled={ownChat&&chatDirty}>
       {error && <p role="alert" className="error">{error}</p>}
       {area==="mail" && (drafting
-        ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={() => setIntent(null)}/>
-        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setChatDirty} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
+        ? <InboxDrafts key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate&&!chatDirty} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={closeCompose} onCompose={compose} onSaved={setComposeDraft} controller={composerController}/>
+        : <InboxMail key={account} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setSectionDirty} intent={intent} accounts={accounts} closeIntent={closeCompose} onSaved={setComposeDraft} controller={composerController} onMaterial={(kind,message)=>{setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
       {area==="calendar" && <CalendarView initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <InboxRules accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
-      </fieldset>{area!=="mail"&&<InboxChat key={area+":"+(context?.area===area?context.resource||"":"")} scope={context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty}/>}</div>
+      </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>
     </section></div>
   </div>;
 }

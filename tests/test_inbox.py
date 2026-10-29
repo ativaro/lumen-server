@@ -128,6 +128,8 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(lambda _: owner.post(path, json={"revision": 1}).status_code, range(2)))
     assert sorted(statuses) == [200, 409] and not sent
+    with connection(user["id"]) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (body["id"],))
     inbox_processing.process()
     assert len(sent) == 1
     assert sent[0][2]["body"] == "Exact body"
@@ -140,6 +142,8 @@ def test_exact_draft_single_approval_uncertain_no_replay(monkeypatch, tmp_path):
     second = owner.post("/api/inbox/drafts", json={**body, "id": str(uuid4())}).json()
     result = owner.post("/api/inbox/drafts/" + second["id"] + "/approve", json={"revision": 1})
     assert result.json()["state"] == "queued" and SECRET not in result.text
+    with connection(user["id"]) as db:
+        db.execute("UPDATE mail_drafts SET scheduled_at=now()-interval '1 second' WHERE id=%s", (second["id"],))
     inbox_processing.process()
     latest = owner.get("/api/inbox/drafts").json()
     assert next(row for row in latest if row["id"] == second["id"])["state"] == "uncertain"

@@ -1,6 +1,6 @@
 """Editable private drafts; explicit approval always binds the displayed revision."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import time
 from psycopg.errors import InsufficientPrivilege
 from email.utils import getaddresses
@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -23,6 +23,13 @@ DETAIL_FIELDS = ("cc", "bcc", "source_id", "in_reply_to", "references", "sender_
 MESSAGE_ID = re.compile(r"<[^\s<>\x00-\x1f]{1,900}>")
 
 
+class RecipientText(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    to: str = Field(default='', max_length=25500)
+    cc: str = Field(default='', max_length=25500)
+    bcc: str = Field(default='', max_length=25500)
+
+
 class Draft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
@@ -32,11 +39,31 @@ class Draft(BaseModel):
     bcc: list[str] = Field(default_factory=list, max_length=100)
     subject: str = Field(default="", max_length=200)
     body: str = Field(default="", max_length=60000)
+    body_html: str | None = Field(default=None, max_length=180000)
+    recipient_text: RecipientText | None = None
+    _recipients_valid: bool = PrivateAttr(default=True)
     source_id: UUID | None = None
     revision: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def valid(self):
+        if self.recipient_text is not None:
+            for key, name in (('to', 'recipients'), ('cc', 'cc'), ('bcc', 'bcc')):
+                raw = getattr(self.recipient_text, key)
+                addresses = []
+                for _, address in (getaddresses([raw.replace(';', ',').replace('\n', ',')]) if raw.strip() else []):
+                    try:
+                        email_address(address)
+                    except ValueError:
+                        self._recipients_valid = False
+                    else:
+                        addresses.append(address)
+                if raw.strip() and not addresses:
+                    self._recipients_valid = False
+                setattr(self, name, addresses)
+        if self.body_html is not None:
+            from .mail_document import document
+            self.body_html, self.body = document(self.body_html)
         for value in self.recipients + self.cc + self.bcc:
             email_address(value)
         if len(self.recipients + self.cc + self.bcc) > 100:
@@ -87,7 +114,8 @@ def public(row, include_body=True):
         "source_id": row["details"].get("source_id"),
         "attachments": row["details"].get("attachments", []),
         "sender_name": row["details"].get("sender_name", ""),
-    }
+    } | ({"body_html": row["details"].get("body_html"),
+          "recipient_text": row['details'].get('recipient_text')} if include_body else {})
 
 
 def record(db, identity):
@@ -116,13 +144,15 @@ def save(body, user, update=False):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
         old = db.execute("SELECT * FROM mail_drafts WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
         submitted = {k: getattr(body, k) for k in ("account_id", "recipients", "subject", "body")}
-        if old and not update:
+        if old and (not update or (old["state"] == "pending" and old["revision"] == body.revision + 1)):
             if any(old[k] != value for k, value in submitted.items()) or any(
                 old["details"].get(k, [] if k in ("cc", "bcc") else None) != value
                 for k, value in (
                     ("cc", body.cc),
                     ("bcc", body.bcc),
                     ("source_id", str(body.source_id) if body.source_id else None),
+                    ("body_html", body.body_html),
+                    ("recipient_text", body.recipient_text.model_dump() if body.recipient_text else None),
                 )
             ):
                 raise HTTPException(409, "Diese Entwurfs-ID wurde bereits anders verwendet.")
@@ -134,20 +164,26 @@ def save(body, user, update=False):
                 raise HTTPException(
                     409, "Entwurf inzwischen geändert oder bereits freigegeben. Bitte neu laden."
                 )
-            if old["account_id"] != body.account_id:
-                raise HTTPException(400, "Für einen anderen Absender einen neuen Entwurf anlegen.")
+            if old['data_owner'] != account['data_owner']:
+                raise HTTPException(403, "Dieser Absender gehört nicht zu diesem Entwurf.")
+        headers = ({key: old['details'][key] for key in ('source_id', 'in_reply_to', 'references')
+                    if key in old['details']} if old and body.source_id and
+                   str(body.source_id) == old['details'].get('source_id') else source_headers(db, body, user))
         details = dict(
             attachments=old["details"].get("attachments", []) if old else [],
             cc=body.cc,
             bcc=body.bcc,
+            body_html=body.body_html,
+            recipient_text=body.recipient_text.model_dump() if body.recipient_text else None,
+            recipients_valid=body._recipients_valid,
             sender_name=account["preferences"].get("sender_name", ""),
-            **source_headers(db, body, user),
+            **headers,
         )
         if update:
             row = db.execute(
-                """UPDATE mail_drafts SET recipients=%s,subject=%s,body=%s,details=%s,revision=revision+1,
+                """UPDATE mail_drafts SET account_id=%s,recipients=%s,subject=%s,body=%s,details=%s,revision=revision+1,
                    approved_revision=NULL,detail='',expires=now()+interval '24 hours' WHERE id=%s RETURNING *""",
-                (Jsonb(body.recipients), body.subject, body.body, Jsonb(details), body.id),
+                (body.account_id, Jsonb(body.recipients), body.subject, body.body, Jsonb(details), body.id),
             ).fetchone()
         else:
             if (
@@ -224,14 +260,25 @@ def decline(identity: UUID, body: Revision, user=Depends(current_user)):
         row = record(db, identity)
         if row["revision"] != body.revision or row["state"] != "pending":
             raise HTTPException(409, "Dieser Entwurf ist nicht mehr offen. Bitte neu laden.")
-        from .inbox_attachments import discard
-
-        discard(db, identity)
         row = db.execute(
             """UPDATE mail_drafts SET state='declined',revision=revision+1,
-                          approved_revision=NULL,details=jsonb_set(details,'{attachments}','[]') WHERE id=%s RETURNING *""",
+                          approved_revision=NULL WHERE id=%s RETURNING *""",
             (identity,),
         ).fetchone()
+        return public(row)
+
+
+@router.post("/drafts/{identity}/restore")
+def restore(identity: UUID, body: Revision, user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db, user)
+        row = record(db, identity)
+        owned(db, row['account_id'], user)
+        if row['revision'] != body.revision or row['state'] != 'declined':
+            raise HTTPException(409, 'Dieser Entwurf ist nicht im Papierkorb oder wurde geändert.')
+        row = db.execute("""UPDATE mail_drafts SET state='pending',revision=revision+1,
+                            approved_revision=NULL,expires=now()+interval '24 hours'
+                            WHERE id=%s RETURNING *""", (identity,)).fetchone()
         return public(row)
 
 
@@ -258,7 +305,7 @@ def dispatch(identity, user, expected):
             raise HTTPException(409, "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.")
         if item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc):
             raise HTTPException(409, "Der geplante Versand ist noch nicht fällig.")
-        if not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
+        if not item['details'].get('recipients_valid', True) or not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         account = owned(db, item["account_id"], user)
         if item["account_revision"] != account["revision"] or not device_valid(db, item):
@@ -332,7 +379,7 @@ def approve(identity: UUID, body: Approval, user=Depends(current_user)):
     if user.get("task_id"):
         raise HTTPException(403, "Den Versand selbst in Inbox bestätigen.")
     now = datetime.now(timezone.utc)
-    when = body.send_at or now
+    when = body.send_at or now + timedelta(seconds=8)
     if body.send_at and not 5 <= (when - now).total_seconds() <= 366 * 86400:
         raise HTTPException(422, "Versandzeit muss in der Zukunft und innerhalb eines Jahres liegen.")
     with connection(user["id"]) as db:
@@ -343,7 +390,7 @@ def approve(identity: UUID, body: Approval, user=Depends(current_user)):
             raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
         if row["expires"] <= now:
             raise HTTPException(409, "Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
-        if not row["recipients"] or not row["subject"].strip() or not row["body"].strip():
+        if not row['details'].get('recipients_valid', True) or not row["recipients"] or not row["subject"].strip() or not row["body"].strip():
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         from .inbox_attachments import selected
 
@@ -406,10 +453,10 @@ def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user
         source_attachments=source.get("attachments", []) if mode == "forward" else [],
         subject=("Fwd: " if mode == "forward" else "Re: ") + source["subject"],
         body=("\n\n" + signature if signature else "")
-        + "\n\n"
+        + ("\n\n"
         + source["sender"]
         + " · "
         + source.get("sent", "")
         + "\n"
-        + quote,
+        + quote if mode == 'forward' else ''),
     )
