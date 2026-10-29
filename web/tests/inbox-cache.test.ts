@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {InboxMessageCache} from '../src/inbox-cache.ts';
+const message=(i:number)=>({reference_id:String(i),reference_revision:1,account_id:'own',folder:'INBOX',uid:i,validity:'1',subject:'Test',sender:'a@example.test',sent:'',to:'b@example.test',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,body:'Private '+i});
+const cache=new InboxMessageCache();
+for(let i=1;i<=65;i++)cache.put(message(i));
+assert.equal(cache.read('1'),undefined);assert.equal(cache.read('65')?.body,'Private 65');
+cache.put({...message(65),body:'x'.repeat(9*1024**2)});assert.notEqual(cache.read('65')?.body.length,9*1024**2);
+let release:()=>void=()=>{};const calls:number[]=[];
+const first=cache.provider(async()=>{calls.push(1);await new Promise<void>(r=>release=r);return 1;});
+const background=cache.provider(async()=>{calls.push(2);return 2;},true);
+const foreground=cache.provider(async()=>{calls.push(3);return 3;});
+release();assert.deepEqual(await Promise.all([first,background,foreground]),[1,2,3]);assert.deepEqual(calls,[1,3,2]);
+const stale=cache.provider(async()=>{await new Promise<void>(r=>release=r);return 'secret';});
+cache.clear();release();await assert.rejects(stale,{name:'AbortError'});assert.equal(cache.read('65'),undefined);
+console.log('Bounded cache, foreground priority, account-clear invalidation passed');

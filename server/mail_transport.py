@@ -233,11 +233,13 @@ def inbox(
     folder="INBOX",
     listing=False,
     search="",
+    include_folders=False,
 ):
     selected_folder = folder_name(folder)
     with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
         if listing:
             return mailbox_folders(client)
+        folder_data=mailbox_folders(client) if include_folders else {}
         status, _ = client.select(selected_folder, readonly=True)
         if status != "OK":
             raise ValueError("Mailbox unavailable")
@@ -301,7 +303,7 @@ def inbox(
                     **parsed_message(headers[0]),
                 }
             )
-        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > 30 else None}
+        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > 30 else None, **folder_data}
 
 
 class DeliveryRefused(ValueError):

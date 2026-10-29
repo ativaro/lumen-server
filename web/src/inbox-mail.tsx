@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { Archive, ArrowLeft, Clock, Download, FolderInput, Mail, MailOpen, MoreHorizontal, RefreshCw, Reply, ReplyAll, Search, Star, Trash2, Forward } from "lucide-react";
 import { api } from "./api";
 import { tr,locale } from "./i18n";
@@ -10,6 +10,7 @@ import { InboxAttachment } from "./inbox-attachment";
 import { ContextTranslation } from "./context-translation";
 import { InboxMailBody } from "./inbox-mail-body";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
+import type { InboxMessageCache } from "./inbox-cache";
 import { InboxThread } from "./inbox-thread";
 import { InboxChat } from "./inbox-chat";
 
@@ -25,7 +26,8 @@ type Receipt = { id: string; state: string; results: InboxMessage[]; detail: str
 const mailDate=(value:string,detail=false)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString(locale(),detail?{dateStyle:"medium",timeStyle:"short"}:{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});};
 const boxNames: Record<string, string> = { inbox: "Posteingang", favorites: "Favoriten", later: "Später", waiting: "Warten auf Antwort", archive: "Archiv", trash: "Papierkorb", spam: "Spam", sent: "Gesendet" };
 
-export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeChat, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty, intent, accounts, closeIntent, onSaved, controller }: {
+export function InboxMail({ mailCache,images,account, box, embedded, canCreate, chatOpen, closeChat, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty, intent, accounts, closeIntent, onSaved, controller }: {
+  mailCache:InboxMessageCache;images:PhotoThumbnailCache;
   intent:ComposeIntent|null;accounts:InboxAccount[];closeIntent:()=>void;onSaved:(draft:MailDraft)=>void;controller:MutableRefObject<MailComposerHandle|null>;
   account: InboxAccount | undefined; box: string; embedded: boolean; canCreate: boolean;
   initialReference?: string | null; onSelected?:(id:string|null)=>void; onDirty:(value:boolean)=>void; chatOpen:boolean; closeChat:()=>void;
@@ -50,8 +52,6 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
   const folderAccount=useRef<string|null>(null);
   const initialHandled=useRef<string|null>(null);
   const generation = useRef(0), selection = useRef(0), pending = useRef(false);
-  const images = useMemo(() => new PhotoThumbnailCache(), [account?.id]);
-  useEffect(() => () => images.clear(), [images]);
   const organized = ["favorites", "later", "waiting"].includes(box);
   const chosenFolder = box === "inbox" ? folder : box === "provider" ? folder : account?.preferences[(box + "_folder") as keyof InboxAccount["preferences"]] || "";
   useEffect(()=>{const c=new AbortController();void api<InboxPreferencesValue>("/inbox/preferences",undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setPreferences(v);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[]);
@@ -68,33 +68,30 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
       items = page.items.filter((m: InboxMessage) => m.account_id === account.id); more = page.next;
     } else {
       if (!chosenFolder) { setRows([]); setNext(null); return; }
-      const page = await api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
-        (cursor ? "&before=" + cursor : "") + (search ? "&search=" + encodeURIComponent(search) : ""), undefined, undefined, signal);
+      const page = await mailCache.provider(()=>api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
+        (cursor ? "&before=" + cursor : "") + (search ? "&search=" + encodeURIComponent(search) : "")+(folderAccount.current!==account.id?"&include_folders=true":""), undefined, undefined, signal));
+      if(page.folders){setFolders(page.folders);folderAccount.current=account.id;if(page.truncated)setNotice(tr("Die Ordnerliste wurde begrenzt. Weitere Ordner im Mailprogramm verwalten."));}
       items = page.messages; more = page.before;
     }
     if (signal?.aborted || token !== generation.current) return;
     setRows(old => cursor ? [...old, ...items.filter(m => !old.some(o => o.reference_id === m.reference_id))] : items.map(m=>({...old.find(o=>o.reference_id===m.reference_id),...m}))); setNext(more);
   }
+  function failed(error:unknown){const e=error as Error&{status?:number};if([401,403,404].includes(e.status||0)){mailCache.clear();images.clear();setRows([]);setSelected(null);}setError(e.message);}
   async function act(fn: () => Promise<void>) {
     if (pending.current) return; pending.current = true; setBusy(true); setError(""); setNotice("");
-    try { await fn(); } catch (e) { setError((e as Error).message); } finally { pending.current = false; setBusy(false); }
+    try { await fn(); } catch (e) { failed(e); } finally { pending.current = false; setBusy(false); }
   }
   useEffect(() => {
     const c = new AbortController(); ++selection.current; setSelected(null); setMarked(new Set()); setRows([]); setNext(null); setError(""); setNotice("");
     setBusy(true);
     void (async()=>{
-      if(account&&folderAccount.current!==account.id){
-        const result=await api("/inbox/accounts/"+account.id+"/folders",undefined,undefined,c.signal);
-        if(c.signal.aborted)return;
-        setFolders(result.folders);folderAccount.current=account.id;
-        if(result.truncated)setNotice(tr("Die Ordnerliste wurde begrenzt. Weitere Ordner im Mailprogramm verwalten."));
-      }
       await load(undefined,c.signal);
-    })().then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) setError(e.message); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
+    })().then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) failed(e); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); generation.current++; selection.current++; };
   }, [account?.id, box, chosenFolder, search]);
   useEffect(()=>{if(initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}},[initialReference,account?.id]);
   function update(items: InboxMessage[]) {
+    for(const item of items){const old=mailCache.read(item.reference_id);if(old)mailCache.put({...old,...item});else mailCache.put(item);}
     setRows(old => old.map(r => items.find(m => m.reference_id === r.reference_id) || r));
     setSelected(old => old ? { ...old, ...items.find(m => m.reference_id === old.reference_id) } : null);
   }
@@ -115,16 +112,29 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
     initialHandled.current=item.reference_id;
     const token = ++selection.current; setSelected(item.sender!==undefined?item:null); setChatPane("Inhalt"); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
-      let message = rows.find(row=>row.reference_id===item.reference_id && row.body!==undefined) || await api<InboxMessage>("/inbox/messages/" + item.reference_id);
+      const known=rows.find(row=>row.reference_id===item.reference_id)||item;
+      const cached=mailCache.read(item.reference_id);
+      let message = cached?{...cached,...known,...await api<InboxMessage>("/inbox/messages/"+item.reference_id+"/reference")}:await mailCache.provider(()=>api<InboxMessage>("/inbox/messages/" + item.reference_id));
+      mailCache.put(message);
       if (token !== selection.current) return;
       setSelected(message); update([message]);onSelected?.(message.reference_id);
       if (message.unread) {
         const result = await api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action: "read", messages: [{ id: message.reference_id, revision: message.reference_revision }] });
         if (token === selection.current && result.state === "accepted") update(result.results);
       }
-    } catch (e) { if (token === selection.current) setError((e as Error).message); }
+    } catch (e) { if(token===selection.current)failed(e); }
     finally { if (token === selection.current) setReading(false); }
   }
+  useEffect(()=>{
+    if(!selected||reading||locked||busy)return;
+    const index=rows.findIndex(row=>row.reference_id===selected.reference_id);
+    if(index<0)return;
+    const next=rows[index+1]||rows[index-1];
+    if(!next||mailCache.read(next.reference_id))return;
+    let cancelled=false;
+    const timer=setTimeout(()=>{void mailCache.provider(async()=>{if(cancelled)return null;return api<InboxMessage>("/inbox/messages/"+next.reference_id);},true).then(value=>{if(value&&!cancelled)mailCache.put(value);}).catch(e=>{if([401,403].includes(e.status)){mailCache.clear();images.clear();}});},750);
+    return()=>{cancelled=true;clearTimeout(timer);};
+  },[selected?.reference_id,reading,locked,busy,rows,mailCache]);
   const visible = rows.filter(m => (box !== "inbox" || !m.snoozed_until || new Date(m.snoozed_until) <= new Date()) &&
     (!organized || !query || (m.subject + " " + m.sender).toLocaleLowerCase().includes(query.toLocaleLowerCase())));
   const allMarked = !!visible.length && visible.every(m => marked.has(m.reference_id));
@@ -161,8 +171,8 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
       </section>
       <fieldset disabled={chatDirty} className="panel inbox-reading" aria-label={tr("Nachricht")}>
         {selected ? <><button className="li-mobile-back" onClick={() => { selection.current++; setSelected(null);onSelected?.(null); }}><ArrowLeft size={16}/>{tr("Nachrichten")}</button>
-          <h2>{selected.subject || tr("Ohne Betreff")}</h2><InboxThread key={account?.id} anchor={selected} choose={item=>void open(item)} disabled={locked||busy} showImages={showImages} cache={images}><details className="li-original" key={composing?"reply":"read"} open={!composing}><summary>{selected.sender.replace(/\s*<[^>]+>\s*$/, "")} · {tr("Original ansehen")}</summary><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
-          <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode); onCompose({ ...values, mode, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
+          <h2>{selected.subject || tr("Ohne Betreff")}</h2><InboxThread key={account?.id} anchor={selected} mailCache={mailCache} choose={item=>void open(item)} disabled={locked||busy} showImages={showImages} cache={images}><details className="li-original" key={composing?"reply":"read"} open={!composing}><summary>{selected.sender.replace(/\s*<[^>]+>\s*$/, "")} · {tr("Original ansehen")}</summary><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
+          <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await mailCache.provider(()=>api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode)); onCompose({ ...values, mode, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
           <button disabled={busy || reading} onClick={startOrganizing}><Clock size={16}/>{tr("Später / Nachfassen")}</button>
           <details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}>
             <summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary>

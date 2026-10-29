@@ -536,6 +536,7 @@ def read_mail(
     folder="INBOX",
     listing=False,
     search="",
+    include_folders=False,
 ):
     with connection(user["id"]) as db:
         row = owned(db, identity, user)
@@ -557,6 +558,7 @@ def read_mail(
                 folder,
                 listing,
                 **({"search": search} if search else {}),
+                **({"include_folders":True} if include_folders else {}),
             )
     except HTTPException:
         raise
@@ -580,8 +582,9 @@ def messages(
     user=Depends(current_user),
     folder: str = Query("INBOX", max_length=1400),
     search: str = Query("", max_length=300),
+    include_folders: bool = False,
 ):
-    return read_mail(identity, user, before=before, folder=folder, search=search)
+    return read_mail(identity, user, before=before, folder=folder, search=search,include_folders=include_folders)
 
 
 @router.get("/accounts/{identity}/folders")

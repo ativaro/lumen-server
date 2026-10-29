@@ -45,3 +45,43 @@ def test_unrequested_uid_is_rejected(monkeypatch):
     monkeypatch.setattr(mail_transport, "mail_client", lambda *a, **kw: nullcontext(client))
     with pytest.raises(ValueError, match="Mismatched"):
         mail_transport.inbox({}, {"username": "test", "password": "test"})
+
+
+def test_folders_and_first_page_share_one_imap_session(monkeypatch):
+    client = Mailbox()
+    client.list = lambda: ("OK", [b'() "/" "INBOX"', b'() "/" "Sent"'])
+    opens = []
+
+    def opened(*args, **kwargs):
+        opens.append(True)
+        return nullcontext(client)
+
+    monkeypatch.setattr(mail_transport, "mail_client", opened)
+    result = mail_transport.inbox({}, {"username": "test", "password": "test"}, include_folders=True)
+    assert len(opens) == 1 and len(client.fetches) == 1
+    assert {folder["name"] for folder in result["folders"]} == {"INBOX", "Sent"}
+    assert len(result["messages"]) == 30
+
+
+def test_combined_listing_rechecks_private_account_and_app_grants(monkeypatch, tmp_path, isolated_database):
+    from test_inbox import setup
+    from test_auth import account
+    from test_desktop_inbox import connect
+
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    seen = []
+
+    def transport(*args, **kwargs):
+        seen.append(kwargs)
+        return dict(folders=[dict(id="INBOX", name="Inbox")], messages=[], validity="1", before=None)
+
+    monkeypatch.setattr(mail_transport, "inbox", transport)
+    path = "/api/inbox/accounts/" + cfg["id"] + "/messages?include_folders=true"
+    assert owner.get(path).json()["folders"][0]["id"] == "INBOX"
+    assert seen == [{"include_folders": True}]
+    foreign, _ = account()
+    assert foreign.get(path).status_code == 404 and len(seen) == 1
+    device, native = connect(owner, user, ["inbox"])
+    assert native.get(path).status_code == 200
+    owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": []})
+    assert native.get(path).status_code == 403 and len(seen) == 2
