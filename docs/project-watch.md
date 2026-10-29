@@ -51,7 +51,9 @@ Die Fassung und der Quelltyp gehören zu jedem Beleg. Bei Drive-Dateien bleibt
 die Auswahl an die verknüpfte Dateifamilie gebunden. Neue Inhalte werden mit der
 zuletzt erfolgreich beobachteten Dateiversion verglichen; reine Umbenennungen
 starten keinen neuen Modelllauf. Alte und neue Belege öffnen ihre jeweilige Datei.
-Der gemeinsame Dokumentleser bleibt für Extraktion und Dateiprüfung zuständig. Archivierte Aufgaben werden
+Der gemeinsame Dokumentleser bleibt für Extraktion und Dateiprüfung zuständig.
+Liefert er nur Metadaten oder einen unvollständigen Abschnitt, wird kein vollständiger
+Vergleich behauptet; der Prüfstatus zeigt die fehlende Lesbarkeit beziehungsweise das Lesebudget. Archivierte Aufgaben werden
 nicht mehr gelesen; unveränderte Ereignisstände starten keinen weiteren Lauf.
 Weitere proaktive Quellen haben eigene Verträge; sie erweitern diese Freigabe
 nicht automatisch. Aktuelle Desktop-Projekte und Notes öffnen dieselben Server-Apps.

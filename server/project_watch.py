@@ -83,20 +83,20 @@ def capture(db, project_id, source_ids, *, content=True, previous=None):
                                   version=f['version'], sha256=f['sha256']) for f in files]
     if content:
         from .context import read
+        for old in (previous or {}).get('files', []):
+            current = next((f for f in snapshot.get('files', []) if f['anchor_id'] == old['anchor_id']), None)
+            if current and current['sha256'] != old['sha256']:
+                sources.append(dict(id=old['id'], anchor_id=old['anchor_id'], kind='file',
+                                    revision=old['version'], previous=True))
         for source in sources:
             if source['kind'] != 'file':
                 continue
             value = read(db, dict(kind='file', id=source['id'], revision=source['revision']))
             if value.get('evidence', {}).get('metadata_only'):
                 raise RuntimeError('Diese Datei liefert noch keinen lesbaren Inhalt für die Beobachtung.')
-            source['body'] = value['text']
-        for old in (previous or {}).get('files', []):
-            current = next((f for f in snapshot.get('files', []) if f['anchor_id'] == old['anchor_id']), None)
-            if not current or current['sha256'] == old['sha256']:
-                continue
-            value = read(db, dict(kind='file', id=old['id'], revision=old['version']))
-            sources.append(dict(id=old['id'], anchor_id=old['anchor_id'], kind='file',
-                                title=value['title'], revision=old['version'], body=value['text'], previous=True))
+            if value.get('next_offset') is not None or value.get('truncated'):
+                raise RuntimeError('Diese Datei überschreitet das Lesebudget der Beobachtung. Es wurde kein vollständiger Vergleich erstellt.')
+            source.update(title=value['title'], body=value['text'])
     context = json.dumps(
         dict(
             project=[r for r in rows if r["id"] not in archived and r["parent_id"] not in archived],
