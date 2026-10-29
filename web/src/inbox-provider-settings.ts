@@ -1,10 +1,10 @@
 // Provider-owned documentation checked 29 October 2026; no requests derived from an email domain.
 export type MailServer = {host:string;port:number;protocol:'imap'|'smtp';tls:'ssl'|'starttls'};
 export const mailProviders = [
- {id:'bluewin',title:'Bluewin / Swisscom',domains:['bluewin.ch','bluemail.ch'],imap:'imaps.bluewin.ch',smtp:'smtpauths.bluewin.ch',port:465,tls:'ssl',hint:'Verwende dein Bluewin-E-Mail-Passwort, nicht dein Swisscom-Login.',help:'https://www.swisscom.ch/de/privatkunden/hilfe/e-mail/einrichten.html'},
- {id:'infomaniak',title:'Infomaniak',domains:['ik.me','ikmail.com','etik.com'],imap:'mail.infomaniak.com',smtp:'mail.infomaniak.com',port:587,tls:'starttls',hint:'Verwende das Passwort deiner E-Mail-Adresse.',help:'https://www.infomaniak.com/en/support/faq/521'},
- {id:'icloud',title:'iCloud',domains:['icloud.com','me.com','mac.com'],imap:'imap.mail.me.com',smtp:'smtp.mail.me.com',port:587,tls:'starttls',hint:'Erstelle bei Apple ein anwendungsspezifisches Passwort für Lumen.',help:'https://support.apple.com/102525'},
- {id:'google',title:'Gmail / Google Workspace',domains:['gmail.com','googlemail.com'],imap:'imap.gmail.com',smtp:'smtp.gmail.com',port:465,tls:'ssl',hint:'Verwende ein Google-App-Passwort. Dafür muss die Bestätigung in zwei Schritten aktiviert sein.',help:'https://support.google.com/accounts/answer/185833'},
+ {id:'bluewin',title:'Bluewin / Swisscom',domains:['bluewin.ch','bluemail.ch'],imap:'imaps.bluewin.ch',smtp:'smtpauths.bluewin.ch',port:465,tls:'ssl',passwordLabel:'E-Mail-Passwort',hint:'Verwende dein Bluewin-E-Mail-Passwort, nicht dein Swisscom-Login.',help:'https://www.swisscom.ch/de/privatkunden/hilfe/e-mail/einrichten.html'},
+ {id:'infomaniak',title:'Infomaniak',domains:['ik.me','ikmail.com','etik.com'],imap:'mail.infomaniak.com',smtp:'mail.infomaniak.com',port:587,tls:'starttls',passwordLabel:'E-Mail-Passwort',hint:'Verwende das Passwort deiner E-Mail-Adresse.',help:'https://www.infomaniak.com/en/support/faq/521'},
+ {id:'icloud',title:'iCloud',domains:['icloud.com','me.com','mac.com'],imap:'imap.mail.me.com',smtp:'smtp.mail.me.com',port:587,tls:'starttls',passwordLabel:'App-Passwort',hint:'Erstelle bei Apple ein anwendungsspezifisches Passwort für Lumen.',help:'https://support.apple.com/102525'},
+ {id:'google',title:'Gmail / Google Workspace',domains:['gmail.com','googlemail.com'],imap:'imap.gmail.com',smtp:'smtp.gmail.com',port:465,tls:'ssl',passwordLabel:'App-Passwort',hint:'Verwende ein Google-App-Passwort. Dafür muss die Bestätigung in zwei Schritten aktiviert sein.',help:'https://support.google.com/accounts/answer/185833'},
 ] as const;
 export function detectedProvider(address:string) {
  const domain=address.trim().split('@');if(domain.length!==2)return '';

@@ -114,3 +114,4 @@
 /* Progressive disclosure keeps connection setup focused on address and sign-in. */
 .li-connect{max-width:560px}.li-connect-details{margin:24px 0;border-top:1px solid var(--line);padding-top:16px}.li-connect-details>summary{cursor:pointer;min-height:38px;align-content:center;color:var(--muted);margin-bottom:12px}.li-connect-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .li-connect fieldset{border:0;margin:0;padding:0;min-width:0}
+.inbox-app .li-connect-panel{padding:24px}.li-connect-panel code{overflow-wrap:anywhere}.li-connect-panel button{max-width:100%;white-space:normal}

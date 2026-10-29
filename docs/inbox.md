@@ -22,8 +22,10 @@ Konto unter Verwalten korrigierbar. Zugangsdaten werden nicht im Browser gespeic
 Google/Microsoft verwenden die vorhandene OAuth-Registrierung, wenn sie eingerichtet
 ist. Im normalen Browser öffnet der erste Anmeldeklick den Anbieter; danach bleibt
 eine ausdrückliche Bestätigung des erkannten Kontos. Der Kontoname ist optional.
-Ohne Google-Registrierung ist das dokumentierte App-Passwort möglich, sofern der
-Google-Account es unterstützt. Microsoft/Outlook hat keinen Basic-Auth-Ersatzweg.
+Die direkte Anmeldung bleibt auch ohne fertige Registrierung sichtbar und erklärt
+die einmalige Servereinrichtung; es gibt keinen automatischen Wechsel zur
+Passworteingabe. Ein Google-App-Passwort ist nur als ausdrücklich gewählte
+Alternative möglich, sofern der Google-Account es unterstützt. Microsoft/Outlook hat keinen Basic-Auth-Ersatzweg.
 Eine fehlende Anbieterregistrierung muss weiterhin vom Serverbetreiber eingerichtet
 werden; diese Änderung registriert keine externe Anwendung und hinterlegt keine
 neuen Client-Secrets. Eingebettete Clients behalten den expliziten Browser-Link.

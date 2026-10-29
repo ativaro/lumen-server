@@ -5351,5 +5351,17 @@
   "Kalender verbinden": "Connect a calendar",
   "Kontoname ändern": "Change account name",
   "Konto verbunden. Empfang und Versand sind geprüft; es wurde keine Mail gesendet.": "Account connected. Receiving and sending connections were checked; no email was sent.",
-  "Konto gespeichert. Die Verbindung konnte noch nicht vollständig geprüft werden. Öffne «Verwalten», um sie zu korrigieren.": "Account saved. The connection could not be fully verified. Open Manage to correct it."
+  "Konto gespeichert. Die Verbindung konnte noch nicht vollständig geprüft werden. Öffne «Verwalten», um sie zu korrigieren.": "Account saved. The connection could not be fully verified. Open Manage to correct it.",
+  "E-Mail-Passwort": "Email password",
+  "App-Passwort": "App password",
+  "Zur Google-Anmeldung": "Back to Google sign-in",
+  "Stattdessen mit App-Passwort verbinden": "Use an app password instead",
+  "Nur als Alternative, wenn dein Google-Konto App-Passwörter erlaubt.": "Only as an alternative if your Google account allows app passwords.",
+  "Melde dich beim Anbieter an und erlaube den Zugriff auf dein Postfach. Dein Passwort bleibt beim Anbieter. Anschließend bestätigst du das erkannte Konto hier in Inbox.": "Sign in with your provider and allow access to your mailbox. Your password stays with your provider. Then confirm the detected account here in Inbox.",
+  "Die direkte Anmeldung ist auf diesem Server noch nicht aktiviert. Richte sie einmal für alle Nutzer ein.": "Direct sign-in is not yet enabled on this server. Set it up once for all users.",
+  "Die Serververwaltung muss die direkte Anmeldung einmal für alle Nutzer aktivieren.": "The server administrator needs to enable direct sign-in once for all users.",
+  "Direkte Anmeldung einrichten": "Set up direct sign-in",
+  "Google-Einrichtung öffnen": "Open Google setup",
+  "Microsoft-Einrichtung öffnen": "Open Microsoft setup",
+  "Anmeldung erneut prüfen": "Check sign-in again"
 }

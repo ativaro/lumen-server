@@ -15,7 +15,7 @@ window.fetch=async(input,init={})=>{
  if(path.endsWith('/check'))return Response.json({imap:true,smtp:true});
  if(path.endsWith('/settings')&&method==='GET')return Response.json(accounts[0]);
  if(path.endsWith('/settings')&&method==='PATCH'){accounts[0]={...accounts[0],...body,revision:2};return Response.json(accounts[0]);}
- if(path==='/api/inbox/oauth/providers')return Response.json(['google','microsoft'].map(id=>({id,configured:options.has('oauth'),redirect_uri:location.origin+'/api/inbox/oauth/callback/'+id})));
+ if(path==='/api/inbox/oauth/providers')return options.has('providerError')?Response.json({detail:'Provider lookup failed'},{status:503}):Response.json(['google','microsoft'].map(id=>({id,configured:options.has('oauth'),redirect_uri:location.origin+'/api/inbox/oauth/callback/'+id})));
  if(path.endsWith('/start'))return Response.json({id:'synthetic-flow',launch_url:location.origin+'/api/inbox/oauth/launch/synthetic'});
  if(path.endsWith('/confirm')){connected=true;accounts.push({id:'oauth',title:body.title,address:'synthetic@outlook.com',auth_provider:'microsoft',preferences:{},revision:1});return Response.json({ok:true});}
  if(path==='/api/inbox/oauth/flows/synthetic-flow')return Response.json({id:'synthetic-flow',state:connected?'complete':'ready',address:'synthetic@outlook.com',account_id:null,provider:'microsoft'});
