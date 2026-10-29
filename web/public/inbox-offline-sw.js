@@ -6,7 +6,9 @@ async function prepare(){
  const manifest=await response.json(),files=new Set(['/inbox-offline.html','/inbox-message.html']),seen=new Set();
  function visit(key){if(seen.has(key))return;seen.add(key);const entry=manifest[key];if(!entry)throw Error('Unvollständige Offline-Dateiliste.');for(const file of [entry.file,...entry.css||[],...entry.assets||[]]){const path='/'+file;if(!staticPath(path))throw Error('Ungültige Offline-Datei.');files.add(path);}for(const child of [...entry.imports||[],...entry.dynamicImports||[]])visit(child);}
  visit('inbox-offline.html');const cache=await caches.open(name);
- for(const path of files){if(path.startsWith('/assets/')&&await cache.match(path))continue;const value=await fetch(path,{cache:'no-store',credentials:'omit'});if(!value.ok||value.redirected)throw Error('Offline-Datei nicht verfügbar.');await cache.put(path,value);}
+ let entry;for(const path of files){if(path.startsWith('/assets/')&&await cache.match(path))continue;const value=await fetch(path,{cache:'no-store',credentials:'omit'});if(!value.ok||value.redirected)throw Error('Offline-Datei nicht verfügbar.');if(path==='/inbox-offline.html')entry=value;else await cache.put(path,value);}
+ // Publish the new entry only after its complete asset graph is cached. Failed updates keep the old working entry.
+ if(!entry)throw Error('Offline-Einstieg fehlt.');await cache.put('/inbox-offline.html',entry);
 }
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
