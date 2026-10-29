@@ -131,6 +131,9 @@ def recipients(query: str = Query(default="", max_length=200), user=Depends(curr
     with connection(user['id']) as db:
         task_lock(db, user)
         contacts=db.execute("SELECT payload FROM inbox_contacts WHERE concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30",(pattern,)).fetchall()
+        contacts+=db.execute("""SELECT c.payload FROM inbox_provider_contacts c JOIN inbox_contact_sources s
+           ON s.account_id=c.account_id AND s.complete_id=c.scan_id JOIN mail_accounts a ON a.id=c.account_id AND NOT a.revoked
+           WHERE concat_ws(' ',c.payload->>'name',c.payload->>'email') ILIKE %s ORDER BY c.payload->>'name',c.id LIMIT 30""",(pattern,)).fetchall()
         own={r['address'].casefold() for r in db.execute('SELECT address FROM mail_accounts WHERE NOT revoked').fetchall()}
         recent=db.execute("""SELECT concat_ws(', ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') addresses
            FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked

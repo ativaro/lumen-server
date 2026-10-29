@@ -25,6 +25,7 @@ from .service_access import service_cipher
 
 router = APIRouter(prefix="/api/inbox/oauth")
 Provider = Literal["google", "microsoft"]
+CONTACT_SCOPE="openid email https://www.googleapis.com/auth/contacts.readonly"
 PROVIDERS = {
     "google": {
         "authorization": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -112,7 +113,7 @@ class IncompleteMailConsent(ValueError):
     pass
 
 
-def token_request(provider, body):
+def token_request(provider, body, *, contacts=False):
     client, secret, tenant = registration(provider)
     value = provider_json(
         PROVIDERS[provider]["token"].format(tenant=tenant),
@@ -125,7 +126,7 @@ def token_request(provider, body):
     # OAuth permits omitted scope only when it is unchanged from the request.
     if "scope" in value:
         scope = value["scope"]
-        required = set(PROVIDERS[provider]["scope"].split()) - {"openid", "email", "profile", "offline_access"}
+        required = set((CONTACT_SCOPE if contacts else PROVIDERS[provider]["scope"]).split()) - {"openid", "email", "profile", "offline_access"}
         if not isinstance(scope, str) or not required.issubset(scope.split()):
             raise IncompleteMailConsent()
     return value
@@ -205,6 +206,7 @@ def verified_identity(provider, value, nonce):
 class Begin(BaseModel):
     model_config = ConfigDict(extra="forbid")
     account_id: UUID | None = None
+    purpose: Literal["mail","contacts"]="mail"
 
 
 @router.get("/providers")
@@ -227,6 +229,8 @@ def providers(user=Depends(current_user)):
 def start(provider: Provider, body: Begin, user=Depends(current_user)):
     from .inbox import owned, task_lock
 
+    if body.purpose=='contacts' and (provider!='google' or not body.account_id):
+        raise HTTPException(422,'Kontakte benötigen ein bereits verbundenes Google-Postfach.')
     client, _, _ = registration(provider)
     identity, state, verifier, nonce = (
         uuid4(),
@@ -254,7 +258,7 @@ def start(provider: Provider, body: Begin, user=Depends(current_user)):
                 digest(state),
                 body.account_id,
                 row["revision"] if row else None,
-                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client}),
+                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client,"purpose":body.purpose}),
             ),
         )
     return {"id": identity, "launch_url": callback_url(provider).split("/callback/")[0] + "/launch/" + state}
@@ -280,7 +284,7 @@ def launch(ticket: str):
             "client_id": client,
             "response_type": "code",
             "redirect_uri": callback_url(row["provider"]),
-            "scope": PROVIDERS[row["provider"]]["scope"],
+            "scope": CONTACT_SCOPE if cfg.get("purpose")=="contacts" else PROVIDERS[row["provider"]]["scope"],
             "state": ticket,
             "nonce": cfg["nonce"],
             "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(cfg["verifier"].encode()).digest())
@@ -313,6 +317,7 @@ def callback(provider: Provider, request: Request):
                 (digest(state), provider),
             ).fetchone()
             if row:
+                purpose='mail'
                 try:
                     if (
                         not code
@@ -323,6 +328,7 @@ def callback(provider: Provider, request: Request):
                     ):
                         raise ValueError("Authorization declined")
                     cfg = decrypt(row["config_cipher"])
+                    purpose=cfg.get("purpose","mail")
                     if cfg["client_id"] != registration(provider)[0]:
                         raise ValueError("Registration changed")
                     value = token_request(
@@ -333,6 +339,7 @@ def callback(provider: Provider, request: Request):
                             "redirect_uri": callback_url(provider),
                             "code_verifier": cfg["verifier"],
                         },
+                        **({"contacts":True} if cfg.get('purpose')=='contacts' else {}),
                     )
                     address, subject = verified_identity(provider, value, cfg["nonce"])
                     credentials = {
@@ -340,6 +347,7 @@ def callback(provider: Provider, request: Request):
                         "address": address,
                         "subject": subject,
                         "client_id": cfg["client_id"],
+                        "purpose":cfg.get("purpose","mail"),
                     }
                     db.execute(
                         "UPDATE inbox_oauth_flows SET state='ready',config_cipher=%s WHERE id=%s",
@@ -348,7 +356,7 @@ def callback(provider: Provider, request: Request):
                     ok = True
                 except Exception as error:
                     if isinstance(error, IncompleteMailConsent):
-                        failure = "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
+                        failure = "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte." if purpose=='contacts' else "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
                     db.execute(
                         "UPDATE inbox_oauth_flows SET state='failed',config_cipher='' WHERE id=%s",
                         (row["id"],),
@@ -428,6 +436,11 @@ def confirm(identity: UUID, body: Confirm, user=Depends(current_user)):
             or existing["address"].lower() != cfg["address"]
         ):
             raise HTTPException(409, "Konto geändert oder anderes Anbieterkonto gewählt. Bitte neu beginnen.")
+        if cfg.get('purpose')=='contacts':
+            from .inbox_provider_contacts import connect
+            connect(db,existing,user,cfg)
+            db.execute("UPDATE inbox_oauth_flows SET state='complete',config_cipher='' WHERE id=%s",(identity,))
+            return public(existing)
         duplicate = db.execute(
             """SELECT id FROM mail_accounts WHERE user_id=%s AND auth_provider=%s
             AND oauth_subject=%s AND NOT revoked AND id<>%s""",
