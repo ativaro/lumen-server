@@ -5299,5 +5299,15 @@
   "Mailordner hinzufügen": "Add mail folder",
   "Kalenderzeitraum hinzufügen": "Add calendar period",
   "Bis (ausschließlich)": "Until (exclusive)",
-  "Höchstens 90 Tage pro Kalenderzeitraum.": "At most 90 days per calendar period."
+  "Höchstens 90 Tage pro Kalenderzeitraum.": "At most 90 days per calendar period.",
+  "Einen Dienst beobachten": "Watch a service",
+  "Wähle eine bestehende Projektfreigabe und ein lesendes MCP-Werkzeug. Die Beobachtung führt keine anderen Dienstwerkzeuge aus. Eine abgelaufene Vault-Freigabe stoppt den Zugriff.": "Choose an existing project permission and a read-only MCP tool. The watch does not execute other service tools. An expired Vault permission stops access.",
+  "Freigegebener Dienst": "Authorized service",
+  "Lesewerkzeug": "Read-only tool",
+  "Lesewerkzeug hinzufügen": "Add read-only tool",
+  "Werkzeugparameter (JSON)": "Tool parameters (JSON)",
+  "Erforderliche Felder": "Required fields",
+  "Dienstverbindung ansehen": "View service connection",
+  "Dieser Dienst bietet keine ausdrücklich lesenden Werkzeuge an.": "This service offers no explicitly read-only tools.",
+  "Bitte ein gültiges JSON-Objekt als Werkzeugparameter eingeben.": "Enter a valid JSON object for the tool parameters."
 }

@@ -107,3 +107,20 @@ aktuelle Kalenderrechte werden erneut geprüft. Widerruf stoppt die Beobachtung.
 Vor Veröffentlichung werden Inhalte nochmals verglichen; Teiltexte werden abgewiesen.
 Die Beobachtung sendet keine Mail und verändert keine Termine. Externe CalDAV-Konten
 sind weiterhin in Inbox nutzbar; dieser Kalenderbeobachtungsweg verwendet Lumen-Kalender.
+
+## MCP-Dienste als Quelle
+
+Ein bestehender persönlicher Dienstzugang muss separat für das Projekt freigegeben sein.
+Danach kann eine konkrete Lesefunktion mit sichtbaren Parametern als Quelle gewählt werden.
+Nur Werkzeuge mit `readOnlyHint=true` und ohne `destructiveHint=true` sind auswählbar.
+Lumen ruft für diese Beobachtung keine anderen Dienstwerkzeuge auf. Eine solche Kennzeichnung
+ist ein Vertrag des MCP-Anbieters, keine Sandbox für einen bösartigen Dienst. Nutze dort
+einen passend beschränkten Zugang.
+
+Der Worker übergibt eine kurzlebig signierte Leseanforderung an die vorhandene API.
+Diese nutzt den bestehenden Credential-Relay samt Zielprüfung, Größen- und Zeitlimit.
+Vault-Geheimnisse verbleiben in der API und werden nur während einer gültigen Freigabe
+verwendet. Der Modellkontext enthält das gelesene Ergebnis und Quellenbelege, keine
+Verbindungsgeheimnisse. Aktuelle Eigentümerschaft, Projektfreigabe und Revision werden
+vor und während des Abrufs sowie vor Veröffentlichung geprüft. Ein Widerruf stoppt
+die Beobachtung. Es entstehen keine neuen dauerhaften Dienstfreigaben.

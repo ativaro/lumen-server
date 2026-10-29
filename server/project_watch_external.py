@@ -8,6 +8,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from .project_watch_mcp import MCPSource
 
 
 class MailFolder(BaseModel):
@@ -38,7 +39,7 @@ class CalendarWindow(BaseModel):
         return self
 
 
-Selection = Annotated[MailFolder | CalendarWindow, Field(discriminator='kind')]
+Selection = Annotated[MailFolder | CalendarWindow | MCPSource, Field(discriminator='kind')]
 selection_type = TypeAdapter(Selection)
 
 
@@ -85,7 +86,22 @@ def message_source(selection, value):
     return record, source
 
 
-def capture(db, user, selection, *, expected=None, previous=None, refresh=True, content=True):
+def capture(db, user, selection, *, project_id=None, expected=None, previous=None, refresh=True, content=True):
+    if isinstance(selection, MCPSource):
+        from .project_watch_mcp import authorize as authority, read
+        row, _ = authority(db, user, project_id, selection.connection_id, (expected or {}).get('connection_revision'))
+        check_only = expected is not None and not refresh and not content
+        value = read(user, project_id, selection, row['revision'], check_only=check_only)
+        if check_only:
+            return expected, []
+        digest = hashlib.sha256(value['text'].encode()).hexdigest()
+        snapshot = dict(id=identity(selection), connection_revision=value['revision'], sha256=digest)
+        if expected is not None and not refresh and snapshot != expected:
+            raise RuntimeError('Die beobachtete Dienstquelle wurde inzwischen geändert.')
+        source = dict(id=identity(selection), kind='mcp', anchor_id=identity(selection),
+                      connection_id=str(selection.connection_id), title=value['title'],
+                      revision=int(digest[:12],16)+1, body=value['text'])
+        return snapshot, [source] if content else []
     revision = authorize(db, user, selection, expected)
     if expected is not None and not refresh and not content:
         return expected, []

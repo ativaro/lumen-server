@@ -106,7 +106,7 @@ def capture(db, project_id, source_ids, *, content=True, previous=None, expected
         for selection in selected_external:
             saved = next((item for item in (expected or {}).get('external', []) if item['id'] == external.identity(selection)), None)
             old = next((item for item in (previous or {}).get('external', []) if item['id'] == external.identity(selection)), None)
-            state, values = external.capture(db, user, selection, expected=saved, previous=old, refresh=refresh, content=content)
+            state, values = external.capture(db, user, selection, project_id=project_id, expected=saved, previous=old, refresh=refresh, content=content)
             snapshot['external'].append(state)
             sources.extend(values)
     context = json.dumps(
@@ -284,9 +284,10 @@ def dispatch(db, routine, now):
 class Evidence(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: UUID
-    kind: Literal["note", "project_task", "file", "inbox", "calendar"] = "note"
+    kind: Literal["note", "project_task", "file", "inbox", "calendar", "mcp"] = "note"
     revision: int = Field(ge=1)
     quote: str = Field(min_length=8, max_length=1000)
+    connection_id: UUID | None = None
 
 
 class Suggestion(Finding):
@@ -328,6 +329,10 @@ def parse(text, sources):
                 original = by_id.get((source.kind, str(source.id)))
                 if not original or source.revision != original["revision"] or source.quote not in original["body"]:
                     raise ValueError()
+                if source.kind == 'mcp':
+                    source.connection_id = UUID(original['connection_id'])
+                elif source.connection_id is not None:
+                    raise ValueError()
         return result
     except (ValueError, TypeError):
         raise RuntimeError(
@@ -348,6 +353,12 @@ def record(db, task, evaluation):
     for identity in sorted({str(s.calendar_id) for s in external.selections(routine['source_ids']) if isinstance(s, external.CalendarWindow)}):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('shared-calendar:' + identity,))
     validate(db, task, refresh=True)
+    for selection in external.selections(routine['source_ids']):
+        if isinstance(selection, external.MCPSource):
+            from .project_watch_mcp import authorize
+            expected = next(s for s in task['watch_snapshot']['external'] if s['id']==external.identity(selection))
+            authorize(db, {'id':task['actor_id']}, routine['project_id'], selection.connection_id,
+                      expected['connection_revision'], lock=True)
     old = {
         r["key"]: r
         for r in db.execute(

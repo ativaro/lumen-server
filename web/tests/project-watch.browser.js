@@ -3,6 +3,9 @@ async page=>{
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  const note='22222222-2222-4222-8222-222222222222',task='33333333-3333-4333-8333-333333333333';
  let saved, savedGoal;
+ const service='99999999-9999-4999-8999-999999999999';
+ await page.route('**/api/services/mcp',route=>route.fulfill({json:[{id:service,title:'Statusdienst',enabled:true,allow_tools:true,project_ids:['11111111-1111-4111-8111-111111111111']}]}));
+ await page.route('**/watch/mcp/*/tools',route=>route.fulfill({json:[{name:'read_status',description:'Status lesen',inputSchema:{type:'object',properties:{}}}]}));
  const account='77777777-7777-4777-8777-777777777777',calendar='88888888-8888-4888-8888-888888888888';
  await page.route('**/api/inbox/accounts',route=>route.fulfill({json:[{id:account,title:'Testmail'}]}));
  await page.route('**/api/inbox/accounts/*/folders',route=>route.fulfill({json:{folders:[{id:'INBOX',name:'Posteingang'}]}}));
@@ -31,8 +34,12 @@ async page=>{
  await page.getByRole('button',{name:'Mailordner hinzufügen'}).click();
  await page.getByRole('combobox',{name:/^Kalender/}).selectOption(calendar);
  await page.getByRole('button',{name:'Kalenderzeitraum hinzufügen'}).click();
+ await page.getByText('Einen Dienst beobachten',{exact:true}).click();
+ await page.getByRole('combobox',{name:/Freigegebener Dienst/}).selectOption(service);
+ await page.getByRole('combobox',{name:/Lesewerkzeug/}).selectOption('read_status');
+ await page.getByRole('button',{name:'Lesewerkzeug hinzufügen',exact:true}).click();
  await page.getByRole('button',{name:'Mitdenken aktivieren',exact:true}).click();
- if(!saved?.enabled||saved.prompt!=='Melde fehlende Freigaben vor dem Start.'||saved.source_ids.length!==5||!saved.source_ids.includes(task))throw Error('Watch selection or prompt lost');
+ if(!saved?.enabled||saved.prompt!=='Melde fehlende Freigaben vor dem Start.'||saved.source_ids.length!==6||!saved.source_ids.includes(task))throw Error('Watch selection or prompt lost');
  await page.getByText('Quellenbelege',{exact:true}).click();
  await page.getByRole('button',{name:'Aufgabe öffnen'}).click();
  if(await page.getByTestId('opened').textContent()!=='project_task:'+task)throw Error('Task evidence target wrong');

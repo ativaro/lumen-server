@@ -69,6 +69,7 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     const url = new URL(location.href);
     url.searchParams.set("app", route.page);
     for(const key of ["page","offset"] as const){url.searchParams.delete(key);if(route.page==="reader"&&route.jump?.[key]!==undefined)url.searchParams.set(key,String(route.jump[key]));}
+    if(route.page!=="settings")url.searchParams.delete("connection");
     url.searchParams.delete("file");
     url.searchParams.delete("folder");
     if (route.page === "files" && route.jump?.kind === "folder") url.searchParams.set("folder",route.jump.id);

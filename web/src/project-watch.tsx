@@ -11,7 +11,7 @@ type Routine = { id: string; revision: number; enabled: boolean; source_ids: (st
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
-  evidence: { id: string; kind?: "note" | "project_task" | "file" | "inbox" | "calendar"; revision: number; quote: string }[] };
+  evidence: { id: string; kind?: "note" | "project_task" | "file" | "inbox" | "calendar" | "mcp"; connection_id?:string; revision: number; quote: string }[] };
 
 export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile, openExternal}: {
   projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;
@@ -109,7 +109,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       {selected.some(id => !sources.some(note => note.id === id && note.ai_allowed)) &&
         <p role="alert">{tr("Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.")} <button type="button"
           onClick={() => { setSelected(ids => ids.filter(id => sources.some(n => n.id === id && n.ai_allowed))); setDirty(true); }}>{tr("Auswahl bereinigen")}</button></p>}
-      <WatchExternalSources value={external} change={value=>{setExternal(value);setDirty(true);}}/>
+      <WatchExternalSources projectId={projectId} value={external} change={value=>{setExternal(value);setDirty(true);}}/>
       <label>{tr("Worauf soll Lumen achten?")}<textarea value={prompt} maxLength={4000} rows={3}
         onChange={e => { setPrompt(e.target.value); setDirty(true); }} /></label>
       <div className="watch-clock">
@@ -168,7 +168,7 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
       <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
-        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>
+        <p>{source.quote}</p>{source.kind==="mcp"?<a href={"?app=settings&section=connections&connection="+source.connection_id}>{tr("Dienstverbindung ansehen")}</a>:<button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>}
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}

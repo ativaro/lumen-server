@@ -45,6 +45,13 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
   const [metadataFresh, setMetadataFresh] = useState(false);
   const refreshRevision = useRef(0);
   const hasVault = items.some(item => item.credential_source === "vault");
+  const focusedConnection=useRef<string|null>(null);
+  useEffect(()=>{
+    const id=new URLSearchParams(location.search).get('connection');
+    if(!id||focusedConnection.current===id||!items.some(item=>item.id===id))return;
+    const target=document.getElementById('mcp-'+id);if(target){focusedConnection.current=id;target.scrollIntoView({block:'center'});target.focus({preventScroll:true});}
+  },[items]);
+
   const refresh = async (signal?: AbortSignal) => {
     const revision = ++refreshRevision.current;
     try {
@@ -105,7 +112,7 @@ export function RemoteMCP({ action, refreshKey = 0 }: { action: Action; refreshK
       const expires = item.grant_expires ? Date.parse(item.grant_expires) : NaN;
       const mayHaveGrant = vault && item.enabled && Number.isFinite(expires) && expires > now;
       const active = metadataFresh && mayHaveGrant;
-      return <div key={item.id}><div className="list-row">
+      return <div key={item.id} id={"mcp-"+item.id} tabIndex={-1}><div className="list-row">
       <Cable size={18} aria-hidden="true" />
       <span><strong>{item.title}</strong><small>{item.origin}</small>
         {vault && <small>{tr("Zugang aus Lumen Vault")}{item.vault_entry_title && <> · {item.vault_entry_title}</>}</small>}
