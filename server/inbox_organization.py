@@ -5,7 +5,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -53,9 +53,26 @@ class MailTemplate(BaseModel):
         return value
 
 
+class RecipientGroup(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name: str=Field(min_length=1,max_length=100)
+    emails: list[str]=Field(min_length=1,max_length=100)
+
+    @model_validator(mode="after")
+    def valid(self):
+        if not self.name.strip() or any(ord(c)<32 for c in self.name):
+            raise ValueError("Ungültiger Gruppenname.")
+        for email in self.emails:
+            email_address(email)
+        if len(set(email.casefold() for email in self.emails))!=len(self.emails):
+            raise ValueError("Eine Adresse ist in der Gruppe doppelt enthalten.")
+        return self
+
+
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(default=0, ge=0)
+    recipient_groups: list[RecipientGroup]=Field(default_factory=list,max_length=30)
     templates: list[MailTemplate]=Field(default_factory=list,max_length=30)
     notify_mail: bool = False
     notify_calendar: bool = False
@@ -110,31 +127,52 @@ def recipients(query: str = Query(default="", max_length=200), user=Depends(curr
     from email.utils import getaddresses
     needle = query.strip().casefold()
     pattern = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    from collections import Counter
     with connection(user['id']) as db:
         task_lock(db, user)
-        contacts = db.execute("""SELECT payload FROM inbox_contacts
-            WHERE concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s
-            ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 20""", (pattern,)).fetchall()
-        own = {r['address'].casefold() for r in db.execute('SELECT address FROM mail_accounts WHERE NOT revoked').fetchall()}
-        recent = db.execute("""SELECT m.metadata->>'sender' AS sender FROM inbox_message_states m
-            JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked
-            WHERE m.metadata->>'sender' ILIKE %s ORDER BY m.updated DESC,m.id LIMIT 100""", (pattern,)).fetchall()
-    found = {}
-    for name, email, source in [(r['payload']['name'], r['payload']['email'], 'contact') for r in contacts] + [
-            (name, email, 'mail') for row in recent for name, email in getaddresses([row['sender'] or ''])]:
+        contacts=db.execute("SELECT payload FROM inbox_contacts WHERE concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30",(pattern,)).fetchall()
+        own={r['address'].casefold() for r in db.execute('SELECT address FROM mail_accounts WHERE NOT revoked').fetchall()}
+        recent=db.execute("""SELECT concat_ws(', ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') addresses
+           FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked
+           WHERE concat_ws(' ',m.metadata->>'sender',m.metadata->>'to',m.metadata->>'cc') ILIKE %s
+           ORDER BY m.updated DESC,m.id LIMIT 200""",(pattern,)).fetchall()
+        sent=db.execute("""SELECT d.recipients,d.details->'cc' cc,d.details->'bcc' bcc FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id AND NOT a.revoked
+           WHERE d.state='accepted' ORDER BY d.created DESC,d.id LIMIT 100""").fetchall()
+        prefs=db.execute('SELECT payload FROM inbox_preferences').fetchone()
+    usage=Counter()
+    recent_rank={}
+    known=[]
+    for index,row in enumerate(sent):
+        for name,email in getaddresses(row['recipients']+(row['cc'] or [])+(row['bcc'] or [])):
+            usage[email.casefold()]+=1
+            recent_rank.setdefault(email.casefold(),index)
+            known.append((name,email,'mail',False))
+    for index,row in enumerate(recent):
+        for name,email in getaddresses([row['addresses']]):
+            usage[email.casefold()]+=1
+            recent_rank.setdefault(email.casefold(),100+index)
+            known.append((name,email,'mail',False))
+    found={}
+    favorite=set()
+    for name,email,source,fav in [(r['payload']['name'],r['payload']['email'],'contact',r['payload'].get('favorite',False)) for r in contacts]+known:
         try:
             email_address(email)
         except ValueError:
             continue
-        if email.casefold() in found or email.casefold() in own:
+        key=email.casefold()
+        if key in found or key in own:
             continue
-        name = ' '.join(name.split())[:200]
-        if needle not in (name + ' ' + email).casefold():
+        name=' '.join(name.split())[:200]
+        if needle not in (name+' '+email).casefold():
             continue
-        found[email.casefold()] = dict(name=name, email=email, source=source)
-    return sorted(found.values(), key=lambda row: (row['source'] != 'contact',
-                  not row['email'].casefold().startswith(needle), not row['name'].casefold().startswith(needle),
-                  row['name'].casefold(), row['email'].casefold()))[:10]
+        found[key]=dict(name=name,email=email,source=source)
+        if fav:
+            favorite.add(key)
+    rows=sorted(found.values(),key=lambda row:(row['email'].casefold() not in favorite,
+        not row['email'].casefold().startswith(needle),not row['name'].casefold().startswith(needle),
+        -usage[row['email'].casefold()],recent_rank.get(row['email'].casefold(),-1),row['name'].casefold()))
+    groups=[dict(name=group['name'],email='',emails=group['emails'],source='group') for group in (prefs['payload'].get('recipient_groups',[]) if prefs else []) if needle in group['name'].casefold()]
+    return (sorted(groups,key=lambda group:(not group['name'].casefold().startswith(needle),group['name'].casefold()))+rows)[:10]
 
 
 @router.post("/contacts")

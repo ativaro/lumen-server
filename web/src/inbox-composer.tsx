@@ -18,8 +18,8 @@ export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)
 export const draftStatus:Record<string,string>={pending:"Entwurf",queued:"Wird gesendet …",scheduled:"Geplant",sending:"Wird gesendet …",accepted:"Vom Mailserver angenommen",uncertain:"Versand unklar – im Postfach prüfen",declined:"Im Papierkorb"};
 function formOf(draft:ComposeIntent,accounts:InboxAccount[]){
   const account=draft.account_id||accounts[0]?.id||"";
-  return {id:draft.id||crypto.randomUUID(),account_id:account,toText:draft.recipient_text?.to??draft.recipients?.join(", ")??"",
-    ccText:draft.recipient_text?.cc??draft.cc?.join(", ")??"",bccText:draft.recipient_text?.bcc??draft.bcc?.join(", ")??"",
+  return {id:draft.id||crypto.randomUUID(),account_id:account,toText:draft.recipient_text?.to??(draft.recipients?.length?draft.recipients.join(", ")+", ":""),
+    ccText:draft.recipient_text?.cc??(draft.cc?.length?draft.cc.join(", ")+", ":""),bccText:draft.recipient_text?.bcc??(draft.bcc?.length?draft.bcc.join(", ")+", ":""),
     subject:draft.subject||"",body:draft.body??accounts.find(a=>a.id===account)?.preferences.signature??"",body_html:draft.body_html||null,source_id:draft.source_id||null};
 }
 type Form=ReturnType<typeof formOf>;
@@ -126,9 +126,9 @@ export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,on
     {editing?<>{inline&&<header className="li-compose-head"><div><Reply size={17}/><span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
       <fieldset disabled={blocked}><div className="li-compose-fields">
         {details&&(accounts.length>1?<label><span>{tr("Von")}</span><select value={form.account_id} onChange={e=>update({account_id:e.target.value})}>{accounts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>:<p className="li-compose-from">{tr("Von")} <span>{sender?.address}</span></p>)}
-        <div className="li-compose-to"><label><span>{tr("An")}</span><InboxRecipient label={tr("Empfänger")} value={form.toText} disabled={blocked} change={toText=>update({toText})}/></label><button type="button" aria-expanded={cc} onClick={()=>setCc(v=>!v)}>Cc</button><button type="button" aria-expanded={bcc} onClick={()=>setBcc(v=>!v)}>Bcc</button></div>
-        {(cc||!!form.ccText)&&<label><span>Cc</span><InboxRecipient label="Cc" value={form.ccText} disabled={blocked} change={ccText=>update({ccText})}/></label>}
-        {(bcc||!!form.bccText)&&<label><span>Bcc</span><InboxRecipient label="Bcc" value={form.bccText} disabled={blocked} change={bccText=>update({bccText})}/></label>}
+        <div className="li-compose-to"><div className="li-compose-address"><span>{tr("An")}</span><InboxRecipient label={tr("Empfänger")} value={form.toText} disabled={blocked} change={toText=>update({toText})}/></div><button type="button" aria-expanded={cc} onClick={()=>setCc(v=>!v)}>Cc</button><button type="button" aria-expanded={bcc} onClick={()=>setBcc(v=>!v)}>Bcc</button></div>
+        {(cc||!!form.ccText)&&<div className="li-compose-address"><span>Cc</span><InboxRecipient label="Cc" value={form.ccText} disabled={blocked} change={ccText=>update({ccText})}/></div>}
+        {(bcc||!!form.bccText)&&<div className="li-compose-address"><span>Bcc</span><InboxRecipient label="Bcc" value={form.bccText} disabled={blocked} change={bccText=>update({bccText})}/></div>}
         {details&&<label className="li-compose-subject"><span>{tr("Betreff")}</span><input aria-label={tr("Betreff")} placeholder={tr("Betreff")} maxLength={200} value={form.subject} onChange={e=>update({subject:e.target.value})}/></label>}
       </div>
       <Suspense fallback={<p role="status">{tr("Nachricht wird geladen …")}</p>}><MailText draft={form.id} handle={textEditor} onFiles={attachLocal} signature={sender?.preferences.signature} html={form.body_html} text={form.body} readOnly={blocked} onReady={()=>setReady(true)} onChange={update}>

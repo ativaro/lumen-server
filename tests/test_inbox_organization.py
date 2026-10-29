@@ -177,3 +177,31 @@ def test_templates_are_private_revisioned_bounded_and_do_not_enable_ai():
     assert owner.put('/api/inbox/preferences',json={**old,'templates':[]}).status_code==409
     for invalid in ([template]*31,[dict(name='',body='text')],[dict(name='ok',body='bad\0')]):
         assert owner.put('/api/inbox/preferences',json={**changed.json(),'templates':invalid}).status_code==422
+
+
+def test_recipient_groups_validate_and_do_not_leak_private_addresses():
+    owner,_=account()
+    other,_=account()
+    old=owner.get('/api/inbox/preferences').json()
+    group=dict(name='Projektteam',emails=['lea@example.test','bob@example.test'])
+    changed=owner.put('/api/inbox/preferences',json={**old,'recipient_groups':[group]})
+    assert changed.status_code==200,changed.text
+    rows=owner.get('/api/inbox/recipients?query=Projekt').json()
+    assert rows==[dict(name='Projektteam',email='',emails=group['emails'],source='group')]
+    assert other.get('/api/inbox/recipients?query=Projekt').json()==[]
+    for invalid in ([dict(name='Team',emails=['bad'])],[dict(name='Team',emails=['a@example.test','A@example.test'])],[group]*31):
+        assert owner.put('/api/inbox/preferences',json={**changed.json(),'recipient_groups':invalid}).status_code==422
+
+
+def test_suggestions_rank_frequent_accepted_recipients_without_exposing_them_to_others(monkeypatch,tmp_path):
+    from test_inbox import setup
+    owner,user,cfg=setup(monkeypatch,tmp_path)
+    other,_=account()
+    for addresses in (['alice@example.test'],['bob@example.test'],['bob@example.test']):
+        identity=str(uuid4())
+        assert owner.post('/api/inbox/drafts',json=dict(id=identity,account_id=cfg['id'],recipients=addresses,subject='QA',body='Synthetic')).status_code==200
+        with connection(user['id']) as db:
+            db.execute("UPDATE mail_drafts SET state='accepted' WHERE id=%s",(identity,))
+    rows=owner.get('/api/inbox/recipients').json()
+    assert [row['email'] for row in rows]==['bob@example.test','alice@example.test']
+    assert other.get('/api/inbox/recipients').json()==[]

@@ -5450,5 +5450,14 @@
   "Bildvorschau": "Image preview",
   "Der Link vergibt keine zusätzlichen Rechte. Nur bereits berechtigte Lumen-Konten können die Datei öffnen.": "The link grants no additional access. Only Lumen accounts that already have permission can open the file.",
   "Keine Datei in der Zwischenablage.": "No file in the clipboard.",
-  "Bilder im Text dürfen höchstens 10 MiB groß sein.": "Inline images may be at most 10 MiB."
+  "Bilder im Text dürfen höchstens 10 MiB groß sein.": "Inline images may be at most 10 MiB.",
+  "Empfängergruppen": "Recipient groups",
+  "Gruppe hinzufügen": "Add group",
+  "Gruppen speichern": "Save groups",
+  "Gruppen gespeichert.": "Groups saved.",
+  "Empfänger entfernen": "Remove recipient",
+  "E-Mail-Adressen, mit Komma getrennt": "Email addresses, separated by commas",
+  "Eine Gruppe einfügen, jede Adresse vor dem Senden einzeln prüfen. Gruppen sind nur für dich sichtbar.": "Insert a group and review each address before sending. Groups are private to you.",
+  "Bisherige Korrespondenz": "Previous correspondence",
+  "Adressen": "Addresses"
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Mail, Plus, Search, Star } from "lucide-react";
 import { api } from "./api";
+import {InboxRecipientGroups} from "./inbox-recipient-groups";
 import { tr } from "./i18n";
 import type { InboxScope } from "./inbox-chat";
 
@@ -8,12 +9,13 @@ type Contact = { id: string; revision: number; name: string; email: string; orga
 const blank = (): Contact => ({ id: crypto.randomUUID(), revision: 0, name: "", email: "", organization: "", phone: "", note: "", favorite: false });
 
 export function InboxContacts({ canCreate, onDirty, onContext, compose }: { canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void; compose: (email: string) => void }) {
+  const [groupDirty,setGroupDirty]=useState(false);
   const [rows, setRows] = useState<Contact[]>([]), [next, setNext] = useState<string | null>(null);
   const [query, setQuery] = useState(""), [editing, setEditing] = useState<Contact | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmDelete, setConfirmDelete] = useState(false);
   const generation = useRef(0), field = useRef<HTMLInputElement>(null);
   useEffect(()=>onContext(editing?.revision?{area:"contacts",resource:editing.id,title:editing.name}:{area:"contacts"}),[editing?.id,editing?.revision,onContext]);
-  useEffect(() => { onDirty(!!editing); return () => onDirty(false); }, [editing, onDirty]);
+  useEffect(() => { onDirty(!!editing||groupDirty); return () => onDirty(false); }, [editing,groupDirty, onDirty]);
   useEffect(() => { if (editing) field.current?.focus(); }, [editing?.id]);
   async function run(fn: () => Promise<void>) {
     if (busy) return; setBusy(true); setError("");
@@ -43,9 +45,10 @@ export function InboxContacts({ canCreate, onDirty, onContext, compose }: { canC
         <div className="inline-actions"><button className="primary">{tr("Kontakt speichern")}</button>{editing.revision > 0 && <button type="button" onClick={() => setConfirmDelete(true)}>{tr("Kontakt löschen")}</button>}</div>
         {confirmDelete && <div className="li-notice"><p>{tr("Diesen Kontakt aus Lumen löschen?")}</p><button type="button" onClick={() => void run(async () => { await api("/inbox/contacts/" + editing.id + "?revision=" + editing.revision, undefined, "DELETE"); setEditing(null); await load(); })}>{tr("Löschen bestätigen")}</button></div>}
       </fieldset></form></section> : <>
-      <div className="li-pagehead"><div><h2>{tr("Kontakte")}</h2><p>{tr("Menschen, mit denen du in Verbindung bleibst.")}</p></div><button className="primary" disabled={busy || !canCreate} onClick={() => edit(blank())}><Plus size={16} />{tr("Neuer Kontakt")}</button></div>
+      <div className="li-pagehead"><div><h2>{tr("Kontakte")}</h2><p>{tr("Menschen, mit denen du in Verbindung bleibst.")}</p></div><button className="primary" disabled={busy || !canCreate||groupDirty} onClick={() => edit(blank())}><Plus size={16} />{tr("Neuer Kontakt")}</button></div>
+      <InboxRecipientGroups canCreate={canCreate} onDirty={setGroupDirty}/>
       <label className="li-search"><Search size={17} /><input type="search" aria-label={tr("Kontakte durchsuchen")} placeholder={tr("Name, Adresse oder Organisation")} value={query} onChange={e => setQuery(e.target.value)} /></label>
-      {rows.map(c => <div className="li-row" key={c.id}><span className="li-avatar" aria-hidden="true">{c.name.split(" ").map(v => v[0]).slice(0, 2).join("")}</span><div><strong>{c.name} {c.favorite && <Star size={14} aria-label={tr("Favorit")} />}</strong><p>{c.organization}<br />{c.email}</p></div><div className="li-row-actions"><button onClick={() => compose(c.email)}><Mail size={16} />{tr("Schreiben")}</button><button onClick={() => edit(c)}>{tr("Bearbeiten")}</button></div></div>)}
+      {rows.map(c => <div className="li-row" key={c.id}><span className="li-avatar" aria-hidden="true">{c.name.split(" ").map(v => v[0]).slice(0, 2).join("")}</span><div><strong>{c.name} {c.favorite && <Star size={14} aria-label={tr("Favorit")} />}</strong><p>{c.organization}<br />{c.email}</p></div><div className="li-row-actions"><button disabled={groupDirty} onClick={() => compose(c.email)}><Mail size={16} />{tr("Schreiben")}</button><button disabled={groupDirty} onClick={() => edit(c)}>{tr("Bearbeiten")}</button></div></div>)}
       {!rows.length && <p className="li-empty">{tr(query ? "Keine passenden Kontakte." : "Noch keine Kontakte. Lege deinen ersten Kontakt an.")}</p>}
       {next && <button disabled={busy} onClick={() => void run(() => load(next))}>{tr("Mehr laden")}</button>}
     </>}

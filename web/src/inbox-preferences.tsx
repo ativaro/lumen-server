@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-export type InboxPreferencesValue = { templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
+export type InboxPreferencesValue = { recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
 export function InboxPreferences({ accounts, onDirty }: { accounts: { id: string; title: string; address: string }[]; onDirty: (dirty: boolean) => void }) {
   const [value, setValue] = useState<InboxPreferencesValue | null>(null), [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
