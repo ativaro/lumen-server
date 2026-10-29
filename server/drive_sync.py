@@ -6,21 +6,19 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Form, UploadFile, Request
 from . import files, drive_folders
 from .auth import current_user
-from .content import access
 from .db import connection
 from .devices import device_user, require
+from .drive_uploads import router as uploads_router
+from .drive_binding_migration import router as migration_router
 
 router = APIRouter(prefix="/bridge/drive")
 web_router = APIRouter(prefix="/api/drive")
-from .drive_uploads import router as uploads_router
-
-from .drive_binding_migration import router as migration_router
 router.include_router(migration_router)
 router.include_router(uploads_router)
 web_router.include_router(uploads_router)
 
 
-def inventory(user, after=None, limit=200):
+def inventory(user, after=None, limit=200, *, browse=False, folder=None, search=""):
     hide_photos = user.get('device_kind') == 'mobile' and 'photos' not in user['capabilities']
     with connection(user["id"]) as db:
         stamp = account_stamp(db, user)
@@ -32,8 +30,12 @@ def inventory(user, after=None, limit=200):
             (f.data_owner).user_id<>lumen_uid() AS shared_with_me,
             EXISTS(SELECT 1 FROM file_favorites v WHERE v.family=f.family AND v.user_id=%s) AS favorite
             FROM files f WHERE purpose='user' AND current AND family>%s
+            AND (NOT %s OR NOT trashed)
+            AND (NOT %s OR %s<>'' OR folder_id IS NOT DISTINCT FROM %s::uuid)
+            AND name ILIKE %s
             AND (NOT %s OR NOT lumen_photo_contains(f.data_owner,f.folder_id)) ORDER BY family LIMIT %s""",
-            (user["id"], after or UUID(int=0), hide_photos, limit + 1),
+            (user["id"], after or UUID(int=0), browse, browse, search, folder,
+             "%"+search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")+"%", hide_photos, limit + 1),
         ).fetchall()
         folders = (
             db.execute(

@@ -140,6 +140,33 @@ Der Versandverlauf in Inbox ist unabhängig vom Gesendet-Ordner des Anbieters.
 Gesendete Anhänge bleiben als private Kopien gespeichert. Entwürfe im Papierkorb
 behalten Text und Anhänge und können wiederhergestellt werden.
 
+## Anhänge auswählen und Adressen ergänzen
+
+„Anhängen“ öffnet die gemeinsame Auswahl: Dateien oder Ordner vom Gerät und
+Lumen Drive mit Ordnerbaum, Suche, Mehrfachauswahl und angezeigten ausgewählten
+Dateien. Geräteordner liefern einzelne Dateien; es wird kein ZIP erzeugt und
+kein lokaler Ordnerpfad versendet. Die native Ordnerauswahl erscheint nur, wenn
+der Browser sie unterstützt. Der normale Dateidialog bleibt immer verfügbar.
+
+Drive verwendet den vorhandenen paginierten Bestand. Eine Mailkopie entsteht
+serverseitig aus der gewählten, berechtigten Dateifassung mit geprüfter Größe und
+SHA-256. Sie läuft durch dieselbe verschlüsselte Anhangsablage wie lokale Uploads.
+Original, Version und Revision werden als Herkunft im privaten Entwurf erhalten;
+das Original bleibt unverändert. Die Kopie bleibt ein eigener Mail-Anhang.
+Wiederholungen derselben Auswahlkennung erzeugen keine doppelte Kopie. Ein
+Gerät benötigt zusätzlich zur Inbox-Freigabe seine bestehende Drive-Freigabe;
+fehlende Freigaben lassen sich aus der Fehlermeldung öffnen.
+
+An, Cc und Bcc vervollständigen aus persönlichen Kontakten und bekannten Absendern
+bereits geladener Nachrichten nicht widerrufener Mailkonten. Namen und Adressen
+werden zusammengeführt; eigene Konto-Adressen, ungültige Adressen und Duplikate
+entfallen. Auswahl per Klick, Pfeiltasten und Enter; Escape schließt die Liste.
+Die Ergänzung berücksichtigt die Empfängerposition und zitierte Namen mit Komma.
+Es gibt keinen LLM-Aufruf, keinen neuen Kontakte-Import und keinen Postfachabruf
+pro Tastendruck. Noch unbekannte Absender erscheinen, sobald die zugehörigen
+Nachrichten über die normalen Inbox-Wege geladen wurden. Rechte und Fremdzugriff
+werden bei jeder Suchanfrage erneut geprüft.
+
 ## Nachricht und Anhänge
 
 Header, Text und MIME-Teile werden getrennt abgerufen. Nachrichtentext ist auf einen

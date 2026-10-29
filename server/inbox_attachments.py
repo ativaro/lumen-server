@@ -1,7 +1,7 @@
 """Private draft files use the existing encrypted app_data object store."""
 
 import hashlib
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from starlette.concurrency import run_in_threadpool
@@ -9,6 +9,8 @@ import tempfile
 import os
 from fastapi.responses import StreamingResponse
 from urllib.parse import quote
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import current_user
 from .db import connection
@@ -107,7 +109,7 @@ def check_upload(identity, attachment_id, name, revision, size, user):
         )
 
 
-def save_upload(identity, attachment_id, filename, stream, revision, user):
+def save_upload(identity, attachment_id, filename, stream, revision, user, *, source=None):
     from psycopg.types.json import Jsonb
 
     with connection(user["id"]) as db:
@@ -183,6 +185,8 @@ def save_upload(identity, attachment_id, filename, stream, revision, user):
             details = dict(
                 draft["details"], attachments=[dict(item, id=str(item["id"])) for item in manifest(db, draft)]
             )
+            if source:
+                details["attachment_sources"] = {**details.get("attachment_sources", {}), str(attachment_id): source}
             draft = db.execute(
                 """UPDATE mail_drafts SET details=%s,revision=revision+1,approved_revision=NULL,
                  expires=now()+interval '24 hours' WHERE id=%s RETURNING *""",
@@ -254,3 +258,57 @@ def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@router.get("/drive")
+def browse_drive(after: UUID | None = None, folder: UUID | None = None,
+                 query: str = Query(default="", max_length=200), user=Depends(current_user)):
+    from .inbox_handoffs import grant
+    from .drive_sync import inventory
+    with connection(user['id']) as db:
+        grant(db, user, 'drive')
+        return inventory(user, after, browse=True, folder=folder, search=query)
+
+
+class DriveAttachment(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    operation_id: UUID
+    revision: int = Field(ge=1)
+    file_revision: int = Field(ge=1)
+
+
+@router.post("/drafts/{identity}/drive-attachments/{file_id}")
+def from_drive(identity: UUID, file_id: UUID, body: DriveAttachment, user=Depends(current_user)):
+    from .files import _consumer_file, mobile_folder_access, open_content
+    from .inbox_handoffs import grant
+    from .source_stream import verified_copy
+    attachment_id = uuid5(identity, str(body.operation_id) + ':' + str(file_id) + ':' + str(body.file_revision))
+    with connection(user['id']) as db:
+        grant(db, user, 'drive')
+        draft = record(db, identity)
+        owned(db, draft['account_id'], user)
+        previous = db.execute('SELECT 1 FROM inbox_draft_attachments WHERE id=%s AND draft_id=%s AND ready AND NOT removed',
+                              (attachment_id, identity)).fetchone()
+        if previous:
+            return public(draft)
+        if draft['state'] != 'pending' or draft['revision'] != body.revision:
+            raise HTTPException(409, 'Entwurf inzwischen geändert. Bitte neu laden.')
+    try:
+        # Keep the canonical source ACL and version locked until its private copy is published.
+        with connection(user['id']) as db:
+            actor = grant(db, user, 'drive')
+            row = _consumer_file(db, file_id, actor)
+            mobile_folder_access(db, user, row['data_owner'], row['folder_id'])
+            if row['purpose'] != 'user' or row['trashed'] or not row['current']:
+                raise HTTPException(404, 'Die Drive-Datei ist nicht mehr verfügbar.')
+            if row['revision'] != body.file_revision:
+                raise HTTPException(409, 'Die Drive-Datei wurde geändert. Bitte erneut auswählen.')
+            check_upload(identity, attachment_id, row['name'], body.revision, row['size'], user)
+            with storage.upload_slot(), tempfile.TemporaryFile() as output, open_content(file_id) as original:
+                verified_copy(original, output, row, tempfile.gettempdir())
+                return save_upload(identity, attachment_id, row['name'], output, body.revision, user,
+                                   source=dict(id=str(row['id']), revision=row['revision'], version=row['version']))
+    except ValueError:
+        raise HTTPException(409, 'Der Dateiinhalt stimmt nicht mit dieser Fassung überein.') from None
+    except OSError:
+        raise HTTPException(503, 'Die Datei konnte nicht sicher übernommen werden. Bitte erneut versuchen.') from None

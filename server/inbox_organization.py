@@ -91,6 +91,38 @@ def contacts(
         )
 
 
+@router.get("/recipients")
+def recipients(query: str = Query(default="", max_length=200), user=Depends(current_user)):
+    from email.utils import getaddresses
+    needle = query.strip().casefold()
+    pattern = "%" + needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    with connection(user['id']) as db:
+        task_lock(db, user)
+        contacts = db.execute("""SELECT payload FROM inbox_contacts
+            WHERE concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s
+            ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 20""", (pattern,)).fetchall()
+        own = {r['address'].casefold() for r in db.execute('SELECT address FROM mail_accounts WHERE NOT revoked').fetchall()}
+        recent = db.execute("""SELECT m.metadata->>'sender' AS sender FROM inbox_message_states m
+            JOIN mail_accounts a ON a.id=m.account_id AND NOT a.revoked
+            WHERE m.metadata->>'sender' ILIKE %s ORDER BY m.updated DESC,m.id LIMIT 100""", (pattern,)).fetchall()
+    found = {}
+    for name, email, source in [(r['payload']['name'], r['payload']['email'], 'contact') for r in contacts] + [
+            (name, email, 'mail') for row in recent for name, email in getaddresses([row['sender'] or ''])]:
+        try:
+            email_address(email)
+        except ValueError:
+            continue
+        if email.casefold() in found or email.casefold() in own:
+            continue
+        name = ' '.join(name.split())[:200]
+        if needle not in (name + ' ' + email).casefold():
+            continue
+        found[email.casefold()] = dict(name=name, email=email, source=source)
+    return sorted(found.values(), key=lambda row: (row['source'] != 'contact',
+                  not row['email'].casefold().startswith(needle), not row['name'].casefold().startswith(needle),
+                  row['name'].casefold(), row['email'].casefold()))[:10]
+
+
 @router.post("/contacts")
 def create_contact(body: Contact, user=Depends(current_user)):
     payload = body.model_dump(mode="json", exclude={"id", "revision"})

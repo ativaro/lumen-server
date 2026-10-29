@@ -15,12 +15,16 @@ document.body.classList.add('panorama');
 if(params.has('mobile'))document.body.classList.add('mobile-app');
 const message={reference_id:id,reference_revision:1,account_id:account,folder:'INBOX',uid:1,validity:'1',subject:'Freigabe für das Empfangsmöbel',sender:'Lea Muster <lea@nordlicht.example>',to:'alex@example.test',sent:'2026-10-29T09:00:00Z',body:'Hallo Alex,\n\nanbei die überarbeitete Offerte. Bitte prüfe Variante A bis Freitag. Für Rückfragen habe ich morgen um 14 Uhr Zeit.\n\nHerzliche Grüße\nLea',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,unread:false,attachments:[],external_images:[]};
 const accounts=[{id:account,title:'Privat',address:'alex@example.test',preferences:{archive_folder:'Archive',trash_folder:'Trash',sent_folder:'Sent',signature:''}}];
+const driveFolder='87041eae-a659-44e6-a7f4-8ff972ff5319';
+const driveFiles=[{id:'1b01bc5c-5763-4fbb-9c63-85816992c472',name:'Offerte.pdf',size:24000,revision:1,version:1,folder_id:null},{id:'b94d7f0a-dab2-49dd-b077-eae4a335d812',name:'Massplan.png',size:35000,revision:1,version:1,folder_id:driveFolder}];
 const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 window.fetch=async(url,options={})=>{
- const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=options.body?JSON.parse(options.body):null;
+ const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):null;
  requests.push({path,method,body});document.getElementById('fixture-log').textContent=JSON.stringify(requests);
+ if(path==='/api/inbox/recipients'){const query=new URL(url,location.origin).searchParams.get('query').toLowerCase();return response([{name:'Lea Muster',email:'lea@nordlicht.example',source:'contact'},{name:'Leon Winter',email:'leon@example.test',source:'mail'},{name:'Bruno Baum',email:'bruno@example.test',source:'mail'}].filter(row=>(row.name+' '+row.email).toLowerCase().includes(query)));}
+ if(path==='/api/inbox/drive'){const q=new URL(url,location.origin).searchParams,query=q.get('query')||'';return response({items:driveFiles.filter(file=>query?file.name.toLowerCase().includes(query.toLowerCase()):file.folder_id===(q.get('folder')||null)),folders:[{id:driveFolder,name:'Küche',parent_id:null,revision:1,trashed:false,can_write:true,count:1}],next:null});}
  if(path==='/api/inbox/accounts')return response(accounts);
  if(path==='/api/inbox/preferences')return response({revision:1,default_account:account,poll_minutes:0,load_images:true,week_start:'monday',quiet_start:'22:00',quiet_end:'08:00',timezone:'Europe/Zurich',notify_mail:false,notify_followup:false,push_mail:false,push_followup:false,auto_analyze:false});
  if(path.endsWith('/folders'))return response({folders:[{id:'INBOX',name:'Posteingang'}]});
@@ -50,6 +54,8 @@ window.fetch=async(url,options={})=>{
  }
  if(path.startsWith('/api/inbox/drafts/')){
   const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET')return response(draft);
+  if(path.includes('/drive-attachments/')){const file=driveFiles.find(row=>row.id===path.split('/').at(-1));const previous=(draft.attachments||[]).find(row=>row.source?.id===file.id);if(previous)return response(draft);const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:crypto.randomUUID(),name:file.name,size:file.size,source:{id:file.id,revision:file.revision,version:file.version}}]};drafts.set(key,value);return response(value);}
+  if(path.includes('/attachments/')&&method==='POST'){const q=new URL(url,location.origin).searchParams;const value={...draft,revision:draft.revision+1,attachments:[...(draft.attachments||[]),{id:path.split('/').at(-1),name:q.get('name'),size:Number(q.get('size'))}]};drafts.set(key,value);return response(value);}
   if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(path.endsWith('/decline')||path.endsWith('/restore')||path.endsWith('/cancel')){const value={...draft,state:path.endsWith('/decline')?'declined':'pending',revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}

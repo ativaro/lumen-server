@@ -49,7 +49,7 @@ class Draft(BaseModel):
     def valid(self):
         if self.recipient_text is not None:
             for key, name in (('to', 'recipients'), ('cc', 'cc'), ('bcc', 'bcc')):
-                raw = getattr(self.recipient_text, key)
+                raw = getattr(self.recipient_text, key).strip(' ,;\t\r\n')
                 addresses = []
                 for _, address in (getaddresses([raw.replace(';', ',').replace('\n', ',')]) if raw.strip() else []):
                     try:
@@ -112,7 +112,9 @@ def public(row, include_body=True):
         "cc": row["details"].get("cc", []),
         "bcc": row["details"].get("bcc", []),
         "source_id": row["details"].get("source_id"),
-        "attachments": row["details"].get("attachments", []),
+        "attachments": [dict(item, **({"source": row["details"]["attachment_sources"][item["id"]]}
+                         if item["id"] in row["details"].get("attachment_sources", {}) else {}))
+                        for item in row["details"].get("attachments", [])],
         "sender_name": row["details"].get("sender_name", ""),
     } | ({"body_html": row["details"].get("body_html"),
           "recipient_text": row['details'].get('recipient_text')} if include_body else {})
@@ -171,6 +173,7 @@ def save(body, user, update=False):
                    str(body.source_id) == old['details'].get('source_id') else source_headers(db, body, user))
         details = dict(
             attachments=old["details"].get("attachments", []) if old else [],
+            attachment_sources=old["details"].get("attachment_sources", {}) if old else {},
             cc=body.cc,
             bcc=body.bcc,
             body_html=body.body_html,
