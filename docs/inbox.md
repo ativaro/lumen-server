@@ -82,7 +82,7 @@ Downloads verwenden feste Blöcke, UIDVALIDITY und erneute Rechteprüfungen.
 HTML wird als Text dargestellt; Skripte werden nicht ausgeführt. Externe Bilder
 bleiben zunächst aus. Nach ausdrücklichem Laden beziehungsweise gespeichertem Opt-in
 holt ein Same-Origin-Endpunkt nur bekannte öffentliche HTTPS-Bildadressen ab.
-Keine Cookies, Weiterleitungen oder privaten Netzwerkziele; unterstützte Rasterbilder
+Keine Cookies oder privaten Netzwerkziele; bis zu drei HTTPS-Weiterleitungen werden vor jedem Abruf erneut auf öffentliche Ziele geprüft. Unterstützte Rasterbilder
 sind für diese Vorschau auf 8 MiB begrenzt.
 
 Reader öffnet eine ausdrücklich erstellte Drive-Kopie im bestehenden Reader.
@@ -124,6 +124,7 @@ Frames gelangen nicht in die Oberfläche. Externe Bilder bleiben hinter der
 vorhandenen Bildfreigabe und dem geschützten Serverabruf. Der reine Nachrichtentext
 bleibt für Lumen, Antwortentwürfe und Weitergaben verfügbar; HTML wird nicht in
 den Nachrichtenmetadaten gespeichert.
+Titel, Absender und Lesetext beginnen links an derselben Linie. Automatisch geladene oder einzeln freigegebene Bilder werden nur für das offene Postfach im begrenzten RAM-Cache gehalten; ein Kontowechsel leert ihn. Fehlgeschlagene Bilder lassen sich erneut laden.
 Dekorative Präsentationstabellen und unsichtbare Vorschautexte werden entfernt;
 echte Datentabellen bleiben erhalten. Mailköpfe werden in einer begrenzten
 Sammelanfrage gelesen. Bereits geladene Nachrichten werden beim Wechsel innerhalb

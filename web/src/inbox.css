@@ -111,7 +111,8 @@
 .li-mail-document blockquote{border-left:2px solid var(--line);padding-left:16px;color:var(--muted)}
 .li-mail-document table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:16px 0}
 .li-mail-document td,.li-mail-document th{padding:8px 12px;text-align:left;vertical-align:top}
-.li-mail-document img{display:block;max-width:100%;height:auto;margin:16px 0;object-fit:contain}
+/* Mail artwork often assumes white behind transparent logos, independently of the app theme. */
+.li-mail-document img{background:#fff;border-radius:4px;display:block;max-width:100%;height:auto;margin:16px 0;object-fit:contain}
 .li-mail-document pre{white-space:pre-wrap}.li-mail-document li{margin:4px 0}.li-mail-image-alt{display:block;color:var(--muted);font-size:14px}
 .li-analysis{padding:20px 0;border-bottom:1px solid var(--line)}.li-analysis>.inbox-body{margin:12px 0 16px}.li-analysis strong{font-weight:500}
 .li-handoff{position:fixed;inset:0 0 0 auto;margin:0;width:min(520px,100%);max-width:100%;max-height:none;height:100dvh;padding:32px;background:var(--surface);color:var(--text);border:0;border-left:1px solid var(--line);box-shadow:-12px 0 50px #0004;overflow:auto}
