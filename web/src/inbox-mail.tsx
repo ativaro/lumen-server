@@ -111,6 +111,7 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
     setMarked(new Set()); setChooser(false); setNotice(tr("Auswahl aktualisiert."));
   }
   async function open(item: InboxMessage) {
+    initialHandled.current=item.reference_id;
     const token = ++selection.current; setSelected(item); setChatPane("Inhalt"); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
       let message = rows.find(row=>row.reference_id===item.reference_id && row.body!==undefined) || await api<InboxMessage>("/inbox/messages/" + item.reference_id);
