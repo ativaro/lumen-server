@@ -98,7 +98,7 @@
 .li-draft-row>span:first-of-type{flex:1;display:grid;gap:6px}.li-draft-row small,.li-draft-row>span:last-child{font-size:12px;color:var(--muted)}.li-draft-row strong{font-weight:500}
 .li-eyebrow{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px}
 @media(max-width:600px){.inbox-app .li-mail-columns{display:block;margin:0 -16px -24px}.li-mail-search{align-items:stretch}.li-mail-search>label{max-width:none;width:100%}.li-mail-search form{flex-basis:100%}.li-mailboxes button{font-size:11px;padding:6px!important}.li-mailboxes button svg{width:14px}.li-draft-row{flex-wrap:wrap}.li-draft-row>span:last-child{flex-basis:100%;padding-left:34px}.li-mail-meta{grid-template-columns:56px minmax(0,1fr)}}
-.inbox-app .li-mail-search form{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:nowrap;margin:0}
+.inbox-app .li-mail-search form{display:flex;flex-direction:row;justify-content:flex-start;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
 .inbox-app .li-mail-search .li-search{max-width:none;margin:0;min-width:120px}.li-mail-search form>button{flex-shrink:0}
 @media(max-width:600px){.inbox-app[data-detail=true][data-view=mail] .li-nav,.inbox-app[data-detail=true][data-view=mail] .li-mail-tools,.inbox-app[data-detail=true][data-view=mail] .li-mail-search,.inbox-app[data-detail=true][data-view=mail] .li-selection{display:none}.inbox-app[data-detail=true][data-view=mail] .li-mail-columns{border-top:0}}
 .li-mail-images{margin-top:24px;display:grid;gap:12px}.li-mail-images img{max-width:100%;height:auto;object-fit:contain}
@@ -227,3 +227,5 @@
 .li-mail-tools{flex-wrap:wrap}.li-sync{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-left:auto;order:3;font-size:12px}.li-sync button{font-size:12px;min-height:36px;padding:6px 10px}.li-sync>span{max-width:42ch;overflow-wrap:anywhere}@media(max-width:600px){.li-sync{flex-basis:100%;margin:0;justify-content:space-between}}
 
 .li-mail-tools>h2{order:0;margin-right:auto}.li-mail-tools>.li-sync{order:1;margin-left:0}.li-mail-tools>button{order:2}@media(max-width:600px){.li-mail-tools>.li-sync{order:3}}
+
+.li-search-filters{flex-basis:100%;font-size:13px}.li-filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;padding:16px 0}.li-filter-fields label{margin:0}.li-filter-fields .check{align-self:center}

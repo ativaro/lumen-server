@@ -239,76 +239,79 @@ def inbox(
 ):
     if not 1<=batch_size<=200:
         raise ValueError("Invalid header batch size")
-    selected_folder = folder_name(folder)
-    with mail_client(target, cfg["username"], cfg["password"], **oauth_options(cfg)) as client:
-        if listing:
-            return mailbox_folders(client)
-        folder_data=mailbox_folders(client) if include_folders else {}
-        status, _ = client.select(selected_folder, readonly=True)
-        if status != "OK":
-            raise ValueError("Mailbox unavailable")
-        values = client.response("UIDVALIDITY")[1]
-        version = values[0].decode() if values and values[0] else ""
-        if not re.fullmatch(r"[0-9]{1,10}", version) or not 1 <= int(version) <= 4294967295:
-            raise ValueError("No stable mailbox identity")
-        if validity is not None and version != str(validity):
-            raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
-        if uid is not None:
-            from .mail_parts import read
+    with mail_client(target,cfg["username"],cfg["password"],**oauth_options(cfg)) as client:
+        return inbox_page(client,before,uid,validity,attachment,folder,listing,search,include_folders,inventory,batch_size)
 
-            value = read(client, uid, attachment)
-            return value if attachment is not None else dict(value, uid=uid, validity=version, folder=folder)
-        if uid is None:
-            criteria = ["ALL" if before is None else "UID 1:" + str(before - 1)]
-            if search:
-                if any(ord(c) < 32 for c in search):
-                    raise HTTPException(400, "Ungültiger Suchtext.")
-                quoted = b'"' + search.encode("utf-8").replace(b"\\", b"\\\\").replace(b'"', b'\\"') + b'"'
-                status, values = client.uid("search", "CHARSET", "UTF-8", *criteria, "TEXT", quoted)
-            else:
-                status, values = client.uid("search", None, *criteria)
-            if status != "OK":
-                raise ValueError("Mailbox search failed")
-            ids = [int(v) for v in (values[0] or b"").split()]
-            if any(v < 1 or v > 4294967295 for v in ids):
-                raise ValueError("Invalid message identity")
-            inventory_uids=[str(v) for v in sorted(set(ids))] if inventory else None
-            ids = sorted(set(v for v in ids if before is None or v < before), reverse=True)
-            selected = ids[:batch_size]
-        messages = []
-        fetched = {}
-        if selected:
-            section = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
-            status, response = client.uid("fetch", ",".join(str(identity) for identity in selected), section)
-            if status != "OK":
-                raise ValueError("Mailbox headers unavailable")
-            fetched = parse_fetch_response(response)
-            if any(identity not in selected for identity in fetched):
-                raise ValueError("Mismatched message identity")
-        for identity in selected:
-            values = fetched.get(identity)
-            if values is None:
-                continue
-            headers = [value for key, value in values.items() if key.startswith(b"BODY[HEADER")]
-            if len(headers) != 1 or not isinstance(headers[0], bytes) or len(headers[0]) > 12000:
-                raise ValueError("Invalid message header")
-            messages.append(
-                {
-                    "uid": identity,
-                    "validity": version,
-                    "folder": folder,
-                    **(
-                        {
-                            "unread": b"\\Seen" not in values[b"FLAGS"],
-                            "favorite": b"\\Flagged" in values[b"FLAGS"],
-                        }
-                        if b"FLAGS" in values
-                        else {}
-                    ),
-                    **parsed_message(headers[0]),
-                }
-            )
-        return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > batch_size else None, **folder_data, **({"inventory_uids":inventory_uids} if inventory else {})}
+
+def inbox_page(client,before=None,uid=None,validity=None,attachment=None,folder="INBOX",listing=False,search="",include_folders=False,inventory=False,batch_size=30,search_filters=None):
+    selected_folder = folder_name(folder)
+    if listing:
+        return mailbox_folders(client)
+    folder_data=mailbox_folders(client) if include_folders else {}
+    status, _ = client.select(selected_folder, readonly=True)
+    if status != "OK":
+        raise ValueError("Mailbox unavailable")
+    values = client.response("UIDVALIDITY")[1]
+    version = values[0].decode() if values and values[0] else ""
+    if not re.fullmatch(r"[0-9]{1,10}", version) or not 1 <= int(version) <= 4294967295:
+        raise ValueError("No stable mailbox identity")
+    if validity is not None and version != str(validity):
+        raise HTTPException(409, "Das Postfach wurde erneuert. Bitte die Liste neu laden.")
+    if uid is not None:
+        from .mail_parts import read
+
+        value = read(client, uid, attachment)
+        return value if attachment is not None else dict(value, uid=uid, validity=version, folder=folder)
+    if uid is None:
+        criteria = ["ALL" if before is None else "UID 1:" + str(before - 1)]
+        if search or search_filters:
+            from .mail_search import criteria as search_criteria
+            keys=search_criteria(search,search_filters or {})
+            status,values=client.uid("search","CHARSET","UTF-8",*criteria,*keys)
+        else:
+            status,values=client.uid("search",None,*criteria)
+        if status != "OK":
+            raise ValueError("Mailbox search failed")
+        ids = [int(v) for v in (values[0] or b"").split()]
+        if any(v < 1 or v > 4294967295 for v in ids):
+            raise ValueError("Invalid message identity")
+        inventory_uids=[str(v) for v in sorted(set(ids))] if inventory else None
+        ids = sorted(set(v for v in ids if before is None or v < before), reverse=True)
+        selected = ids[:batch_size]
+    messages = []
+    fetched = {}
+    if selected:
+        section = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
+        status, response = client.uid("fetch", ",".join(str(identity) for identity in selected), section)
+        if status != "OK":
+            raise ValueError("Mailbox headers unavailable")
+        fetched = parse_fetch_response(response)
+        if any(identity not in selected for identity in fetched):
+            raise ValueError("Mismatched message identity")
+    for identity in selected:
+        values = fetched.get(identity)
+        if values is None:
+            continue
+        headers = [value for key, value in values.items() if key.startswith(b"BODY[HEADER")]
+        if len(headers) != 1 or not isinstance(headers[0], bytes) or len(headers[0]) > 12000:
+            raise ValueError("Invalid message header")
+        messages.append(
+            {
+                "uid": identity,
+                "validity": version,
+                "folder": folder,
+                **(
+                    {
+                        "unread": b"\\Seen" not in values[b"FLAGS"],
+                        "favorite": b"\\Flagged" in values[b"FLAGS"],
+                    }
+                    if b"FLAGS" in values
+                    else {}
+                ),
+                **parsed_message(headers[0]),
+            }
+        )
+    return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > batch_size else None, **folder_data, **({"inventory_uids":inventory_uids} if inventory else {})}
 
 
 class DeliveryRefused(ValueError):

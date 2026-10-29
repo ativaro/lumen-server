@@ -18,6 +18,7 @@ ROUTES = {
         "/api/inbox/accounts/{identity}/sync",
         "/api/inbox/accounts/{identity}/folders",
         "/api/inbox/accounts/{identity}/messages",
+        "/api/inbox/accounts/{identity}/search",
         "/api/inbox/accounts/{identity}/messages/{uid}",
         "/api/inbox/accounts/{identity}/messages/{uid}/attachments/{part}",
         "/api/inbox/drafts/{identity}",

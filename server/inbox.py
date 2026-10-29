@@ -6,7 +6,7 @@ import hashlib
 import io
 from datetime import date
 from email.utils import parseaddr
-from typing import Literal
+from typing import Literal, Annotated
 from uuid import UUID, uuid4, uuid5
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,6 +22,7 @@ from .db import connection
 from .data_ownership import DataOwner
 from .service_access import service_cipher, resolve
 from . import mail_transport
+from .mail_search import MailSearch
 from types import SimpleNamespace
 
 router = APIRouter(prefix="/api/inbox")
@@ -537,6 +538,7 @@ def read_mail(
     listing=False,
     search="",
     include_folders=False,
+    scan=None,
 ):
     with connection(user["id"]) as db:
         row = owned(db, identity, user)
@@ -548,18 +550,22 @@ def read_mail(
                 ("mail-read:" + str(user["id"]),),
             ).fetchone()["ok"]:
                 raise HTTPException(429, "Eine Postfachanfrage läuft bereits.")
-            result = mail_transport.inbox(
-                target(row["imap_target"], "imap"),
-                cfg,
-                before,
-                uid,
-                validity,
-                attachment,
-                folder,
-                listing,
-                **({"search": search} if search else {}),
-                **({"include_folders":True} if include_folders else {}),
-            )
+            if scan is not None:
+                from .mail_search import search as search_mail
+                result=search_mail(target(row["imap_target"],"imap"),cfg,scan)
+            else:
+                result = mail_transport.inbox(
+                    target(row["imap_target"], "imap"),
+                    cfg,
+                    before,
+                    uid,
+                    validity,
+                    attachment,
+                    folder,
+                    listing,
+                    **({"search": search} if search else {}),
+                    **({"include_folders":True} if include_folders else {}),
+                )
     except HTTPException:
         raise
     except Exception:
@@ -585,6 +591,11 @@ def messages(
     include_folders: bool = False,
 ):
     return read_mail(identity, user, before=before, folder=folder, search=search,include_folders=include_folders)
+
+
+@router.get("/accounts/{identity}/search")
+def search_messages(identity: UUID, options: Annotated[MailSearch, Query()], user=Depends(current_user)):
+    return read_mail(identity,user,scan=options)
 
 
 @router.get("/accounts/{identity}/folders")

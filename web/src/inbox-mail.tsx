@@ -39,6 +39,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   const [rows, setRows] = useState<InboxMessage[]>([]), [folders, setFolders] = useState<Folder[]>([]);
   const [selected, setSelected] = useState<InboxMessage | null>(null), [marked, setMarked] = useState<Set<string>>(new Set());
   const [next, setNext] = useState<number | string | null>(null), [query, setQuery] = useState(""), [search, setSearch] = useState("");
+  const [filters,setFilters]=useState({sender:'',recipient:'',after_date:'',before_date:'',status:'any',flagged:false,scope:'all'}),[filterKey,setFilterKey]=useState('');
   const [folder, setFolder] = useState("INBOX"), [target, setTarget] = useState(""), [chooser, setChooser] = useState(false);
   const [busy, setBusy] = useState(false), [reading, setReading] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [organizing, setOrganizing] = useState(false),[organizationRevision,setOrganizationRevision]=useState(0), [snooze, setSnooze] = useState(""), [followup, setFollowup] = useState(""), [waiting, setWaiting] = useState(false);
@@ -68,6 +69,11 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
     if (organized) {
       const page = await api("/inbox/organized?view=" + box + (cursor ? "&after=" + cursor : ""), undefined, undefined, signal);
       items = page.items.filter((m: InboxMessage) => m.account_id === account.id); more = page.next;
+    } else if(search||filterKey){
+      const options=filterKey?JSON.parse(filterKey):{};
+      const page=await mailCache.provider(()=>api('/inbox/accounts/'+account.id+'/search?'+new URLSearchParams({...options,query:search,...(cursor?{cursor:String(cursor)}:{})}),undefined,undefined,signal));
+      items=page.messages;more=page.next;setFolders(page.folders);folderAccount.current=account.id;
+      if(page.truncated)setNotice(tr('Die Suche umfasst die ersten 200 Ordner.'));
     } else {
       if (!chosenFolder) { setRows([]); setNext(null); return; }
       const page = await mailCache.provider(()=>api("/inbox/accounts/" + account.id + "/messages?folder=" + encodeURIComponent(String(chosenFolder)) +
@@ -91,7 +97,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
       await load(undefined,c.signal);
     })().then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) failed(e); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); generation.current++; selection.current++; };
-  }, [account?.id, box, chosenFolder, search]);
+  }, [account?.id, box, chosenFolder, search,filterKey]);
   useEffect(()=>{if(initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}},[initialReference,account?.id]);
   function update(items: InboxMessage[]) {
     for(const item of items){const old=mailCache.read(item.reference_id);if(old)mailCache.put({...old,...item});else mailCache.put(item);}
@@ -149,7 +155,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   function synced(value:InboxSyncState){
     if(accessDenied){setAccessDenied(false);setError('');if(selected)void open(selected);}
     setSyncRevision(v=>v+1);
-    if(organized||search||value.stale)return;
+    if(organized||search||filterKey||value.stale)return;
     if(value.validity&&rows[0]&&value.validity!==rows[0].validity){
       mailCache.clear();images.clear();if(!composing){setSelected(null);onSelected?.(null);}setNotice(tr('Der Mailordner wurde erneuert. Dein Entwurf bleibt erhalten.'));void load().catch(failed);return;
     }
@@ -163,8 +169,13 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   return <section aria-label={tr("Post")} className="li-mail">
     {error && <p role="alert" className="error">{error}</p>}{notice && <p role="status" className="li-notice">{notice}</p>}
     <div className="li-mail-tools">{account&&<InboxSync generation={manualSync} account={account.id} folder={String(chosenFolder||folder)} visible={rows.map(item=>item.reference_id)} canCreate={canCreate} apply={synced} failed={failed}/>}<h2>{tr(boxNames[box] || "Mailordner")}</h2><button disabled={busy || !account} onClick={() => void act(async()=>{await load();if(canCreate){await api("/inbox/accounts/"+account!.id+"/sync",{});setManualSync(v=>v+1);}})}><RefreshCw size={16}/>{tr("Aktualisieren")}</button></div>
-    <div className="li-mail-search"><form onSubmit={e => { e.preventDefault(); setSearch(query.trim()); }}><label className="li-search"><Search size={17}/><input type="search" disabled={chatDirty} aria-label={tr("Post durchsuchen")} placeholder={tr(organized ? "In dieser Liste suchen" : "Im gesamten Mailordner suchen")} maxLength={300} value={query} onChange={e => setQuery(e.target.value)}/></label>{!organized && <button disabled={busy||locked}>{tr("Suchen")}</button>}</form>
-      <label>{tr("Mailordner")}<select value={folder} disabled={busy||locked} onChange={e => setFolder(e.target.value)}>{!folders.length && <option value="INBOX">{tr("Posteingang")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label></div>
+    <div className="li-mail-search"><form onSubmit={e => { e.preventDefault(); if(locked||busy||!account)return; setSearch(query.trim());const {scope,...fields}=filters;const active=Object.fromEntries(Object.entries(fields).filter(([k,v])=>v&&!(k==='status'&&v==='any')));setFilterKey(query.trim()||Object.keys(active).length?JSON.stringify({...active,...(scope==='folder'?{folder:String(chosenFolder)}:{})}):''); }}><label className="li-search"><Search size={17}/><input type="search" disabled={locked||!account} aria-label={tr("Post durchsuchen")} placeholder={tr(organized ? "In dieser Liste suchen" : "In allen Mailordnern suchen")} maxLength={300} value={query} onChange={e => setQuery(e.target.value)}/></label>{!organized && <><button disabled={busy||locked}>{tr("Suchen")}</button>{(search||filterKey)&&<button type="button" disabled={locked||busy} onClick={()=>{setQuery('');setSearch('');setFilterKey('');}}>{tr('Suche beenden')}</button>}<details className="li-search-filters"><summary>{tr('Filter')}</summary><div className="li-filter-fields">
+      <label>{tr('Suchbereich')}<select value={filters.scope} onChange={e=>setFilters({...filters,scope:e.target.value})}><option value="all">{tr('Alle Mailordner')}</option><option value="folder">{tr('Aktueller Mailordner')}</option></select></label>
+      {(['sender','recipient'] as const).map(key=><label key={key}>{tr(key==='sender'?'Von':'An')}<input value={filters[key]} maxLength={254} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}
+      {(['after_date','before_date'] as const).map(key=><label key={key}>{tr(key==='after_date'?'Ab Datum':'Vor Datum')}<input type="date" value={filters[key]} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}
+      <label>{tr('Lesestatus')}<select value={filters.status} onChange={e=>setFilters({...filters,status:e.target.value})}><option value="any">{tr('Alle')}</option><option value="unread">{tr('Ungelesen')}</option><option value="read">{tr('Gelesen')}</option></select></label><label className="check"><input type="checkbox" checked={filters.flagged} onChange={e=>setFilters({...filters,flagged:e.target.checked})}/>{tr('Nur markierte')}</label>
+      </div></details></>}</form>
+      {!(search||filterKey)&&<label>{tr("Mailordner")}<select value={folder} disabled={busy||locked} onChange={e => setFolder(e.target.value)}>{!folders.length && <option value="INBOX">{tr("Posteingang")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}</div>
     {!account && <p className="li-empty">{tr("Füge unter Konten dein Mailkonto hinzu.")}</p>}
     {account && !organized && !chosenFolder && <p className="li-notice">{tr("Diesem Bereich ist noch kein Mailordner zugeordnet. Wähle ihn unter Konten → Ordnerzuordnung.")}</p>}
     {!!rows.length && <div className="li-selection"><label className="check"><input type="checkbox" checked={allMarked} disabled={busy||locked} onChange={e => setMarked(e.target.checked ? new Set(visible.map(m => m.reference_id)) : new Set())}/>{tr("Alle geladenen auswählen")}</label>
@@ -179,7 +190,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
         {busy && <p role="status">{tr("Postfach wird aktualisiert …")}</p>}
         {visible.map(m => <div className={"li-message-row" + (m.reference_id === selected?.reference_id ? " active" : "")} key={m.reference_id}>
           <input type="checkbox" aria-label={tr("Auswählen") + ": " + m.subject} checked={marked.has(m.reference_id)} disabled={busy||locked} onChange={e => setMarked(old => { const result = new Set(old); e.target.checked ? result.add(m.reference_id) : result.delete(m.reference_id); return result; })}/>
-          <button className="li-message-open" aria-pressed={selected?.reference_id === m.reference_id} disabled={busy||locked} onClick={() => void open(m)}><span title={m.sender}>{m.sender.replace(/\s*<[^>]+>\s*$/, "") || m.sender}</span><strong title={m.subject} className={m.unread ? "unread" : ""}>{m.subject || tr("Ohne Betreff")}</strong><small>{mailDate(m.sent)}</small></button>
+          <button className="li-message-open" aria-pressed={selected?.reference_id === m.reference_id} disabled={busy||locked} onClick={() => void open(m)}><span title={m.sender}>{m.sender.replace(/\s*<[^>]+>\s*$/, "") || m.sender}</span><strong title={m.subject} className={m.unread ? "unread" : ""}>{m.subject || tr("Ohne Betreff")}</strong><small>{mailDate(m.sent)}{(search||filterKey)?' · '+(folders.find(f=>f.id===m.folder)?.name||m.folder):''}</small></button>
           <button className="li-icon" aria-label={tr(m.favorite ? "Favorit aufheben" : "Als Favorit markieren")} disabled={busy||locked} onClick={() => void act(() => change(m.favorite ? "unstar" : "star", [m]))}><Star size={15} fill={m.favorite ? "currentColor" : "none"}/></button>
         </div>)}
         {!busy && !visible.length && account && <p className="li-empty">{tr(search ? "Keine passenden Nachrichten." : "Hier sind keine Nachrichten.")}</p>}

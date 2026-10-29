@@ -5425,5 +5425,14 @@
   "Der Mailordner wurde erneuert. Dein Entwurf bleibt erhalten.": "The mail folder was renewed. Your draft is preserved.",
   "Die Originalmail ist nicht mehr verfügbar. Dein Entwurf bleibt erhalten.": "The original message is no longer available. Your draft is preserved.",
   "Abgleich pausiert": "Synchronization paused",
-  "Dein Text bleibt in diesem Fenster erhalten.": "Your text remains available in this window."
+  "Dein Text bleibt in diesem Fenster erhalten.": "Your text remains available in this window.",
+  "In allen Mailordnern suchen": "Search all mail folders",
+  "Alle Mailordner": "All mail folders",
+  "Aktueller Mailordner": "Current mail folder",
+  "Suchbereich": "Search scope",
+  "Ab Datum": "On or after",
+  "Vor Datum": "Before date",
+  "Lesestatus": "Read status",
+  "Nur markierte": "Starred only",
+  "Die Suche umfasst die ersten 200 Ordner.": "Search covers the first 200 folders."
 }
