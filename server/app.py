@@ -181,7 +181,9 @@ async def boundaries(request: Request, call_next):
         # one buffered upload across API processes; increase only with measured RAM headroom.
         media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         code_stream = bool(re.fullmatch(r'/(?:api|bridge)/code-library/[0-9a-fA-F-]{36}/runtime/(?:file|import)', request.url.path))
-        buffered = not code_stream and request.method in ("POST", "PUT") and (
+        # Inbox owns its streaming reservation; middleware must not acquire the same slot twice.
+        inbox_stream = bool(re.fullmatch(r'/api/inbox/drafts/[0-9a-fA-F-]{36}/attachments/[0-9a-fA-F-]{36}', request.url.path))
+        buffered = not (code_stream or inbox_stream) and request.method in ("POST", "PUT") and (
             media in ("multipart/form-data", "application/octet-stream")
             or request.url.path.startswith("/backup/")
             or RAW_UPLOAD.fullmatch(request.url.path)
@@ -193,7 +195,7 @@ async def boundaries(request: Request, call_next):
             if buffered
             else nullcontext()
         ):
-            async with asyncio.timeout(180 if buffered else None):
+            async with asyncio.timeout(180 if buffered or inbox_stream else None):
                 response = await call_next(request)
     except TimeoutError:
         response = JSONResponse(

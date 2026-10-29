@@ -64,6 +64,20 @@ def test_attachment_private_store_versioned_approval_and_exact_stream(inbox_targ
     assert owner.post("/api/inbox/drafts/" + row["id"] + "/approve", json={"revision": 2}).status_code == 409
 
 
+def test_octet_stream_http_upload_reserves_one_slot_and_preserves_bytes(inbox_target, monkeypatch, tmp_path):
+    owner, user, cfg = setup(monkeypatch, tmp_path)
+    draft = owner.post('/api/inbox/drafts', json=dict(id=str(uuid4()), account_id=cfg['id'],
+        recipients=['lea@example.test'], subject='Binary upload', body='Not sent')).json()
+    for data in (b'\x00\x01first binary', b'\x02second binary'):
+        path='/api/inbox/drafts/'+draft['id']+'/attachments/'+str(uuid4())
+        response=owner.post(path, params=dict(revision=draft['revision'], name='Synthetic.bin', size=len(data)),
+            content=data, headers={'Content-Type':'application/octet-stream'})
+        assert response.status_code==200, response.text
+        draft=response.json()
+        assert owner.get(path).content==data
+    assert draft['state']=='pending' and len(draft['attachments'])==2
+
+
 def test_attachment_removal_cas_and_storage_gc(inbox_target, monkeypatch, tmp_path):
     owner, user, cfg = setup(monkeypatch, tmp_path)
     draft = owner.post("/api/inbox/drafts", json={"id": str(uuid4()), "account_id": cfg["id"]}).json()
