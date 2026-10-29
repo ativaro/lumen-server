@@ -3,6 +3,7 @@ import React,{useState} from 'react';import {createRoot} from 'react-dom/client'
 import {InboxAccounts} from '../src/inbox-accounts.tsx';
 import '@fontsource/dm-sans/400.css';import '@fontsource/dm-sans/500.css';import '../src/style.css';import '../src/appearance.css';import '../src/panorama.css';import '../src/inbox.css';
 const options=new URLSearchParams(location.search),admin=options.get('admin')!=='0',calls=[],targets=[],accounts=[];let connected=false;
+if(options.has('account'))accounts.push({id:'existing',title:'Synthetic mailbox',address:'synthetic@example.test',auth_provider:options.get('account')==='manual'?'':options.get('account'),preferences:{},revision:1});
 if(options.has('approved'))targets.push({id:'in',host:'imaps.bluewin.ch',protocol:'imap',port:993,tls:'ssl'},{id:'out',host:'smtpauths.bluewin.ch',protocol:'smtp',port:465,tls:'ssl'});
 window.__inboxTest={calls,targets,accounts};
 window.fetch=async(input,init={})=>{
@@ -12,7 +13,7 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/calendar/accounts')return Response.json([]);
  if(path==='/api/inbox/accounts'&&method==='GET')return Response.json(accounts);
  if(path==='/api/inbox/accounts'&&method==='POST'){const row={...body,revision:1,checked_at:null};accounts.push(row);return Response.json(row);}
- if(path.endsWith('/check'))return Response.json({imap:true,smtp:true});
+ if(path.endsWith('/check'))return Response.json({imap:!options.has('checkError'),smtp:!options.has('checkError')});
  if(path.endsWith('/settings')&&method==='GET')return Response.json(accounts[0]);
  if(path.endsWith('/settings')&&method==='PATCH'){accounts[0]={...accounts[0],...body,revision:2};return Response.json(accounts[0]);}
  if(path==='/api/inbox/oauth/providers')return options.has('providerError')?Response.json({detail:'Provider lookup failed'},{status:503}):Response.json(['google','microsoft'].map(id=>({id,configured:options.has('oauth'),redirect_uri:location.origin+'/api/inbox/oauth/callback/'+id})));
@@ -21,6 +22,6 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/inbox/oauth/flows/synthetic-flow')return Response.json({id:'synthetic-flow',state:connected?'complete':'ready',address:'synthetic@outlook.com',account_id:null,provider:'microsoft'});
  throw Error('Unhandled fixture API '+method+' '+path);
 };
-function Check(){const [rows,setRows]=useState([]);return React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement('section',{className:'inbox-app'},React.createElement(InboxAccounts,{accounts:rows,refresh:async()=>setRows([...accounts]),admin,canCreate:true,onDirty:()=>{}}))));}
+function Check(){const [rows,setRows]=useState([...accounts]);return React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement('section',{className:'inbox-app'},React.createElement(InboxAccounts,{accounts:rows,refresh:async()=>setRows([...accounts]),admin,canCreate:true,onDirty:()=>{}}))));}
 createRoot(document.getElementById('root')).render(React.createElement(Check));
 </script></body></html>

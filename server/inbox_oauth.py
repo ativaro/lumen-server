@@ -108,9 +108,13 @@ def provider_json(url, data=None):
     return value
 
 
+class IncompleteMailConsent(ValueError):
+    pass
+
+
 def token_request(provider, body):
     client, secret, tenant = registration(provider)
-    return provider_json(
+    value = provider_json(
         PROVIDERS[provider]["token"].format(tenant=tenant),
         {
             "client_id": client,
@@ -118,6 +122,13 @@ def token_request(provider, body):
             **body,
         },
     )
+    # OAuth permits omitted scope only when it is unchanged from the request.
+    if "scope" in value:
+        scope = value["scope"]
+        required = set(PROVIDERS[provider]["scope"].split()) - {"openid", "email", "profile", "offline_access"}
+        if not isinstance(scope, str) or not required.issubset(scope.split()):
+            raise IncompleteMailConsent()
+    return value
 
 
 def token_values(value, old=None):
@@ -293,6 +304,7 @@ def callback(provider: Provider, request: Request):
     request.scope["query_string"] = b""  # Uvicorn access logs must not retain authorization codes.
     state, code = query.get("state", ""), query.get("code", "")
     ok = False
+    failure = "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut."
     if re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
         with connection() as db:
             row = db.execute(
@@ -334,7 +346,9 @@ def callback(provider: Provider, request: Request):
                         (encrypt(credentials), row["id"]),
                     )
                     ok = True
-                except Exception:
+                except Exception as error:
+                    if isinstance(error, IncompleteMailConsent):
+                        failure = "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
                     db.execute(
                         "UPDATE inbox_oauth_flows SET state='failed',config_cipher='' WHERE id=%s",
                         (row["id"],),
@@ -342,7 +356,7 @@ def callback(provider: Provider, request: Request):
     message = (
         "Anmeldung bestätigt. Kehre zu Lumen Inbox zurück und bestätige dort das Konto."
         if ok
-        else "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut."
+        else failure
     )
     return HTMLResponse(
         "<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Lumen Inbox</title><h1>Lumen Inbox</h1><p>"
@@ -546,6 +560,10 @@ def access_token(account, user, provider, target):
                     },
                 )
                 cfg.update(token_values(value, cfg))
+            except IncompleteMailConsent:
+                raise HTTPException(
+                    409, "Postfachzugriff fehlt. Konto erneut verbinden und beim Anbieter den E-Mail-Zugriff erlauben."
+                ) from None
             except Exception:
                 raise HTTPException(
                     409, "Anbieterzugang abgelaufen oder widerrufen. Konto erneut verbinden."

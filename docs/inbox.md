@@ -148,6 +148,9 @@ Microsoft benötigt delegiert `openid email profile offline_access`,
 `https://outlook.office.com/IMAP.AccessAsUser.All` und
 `https://outlook.office.com/SMTP.Send`. IMAP/SMTP AUTH müssen für das Postfach
 und den Tenant erlaubt sein. Ein erfolgreiches OAuth-Login ersetzt diese Anbieterfreigaben nicht.
+Lumen prüft explizit zurückgegebene Mail-Berechtigungen beim Code-Austausch und
+Token-Erneuern. Reine Identitätsfreigaben werden vor der Kontobestätigung abgewiesen;
+bei Verbindungsfehlern nennt der OAuth-Weg die Anbieter-/Postfachfreigabe statt eines App-Passworts.
 
 Der Server verwendet Code-Austausch mit PKCE/S256, einmaligen Zustand, signierte
 OIDC-Identität und Nonce. Der zehn Minuten gültige Vorgang ist an die ursprüngliche

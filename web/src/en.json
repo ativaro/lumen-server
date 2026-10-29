@@ -5004,6 +5004,7 @@
   "Der ausgewählte Inhalt wird als eigene Notiz gespeichert. Die Originalmail bleibt unverändert. Lumen-Zugriff ist für die neue Notiz zunächst ausgeschaltet.": "The selected content is saved as a separate note. The original email is unchanged. Lumen access starts disabled for the new note.",
   "Der ausgewählte Inhalt wird in ein neues privates Gespräch kopiert. Lumen bespricht ihn mit dir; dieser erste Beitrag führt keine Werkzeuge aus.": "The selected content is copied into a new private conversation. Lumen discusses it with you; this first turn cannot run tools.",
   "Die Verbindung ist unvollständig. Prüfe Server, Benutzername und App-Passwort.": "The connection is incomplete. Check the server, username and app password.",
+  "Die Mailverbindung ist unvollständig. Prüfe die Anmeldung unter Verwalten und erlaube beim Anbieter den Postfachzugriff.": "The mail connection is incomplete. Check the sign-in under Manage and allow mailbox access with the provider.",
   "Ein Hinweis, wenn du wieder an der Reihe bist.": "A reminder when it is your turn again.",
   "Einladung offen": "Invitation pending",
   "Entwurf bearbeiten": "Edit draft",

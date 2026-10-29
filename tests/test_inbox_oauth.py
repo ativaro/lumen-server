@@ -37,6 +37,7 @@ def provider(monkeypatch, isolated_database):
                 "access_token": "synthetic-refreshed-access",
                 "refresh_token": "synthetic-rotated-refresh",
                 "expires_in": 3600,
+                **state.get("token_changes", {}),
             }
         google = "googleapis.com" in url
         tid = "00000000-1111-2222-3333-444444444444"
@@ -61,6 +62,7 @@ def provider(monkeypatch, isolated_database):
             "refresh_token": "synthetic-refresh",
             "expires_in": 3600,
             "id_token": jwt.encode(claims, key, algorithm="RS256", headers={"kid": "fixture-key"}),
+            **state.get("token_changes", {}),
         }
 
     monkeypatch.setattr(oauth, "provider_json", request)
@@ -179,6 +181,44 @@ def test_identity_verification_fails_closed(provider, changes):
         == 409
     )
     assert client.get("/api/inbox/accounts").json() == []
+
+
+@pytest.mark.parametrize("name,scope", [
+    ("google", "openid email"),
+    ("google", ""),
+    ("google", None),
+    ("microsoft", "openid email offline_access https://outlook.office.com/IMAP.AccessAsUser.All"),
+])
+def test_partial_mail_consent_never_creates_a_connected_account(provider, name, scope):
+    client, _ = account()
+    flow, browser, params = begin(client, provider, name)
+    provider["token_changes"] = {"scope": scope}
+    response = finish_callback(browser, params, name)
+    assert "Postfachzugriff" in response.text
+    assert "synthetic-" not in response.text
+    assert client.get("/api/inbox/oauth/flows/" + flow["id"]).json()["state"] == "failed"
+    assert client.post("/api/inbox/oauth/flows/" + flow["id"] + "/confirm", json={
+        "title": "Not connected", "store_credentials": True,
+    }).status_code == 409
+    assert client.get("/api/inbox/accounts").json() == []
+
+
+@pytest.mark.parametrize("name", ["google", "microsoft"])
+@pytest.mark.parametrize("mail_only", [False, True])
+def test_explicit_complete_mail_consent_connects(provider, name, mail_only):
+    client, _ = account()
+    flow, browser, params = begin(client, provider, name)
+    scopes = oauth.PROVIDERS[name]["scope"].split()
+    provider["token_changes"] = {"scope": " ".join(s for s in scopes if not mail_only or s.startswith("https://"))}
+    finish_callback(browser, params, name)
+    assert client.get("/api/inbox/oauth/flows/" + flow["id"]).json()["state"] == "ready"
+
+
+@pytest.mark.parametrize("name", ["google", "microsoft"])
+def test_partial_mail_consent_on_token_refresh_is_rejected(provider, name):
+    provider["token_changes"] = {"scope": "openid email"}
+    with pytest.raises(oauth.IncompleteMailConsent):
+        oauth.token_request(name, {"grant_type": "refresh_token", "refresh_token": "synthetic-refresh"})
 
 
 def test_flow_expiry_cancel_session_and_client_binding(provider, monkeypatch):
