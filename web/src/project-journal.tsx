@@ -4,14 +4,15 @@ import { tr, locale } from "./i18n";
 import type { Project, ProjectReference, ResourceKind } from "./project-collections";
 import {isDesktopPresentation} from "./app-routes";
 import {ProjectTasks} from './project-tasks';
+import {ProjectAttention} from './project-watch';
 
-export type JournalView = "journal" | "material" | "conversations" | "results" | "tasks";
+export type JournalView = "journal" | "material" | "conversations" | "results" | "tasks" | "watch";
 const labels: Record<ResourceKind,string> = {file:"Datei",note:"Notiz",conversation:"Gespräch",task:"Auftrag",project_task:"Geplante Aufgabe",folder:"Drive-Ordner",url:"Weblink"};
-const tabs: [JournalView,string][] = [["journal","Projektjournal"],["material","Quellen"],["conversations","Gespräche"],["results","Analysen & Recherchen"],["tasks","Aufgaben"]];
+const tabs: [JournalView,string][] = [["journal","Projektjournal"],["material","Quellen"],["conversations","Gespräche"],["results","Analysen & Recherchen"],["tasks","Aufgaben"],["watch","Mitdenken"]];
 export const resultKinds = ["analysis","research","summary","photo_analyze"];
 export const assignable: Record<JournalView, ResourceKind[]> = {
   journal: ["file","note","conversation","task","project_task","folder","url"], material: ["file","note","folder","url"],
-  conversations: ["conversation"], results: ["project_task","task"], tasks: [],
+  conversations: ["conversation"], results: ["project_task","task"], tasks: [], watch: [],
 };
 const analysis = (r:ProjectReference) => r.available && ["task","project_task","conversation"].includes(r.kind) && resultKinds.includes(r.resource?.kind || "");
 const stamp = (value?:string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(locale(),{dateStyle:"medium",timeStyle:"short"}) : "";
@@ -43,8 +44,10 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
   return <>
     <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h1>{project.title}</h1></div>{project.role!=="reader"&&<div className="lpj-project-actions">{project.role==='manager'&&<button disabled={busy} onClick={members}>{tr('Projektmitglieder')}</button>}<button disabled={busy||project.archived} onClick={edit}>{tr("Bearbeiten")}</button><button disabled={busy||!!question.trim()} onClick={archive}>{tr(project.archived?"Wiederherstellen":"In den Papierkorb")}</button></div>}</header>
     {project.archived&&<p className="muted">{tr("Im Papierkorb – Originalinhalte bleiben erhalten.")}</p>}
-    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
-    {view==='tasks'?<ProjectTasks project={project} initialTask={initialTask} onDirty={onTasksDirty} changed={tasksChanged}/>:<div className="lpj-layout">
+    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.filter(([key])=>key!=='watch'||!embedded).map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
+    {view==='watch'&&!embedded?<ProjectAttention projectId={project.id} disabled={!editable} onDirty={onTasksDirty}
+      openNote={id=>open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})}
+      openProjectTask={id=>open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='tasks'?<ProjectTasks project={project} initialTask={initialTask} onDirty={onTasksDirty} changed={tasksChanged}/>:<div className="lpj-layout">
       <section className="lpj-main" aria-label={tr("Projektverlauf")}>
         {view==="journal"&&<div className="lpj-overview"><small className="lpj-eyebrow">{tr("PROJEKTSTAND")}{project.updated?" · "+stamp(project.updated):""}</small>
           <h3>{tr(project.notes?"Was wir festgehalten haben":"Ein Ort für alles, was dazugehört.")}</h3>

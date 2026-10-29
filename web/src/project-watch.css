@@ -1,4 +1,5 @@
 .project-watch, .project-suggestions { min-width: 0; overflow-wrap: anywhere; }
+.project-attention { display: grid; gap: 24px; min-width: 0; }
 .project-watch > p, .project-suggestions > p { color: var(--muted); }
 .project-watch .text-button, .project-suggestions .text-button { color: var(--accent); }
 .project-watch fieldset { border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }

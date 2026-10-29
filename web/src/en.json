@@ -1874,7 +1874,6 @@
   "Lumen Heute": "Lumen Today",
   "Mitdenken ist aktiv": "Proactive checks are active",
   "Mitdenken ist pausiert": "Proactive checks are paused",
-  "Speichere zuerst ein Projektziel unter Notizen.": "First save a project goal in Notes.",
   "Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.": "First allow AI access to the notes in Lumen Notes.",
   "Nicht für KI freigegeben": "AI access not allowed",
   "Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.": "A selected source is no longer available. Update your selection.",
@@ -5289,5 +5288,7 @@
   "Diese Quellen und künftige Fassungen beobachten": "Watch these sources and future versions",
   "Worauf soll Lumen achten?": "What should Lumen watch for?",
   "Prüfe die Auswirkungen auf das Projektziel.": "Check the impact on the project goal.",
-  "Aufgabe öffnen": "Open task"
+  "Aufgabe öffnen": "Open task",
+  "Projektziel speichern": "Save project goal",
+  "Speichere zuerst ein Projektziel.": "Save a project goal first."
 }

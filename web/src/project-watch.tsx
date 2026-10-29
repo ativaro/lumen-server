@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { locale, tr } from "./i18n";
+import type {Overview} from './projects';
 import "./project-watch.css";
 
 type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" };
@@ -10,6 +11,46 @@ type WatchState = { routine: Routine | null; latest: { state: string; error: str
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
   evidence: { id: string; kind?: "note" | "project_task"; revision: number; quote: string }[] };
+
+export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask}: {
+  projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;
+  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;
+}) {
+  const [data,setData]=useState<Overview|null>(null),[goal,setGoal]=useState('');
+  const [watchDirty,setWatchDirty]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState('');
+  const [refresh,setRefresh]=useState(0);
+  const goalDirty=!!data&&goal!==data.project.goal;
+  useEffect(()=>{onDirty(goalDirty||watchDirty||saving);return()=>onDirty(false);},[goalDirty,watchDirty,saving,onDirty]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    api<Overview>('/projects/'+projectId,undefined,undefined,controller.signal).then(value=>{
+      if(!controller.signal.aborted){setData(value);setGoal(value.project.goal);setError('');}
+    }).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    return()=>controller.abort();
+  },[projectId,refresh]);
+  async function saveGoal(){
+    if(!data)return;setSaving(true);setError('');
+    try{
+      const current=data.project;
+      const saved=await api<Overview['project']>(`/projects/${projectId}/items/${projectId}`,{
+        revision:current.revision,title:current.title,notes:current.notes,goal,
+        attachments:current.attachments,depends:current.depends,done:current.done,due:current.due,
+      },'PUT');
+      setData({...data,project:saved});setGoal(saved.goal);
+    }catch(e){setError((e as Error).message);}finally{setSaving(false);}
+  }
+  return <section className="project-attention">
+    {error&&<p role="alert" className="error">{error}<button onClick={()=>setRefresh(value=>value+1)} disabled={goalDirty||watchDirty||saving}>{tr('Neu laden')}</button></p>}
+    {!data?<p role="status">{tr('Wird geladen …')}</p>:<>
+      <label>{tr('Projektziel')}<textarea rows={3} maxLength={8000} value={goal} disabled={disabled||saving||watchDirty} onChange={e=>setGoal(e.target.value)}/></label>
+      {goalDirty&&<button className="primary" disabled={disabled||saving||!goal.trim()} onClick={()=>void saveGoal()}>{tr('Projektziel speichern')}</button>}
+      <ProjectWatch projectId={projectId} projectRevision={data.project.revision} goal={data.project.goal}
+        notes={data.notes} tasks={data.items.filter(item=>item.kind==='manual'&&!item.archived&&!data.items.some(parent=>parent.id===item.parent_id&&parent.archived))}
+        disabled={disabled||saving||goalDirty} onDirty={setWatchDirty}/>
+      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask}/>
+    </>}
+  </section>;
+}
 
 export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, disabled, onDirty }: {
   projectId: string; projectRevision: number; goal: string; notes: Source[]; tasks: {id: string; title: string}[]; disabled: boolean;
@@ -54,7 +95,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, d
     }}>{tr("Neu laden")}</button></p>}
     {state?.routine?.project_error && <p role="alert" className="error">{tr(state.routine.project_error)}</p>}
     {state?.latest?.error && <p role="status">{tr(state.latest.error)}</p>}
-    {!goal.trim() && <p>{tr("Speichere zuerst ein Projektziel unter Notizen.")}</p>}
+    {!goal.trim() && <p>{tr("Speichere zuerst ein Projektziel.")}</p>}
     <fieldset disabled={disabled || busy || !state}>
       <legend>{tr("Diese Quellen und künftige Fassungen beobachten")}</legend>
       {!sources.some(n => n.ai_allowed) && <p>{tr("Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.")}</p>}

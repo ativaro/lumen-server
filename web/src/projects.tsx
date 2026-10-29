@@ -22,7 +22,6 @@ import { ContextPicker, type Attachment } from "./context-picker";
 import { PhotoPicker, PhotoMaterial, type PhotoRef } from "./photo-material";
 import { Answer } from "./conversations";
 import { ProjectAutomation, type AutomationState } from "./project-automation";
-import { ProjectWatch, ProjectSuggestions } from "./project-watch";
 import { locale, tr } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 import "./projects.css";
@@ -64,7 +63,7 @@ const kinds: Record<Kind, string> = {
   automation: "Automation",
 };
 const terminal = ["open", "completed", "failed", "cancelled", "interrupted"];
-type Editor = "edit" | "material" | "results" | "watch";
+type Editor = "edit" | "material" | "results";
 
 export function Projects({
   project,
@@ -92,7 +91,6 @@ export function Projects({
   const [draft, setDraft] = useState<Item | null>(null);
   const [dirty, setDirty] = useState(false);
   const [closeRequested, setCloseRequested] = useState(false);
-  const [watchDirty, setWatchDirty] = useState(false);
   const [editor, setEditor] = useState<Editor | null>(initialId ? (taskOnlyClose ? "edit" : "material") : null);
   const [search, setSearch] = useState("");
   const [archived, setArchived] = useState(false);
@@ -169,7 +167,7 @@ export function Projects({
       clearInterval(timer);
     };
   }, [project.id, refreshKey]);
-  const hasDraft = dirty || watchDirty || busy || !!creation?.title.trim();
+  const hasDraft = dirty || busy || !!creation?.title.trim();
   useEffect(() => {
     onDirty(hasDraft);
     const warn = (event: BeforeUnloadEvent) => {
@@ -190,7 +188,7 @@ export function Projects({
   }, [!!creation, !!editor]);
 
   function leave() {
-    return !busy && (!(dirty || watchDirty || !!creation?.title.trim()) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+    return !busy && (!(dirty || !!creation?.title.trim()) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
   }
   function choose(item: Item, mode: Editor | null = ["project", "initiative"].includes(item.kind) ? null : "edit") {
     if (!leave()) return;
@@ -204,12 +202,12 @@ export function Projects({
   }
   function closeEditor() {
     if (busy) return;
-    if (dirty || watchDirty || creation?.title.trim()) { setCloseRequested(true); return; }
+    if (dirty || creation?.title.trim()) { setCloseRequested(true); return; }
     discardEditor();
   }
   function discardEditor() {
     setCloseRequested(false);
-    setCreation(null); setEditor(null); setDirty(false); setWatchDirty(false);
+    setCreation(null); setEditor(null); setDirty(false);
     if (saved) setDraft(saved);
     taskOnlyClose?.();
   }
@@ -387,7 +385,6 @@ export function Projects({
         </select></label>
         <button disabled={readOnly || busy || !data || !!data.project.archived} onClick={() => newItem("initiative")}><Plus size={17}/>{tr("Neues Vorhaben")}</button>
         <button disabled={!data} onClick={() => { if (data) choose(initiative || data.project, "edit"); }}>{tr(initiative ? "Vorhaben bearbeiten" : "Projekt bearbeiten")}</button>
-        <button disabled={!data||embedded} title={embedded?tr("Mitdenken ist in diesem Desktopfenster noch nicht verfügbar."):undefined} onClick={() => { if (data) choose(data.project, "watch"); }}>{tr("Mitdenken")}</button>
       </div>
       <div className="lp-overview">
         <section aria-label={tr("Material")}>
@@ -419,7 +416,7 @@ export function Projects({
         </section>
       </div>
       </>}
-      <dialog ref={dialog} className="lp-editor" aria-label={tr(creation ? "Eintrag anlegen" : editor === "material" ? "Material bearbeiten" : editor === "results" ? "Ergebnisse" : editor === "watch" ? "Mitdenken" : "Eintrag bearbeiten")}
+      <dialog ref={dialog} className="lp-editor" aria-label={tr(creation ? "Eintrag anlegen" : editor === "material" ? "Material bearbeiten" : editor === "results" ? "Ergebnisse" : "Eintrag bearbeiten")}
         onCancel={event => { event.preventDefault(); closeEditor(); }}>
         <button className="lp-editor-close" aria-label={tr("Schließen")} disabled={busy} onClick={closeEditor}><X size={20}/></button>
         {closeRequested && <div className="lp-conflict" role="alert"><p>{tr("Ungespeicherte Änderungen verwerfen?")}</p><button onClick={() => setCloseRequested(false)}>{tr("Weiter bearbeiten")}</button><button onClick={discardEditor}>{tr("Änderungen verwerfen")}</button></div>}
@@ -461,12 +458,6 @@ export function Projects({
               </header>
               <div className="lp-detail-body">
                 {error && <p role="alert" className="error">{error}</p>}
-                {editor === "watch" && data && !embedded && <>
-                  <ProjectWatch projectId={project.id} projectRevision={data.project.revision}
-                    goal={data.project.goal} notes={data.notes} tasks={items.filter(item => item.kind === "manual" && !isArchived(item))} disabled={locked || busy || dirty}
-                    onDirty={setWatchDirty} />
-                  <ProjectSuggestions projectId={project.id} openProjectTask={id => { const item = items.find(value => value.id === id); if (item) choose(item, "edit"); }} openNote={id => { if (leave()) openNote(id); }} />
-                </>}
                 {saved && saved.revision > draft.revision && (
                   <div className="lp-conflict" role="status">
                     <p>{tr("Dieser Eintrag wurde geändert. Dein Entwurf bleibt erhalten.")}</p>

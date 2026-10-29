@@ -7,7 +7,7 @@ gegen das gespeicherte Projektziel und den eigenen Beobachtungsauftrag geprüft.
 ## Verwendung
 
 1. In Lumen Notes die gewünschten Notizen für die KI freigeben.
-2. Im Projekt unter Notizen ein Ziel speichern, dann Mitdenken öffnen.
+2. Im Projekt den Reiter Mitdenken öffnen und ein Projektziel speichern.
 3. Notizen, Projektaufgaben, Beobachtungsauftrag und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
    ausdrücklich auch zukünftige Fassungen der gewählten Quellen und Änderungen am Projektplan.
 4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
