@@ -75,7 +75,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
       items = page.messages; more = page.before;
     }
     if (signal?.aborted || token !== generation.current) return;
-    setRows(old => cursor ? [...old, ...items.filter(m => !old.some(o => o.reference_id === m.reference_id))] : items); setNext(more);
+    setRows(old => cursor ? [...old, ...items.filter(m => !old.some(o => o.reference_id === m.reference_id))] : items.map(m=>({...old.find(o=>o.reference_id===m.reference_id),...m}))); setNext(more);
   }
   async function act(fn: () => Promise<void>) {
     if (pending.current) return; pending.current = true; setBusy(true); setError(""); setNotice("");
@@ -115,7 +115,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
   async function open(item: InboxMessage) {
     const token = ++selection.current; setSelected(item); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
-      let message = await api<InboxMessage>("/inbox/messages/" + item.reference_id);
+      let message = rows.find(row=>row.reference_id===item.reference_id && row.body!==undefined) || await api<InboxMessage>("/inbox/messages/" + item.reference_id);
       if (token !== selection.current) return;
       setSelected(message); update([message]);onSelected?.(message.reference_id);
       if (message.unread) {

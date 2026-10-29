@@ -124,6 +124,11 @@ Frames gelangen nicht in die Oberfläche. Externe Bilder bleiben hinter der
 vorhandenen Bildfreigabe und dem geschützten Serverabruf. Der reine Nachrichtentext
 bleibt für Lumen, Antwortentwürfe und Weitergaben verfügbar; HTML wird nicht in
 den Nachrichtenmetadaten gespeichert.
+Dekorative Präsentationstabellen und unsichtbare Vorschautexte werden entfernt;
+echte Datentabellen bleiben erhalten. Mailköpfe werden in einer begrenzten
+Sammelanfrage gelesen. Bereits geladene Nachrichten werden beim Wechsel innerhalb
+des offenen Postfachs aus dem vorhandenen Arbeitsspeicher wieder angezeigt;
+Kontowechsel und entfernte Listeneinträge behalten diese Inhalte nicht zugänglich.
 
 Google und Microsoft bieten eine direkte Anmeldung unter Konten. Inbox öffnet den
 Systembrowser; nach der Anmeldung wird die erkannte E-Mail-Adresse in der ursprünglichen

@@ -13,6 +13,7 @@ import ssl
 import threading
 from types import SimpleNamespace
 from fastapi import HTTPException
+from imapclient.response_parser import parse_fetch_response
 from .service_access import resolve
 
 MAX_MAIL = 2 * 1024**2
@@ -268,22 +269,22 @@ def inbox(
             ids = sorted(set(v for v in ids if before is None or v < before), reverse=True)
             selected = ids[:30]
         messages = []
-        for identity in selected:
+        fetched = {}
+        if selected:
             section = "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT FROM TO CC REPLY-TO DATE MESSAGE-ID IN-REPLY-TO REFERENCES)]<0.12000>)"
-            status, response = client.uid("fetch", str(identity), section)
-            literals = [v for v in response if isinstance(v, tuple)]
-            if status != "OK" or not literals:
-                if uid:
-                    raise HTTPException(404, "Diese Nachricht ist nicht mehr vorhanden.")
-                continue
-            _, raw = literals[0]
-            # IMAP may put UID/SIZE after the literal, independent of requested attribute order.
-            meta = b" ".join(
-                v[0] if isinstance(v, tuple) else v for v in response if isinstance(v, (tuple, bytes))
-            )
-            found = re.search(rb"\bUID (\d+)", meta, re.I)
-            if not found or int(found[1]) != identity:
+            status, response = client.uid("fetch", ",".join(str(identity) for identity in selected), section)
+            if status != "OK":
+                raise ValueError("Mailbox headers unavailable")
+            fetched = parse_fetch_response(response)
+            if any(identity not in selected for identity in fetched):
                 raise ValueError("Mismatched message identity")
+        for identity in selected:
+            values = fetched.get(identity)
+            if values is None:
+                continue
+            headers = [value for key, value in values.items() if key.startswith(b"BODY[HEADER")]
+            if len(headers) != 1 or not isinstance(headers[0], bytes) or len(headers[0]) > 12000:
+                raise ValueError("Invalid message header")
             messages.append(
                 {
                     "uid": identity,
@@ -291,13 +292,13 @@ def inbox(
                     "folder": folder,
                     **(
                         {
-                            "unread": b"\\Seen" not in imaplib.ParseFlags(meta),
-                            "favorite": b"\\Flagged" in imaplib.ParseFlags(meta),
+                            "unread": b"\\Seen" not in values[b"FLAGS"],
+                            "favorite": b"\\Flagged" in values[b"FLAGS"],
                         }
-                        if re.search(rb"\bFLAGS\s*\(", meta, re.I)
+                        if b"FLAGS" in values
                         else {}
                     ),
-                    **parsed_message(raw),
+                    **parsed_message(headers[0]),
                 }
             )
         return {"messages": messages, "validity": version, "before": selected[-1] if len(ids) > 30 else None}
