@@ -30,6 +30,8 @@ def fixture(monkeypatch,service_name="Fixture"):
         elif method=='tools/call':
             calls.append(value['params']['name']);reply['result']=dict(content=[dict(type='text',text=json.dumps(state))],isError=False)
         else:reply['result']={}
+        if service_name=='Lieferübersicht':
+            return h.response(chunks=[b'event: message\ndata: '+json.dumps(reply).encode()+b'\n\n'],media='text/event-stream')
         return h.response(reply)
     h.handler=handler
     post=httpx.post
