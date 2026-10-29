@@ -38,6 +38,7 @@ def test_completed_transcript_has_bounded_result_and_source_receipt(result_case)
     assert value['id'] == result['id'] and value['next_offset'] is None
     with connection(user['id']) as db:
         refs = assistant_tools.result_sources(db, caller, 'lumen_media_result', {'id': result['id']}, value)
+        assistant_tools.checked_sources(db, dict(sources=[], source_revisions=refs), caller['data_owner'], user=user)
     assert refs == {'media_result:' + result['id']: True}
 
 
