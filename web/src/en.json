@@ -1874,7 +1874,6 @@
   "Lumen Heute": "Lumen Today",
   "Mitdenken ist aktiv": "Proactive checks are active",
   "Mitdenken ist pausiert": "Proactive checks are paused",
-  "Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.": "First allow AI access to the notes in Lumen Notes.",
   "Nicht für KI freigegeben": "AI access not allowed",
   "Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.": "A selected source is no longer available. Update your selection.",
   "Auswahl bereinigen": "Update selection",
@@ -5309,5 +5308,6 @@
   "Erforderliche Felder": "Required fields",
   "Dienstverbindung ansehen": "View service connection",
   "Dieser Dienst bietet keine ausdrücklich lesenden Werkzeuge an.": "This service offers no explicitly read-only tools.",
-  "Bitte ein gültiges JSON-Objekt als Werkzeugparameter eingeben.": "Enter a valid JSON object for the tool parameters."
+  "Bitte ein gültiges JSON-Objekt als Werkzeugparameter eingeben.": "Enter a valid JSON object for the tool parameters.",
+  "Füge Projektquellen hinzu oder wähle unten Inbox, Kalender oder einen Dienst.": "Add project sources or select Inbox, a calendar or a service below."
 }
