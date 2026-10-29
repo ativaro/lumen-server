@@ -5,6 +5,41 @@ Kontakte, Regeln, Konten und Einstellungen. Desktop und Mobile verwenden dieselb
 Serverdaten und Fachfunktionen. Änderungen in dieser Quelle sind erst nach der
 zugehörigen Installationsabnahme auf einem Server verfügbar.
 
+## Im Gespräch
+
+Auf breiten Ansichten steht Lumen rechts neben dem geöffneten Inhalt, auf Höhe
+seines Anfangs. Die Mail-Liste ist über „Nachrichten“ erreichbar. Auf schmalen
+Ansichten wechseln „Inhalt“ und „Lumen“ zwischen den beiden Flächen. Das
+aufgeklappte Aktionsmenü verschiebt nicht den gesamten Mailtext.
+
+Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden
+denselben Gesprächsbaustein. Gespeicherte ausgewählte Inhalte werden serverseitig
+unter den aktuellen Rechten aufgelöst; noch nicht gespeicherte Eingaben und
+Kontopasswörter werden nicht an das Modell übergeben. Der Gesprächsverlauf bleibt
+dem jeweiligen Inhalt zugeordnet. Er verwendet normale persönliche
+Assistant-Aufträge mit Tools/Skills, Streaming und den bestehenden Freigaben.
+Gerätesitzungen benötigen sowohl Inbox- als auch Auftragsrechte. Worker prüfen
+ursprüngliche Gerätefreigaben und aktuelle Quellen unter RLS erneut. Die internen
+Inbox-Kontextkopien können nicht über öffentliche Kontextparameter gefälscht werden.
+Es gibt kein neues Datenmodell und keine Umschreibung vorhandener Daten.
+
+„In Notes“ speichert die bearbeitbare Antwort mit Quellenverweis und zunächst
+ausgeschaltetem Lumen-Zugriff. „Projekt zuordnen“ verknüpft den Originalinhalt;
+es verleiht Projektmitgliedern keinen Postfachzugriff. Beide Schritte sind
+zurücknehmbar; Notes verwendet den bestehenden Papierkorb. „Werkzeug“ bietet
+die tatsächlich gespeicherten Code-Werkzeuge an. Lumen liest die ausgewählte
+Fassung mit `lumen_tool_read` und verwendet ihre Anleitung im selben Gespräch,
+ohne einen zweiten Modellauftrag zu starten. Änderungen am Werkzeug und
+entzogene Code-Rechte werden abgewiesen. Anhänge sind über
+`lumen_inbox_attachment_read` im gemeinsamen isolierten Dokumentleser zugänglich.
+
+Antworten bleiben bearbeitbare Entwürfe. Erst die einmalige Bestätigung der
+konkreten Empfänger und Nachricht gibt den vorhandenen SMTP-Versand frei;
+„Wartet auf Versand“ behauptet keine Zustellung. Automatische, auf Text begrenzte
+Kurzanalysen bleiben getrennt erhalten und sind rechts unter „Frühere Kurzanalysen“
+auffindbar. Ungespeicherte Eingaben sperren die Quellenwechsel, bis sie übernommen
+oder verworfen wurden.
+
 ## Mailkonto einrichten
 
 Unter Konten → Konto hinzufügen beginnt die Einrichtung mit der E-Mail-Adresse.

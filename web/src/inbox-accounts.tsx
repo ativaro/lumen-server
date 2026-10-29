@@ -4,6 +4,7 @@ import { api } from "./api";
 import { tr } from "./i18n";
 import { InboxConnect } from "./inbox-connect";
 import { InboxOAuth } from "./inbox-oauth";
+import type { InboxScope } from "./inbox-chat";
 
 export type AccountOptions = { sender_name?: string; signature?: string; archive_folder?: string | null; trash_folder?: string | null; sent_folder?: string | null; drafts_folder?: string | null; spam_folder?: string | null };
 export type InboxAccount = { id: string; title: string; address: string; imap_target: string; smtp_target: string; preferences: AccountOptions; revision: number; checked_at?: string; connection_error?: boolean; auth_provider?: "" | "google" | "microsoft" };
@@ -11,13 +12,14 @@ type Target = { id: string; host: string; protocol: string; port: number; tls: s
 type CalendarAccount = { id: string; title: string; target_id: string; path: string; revision:number; checked_at:string|null; connection_error:string };
 type Form = { id: string; title: string; address: string; username: string; password: string; imap_target: string; smtp_target: string; target_id: string; path: string; preferences: AccountOptions; revision: number; auth_provider?: string };
 const empty = (): Form => ({ id: crypto.randomUUID(), title: "", address: "", username: "", password: "", imap_target: "", smtp_target: "", target_id: "", path: "/", preferences: {}, revision: 0 });
-export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty }: { accounts: InboxAccount[]; refresh: () => Promise<void>; admin: boolean; canCreate: boolean; onDirty: (dirty: boolean) => void }) {
+export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty, onContext }: { accounts: InboxAccount[]; refresh: () => Promise<void>; admin: boolean; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void }) {
   const [targets, setTargets] = useState<Target[]>([]), [calendars, setCalendars] = useState<CalendarAccount[]>([]);
   const [pane, setPane] = useState<"choose" | "mail" | "caldav" | "targets" | null>(null), [form, setForm] = useState<Form>(empty);
   const [folders, setFolders] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [removing, setRemoving] = useState<{ kind: "mail" | "calendar"; id: string; title: string } | null>(null);
   const [targetProtocol, setTargetProtocol] = useState("imap");
+  useEffect(()=>onContext(pane==="mail"&&form.revision?{area:"accounts",resource:form.id,title:form.title}:{area:"accounts"}),[pane,form.id,form.revision,onContext]);
   useEffect(() => { onDirty(pane === "mail" || pane === "caldav"); return () => onDirty(false); }, [pane, onDirty]);
   async function connected(notice?:string) { await refresh(); await load(); close(); setNotice(notice||tr("Konto verbunden.")); }
   async function load() { const [t, c] = await Promise.all([api<Target[]>("/inbox/targets"), api<CalendarAccount[]>("/calendar/accounts")]); setTargets(t); setCalendars(c); }

@@ -22,6 +22,9 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, e
     from .desktop_app_session import origin
 
     try:
+        from .inbox_chat import guard as chat_guard
+        if chat_guard(db, identity, user=user if request_access else None, executing=executing):
+            return True
         from .inbox_analysis import guard as inbox_guard
 
         try:
@@ -84,6 +87,9 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, e
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
     if user.get("desktop_app") == "inbox":
+        from .inbox_chat import guard as chat_guard
+        if chat_guard(db, identity, user=user, executing=False):
+            return True
         from .inbox_analysis import guard
 
         if guard(db, identity, user=user, executing=False) is None:
@@ -164,6 +170,11 @@ def _reader(user):
 
 def check_reader(db, user, *, area='tasks'):
     """Validate a list reader even when no task rows are visible."""
+    if user.get('desktop_app') == 'inbox':
+        if area != 'tasks':
+            raise Denied()
+        from .inbox_chat import reader
+        return reader(db, user)
     if user.get('desktop_app')=='projects':
         from .project_app_access import reader
         return reader(db,user,area=area)
@@ -187,6 +198,13 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    if user.get('desktop_app') == 'inbox':
+        if area != 'tasks':
+            raise Denied()
+        from .inbox_chat import guard
+        if not guard(db, identity, user=user, executing=False):
+            raise Denied()
+        return True
     if user.get('desktop_app')=='projects':
         from .project_app_access import read_task
         return read_task(db,identity,user,area=area)

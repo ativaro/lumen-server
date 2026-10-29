@@ -273,7 +273,7 @@ def task_sources(db, task):
         if bound:
             required = {'code', 'tasks'}
     required |= {{'note':'notes','memory':'memory','project':'projects'}[r['kind']] for r in kinds}
-    areas={'note':'notes','file':None,'conversation':'tasks'}
+    areas={'note':'notes','file':None,'conversation':'tasks','inbox':'inbox'}
     if any(a['kind'] not in areas for a in task['attachments']):
         raise HTTPException(403,'Unbekannte Kontextart für dieses mobile Gerät.')
     required |= {areas[a['kind']] for a in task['attachments'] if areas[a['kind']] is not None}

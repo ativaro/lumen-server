@@ -2,15 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Mail, Plus, Search, Star } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import type { InboxScope } from "./inbox-chat";
 
 type Contact = { id: string; revision: number; name: string; email: string; organization: string; phone: string; note: string; favorite: boolean };
 const blank = (): Contact => ({ id: crypto.randomUUID(), revision: 0, name: "", email: "", organization: "", phone: "", note: "", favorite: false });
 
-export function InboxContacts({ canCreate, onDirty, compose }: { canCreate: boolean; onDirty: (dirty: boolean) => void; compose: (email: string) => void }) {
+export function InboxContacts({ canCreate, onDirty, onContext, compose }: { canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void; compose: (email: string) => void }) {
   const [rows, setRows] = useState<Contact[]>([]), [next, setNext] = useState<string | null>(null);
   const [query, setQuery] = useState(""), [editing, setEditing] = useState<Contact | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmDelete, setConfirmDelete] = useState(false);
   const generation = useRef(0), field = useRef<HTMLInputElement>(null);
+  useEffect(()=>onContext(editing?.revision?{area:"contacts",resource:editing.id,title:editing.name}:{area:"contacts"}),[editing?.id,editing?.revision,onContext]);
   useEffect(() => { onDirty(!!editing); return () => onDirty(false); }, [editing, onDirty]);
   useEffect(() => { if (editing) field.current?.focus(); }, [editing?.id]);
   async function run(fn: () => Promise<void>) {

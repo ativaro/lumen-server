@@ -2,15 +2,17 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUp, Plus } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import type { InboxScope } from "./inbox-chat";
 
 type Rule = { id: string; revision: number; name: string; account_id: string; field: "sender" | "subject" | "attachment"; value: string; action: "move" | "important" | "snooze"; destination: string | null; enabled: boolean; position: number; last_error?: string; checked_at?: string | null };
 type Account = { id: string; title: string; address: string };
 type Folder = { id: string; name: string };
 
-export function InboxRules({ accounts, canCreate, onDirty }: { accounts: Account[]; canCreate: boolean; onDirty: (dirty: boolean) => void }) {
+export function InboxRules({ accounts, canCreate, onDirty, onContext }: { accounts: Account[]; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void }) {
   const [rows, setRows] = useState<Rule[]>([]), [editing, setEditing] = useState<Rule | null>(null);
   const [folders, setFolders] = useState<Folder[]>([]), [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(()=>onContext(editing?.revision?{area:"rules",resource:editing.id,title:editing.name}:{area:"rules"}),[editing?.id,editing?.revision,onContext]);
   useEffect(() => { onDirty(!!editing); return () => onDirty(false); }, [editing, onDirty]);
   function payload(rule: Rule) { const { last_error, checked_at, ...body } = rule; return body; }
   async function load() { setRows(await api("/inbox/rules")); }

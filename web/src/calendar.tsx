@@ -4,6 +4,7 @@ import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
 import { CalDAVCalendar } from "./calendar-dav";
+import type { InboxScope } from "./inbox-chat";
 import { CalendarSharing, type CalendarInfo } from "./calendar-sharing";
 import "./inbox.css";
 
@@ -12,7 +13,7 @@ import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarI
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
-export function CalendarView({ canCreate, onDirty, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
+export function CalendarView({ canCreate, onDirty, onContext, source, initial }: { canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
   const [proposals,setProposals]=useState<CalendarProposal[]>([]),[proposal,setProposal]=useState<CalendarProposal|null>(null);
   const [events, setEvents] = useState<Appointment[]>([]);
@@ -28,6 +29,7 @@ export function CalendarView({ canCreate, onDirty, source, initial }: { canCreat
   const [davDirty, setDavDirty] = useState(false);
   const generation = useRef(0), initialized = useRef(false), editor = useRef<HTMLDivElement>(null);
   const dirty = (pane === "event" && writeable(calendar || undefined) && canCreate) || pane === "calendar";
+  useEffect(()=>onContext?.(editing?.revision?{area:"calendar",resource:editing.id,calendar:editing.calendar_id,title:editing.title}:{area:"calendar"}),[editing?.id,editing?.revision,onContext]);
   useEffect(() => { onDirty(dirty || davDirty); return () => onDirty(false); }, [dirty, davDirty, onDirty]);
   useEffect(() => { if (pane) editor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [pane]);
   async function run(fn: () => Promise<void>) {

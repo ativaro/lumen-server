@@ -2,6 +2,12 @@
 
 ROUTES = {
     "GET": {
+        "/api/inbox/chat",
+        "/api/inbox/chat/tools",
+        "/api/tasks/{identity}",
+        "/api/tasks/{identity}/history",
+        "/api/tasks/{identity}/tools",
+        "/api/tasks/{identity}/proposals",
         "/api/inbox/oauth/providers",
         "/api/inbox/oauth/flows/{identity}",
         "/api/inbox/destinations",
@@ -40,6 +46,10 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares",
     },
     "POST": {
+        "/api/inbox/chat",
+        "/api/inbox/chat/{identity}/save",
+        "/api/inbox/chat/{identity}/undo",
+        "/api/tasks/{identity}/cancel",
         "/api/inbox/oauth/{provider}/start",
         "/api/inbox/oauth/flows/{identity}/confirm",
         "/api/inbox/oauth/flows/{identity}/cancel",
