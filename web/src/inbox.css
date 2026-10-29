@@ -219,3 +219,5 @@
 
 .li-file-picker-selected{max-height:96px;overflow:auto}.li-file-picker .li-file-picker-selected{padding:4px 0 12px}
 .li-file-picker-search label{flex-direction:row}.li-file-picker-search label>svg{flex-shrink:0}.li-file-picker-row{justify-content:flex-start}
+
+.li-conversation{min-width:0}.li-contribution{border-bottom:1px solid var(--line);padding:16px 0}.li-contribution>summary{cursor:pointer;min-height:44px;overflow-wrap:anywhere}.li-contribution>summary span{display:inline-flex;flex-direction:column;gap:6px}.li-contribution>summary small{font-size:12px;color:var(--muted)}.li-contribution[open]>summary{margin-bottom:16px}.li-contribution-current{padding:16px 0;min-width:0}

@@ -44,6 +44,7 @@ window.fetch=async(url,options={})=>{
  if(path.endsWith('/folders'))return response({folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'}]});
  if(path===`/api/inbox/accounts/${account}/messages`){const before=Number(new URL(url,location.origin).searchParams.get('before'))||1001;const list=messages.filter(m=>m.uid<before).sort((a,b)=>b.uid-a.uid);return response({messages:list.slice(0,30).map(({body,body_html,...row})=>row),before:list.length>30?list[29].uid:null});}
  if(path.match(/^\/api\/inbox\/messages\/[^/]+(\/reference)?$/))return response(messages.find(m=>path.includes(m.reference_id))||message);
+ if(path.endsWith('/thread')){const current=messages.find(m=>path.includes(m.reference_id));return response({items:current?.uid<=5?messages.filter(m=>m.uid<=5).map(({body,body_html,...row})=>row):[current],truncated:false,coverage:'known_headers'});}
  if(path.endsWith('/compose'))return response({account_id:account,recipients:['lea@nordlicht.example'],cc:[],bcc:[],subject:'Re: '+message.subject,body:'',source_id:id});
  if(path.endsWith('/analyses'))return response([]);
  if(path.endsWith('/handoff'))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+body.project_id,mode:body.target==='project'?'link':'copy'});
@@ -81,5 +82,5 @@ window.fetch=async(url,options={})=>{
  if(path.startsWith('/api/inbox/oauth/'))return response([]);
  throw Error('Nicht vorbereiteter Testaufruf: '+method+' '+path);
 };
-if(params.has('frame')){const frame=document.createElement('iframe');frame.src=location.pathname+'?width='+width+'&theme='+(params.get('theme')||'graphite')+(params.has('mobile')?'&mobile=1':'');frame.style.cssText='width:'+width+'px;max-width:100%;height:1050px;border:0';frame.title='Inbox-Prüfgröße';document.getElementById('root').append(frame);}else{createRoot(document.getElementById('root')).render(React.createElement(Inbox,{canCreate:true,admin:false,onDirty:()=>{},...(params.has('scenario')?{}:{initial:{id,kind:'inbox_message'}})}));}
+if(params.has('frame')){const frame=document.createElement('iframe');frame.src=location.pathname+'?width='+width+'&theme='+(params.get('theme')||'graphite')+(params.has('mobile')?'&mobile=1':'');frame.style.cssText='width:'+width+'px;max-width:100%;height:1050px;border:0';frame.title='Inbox-Prüfgröße';document.getElementById('root').append(frame);}else{createRoot(document.getElementById('root')).render(React.createElement(Inbox,{canCreate:true,admin:false,onDirty:()=>{},...(params.has('scenario')&&!params.has('direct')?{}:{initial:{id,kind:'inbox_message'}})}));}
 </script></body></html>

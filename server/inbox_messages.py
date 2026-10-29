@@ -225,3 +225,53 @@ def external_image(identity: UUID, index: int, user=Depends(current_user)):
             "Content-Security-Policy": "default-src 'none'; sandbox",
         },
     )
+
+
+@router.get("/messages/{identity}/thread")
+def thread(identity: UUID, user=Depends(current_user)):
+    """RFC 5322 links within one permitted account; never merge by subject."""
+    with connection(user["id"]) as db:
+        seed = reference(db, identity, user)
+        rows = db.execute(
+            r"""
+          WITH RECURSIVE source AS MATERIALIZED (
+            SELECT m.id,m.metadata||jsonb_build_object('reference_id',m.id,'account_id',m.account_id,
+              'folder',m.folder,'uid',m.uid,'validity',m.validity::text,'reference_revision',m.revision) AS item,
+              ARRAY(SELECT r[1] FROM regexp_matches(concat_ws(' ',m.metadata->>'message_id',m.metadata->>'in_reply_to',m.metadata->>'references'),
+                '(<[^<>[:space:]]+@[^<>[:space:]]+>)','g') r)||ARRAY['source:'||m.id::text] AS links
+            FROM inbox_message_states m WHERE m.account_id=%s
+            UNION ALL
+            SELECT d.id,jsonb_build_object('reference_id',d.id,'draft_id',d.id,'account_id',d.account_id,
+              'subject',d.subject,'sender',a.address,'to',(SELECT string_agg(value,', ') FROM jsonb_array_elements_text(d.recipients)),'sent',coalesce(d.started,d.created)::text,
+              'state',d.state,'message_id','<'||d.id::text||'@lumen.invalid>'),
+              ARRAY(SELECT r[1] FROM regexp_matches(concat_ws(' ',d.details->>'in_reply_to',d.details->>'references'),
+                '(<[^<>[:space:]]+@[^<>[:space:]]+>)','g') r)||ARRAY['<'||d.id::text||'@lumen.invalid>','source:'||(d.details->>'source_id')]
+            FROM mail_drafts d JOIN mail_accounts a ON a.id=d.account_id
+            WHERE d.account_id=%s AND d.state IN ('accepted','uncertain')
+          ), linked AS (
+            SELECT id,links FROM source WHERE id=%s
+            UNION
+            SELECT s.id,s.links FROM source s JOIN linked l ON s.links&&l.links
+          )
+          SELECT DISTINCT ON(coalesce(nullif(s.item->>'message_id',''),s.id::text)) s.item
+          FROM source s JOIN linked l ON l.id=s.id
+          ORDER BY coalesce(nullif(s.item->>'message_id',''),s.id::text),(s.id=%s) DESC,(s.item ? 'draft_id'),s.id
+          LIMIT 101
+        """,
+            (seed["account_id"], seed["account_id"], identity, identity),
+        ).fetchall()
+        items = [r["item"] for r in rows[:100]]
+        from email.utils import parsedate_to_datetime
+
+        def time(item):
+            value = item.get("sent", "")
+            try:
+                return datetime.fromisoformat(value).timestamp()
+            except (ValueError, TypeError):
+                try:
+                    return parsedate_to_datetime(value).timestamp()
+                except (ValueError, TypeError, OverflowError):
+                    return 0
+
+        items.sort(key=lambda item: (time(item), str(item["reference_id"])))
+        return dict(items=items, truncated=len(rows) > 100, coverage="known_headers")

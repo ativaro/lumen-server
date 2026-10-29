@@ -1,0 +1,32 @@
+import {useEffect,useState,type ReactNode} from 'react';
+import {api} from './api';
+import {tr,locale} from './i18n';
+import {InboxMailBody} from './inbox-mail-body';
+import {PhotoThumbnailCache} from './photo-thumbnail-cache';
+import type {InboxMessage} from './inbox-mail';
+
+type Entry=InboxMessage&{draft_id?:string;state?:string};
+function Contribution({entry,choose,disabled,showImages,cache}:{entry:Entry;choose:(item:InboxMessage)=>void;disabled:boolean;showImages:boolean;cache:PhotoThumbnailCache}){
+ const date=new Date(entry.sent);
+ const dateLabel=Number.isNaN(date.getTime())?entry.sent:date.toLocaleString(locale(),{dateStyle:'medium',timeStyle:'short'});
+ const [body,setBody]=useState<InboxMessage|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ async function read(){if(body||busy)return;setBusy(true);setError('');try{
+  const value=await api(entry.draft_id?'/inbox/drafts/'+entry.draft_id:'/inbox/messages/'+entry.reference_id);
+  setBody(entry.draft_id?{...entry,body:value.body,body_html:value.body_html,attachments:value.attachments}:value);
+ }catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ return <details className="li-contribution" onToggle={e=>{if(e.currentTarget.open)void read();}}><summary><span>{entry.sender?.replace(/\s*<[^>]+>\s*$/,'')||tr('Nachricht')}<small>{dateLabel} · {entry.draft_id?tr(entry.state==='accepted'?'Vom Mailserver angenommen':'Versand unklar – im Postfach prüfen'):entry.folder}</small></span></summary>
+  {busy&&<p role="status">{tr('Nachricht wird geladen …')}</p>}{error&&<p role="alert">{error}<button onClick={()=>void read()}>{tr('Erneut versuchen')}</button></p>}
+  {body&&<><p className="muted">{tr('An')}: {entry.to}</p><InboxMailBody html={body.body_html} text={body.body} images={body.external_images||[]} message={entry.reference_id} showImages={showImages} cache={cache}/>
+   {entry.draft_id?body.attachments?.map(file=><a className="button" key={file.id} href={'/api/inbox/drafts/'+entry.draft_id+'/attachments/'+file.id} download>{file.name}</a>):<button disabled={disabled} onClick={()=>choose(body)}>{tr('Mit dieser Nachricht arbeiten')}</button>}</>}
+ </details>;
+}
+export function InboxThread({anchor,choose,disabled,showImages,cache,children}:{anchor:InboxMessage;choose:(item:InboxMessage)=>void;disabled:boolean;showImages:boolean;cache:PhotoThumbnailCache;children:ReactNode}){
+ const [items,setItems]=useState<Entry[]>([]),[error,setError]=useState(''),[limited,setLimited]=useState(false);
+ useEffect(()=>{const c=new AbortController();void api<{items:Entry[];truncated:boolean}>('/inbox/messages/'+anchor.reference_id+'/thread',undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted){setItems(value.items);setLimited(value.truncated);}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[anchor.reference_id]);
+ const timeline=items.some(item=>item.reference_id===anchor.reference_id)?items:[...items,anchor];
+ return <section className="li-conversation" aria-label={tr('Gesprächsverlauf')}>
+  {items.length>1&&<p className="muted">{items.length} {tr('Nachrichten im bekannten Verlauf')}</p>}
+  {limited&&<p role="status">{tr('Der Verlauf ist auf 100 Beiträge begrenzt.')}</p>}{error&&<p role="alert">{tr('Verlauf konnte nicht geladen werden.') } {error}</p>}
+  {timeline.map(item=>item.reference_id===anchor.reference_id?<div className="li-contribution-current" key={item.reference_id}>{children}</div>:<Contribution key={item.reference_id} entry={item} choose={choose} disabled={disabled} showImages={showImages} cache={cache}/>)}
+ </section>;
+}

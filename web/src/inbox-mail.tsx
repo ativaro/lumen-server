@@ -10,6 +10,7 @@ import { InboxAttachment } from "./inbox-attachment";
 import { ContextTranslation } from "./context-translation";
 import { InboxMailBody } from "./inbox-mail-body";
 import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
+import { InboxThread } from "./inbox-thread";
 import { InboxChat } from "./inbox-chat";
 
 export type InboxMessage = {
@@ -112,7 +113,7 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
   }
   async function open(item: InboxMessage) {
     initialHandled.current=item.reference_id;
-    const token = ++selection.current; setSelected(item); setChatPane("Inhalt"); setReading(true); setOrganizing(false); setHandoff(null); setError("");
+    const token = ++selection.current; setSelected(item.sender!==undefined?item:null); setChatPane("Inhalt"); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
       let message = rows.find(row=>row.reference_id===item.reference_id && row.body!==undefined) || await api<InboxMessage>("/inbox/messages/" + item.reference_id);
       if (token !== selection.current) return;
@@ -160,7 +161,7 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
       </section>
       <fieldset disabled={chatDirty} className="panel inbox-reading" aria-label={tr("Nachricht")}>
         {selected ? <><button className="li-mobile-back" onClick={() => { selection.current++; setSelected(null);onSelected?.(null); }}><ArrowLeft size={16}/>{tr("Nachrichten")}</button>
-          <h2>{selected.subject || tr("Ohne Betreff")}</h2><details className="li-original" key={composing?"reply":"read"} open={!composing}><summary>{selected.sender.replace(/\s*<[^>]+>\s*$/, "")} · {tr("Original ansehen")}</summary><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
+          <h2>{selected.subject || tr("Ohne Betreff")}</h2><InboxThread key={selected.reference_id} anchor={selected} choose={item=>void open(item)} disabled={locked||busy} showImages={showImages} cache={images}><details className="li-original" key={composing?"reply":"read"} open={!composing}><summary>{selected.sender.replace(/\s*<[^>]+>\s*$/, "")} · {tr("Original ansehen")}</summary><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
           <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode); onCompose({ ...values, mode, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
           <button disabled={busy || reading} onClick={startOrganizing}><Clock size={16}/>{tr("Später / Nachfassen")}</button>
           <details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}>
@@ -180,7 +181,8 @@ export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeCh
           {showImages&&!selected.body_html&&!!selected.external_images?.length&&<div className="li-mail-images">{selected.external_images.map((img,index)=><img key={index} src={"/api/inbox/messages/"+selected.reference_id+"/images/"+index} alt={img.alt||tr("Externes Bild – möglicherweise nicht verfügbar")} loading="lazy" referrerPolicy="no-referrer"/>)}</div>}
 </>}</details>
           {composing&&<MailComposer key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate&&!chatDirty} inline onDirty={setComposeDirty} onSaved={value=>{setComposeDraft(value);onSaved(value);}} onClose={closeIntent} controller={controller}/>}
-        </> : <div className="li-empty"><MailOpen size={28}/><h3>{tr("Deine Post im Blick")}</h3><p>{tr("Wähle eine Nachricht. Antworten, Anhänge und nächste Schritte bleiben hier zusammen.")}</p></div>}
+          </InboxThread>
+        </> : <div className="li-empty">{reading?<p role="status">{tr("Nachricht wird geladen …")}</p>:<><MailOpen size={28}/><h3>{tr("Deine Post im Blick")}</h3><p>{tr("Wähle eine Nachricht. Antworten, Anhänge und nächste Schritte bleiben hier zusammen.")}</p></>}</div>}
       </fieldset>
       {selected&&!reading&&(!composing||composeDraft)&&<InboxChat key={composing?intent.id:selected.reference_id} scope={composing?{area:"drafts",resource:composeDraft?.id||intent.id,title:intent.subject}:{area:"mail",resource:selected.reference_id,title:selected.subject}} message={composing?undefined:selected} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} onCompose={onCompose} beforeSend={composing?()=>controller.current!.flush():undefined} applyToMail={composing&&composeDraft?.state==="pending"?body=>controller.current?.apply(body):undefined}/>}
     </div>

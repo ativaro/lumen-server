@@ -285,3 +285,7 @@ Quellen: [Python IMAP](https://docs.python.org/3/library/imaplib.html),
 [Google XOAUTH2](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol),
 [Microsoft OAuth für IMAP/SMTP](https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth),
 [Proton Bridge](https://proton.me/support/imap-smtp-and-pop3-setup).
+
+## Gesprächsverläufe
+
+`GET /api/inbox/messages/{identity}/thread` verbindet bekannte Nachrichten desselben erlaubten Kontos über Message-ID, In-Reply-To und References nach RFC5322, niemals allein über Betreff. Angenommene und unklare eigene Antworten verwenden zusätzlich ihre bestehende Quellenbindung. Bereits als Anbieter-Mail vorhandene Kopien werden anhand Message-ID dedupliziert. Das Verzeichnis enthält keine Mailtexte oder Bcc-Adressen; jeder Beitrag wird beim Öffnen erneut über den kanonischen Mail-/Entwurfszugriff gelesen. Aktuell bekannte Header sind ausdrücklich als `coverage=known_headers` gekennzeichnet;100 Beiträge begrenzen die sichtbare Antwort mit `truncated`. Es gibt keine neue globale Konversationen-Datenbank oder Umschreibung bestehender Mails.

@@ -2592,7 +2592,7 @@
   "Deine Gespräche erscheinen hier.": "Your conversations will appear here.",
   "Zum Gespräch": "Back to conversation",
   "Lumen Compose öffnen": "Open Lumen Compose",
-  "Gesprächsverlauf": "Conversation history",
+  "Gesprächsverlauf": "Conversation",
   "Datenentscheidung offen": "Data decision pending",
   "Sicherungen werden behalten": "Backups are retained",
   "Löschung ausstehend": "Deletion pending",
@@ -5411,5 +5411,9 @@
   "Original in Drive": "Original in Drive",
   "Ausgewählte Anhänge": "Selected attachments",
   "Auswahl entfernen": "Remove selection",
-  "Gerätefreigaben öffnen": "Open device permissions"
+  "Gerätefreigaben öffnen": "Open device permissions",
+  "Nachrichten im bekannten Verlauf": "messages in the known conversation",
+  "Mit dieser Nachricht arbeiten": "Work with this message",
+  "Der Verlauf ist auf 100 Beiträge begrenzt.": "The conversation is limited to 100 contributions.",
+  "Verlauf konnte nicht geladen werden.": "Could not load conversation."
 }
