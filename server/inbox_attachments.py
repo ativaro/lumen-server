@@ -72,7 +72,7 @@ async def upload(
         return await run_in_threadpool(save_upload, identity, attachment_id, name, output, revision, user)
 
 
-def check_upload(identity, attachment_id, name, revision, size, user):
+def check_upload(identity, attachment_id, name, revision, size, user, *, directory=None):
     with connection(user["id"]) as db:
         task_lock(db, user)
         draft = record(db, identity)
@@ -101,7 +101,7 @@ def check_upload(identity, attachment_id, name, revision, size, user):
             raise HTTPException(
                 507, "Das Speicherbudget oder die Speicherreserve reicht für diesen Anhang nicht aus."
             )
-    stats = os.statvfs(tempfile.gettempdir())
+    stats = os.statvfs(directory or tempfile.gettempdir())
     if stats.f_bavail * stats.f_frsize - size < 136 * 1024**2:
         raise HTTPException(
             507,
@@ -281,7 +281,8 @@ class DriveAttachment(BaseModel):
 def from_drive(identity: UUID, file_id: UUID, body: DriveAttachment, user=Depends(current_user)):
     from .files import _consumer_file, mobile_folder_access, open_content
     from .inbox_handoffs import grant
-    from .source_stream import verified_copy
+    from .source_stream import verified_copy, processing_slot
+    from .compose_pdf_jobs import scratch
     attachment_id = uuid5(identity, str(body.operation_id) + ':' + str(file_id) + ':' + str(body.file_revision))
     with connection(user['id']) as db:
         grant(db, user, 'drive')
@@ -303,9 +304,13 @@ def from_drive(identity: UUID, file_id: UUID, body: DriveAttachment, user=Depend
                 raise HTTPException(404, 'Die Drive-Datei ist nicht mehr verfügbar.')
             if row['revision'] != body.file_revision:
                 raise HTTPException(409, 'Die Drive-Datei wurde geändert. Bitte erneut auswählen.')
-            check_upload(identity, attachment_id, row['name'], body.revision, row['size'], user)
-            with storage.upload_slot(), tempfile.TemporaryFile() as output, open_content(file_id) as original:
-                verified_copy(original, output, row, tempfile.gettempdir())
+            try:
+                directory = scratch()
+            except RuntimeError:
+                raise HTTPException(503, 'Für Drive-Anhänge fehlt ein verfügbarer separater Verarbeitungsbereich.') from None
+            check_upload(identity, attachment_id, row['name'], body.revision, row['size'], user, directory=directory)
+            with processing_slot(), tempfile.TemporaryFile(dir=directory) as output, open_content(file_id) as original:
+                verified_copy(original, output, row, directory)
                 return save_upload(identity, attachment_id, row['name'], output, body.revision, user,
                                    source=dict(id=str(row['id']), revision=row['revision'], version=row['version']))
     except ValueError:

@@ -1,5 +1,8 @@
 from contextlib import contextmanager
 from io import BytesIO
+import pytest
+import os
+import tempfile
 from uuid import uuid4
 
 from test_inbox_tasks import inbox_target as inbox_target
@@ -8,6 +11,14 @@ from test_auth import account
 from test_desktop_inbox import connect
 from server import files, inbox_messages
 from server.db import connection
+
+
+@pytest.fixture(autouse=True)
+def processing_area(inbox_target,monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'app'))
+    with tempfile.TemporaryDirectory(prefix='lumen-inbox-processing-',dir='/dev/shm') as scratch:
+        monkeypatch.setenv('LUMEN_COMPOSE_SCRATCH',scratch)
+        yield
 
 
 def drive_file(owner, user, target, name='Offerte.pdf', data=b'%PDF-1.4\nPrivate synthetic proof', folder=None):
@@ -91,6 +102,16 @@ def test_drive_copy_rechecks_integrity_and_device_grants(inbox_target,monkeypatc
         changed.setattr(files,'open_content',altered)
         assert client.post(path,json=payload).status_code==409
         assert owner.get('/api/inbox/drafts/'+draft['id']).json()['attachments']==[]
+    real_statvfs=os.statvfs
+    def small_system_temp(path):
+        current=real_statvfs(path)
+        if str(path)==tempfile.gettempdir():
+            values=list(current)
+            values[2]=256*1024**2//current.f_frsize
+            values[3]=values[4]=255*1024**2//current.f_frsize
+            return os.statvfs_result(values)
+        return current
+    monkeypatch.setattr(os,'statvfs',small_system_temp)
     assert client.post(path,json=payload).status_code==200
     owner.put('/api/devices/'+device['id']+'/permissions',json={'capabilities':['inbox']})
     assert client.get('/api/inbox/drive').status_code==403
