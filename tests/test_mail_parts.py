@@ -74,12 +74,30 @@ def test_html_presentation_keeps_plain_text_and_only_reads_body_parts(monkeypatc
         calls.append(section)
         return bodies[section][offset:offset + amount]
     monkeypatch.setattr(mail_parts, "raw_part", read_part)
+    def read_bodies(client, uid, requested):
+        calls.append("batch")
+        return {part["section"]: bodies[part["section"]] for part in requested}
+    monkeypatch.setattr(mail_parts, "raw_body_parts", read_bodies)
     result = mail_parts.read(Mailbox(), 42)
     assert result["body_html"] == html.decode()
     assert result["body"] == "Original plain text" if with_plain else "Weekly news" in result["body"]
     assert "untrusted()" not in result["body"]
     assert result["external_images"] == [{"src": "https://example.test/picture.png", "alt": ""}]
-    assert calls == (["1", "2"] if with_plain else ["2"])
+    assert calls == (["batch"] if with_plain else ["2"])
+
+
+def test_body_parts_are_fetched_together_and_bounded(monkeypatch):
+    queries = []
+    def response(client, uid, query):
+        queries.append(query)
+        return {b"BODY[1]<0>": b"plain", b"BODY[2]<0>": b"<p>html</p>"}
+    monkeypatch.setattr(mail_parts, "fetch", response)
+    requested = [{"section": "1", "size": 5}, {"section": "2", "size": 11}]
+    assert mail_parts.raw_body_parts(None, 42, requested) == {"1": b"plain", "2": b"<p>html</p>"}
+    assert queries == ["(UID BODY.PEEK[1]<0.5> BODY.PEEK[2]<0.11>)"]
+    requested[1]["size"] = 2
+    with pytest.raises(ValueError):
+        mail_parts.raw_body_parts(None, 42, requested)
 
 
 @pytest.mark.parametrize("encoding", ["base64", "quoted-printable", "binary"])

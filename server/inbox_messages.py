@@ -180,7 +180,7 @@ def organized(
 
 @router.get("/messages/{identity}/images/{index}")
 def external_image(identity: UUID, index: int, user=Depends(current_user)):
-    from urllib.parse import urlsplit
+    from urllib.parse import urljoin, urlsplit
     from fastapi.responses import Response
     from .web_reader import normalize, public_address
     from .service_access import https_request
@@ -191,19 +191,26 @@ def external_image(identity: UUID, index: int, user=Depends(current_user)):
         if not 0 <= index < len(images):
             raise HTTPException(404, "Externes Bild nicht gefunden.")
         address = normalize(images[index]["src"])
-    parsed = urlsplit(address)
     try:
-        status, headers, payload = https_request(
-            parsed,
-            "GET",
-            parsed.path + ("?" + parsed.query if parsed.query else ""),
-            "",
-            {"Accept": "image/png,image/jpeg,image/webp,image/gif"},
-            limit=8 * 1024**2,
-            resolve_address=public_address,
-        )
+        for hop in range(4):
+            parsed = urlsplit(address)
+            status, headers, payload = https_request(
+                parsed,
+                "GET",
+                parsed.path + ("?" + parsed.query if parsed.query else ""),
+                "",
+                {"Accept": "image/avif,image/webp,image/png,image/jpeg,image/gif", "Accept-Encoding": "identity"},
+                limit=8 * 1024**2,
+                resolve_address=public_address,
+                allow_redirects=True,
+            )
+            if status not in (301, 302, 303, 307, 308):
+                break
+            if hop == 3 or not headers.get("location"):
+                raise ValueError("Invalid image redirect")
+            address = normalize(urljoin(address, headers["location"]))
         kind = headers.get("content-type", "").split(";")[0].lower()
-        if status != 200 or kind not in ("image/png", "image/jpeg", "image/webp", "image/gif"):
+        if status != 200 or kind not in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"):
             raise ValueError("No supported image")
     except Exception:
         raise HTTPException(502, "Dieses externe Bild konnte nicht sicher geladen werden.") from None

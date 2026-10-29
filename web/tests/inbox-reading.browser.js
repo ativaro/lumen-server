@@ -29,7 +29,30 @@ async page => {
   const reads = await page.evaluate(() => Number(document.documentElement.dataset.mailReads));
   assert(reads === 2, 'Opening a loaded mail downloaded it again');
   await page.getByRole('button', { name: 'Externe Bilder für diese Nachricht laden', exact: true }).click();
-  const images = await page.evaluate(() => [...document.querySelectorAll('.li-mail-document img')].map(img => ({ path: new URL(img.src).pathname, origin: new URL(img.src).origin, referrer: img.referrerPolicy })));
-  assert(images.length === 1 && images[0].path === '/api/inbox/messages/message-0/images/0' && images[0].origin === 'http://localhost:18891' && images[0].referrer === 'no-referrer', 'Images must use the protected proxy only after consent');
-  return { ...result, imageConsent: true };
+  await page.locator('.li-mail-image-slot').scrollIntoViewIfNeeded();
+  await page.locator('.li-mail-document img').waitFor();
+  const images = await page.evaluate(async () => {
+    const images = [...document.querySelectorAll('.li-mail-document img')];
+    await Promise.all(images.map(img => img.decode()));
+    return images.map(img => ({ blob: img.src.startsWith('blob:'), width: img.naturalWidth }));
+  });
+  assert(images.length === 1 && images[0].blob && images[0].width === 144, 'Consented images must decode through the protected blob cache');
+  await page.locator('.li-message-open').nth(1).click();
+  await page.locator('.li-message-open').nth(0).click();
+  await page.getByRole('button', { name: 'Externe Bilder für diese Nachricht laden', exact: true }).click();
+  await page.locator('.li-mail-image-slot').scrollIntoViewIfNeeded();
+  await page.locator('.li-mail-document img').waitFor();
+  assert(await page.evaluate(() => Number(document.documentElement.dataset.imageReads)) === 1, 'Returning to a mail must reuse cached image bytes');
+  for (const size of ['wide','mobile']) {
+    await page.goto('http://localhost:18891/tests/inbox-reading.html?' + size + '=1');
+    await page.waitForFunction(() => document.querySelector('#geometry')?.textContent);
+    const geometry = JSON.parse(await page.locator('#geometry').textContent());
+    assert(geometry.page <= geometry.viewport && geometry.bodyInset === geometry.titleInset && geometry.bodyInset === geometry.metaInset, 'Mail content and header must align without overflow');
+  }
+  await page.goto('http://localhost:18891/tests/inbox-reading.html?autoImages=1&imageError=1');
+  await page.locator('.li-mail-image-slot').scrollIntoViewIfNeeded();
+  await page.getByRole('button', { name: 'Bild nicht verfügbar – erneut laden', exact: true }).click();
+  await page.locator('.li-mail-document img').waitFor();
+  assert(await page.evaluate(async () => { const img = document.querySelector('.li-mail-document img'); await img.decode(); return img.naturalWidth === 144; }), 'Retry must recover from a failed image request');
+  return { ...result, imageConsent: true, imageCache: true, imageRetry: true, alignedAtDesktopAndMobile: true };
 }

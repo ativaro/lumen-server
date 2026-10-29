@@ -100,6 +100,20 @@ def raw_part(client, uid, section, offset, amount):
     return values[0]
 
 
+def raw_body_parts(client, uid, requested):
+    limits = {part["section"]: min(part["size"], TEXT_LIMIT) for part in requested}
+    query = "(UID " + " ".join(f"BODY.PEEK[{section}]<0.{amount}>" for section, amount in limits.items()) + ")"
+    result = fetch(client, uid, query)
+    bodies = {}
+    for section, amount in limits.items():
+        key = b"BODY[" + section.encode("ascii") + b"]"
+        values = [value for field, value in result.items() if field == key or field.startswith(key + b"<")]
+        if len(values) != 1 or not isinstance(values[0], bytes) or len(values[0]) > amount:
+            raise ValueError("Invalid MIME section response")
+        bodies[section] = values[0]
+    return bodies
+
+
 def decode(raw, encoding, final=True):
     if encoding == "base64":
         raw = re.sub(rb"\s", b"", raw)
@@ -133,8 +147,10 @@ def read(client, uid, attachment=None):
     plain = next((p for p in candidates if p["mime"] == "text/plain"), None)
     html = next((p for p in candidates if p["mime"] == "text/html"), None)
     text, body_html, truncated, images = "", "", False, []
-    for candidate in [p for p in (plain, html) if p]:
-        raw = raw_part(client, uid, candidate["section"], 0, min(candidate["size"], TEXT_LIMIT))
+    requested = [p for p in (plain, html) if p and p["size"]]
+    bodies = raw_body_parts(client, uid, requested) if len(requested) > 1 else None
+    for candidate in requested:
+        raw = bodies[candidate["section"]] if bodies is not None else raw_part(client, uid, candidate["section"], 0, min(candidate["size"], TEXT_LIMIT))
         cut = len(raw) < candidate["size"]
         decoded = decode(raw, candidate["encoding"], final=not cut)
         try:
@@ -149,7 +165,7 @@ def read(client, uid, attachment=None):
             parser = MailText()
             parser.feed(body_html)
             images = parser.images
-            if plain is None:
+            if not text.strip():
                 text = "".join(parser.parts)
         else:
             text = content

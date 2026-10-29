@@ -19,6 +19,9 @@ try {
   const otherAccount = new PhotoThumbnailCache();
   await otherAccount.load("/1?v=1", signal());
   assert.equal(requests, 3, "Caches never cross gallery/account instances");
+  cache.remove("/1?v=2");
+  assert.equal(cache.read("/1?v=2"), undefined, "A failed decode can evict only that image");
+  assert.equal(cache.read("/1?v=1"), first);
   cache.clear();
   await cache.load("/1?v=1", signal());
   assert.equal(requests, 4, "Access invalidation discards completed previews");

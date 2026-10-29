@@ -143,6 +143,22 @@ def test_external_images_use_the_existing_public_dns_transport_and_current_accou
     path = "/api/inbox/messages/" + source["reference_id"] + "/images/0"
     response = owner.get(path)
     assert response.status_code == 200 and response.content == b"synthetic image" and calls == ["/a.png"]
+    redirects = []
+    def redirected(parsed, method, path, body, headers, **kw):
+        assert kw["allow_redirects"] and kw["resolve_address"] is web_reader.public_address
+        assert "Authorization" not in headers and "Cookie" not in headers
+        redirects.append(parsed.hostname)
+        return (302, {"location": "https://cdn.example.test/picture.avif"}, b"") if len(redirects) == 1 else (200, {"content-type": "image/avif"}, b"bounded raster")
+    monkeypatch.setattr(service_access, "https_request", redirected)
+    response = owner.get(path)
+    assert response.status_code == 200 and redirects == ["images.example.test", "cdn.example.test"]
+    assert response.headers["content-type"] == "image/avif"
+    unsafe_calls = []
+    def unsafe_redirect(*args, **kw):
+        unsafe_calls.append(1)
+        return 302, {"location": "http://127.0.0.1/private"}, b""
+    monkeypatch.setattr(service_access, "https_request", unsafe_redirect)
+    assert owner.get(path).status_code == 502 and len(unsafe_calls) == 1
     foreign, _ = account()
     assert foreign.get(path).status_code == 404
     owner.delete("/api/inbox/accounts/" + cfg["id"])

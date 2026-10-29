@@ -1,7 +1,7 @@
 const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
 
-// Protected previews live only in the mounted gallery, never in persistent browser storage.
+// Protected previews live only in the mounted view, never in persistent browser storage.
 export class PhotoThumbnailCache {
   private images = new Map<string, Blob>();
   private requests = new Set<AbortController>();
@@ -47,6 +47,12 @@ export class PhotoThumbnailCache {
       signal.removeEventListener("abort", abort);
       this.requests.delete(request);
     }
+  }
+
+  remove(source: string) {
+    const image = this.images.get(source);
+    if (image) this.bytes -= image.size;
+    this.images.delete(source);
   }
 
   clear() {

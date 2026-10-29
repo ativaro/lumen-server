@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowLeft, Clock, Download, FolderInput, Mail, MailOpen, MoreHorizontal, RefreshCw, Reply, ReplyAll, Search, Star, Trash2, Forward } from "lucide-react";
 import { api } from "./api";
 import { tr,locale } from "./i18n";
@@ -9,6 +9,7 @@ import { InboxHandoff, type InboxHandoffTarget } from "./inbox-handoff";
 import { InboxAttachment } from "./inbox-attachment";
 import { ContextTranslation } from "./context-translation";
 import { InboxMailBody } from "./inbox-mail-body";
+import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 
 export type InboxMessage = {
   reference_id: string; reference_revision: number; account_id: string; folder: string; uid: number; validity: string;
@@ -44,6 +45,8 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
   const initialHandled=useRef<string|null>(null);
   const analysisIntent=useRef<{message:string;purpose:string;operation_id:string}|null>(null);
   const generation = useRef(0), selection = useRef(0), pending = useRef(false);
+  const images = useMemo(() => new PhotoThumbnailCache(), [account?.id]);
+  useEffect(() => () => images.clear(), [images]);
   const organized = ["favorites", "later", "waiting"].includes(box);
   const chosenFolder = box === "inbox" ? folder : box === "provider" ? folder : account?.preferences[(box + "_folder") as keyof InboxAccount["preferences"]] || "";
   useEffect(()=>{
@@ -167,7 +170,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
           {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {
             const result = await api<InboxMessage>("/inbox/messages/" + selected.reference_id, { revision: selected.reference_revision, snoozed_until: snooze ? new Date(snooze).toISOString() : null, followup_at: followup ? new Date(followup).toISOString() : null, wait_for_reply: waiting }, "PATCH"); update([result]); setOrganizing(false);
           }); }}><label>{tr("Bis dahin zurückstellen")}<input type="datetime-local" value={snooze} onChange={e => setSnooze(e.target.value)}/></label><label>{tr("Nachfassen am")}<input type="datetime-local" value={followup} onChange={e => setFollowup(e.target.value)}/></label><label className="check"><input type="checkbox" checked={waiting} onChange={e => setWaiting(e.target.checked)}/>{tr("Ich warte auf eine Antwort")}</label><div className="inline-actions"><button disabled={busy}>{tr("Merken")}</button><button type="button" onClick={() => setOrganizing(false)}>{tr("Abbrechen")}</button></div></form>}
-          {reading ? <p role="status">{tr("Nachricht wird geladen …")}</p> : <>{!!selected.external_images?.length&&!showImages&&<p className="li-mail-image-control"><button onClick={()=>setShowImages(true)}>{tr("Externe Bilder für diese Nachricht laden")}</button></p>}{!embedded ? <ContextTranslation canCreate={canCreate} source={selected.subject}><InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages}/></ContextTranslation> : <InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages}/ >}{selected.truncated && <p className="muted">{tr("Sehr langer Nachrichtentext wurde gekürzt. Das Original bleibt im Postfach erhalten.")}</p>}
+          {reading ? <p role="status">{tr("Nachricht wird geladen …")}</p> : <>{!!selected.external_images?.length&&!showImages&&<p className="li-mail-image-control"><button onClick={()=>setShowImages(true)}>{tr("Externe Bilder für diese Nachricht laden")}</button></p>}{!embedded ? <ContextTranslation canCreate={canCreate} source={selected.subject}><InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages} cache={images}/></ContextTranslation> : <InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages} cache={images}/ >}{selected.truncated && <p className="muted">{tr("Sehr langer Nachrichtentext wurde gekürzt. Das Original bleibt im Postfach erhalten.")}</p>}
           {!!selected.attachments?.length && <div className="li-attachments"><h3>{tr("Anhänge")}</h3>{selected.attachments.map(a => <div key={a.id} className="li-row"><button disabled={busy||reading||!canCreate} onClick={()=>setAttachment(a)}>{a.name} · {tr("Öffnen / Ablegen")}</button><a className="button" href={"/api/inbox/accounts/" + selected.account_id + "/messages/" + selected.uid + "/attachments/" + a.id + "?validity=" + selected.validity + "&folder=" + encodeURIComponent(selected.folder)} download><Download size={16}/>{a.name} <small title={tr("Übertragungsgröße beim Mailanbieter")}>≈ {new Intl.NumberFormat(undefined, { style: "unit", unit: a.size<1024?"byte":a.size<1024**2?"kilobyte":"megabyte", maximumFractionDigits: 1 }).format(a.size/(a.size<1024?1:a.size<1024**2?1024:1024**2))}</small></a></div>)}</div>}
           <section className="li-form-section" aria-label={tr("Lumen zur Nachricht")}><h3>{tr("Mit Lumen weiter")}</h3>
             <div className="inline-actions">{([["summary","Zusammenfassen"],["reply","Antwort vorbereiten"],["steps","Nächste Schritte"]] as const).map(([purpose,label])=><button key={purpose} disabled={busy||reading||!canCreate} onClick={()=>void act(async()=>{

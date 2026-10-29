@@ -1,5 +1,7 @@
 import { createElement, isValidElement, useMemo, type ReactNode } from "react";
 import { tr } from "./i18n";
+import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
+import { InboxImage } from "./inbox-image";
 
 type Image = { src: string; alt: string };
 const tags = new Set("a abbr b blockquote br caption center code dd div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i li ol p pre s small span strong sub sup table tbody td tfoot th thead tr u ul".split(" "));
@@ -8,7 +10,7 @@ const invisible = /[\s\u034f\u200b-\u200f\u2060-\u206f\ufeff]/g;
 function hasContent(value: ReactNode): boolean {
   if (typeof value === "string") return !!value.replace(invisible, "");
   if (Array.isArray(value)) return value.some(hasContent);
-  if (isValidElement<{ children?: ReactNode }>(value)) return value.type === "img" || value.type === "hr" || hasContent(value.props.children);
+  if (isValidElement<{ children?: ReactNode }>(value)) return value.type === "img" || value.type === InboxImage || value.type === "hr" || hasContent(value.props.children);
   return false;
 }
 
@@ -19,7 +21,7 @@ function link(value: string | null): string | undefined {
   } catch { /* Relative and malformed destinations are not mail links. */ }
 }
 
-export function InboxMailBody({ html, text, images, message, showImages }: { html?: string; text?: string; images: Image[]; message: string; showImages: boolean }) {
+export function InboxMailBody({ html, text, images, message, showImages, cache }: { html?: string; text?: string; images: Image[]; message: string; showImages: boolean; cache: PhotoThumbnailCache }) {
   const content = useMemo(() => {
     if (!html) return text;
     // Template contents remain inert; only these newly created React elements enter the page.
@@ -39,8 +41,11 @@ export function InboxMailBody({ html, text, images, message, showImages }: { htm
         const source = link(node.getAttribute("src"));
         const index = images.findIndex(img => link(img.src) === source && !!source);
         const alt = node.getAttribute("alt") || "";
+        const dimension = (name: string) => { const value = node.getAttribute(name) || style.getPropertyValue(name); return /^\d+(px)?$/.test(value) && parseInt(value) > 0 && parseInt(value) <= 2048 ? parseInt(value) : undefined; };
+        const width = dimension("width"), height = dimension("height");
+        if (!alt && width !== undefined && height !== undefined && width <= 2 && height <= 2) return null;
         if (index < 0 || !showImages) return alt ? <span key={key} className="li-mail-image-alt">{alt}</span> : null;
-        return <img key={key} src={"/api/inbox/messages/" + encodeURIComponent(message) + "/images/" + index} alt={alt} loading="lazy" referrerPolicy="no-referrer" />;
+        return <InboxImage key={key} source={"/api/inbox/messages/" + encodeURIComponent(message) + "/images/" + index} alt={alt} width={width} height={height} cache={cache} />;
       }
       const children = Array.from(node.childNodes, (child, index) => render(child, key + "." + index, depth + 1));
       if (!tags.has(tag)) return children;
@@ -64,6 +69,6 @@ export function InboxMailBody({ html, text, images, message, showImages }: { htm
     }
     try { return Array.from(template.content.childNodes, (node, index) => render(node, String(index), 0)); }
     catch { return text; }
-  }, [html, text, images, message, showImages]);
+  }, [html, text, images, message, showImages, cache]);
   return <div className={"li-mail-document" + (typeof content === "string" ? " li-mail-plain" : "")} aria-label={tr("Nachrichteninhalt")}>{content}</div>;
 }
