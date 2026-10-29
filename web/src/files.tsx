@@ -177,18 +177,26 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
   async function load(signal?: AbortSignal) {
     const root = "?";
     const profile = await api<Profile>("/me", undefined, undefined, signal);
-    const collected: FileRow[] = []; let dirs: FolderRow[] = [], after: string | null = null;
-    do {
-      const page: Inventory = await api<Inventory>("/drive/inventory" + root + (after ? "&after=" + after : ""), undefined, undefined, signal);
-      collected.push(...page.items); if (!after) dirs = page.folders; after = page.next;
-    } while (after && !signal?.aborted);
+    async function inventory() {
+      const collected: FileRow[] = []; let dirs: FolderRow[] = [], after: string | null = null;
+      do {
+        const page: Inventory = await api<Inventory>("/drive/inventory" + root + (after ? "&after=" + after : ""), undefined, undefined, signal);
+        collected.push(...page.items); if (!after) dirs = page.folders; after = page.next;
+      } while (after && !signal?.aborted);
+      return {collected, dirs};
+    }
+    const requests = [
+      inventory(),
+      api<{used: number; limit: number; files: number; application: number}>("/files-storage" + root, undefined, undefined, signal),
+      !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal) : Promise.resolve({libraries: []}),
+    ] as const;
+    const [{collected, dirs}, stored, library] = await Promise.all(requests).finally(() => Promise.allSettled(requests));
     const active = collected.filter(f => !f.trashed), deleted = collected.filter(f => f.trashed);
-    dirs = dirs.map(f => ({...f, count: active.filter(row => row.folder_id === f.id).length}));
-    const stored = await api<{used: number; limit: number; files: number; application: number}>("/files-storage" + root, undefined, undefined, signal);
-    const library = !profile.user.capabilities || profile.user.capabilities.includes("photos") ? await api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal) : {libraries:[]};
+    const counts = new Map<string, number>();
+    for (const file of active) if (file.folder_id !== null) counts.set(file.folder_id, (counts.get(file.folder_id) ?? 0) + 1);
     if (signal?.aborted) return;
     setPhotoLibraries(library.libraries); setAccount(profile);
-    setFiles(active); setTrash(deleted); setFolders(dirs); setUsage(stored); setLoaded(true);
+    setFiles(active); setTrash(deleted); setFolders(dirs.map(f => ({...f, count: counts.get(f.id) ?? 0}))); setUsage(stored); setLoaded(true);
     setSelected(old => [...active, ...deleted].find(f => (old ? f.family === old.family : f.id === initialId)) ?? null);
   }
   useEffect(() => {
