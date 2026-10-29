@@ -28,6 +28,8 @@
  }
  handle {
   root * /srv
+  @entry not path /assets/*
+  header @entry Cache-Control "no-cache"
   try_files {path} /index.html
   file_server
  }

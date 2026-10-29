@@ -1,26 +1,79 @@
 """PostgreSQL transactions. User data always runs under the non-owner RLS role."""
 
 import os
+import atexit
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock, local
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 from .data_ownership import register_owner
+
+_pool = None
+_pool_dsn = None
+_pool_lock = Lock()
+_active = local()
+
+
+def close_pool():
+    global _pool, _pool_dsn
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+        _pool = _pool_dsn = None
+
+
+atexit.register(close_pool)
+
+
+def _configure(db):
+    register_owner(db, required=False)
+    db.commit()
+
+
+def _reset(db):
+    db.execute("RESET ROLE")
+    db.execute("RESET ALL")
+    db.commit()
+
+
+def _connections():
+    global _pool, _pool_dsn
+    dsn = os.environ["LUMEN_DATABASE_URL"]
+    with _pool_lock:
+        if _pool is None or dsn != _pool_dsn:
+            if _pool is not None:
+                _pool.close()
+            _pool = ConnectionPool(dsn, min_size=1, max_size=8, open=True,
+                                   kwargs={"row_factory": dict_row},
+                                   configure=_configure, reset=_reset)
+            _pool_dsn = dsn
+        return _pool
 
 
 @contextmanager
-def connection(user_id=None):
-    with psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row) as db:
-        register_owner(db, required=False)
-        if user_id is not None:
-            db.execute("SET LOCAL ROLE lumen_app")
-            db.execute("SELECT set_config('lumen.user_id', %s, true)", (str(user_id),))
-        yield db
+def connection(user_id=None, *, pooled=True):
+    # Nested independent transactions must not wait for their own pool slot.
+    direct = not pooled or getattr(_active, "depth", 0) > 0
+    manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row)
+               if direct else _connections().connection())
+    with manager as db:
+        _active.depth = getattr(_active, "depth", 0) + 1
+        try:
+            if direct:
+                register_owner(db, required=False)
+            if user_id is not None:
+                db.execute("SET LOCAL ROLE lumen_app")
+                db.execute("SELECT set_config('lumen.user_id', %s, true)", (str(user_id),))
+            yield db
+        finally:
+            _active.depth -= 1
 
 
 def migrate(*, ownership_cutover=False):
     """An existing-data ownership cut requires a drained, backed-up operator run."""
-    with connection() as db:
+    with connection(pooled=False) as db:
         db.execute("SELECT pg_advisory_xact_lock(86249001)")
         db.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version text PRIMARY KEY)")
         cutover_checked=False

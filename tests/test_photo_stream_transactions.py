@@ -37,11 +37,12 @@ def test_photo_checks_reuse_the_current_transaction_and_each_chunk_gets_a_fresh_
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()
     source, _, payload = prepared(owner, user)
-    seen = []
+    seen, transactions = [], []
     read = files._read_file
 
     def record(db, *args, **kwargs):
         seen.append(db)
+        transactions.append(db.execute('SELECT txid_current() AS id').fetchone()['id'])
         return read(db, *args, **kwargs)
 
     monkeypatch.setattr(files, "_read_file", record)
@@ -50,7 +51,8 @@ def test_photo_checks_reuse_the_current_transaction_and_each_chunk_gets_a_fresh_
     assert response.status_code == 200 and response.content == payload
     assert len(seen) >= 12 and len(seen) % 2 == 0
     assert all(seen[index] is seen[index + 1] for index in range(0, len(seen), 2))
-    assert len({id(db) for db in seen[::2]}) == len(seen) // 2
+    assert all(transactions[index] == transactions[index + 1] for index in range(0, len(transactions), 2))
+    assert len(set(transactions[::2])) == len(seen) // 2
 
 
 @pytest.mark.parametrize("change", ["library", "original", "variant_link", "variant_purpose"])
