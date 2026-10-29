@@ -13,6 +13,7 @@ import '@fontsource/dm-sans/500.css';
 const id='9b294c71-6151-4620-9310-c1a8dbca2e72', account='6295ca30-4a42-4721-9899-0617db30a381';
 const params=new URLSearchParams(location.search),width=Number(params.get('width'))||1280;
 if(params.has('offline')){
+ const cleanup=document.createElement('button');cleanup.textContent='Synthetische Offlinekopien bereinigen';cleanup.onclick=async()=>{await forgetInboxOffline('inbox-offline-synthetic');await forgetInboxOffline('inbox-offline-other-synthetic');const registration=await navigator.serviceWorker?.getRegistration('/');if(registration?.active?.scriptURL===location.origin+'/inbox-offline-sw.js')await registration.unregister();await caches.delete('lumen-inbox-static-v1');cleanup.textContent='Synthetische Offlinekopien entfernt';};document.body.append(cleanup);
  const button=document.createElement('button');button.textContent='Synthetische Offlinekopie prüfen';button.onclick=async()=>{const user='inbox-offline-synthetic',other='inbox-offline-other-synthetic',pass='Only synthetic offline passphrase';const output=document.createElement('output');document.body.append(output);try{
   await forgetInboxOffline(user);await forgetInboxOffline(other);
   await createInboxOffline(user,[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}],pass);
@@ -26,7 +27,11 @@ if(params.has('offline')){
   // A 32 MiB quota must evict read copies, never drafts.
   for(let index=0;index<18;index++)await saveOfflineMail(user,{...message,reference_id:crypto.randomUUID(),body:'x'.repeat(1900000)});
   const full=await inboxOfflineEntries();if(!full.entries.some(row=>row.id==='draft:'+draft.payload.id)||full.entries.length>18)throw Error('Quota oder Entwurfserhalt falsch');
-  output.textContent='Offline-Prüfung bestanden: Kontotrennung, Sperre, Quota und Entwurfserhalt.';
+  // Simulate another context removing metadata before its lock message arrives.
+  const request=indexedDB.open('lumen-inbox-offline',1),db=await new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);});await new Promise((resolve,reject)=>{const tx=db.transaction('meta','readwrite');tx.objectStore('meta').delete(owner);tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);});db.close();
+  let removedDenied=false;try{await saveOfflineDraft(user,draft);}catch{removedDenied=true;}if(!removedDenied)throw Error('Entfernter Offlinebereich ließ einen veralteten Schreiber zu');
+  await forgetInboxOffline(user);await createInboxOffline(user,[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}],pass);await saveOfflineDraft(user,draft);
+  output.textContent='Offline-Prüfung bestanden: Kontotrennung, Sperre, Quota, Entwurfserhalt und entfernter Bereich.';
  }catch(error){output.textContent='Offline-Prüfung fehlgeschlagen: '+error.message;}};document.body.append(button);
 }
 document.body.style.margin='0';document.getElementById('root').style.maxWidth=width+'px';document.documentElement.dataset.theme=params.get('theme')||'graphite';

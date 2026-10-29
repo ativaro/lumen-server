@@ -8,7 +8,7 @@ export type OfflineDraft={payload:{id:string;account_id:string;recipients:string
 export type OfflineMail={message:InboxMessage;cached:number};
 type Entry=Sealed&{owner:string;id:string;updated:number};
 type Meta=Sealed&{owner:string;salt:Uint8Array};
-type Unlocked={owner:string;key:CryptoKey;manifest:OfflineManifest};
+type Unlocked={owner:string;key:CryptoKey;salt:Uint8Array;manifest:OfflineManifest};
 let active:Unlocked|null=null,writes:Promise<unknown>=Promise.resolve();
 const QUOTA=32*1024*1024;
 const event=()=>window.dispatchEvent(new Event('lumen-inbox-offline'));
@@ -32,14 +32,14 @@ export async function unlockInboxOffline(owner:string,passphrase:string){
  const key=await offlineKey(passphrase,value.salt);let manifest:OfflineManifest;
  try{manifest=await openOffline(key,owner,'manifest',value);}catch{throw Error('Offline-Passphrase oder gespeicherte Kopie stimmt nicht.');}
  if(typeof manifest.user!=='string'||await offlineOwner(manifest.user,location.origin)!==owner||!Array.isArray(manifest.accounts))throw Error('Ungültiger Offlinebereich.');
- active={owner,key,manifest};event();return manifest;
+ active={owner,key,salt:value.salt,manifest};event();return manifest;
 }
 export async function createInboxOffline(user:string,accounts:OfflineAccount[],passphrase:string){
  const owner=await offlineOwner(user,location.origin);if(await meta(owner))throw Error('Dieser Offlinebereich besteht bereits. Zuerst entsperren.');
  const salt=crypto.getRandomValues(new Uint8Array(16)),key=await offlineKey(passphrase,salt),manifest:OfflineManifest={user,accounts:accounts.map(({id,title,address})=>({id,title,address})),created:Date.now()};
  const sealed=await sealOffline(key,owner,'manifest',manifest),db=await database();
  try{const tx=db.transaction('meta','readwrite'),done=finished(tx);tx.objectStore('meta').add({owner,salt,...sealed});await done;}finally{db.close();}
- active={owner,key,manifest};event();return manifest;
+ active={owner,key,salt,manifest};event();return manifest;
 }
 export async function inboxOfflineEntries(){
  const scope=active;if(!scope)throw Error('Offlinebereich ist gesperrt.');
@@ -53,7 +53,9 @@ async function write(user:string,id:string,value:OfflineMail|OfflineDraft){
  const scope=active;if(!scope||scope.manifest.user!==user)return false;
  const sealed=await sealOffline(scope.key,scope.owner,id,value);if(active!==scope)return false;
  const db=await database();
- try{const tx=db.transaction('records','readwrite'),done=finished(tx),store=tx.objectStore('records');
+ try{const tx=db.transaction(['records','meta'],'readwrite'),done=finished(tx),store=tx.objectStore('records');
+  const current:Meta|undefined=await result(tx.objectStore('meta').get(scope.owner));
+  if(!current||!(current.salt instanceof Uint8Array)||current.salt.length!==scope.salt.length||current.salt.some((byte,index)=>byte!==scope.salt[index])){tx.abort();await done.catch(()=>{});throw Error('Der Offlinebereich wurde entfernt oder neu eingerichtet. Bitte neu entsperren.');}
   const rows:Entry[]=await result(store.index('owner').getAll(scope.owner));
   let size=sealed.ciphertext.byteLength+rows.filter(row=>row.id!==id).reduce((n,row)=>n+row.ciphertext.byteLength,0);
   const expired=rows.filter(row=>row.id!==id&&row.id.startsWith('mail:')).sort((a,b)=>a.updated-b.updated);
@@ -75,7 +77,7 @@ export async function saveOfflineDraft(user:string|undefined,value:OfflineDraft)
  const scope=active;const next=writes.catch(()=>{}).then(()=>scope===active?write(user,'draft:'+value.payload.id,value):false);writes=next;return next;
 }
 export async function forgetInboxOffline(user:string){
- const owner=await offlineOwner(user,location.origin);if(active?.owner===owner)lockInboxOffline();await writes.catch(()=>{});
+ const owner=await offlineOwner(user,location.origin);lockInboxOffline();await writes.catch(()=>{});
  const db=await database();try{const tx=db.transaction(['meta','records'],'readwrite'),done=finished(tx);tx.objectStore('meta').delete(owner);const store=tx.objectStore('records');const keys=await result(store.index('owner').getAllKeys(owner));keys.forEach(key=>store.delete(key));await done;}finally{db.close();}event();
 }
 export function offlineMailAvailable(value:OfflineMail,now=Date.now()){return Number.isFinite(value.cached)&&value.cached<=now+300000&&now-value.cached<=7*24*60*60*1000;}
