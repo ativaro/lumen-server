@@ -223,7 +223,7 @@ def execute(task_id, generation=1):
             from .project_watch import validate as validate_watch
 
             with connection(task["actor_id"]) as db:
-                context, watch_sources = validate_watch(db, task)
+                context, watch_sources = validate_watch(db, task, content=True)
         evaluation = None
         audio = None
         photo_result = None

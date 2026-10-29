@@ -88,17 +88,18 @@ def test_new_selection_and_preview_cannot_opt_into_trusted_historical_scope(file
 
 
 def test_new_question_rechecks_current_version_after_reading_its_source(file_project, monkeypatch):
-    from server import resource_text
+    from server import context
     owner, user, project = file_project
     first = upload(owner, user, b'Initially current v1')
     change_link(owner, project, first['id'])
-    extract = resource_text.read_portion
+    read = context.read
     changed = []
-    def replace_during_read(data, format, offset=0):
+    def replace_during_read(db, ref, **options):
+        result = read(db, ref, **options)
         if not changed:
             changed.append(upload(owner, user, b'Concurrent v2', first['id']))
-        return extract(data, format, offset)
-    monkeypatch.setattr(resource_text, 'read_portion', replace_during_read)
+        return result
+    monkeypatch.setattr(context, 'read', replace_during_read)
     response = owner.post('/api/project-collections/' + project['id'] + '/questions',
                           json={'request_id': str(uuid4()), 'revision': detail(owner, project)['project']['revision'],
                                 'question': 'Use the current selected version', 'sources': [ref(first)]})

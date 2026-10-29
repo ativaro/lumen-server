@@ -117,7 +117,7 @@ def changed(db, identity, payload):
 
 
 def file_link_resource(db, identity):
-    return db.execute("""SELECT f.id,f.name AS title,f.mime,f.size,f.version AS revision
+    return db.execute("""SELECT f.id,f.family AS anchor_id,f.name AS title,f.mime,f.size,f.version AS revision
         FROM files a JOIN files f ON f.family=a.family AND f.data_owner=a.data_owner
         WHERE a.id=%s AND a.purpose='user' AND NOT a.trashed
         AND f.purpose='user' AND f.current AND NOT f.trashed""", (identity,)).fetchone()

@@ -50,7 +50,7 @@ export type Overview = {
   project: Item;
   items: Item[];
   notes: { id: string; title: string; ai_allowed?: boolean }[];
-  files: { id: string; name: string }[];
+  files: { id: string; name: string; anchor_id: string }[];
   tasks: Task[];
 };
 type Run = Task & { snapshot: { id: string; title: string; revision: number }[] };

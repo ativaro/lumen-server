@@ -1,14 +1,14 @@
 # Lumen Mitdenken
 
 Erste Erweiterung für appübergreifende Proaktivität: Lumen Projekte beobachtet
-ausgewählte Notizen aus Lumen Notes und Aufgaben im Projekt. Änderungen werden
+ausgewählte Notizen aus Lumen Notes, Aufgaben und verknüpfte Drive-Dateien. Änderungen werden
 gegen das gespeicherte Projektziel und den eigenen Beobachtungsauftrag geprüft. Belegte Vorschläge erscheinen in Lumen Heute und im Projekt.
 
 ## Verwendung
 
 1. In Lumen Notes die gewünschten Notizen für die KI freigeben.
 2. Im Projekt den Reiter Mitdenken öffnen und ein Projektziel speichern.
-3. Notizen, Projektaufgaben, Beobachtungsauftrag und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
+3. Notizen, Projektaufgaben, Drive-Dateien, Beobachtungsauftrag und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
    ausdrücklich auch zukünftige Fassungen der gewählten Quellen und Änderungen am Projektplan.
 4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
    Quellenbelege. Die Meldungszentrale öffnet Lumen Heute mit dem betroffenen Projekt.
@@ -34,7 +34,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 ## Grenzen
 
-Eine Beobachtung pro Person und Projekt, 1–20 Notizen oder Projektaufgaben, höchstens 200
+Eine Beobachtung pro Person und Projekt, 1–20 Notizen, Projektaufgaben oder Drive-Dateien, höchstens 200
 Projekteinträge und insgesamt 60.000 Zeichen Kontext. Die bestehenden 24
 automatischen Läufe pro Person innerhalb von 24 Stunden, Ruhezeiten und die
 Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
@@ -46,8 +46,12 @@ Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
 allgemeines persönliches Präferenzprofil. Exakte Zitate werden geprüft,
 die inhaltliche Interpretation bleibt eine Modellantwort.
 
-Der Projektbeobachter verwendet ausgewählte Servernotizen und Projektaufgaben.
-Die Fassung und der Quelltyp gehören zu jedem Beleg. Archivierte Aufgaben werden
+Der Projektbeobachter verwendet ausgewählte Servernotizen, Projektaufgaben und Drive-Dateien.
+Die Fassung und der Quelltyp gehören zu jedem Beleg. Bei Drive-Dateien bleibt
+die Auswahl an die verknüpfte Dateifamilie gebunden. Neue Inhalte werden mit der
+zuletzt erfolgreich beobachteten Dateiversion verglichen; reine Umbenennungen
+starten keinen neuen Modelllauf. Alte und neue Belege öffnen ihre jeweilige Datei.
+Der gemeinsame Dokumentleser bleibt für Extraktion und Dateiprüfung zuständig. Archivierte Aufgaben werden
 nicht mehr gelesen; unveränderte Ereignisstände starten keinen weiteren Lauf.
 Weitere proaktive Quellen haben eigene Verträge; sie erweitern diese Freigabe
 nicht automatisch. Aktuelle Desktop-Projekte und Notes öffnen dieselben Server-Apps.

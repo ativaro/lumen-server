@@ -4,17 +4,17 @@ import { locale, tr } from "./i18n";
 import type {Overview} from './projects';
 import "./project-watch.css";
 
-type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" };
+type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" | "file" };
 type Routine = { id: string; revision: number; enabled: boolean; source_ids: string[];
   prompt: string; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
-  evidence: { id: string; kind?: "note" | "project_task"; revision: number; quote: string }[] };
+  evidence: { id: string; kind?: "note" | "project_task" | "file"; revision: number; quote: string }[] };
 
-export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask}: {
+export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile}: {
   projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;
-  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;
+  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;
 }) {
   const [data,setData]=useState<Overview|null>(null),[goal,setGoal]=useState('');
   const [watchDirty,setWatchDirty]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState('');
@@ -45,20 +45,20 @@ export function ProjectAttention({projectId, disabled, onDirty, openNote, openPr
       <label>{tr('Projektziel')}<textarea rows={3} maxLength={8000} value={goal} disabled={disabled||saving||watchDirty} onChange={e=>setGoal(e.target.value)}/></label>
       {goalDirty&&<button className="primary" disabled={disabled||saving||!goal.trim()} onClick={()=>void saveGoal()}>{tr('Projektziel speichern')}</button>}
       <ProjectWatch projectId={projectId} projectRevision={data.project.revision} goal={data.project.goal}
-        notes={data.notes} tasks={data.items.filter(item=>item.kind==='manual'&&!item.archived&&!data.items.some(parent=>parent.id===item.parent_id&&parent.archived))}
+        notes={data.notes} files={data.files} tasks={data.items.filter(item=>item.kind==='manual'&&!item.archived&&!data.items.some(parent=>parent.id===item.parent_id&&parent.archived))}
         disabled={disabled||saving||goalDirty} onDirty={setWatchDirty}/>
-      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask}/>
+      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask} openFile={openFile}/>
     </>}
   </section>;
 }
 
-export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, disabled, onDirty }: {
-  projectId: string; projectRevision: number; goal: string; notes: Source[]; tasks: {id: string; title: string}[]; disabled: boolean;
+export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, files, disabled, onDirty }: {
+  projectId: string; projectRevision: number; goal: string; notes: Source[]; files: Overview['files']; tasks: {id: string; title: string}[]; disabled: boolean;
   onDirty: (dirty: boolean) => void;
 }) {
   const [state, setState] = useState<WatchState | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
-  const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true}))];
+  const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true})), ...files.map(f=>({id:f.anchor_id,title:f.name,kind:'file' as const,ai_allowed:true}))];
   const [prompt, setPrompt] = useState("");
   const [quiet, setQuiet] = useState([22, 7]);
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Zurich");
@@ -102,7 +102,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, d
       <div className="watch-sources">{sources.map(note => <label key={note.id} className="watch-check">
         <input type="checkbox" checked={selected.includes(note.id)} disabled={!note.ai_allowed}
           onChange={e => { setSelected(ids => e.target.checked ? [...ids, note.id] : ids.filter(id => id !== note.id)); setDirty(true); }} />
-        <span>{note.title} · {tr(note.kind === "project_task" ? "Aufgabe" : "Notiz")}{!note.ai_allowed && ` · ${tr("Nicht für KI freigegeben")}`}</span>
+        <span>{note.title} · {tr(note.kind === "project_task" ? "Aufgabe" : note.kind === 'file' ? 'Datei' : "Notiz")}{!note.ai_allowed && ` · ${tr("Nicht für KI freigegeben")}`}</span>
       </label>)}</div>
       {selected.some(id => !sources.some(note => note.id === id && note.ai_allowed)) &&
         <p role="alert">{tr("Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.")} <button type="button"
@@ -125,8 +125,8 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, d
   </section>;
 }
 
-export function ProjectSuggestions({ projectId, openNote, openProjectTask, configure }: {
-  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; configure?: () => void;
+export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, configure }: {
+  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [loaded, setLoaded] = useState(false), [history, setHistory] = useState(false);
@@ -165,7 +165,7 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, confi
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
       <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
-        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "project_task" ? openProjectTask(source.id) : openNote(source.id)}>{tr(source.kind === "project_task" ? "Aufgabe öffnen" : "Notiz öffnen")} · {tr("Fassung")} {source.revision}</button>
+        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")} · {tr("Fassung")} {source.revision}</button>
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}

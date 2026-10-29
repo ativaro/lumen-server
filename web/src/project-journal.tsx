@@ -46,6 +46,7 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
     {project.archived&&<p className="muted">{tr("Im Papierkorb – Originalinhalte bleiben erhalten.")}</p>}
     <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.filter(([key])=>key!=='watch'||!embedded).map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
     {view==='watch'&&!embedded?<ProjectAttention projectId={project.id} disabled={!editable} onDirty={onTasksDirty}
+      openFile={id=>open({kind:'file',resource_id:id,available:true,resource:{id,title:''}})}
       openNote={id=>open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})}
       openProjectTask={id=>open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='tasks'?<ProjectTasks project={project} initialTask={initialTask} onDirty={onTasksDirty} changed={tasksChanged}/>:<div className="lpj-layout">
       <section className="lpj-main" aria-label={tr("Projektverlauf")}>
