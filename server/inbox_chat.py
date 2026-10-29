@@ -138,7 +138,8 @@ def guard(db, identity, *, user=None, executing=True):
                        (proof["device_id"], proof["device_revision"]))
         except InsufficientPrivilege:
             raise HTTPException(403, "Die ursprüngliche Inbox-Gerätefreigabe wurde geändert oder entzogen.") from None
-    source(db, Scope(**proof["scope"]), {"id": task["actor_id"]}, metadata=True)
+    if executing:
+        source(db, Scope(**proof["scope"]), {"id": task["actor_id"]}, metadata=True)
     return task, proof
 
 

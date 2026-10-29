@@ -49,6 +49,11 @@ def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(mo
     foreign, _ = account()
     assert foreign.post("/api/inbox/chat", json={**payload,"operation_id":str(uuid4())}).status_code == 404
     assert foreign.get("/api/tasks/"+task["id"]).status_code == 404
+    assert owner.delete('/api/inbox/accounts/'+cfg['id']).status_code==200
+    assert owner.get('/api/tasks/'+task['id']).status_code==200
+    assert owner.post('/api/tasks/'+task['id']+'/dismiss',json={}).status_code==200
+    with connection(user['id']) as db,pytest.raises(HTTPException):
+        inbox_chat.guard(db,UUID(next_turn.json()['id']))
 
 
 def test_desktop_context_jobs_need_both_grants_and_keep_revocation(monkeypatch, tmp_path, isolated_database):

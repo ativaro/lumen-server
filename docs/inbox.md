@@ -25,6 +25,9 @@ Sie werden intern vererbt und nicht als zusätzliche öffentliche Anhangsart
 ausgegeben. Bestehende native Chats können das Gespräch mit ihrem gewohnten
 Anhangsvertrag fortsetzen; der Quellenverweis führt zurück zu Inbox.
 Es gibt kein neues Datenmodell und keine Umschreibung vorhandener Daten.
+Die abgeschlossene private Kontextkopie bleibt im Verlauf lesbar und ausblendbar,
+wenn das Original entfernt wird. Jede erneute Ausführung prüft die Quelle erneut;
+die aktuellen Inbox-/Auftragsrechte des lesenden Geräts bleiben Voraussetzung.
 
 „In Notes“ speichert die bearbeitbare Antwort mit Quellenverweis und zunächst
 ausgeschaltetem Lumen-Zugriff. „Projekt zuordnen“ verknüpft den Originalinhalt;
