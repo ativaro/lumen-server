@@ -7,13 +7,14 @@ from fastapi.encoders import jsonable_encoder
 from starlette.responses import StreamingResponse
 from .auth import current_user
 from .content import events
+from .db import connection
 
 router = APIRouter(prefix="/api")
 
 
 @router.get("/events/stream")
 def stream(
-    request: Request, after: int = Query(default=0, ge=0), user=Depends(current_user)
+    request: Request, after: int = Query(default=0, ge=0), tail: bool = False, user=Depends(current_user)
 ):
     try:
         cursor = max(after, int(request.headers.get("Last-Event-ID", "0")))
@@ -21,6 +22,15 @@ def stream(
             raise ValueError()
     except ValueError:
         raise HTTPException(400, "Ungültiger Ereigniscursor.") from None
+
+    if tail and cursor == 0:
+        with connection(user["id"]) as db:
+            # Wait for authorized writers before taking the live snapshot boundary.
+            keys = [str(row['data_owner']) for row in db.execute('SELECT lumen_data_destinations() AS data_owner ORDER BY data_owner').fetchall()]
+            keys += ['project:' + str(row['id']) for row in db.execute('SELECT id FROM project_collections ORDER BY id').fetchall()]
+            for key in keys:
+                db.execute('SELECT pg_advisory_xact_lock_shared(hashtextextended(%s,0))', (key,))
+            cursor = db.execute('SELECT coalesce(max(id),0) AS latest FROM events').fetchone()['latest']
 
     async def generate():
         nonlocal cursor

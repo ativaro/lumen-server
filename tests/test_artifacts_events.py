@@ -18,7 +18,7 @@ from server.events import stream
 from server.worker import execute
 
 
-def response_for(client, *, after=0, last_event=None):
+def response_for(client, *, after=0, last_event=None, tail=False):
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
@@ -29,7 +29,7 @@ def response_for(client, *, after=0, last_event=None):
         headers.append((b"last-event-id", str(last_event).encode()))
     request = Request({"type": "http", "method": "GET", "path": "/api/events/stream",
                        "query_string": b"", "headers": headers}, receive)
-    return stream(request, after=after, user=current_user(request))
+    return stream(request, after=after, tail=tail, user=current_user(request))
 
 
 async def first_frame(client, *, after=0, last_event=None):
@@ -170,6 +170,44 @@ def test_live_events_stop_when_session_is_revoked(isolated_database):
             assert "event: revoked" in final
             with pytest.raises(StopAsyncIteration):
                 await asyncio.wait_for(anext(response.body_iterator), timeout=3)
+        finally:
+            await response.body_iterator.aclose()
+
+    asyncio.run(check())
+
+
+def test_live_tail_skips_history_but_preserves_updates_resume_and_revocation(isolated_database):
+    a, user = account()
+    b, other = account()
+
+    def write(person, kind):
+        with connection(person['id']) as db:
+            event(db, DataOwner(person['id']), kind, {})
+
+    write(user, 'test.old')
+    old_id = a.get('/api/events').json()[-1]['id']
+
+    async def check():
+        response = response_for(a, tail=True)
+        try:
+            assert await anext(response.body_iterator) == ': keepalive\n\n'
+            write(other, 'test.foreign')
+            write(user, 'test.new')
+            frame = await asyncio.wait_for(anext(response.body_iterator), timeout=3)
+            assert 'test.new' in frame and 'test.old' not in frame and 'test.foreign' not in frame
+            # A reconnect still replays everything after the browser's cursor.
+            resumed = response_for(a, tail=True, last_event=old_id)
+            try:
+                assert await anext(resumed.body_iterator) == frame
+            finally:
+                await resumed.body_iterator.aclose()
+            explicit = response_for(a, tail=True, after=old_id)
+            try:
+                assert await anext(explicit.body_iterator) == frame
+            finally:
+                await explicit.body_iterator.aclose()
+            assert a.post('/api/auth/logout').status_code == 200
+            assert 'event: revoked' in await asyncio.wait_for(anext(response.body_iterator), timeout=3)
         finally:
             await response.body_iterator.aclose()
 

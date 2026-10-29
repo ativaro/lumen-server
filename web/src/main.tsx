@@ -530,7 +530,7 @@ function App() {
     if (profile) {
       updates.request();
       const events = new EventSource(
-        "/api/events/stream",
+        "/api/events/stream?tail=true",
       );
       let photoTimer: ReturnType<typeof setTimeout> | undefined;
       const refreshPhotos = () => {
