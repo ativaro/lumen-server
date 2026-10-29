@@ -6,7 +6,7 @@ async page => {
   await page.unrouteAll({ behavior: 'wait' });
   page.removeAllListeners('pageerror'); page.removeAllListeners('dialog');
   const errors = [], writes = [], images = [], dialogs = [];
-  const id = '40000000-0000-4000-8000-000000000001';
+  const id = '40000000-0000-4000-8000-000000000001', file='50000000-0000-4000-8000-000000000001';
   let task = { id, conversation_id: id, title: 'Ein klarer Überblick', conversation_title: 'Ein klarer Überblick',
     prompt: 'Welche Aufgaben sind heute wichtig?', result: 'Ich prüfe deine Aufgaben.', kind: 'assistant', state: 'running',
     error: null, can_write: true, revision: 1, created: '2026-10-22T10:24:00Z', attachments: [] };
@@ -20,6 +20,8 @@ async page => {
     const send = json => route.fulfill({ json });
     if (!['GET', 'HEAD'].includes(request.method())) writes.push({ path, body: request.postDataJSON() });
     if (path === '/api/me') return send({ user: { id: '30000000-0000-4000-8000-000000000001', name: 'Lumen QA', email: 'fixture@example.test', csrf: 'synthetic', admin: false }, can_create: true });
+    if(path==='/api/files/'+file)return send({id:file,name:'Prüfquelle.md',mime:'text/markdown',version:1,size:30});
+    if(path==='/api/files/'+file+'/content')return route.fulfill({body:'# Prüfquelle\n\nEin belegter Satz.',contentType:'text/markdown'});
     if (path === '/api/health') return send({ worker: true });
     if (path === '/api/tasks/' + id + '/cancel') { if (holdCancel) await new Promise(resolve => releaseCancel = resolve); task = { ...task, state: 'cancelled', revision: task.revision + 1 }; return send(task); }
     if (path === '/api/tasks' && request.method() === 'POST') {
@@ -69,7 +71,8 @@ async page => {
   await page.getByRole('heading', { name: task.title, exact: true }).waitFor({ timeout: 7000 });
   await page.locator('.conversation-transcript').evaluate(view => view.scrollTop = 0);
   await page.setViewportSize({ width: 1024, height: 812 });
-  assert(await page.locator('.server-nav > .panorama-apps').evaluate(nav => {
+  await page.waitForFunction(()=>{const nav=document.querySelector('.header-navigation>.panorama-apps'),current=nav?.querySelector('[aria-current]');return current&&current.getBoundingClientRect().left>=nav.getBoundingClientRect().left-1&&current.getBoundingClientRect().right<=nav.getBoundingClientRect().right+1;});
+  assert(await page.getByRole('navigation',{name:'Hauptnavigation',exact:true}).evaluate(nav => {
     const box = nav.getBoundingClientRect(), current = nav.querySelector('[aria-current]').getBoundingClientRect();
     return current.left >= box.left - 1 && current.right <= box.right + 1;
   }), 'Active app must remain inside the header navigation at 1024px');
@@ -96,6 +99,20 @@ async page => {
   await page.getByRole('button', { name: 'Arbeitsschritte', exact: true }).click();
   assert(await steps.isVisible(), 'Narrow steps panel unavailable');
   await steps.getByRole('button', { name: 'Schließen', exact: true }).click();
+  const previous=task.result;
+  task={...task,result:'[Quelle öffnen](/?app=reader&file='+file+')\n\n'+('Absatz zum Lesen.\n\n'.repeat(120)),revision:task.revision+1};
+  const source=page.getByRole('link',{name:'Quelle öffnen',exact:true});await source.waitFor({timeout:7000});
+  await input.fill('Entwurf vor Quellenöffnung');
+  await page.evaluate(()=>window.__r18instance='same-document');
+  await page.locator('.conversation-transcript').hover();await page.mouse.wheel(0,-300);
+  await source.focus();const reading=await page.locator('.conversation-transcript').evaluate(n=>n.scrollTop);
+  await source.press('Enter');
+  await page.getByRole('heading',{name:'Lumen Reader',exact:true}).waitFor();
+  assert(await page.evaluate(()=>window.__r18instance)==='same-document','Source link reloaded app');
+  await page.getByRole('button',{name:'Zurück zum Gespräch',exact:true}).click();await input.waitFor();
+  assert(await input.inputValue()==='Entwurf vor Quellenöffnung','Source return lost draft');
+  assert(Math.abs(await page.locator('.conversation-transcript').evaluate(n=>n.scrollTop)-reading)<2,'Source return lost reading position');
+  task={...task,result:previous,revision:task.revision+1};
   await input.fill('Eine Zeile');
   await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
   assert(writes.length === 0, 'IME confirmation must not send a message');

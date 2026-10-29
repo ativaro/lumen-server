@@ -44,3 +44,9 @@ test("Project query does not replace the selected file identity", () => {
     page: "reader", jump: { id: file, kind: "reader" },
   });
 });
+
+
+test("Note and memory source links preserve their distinct destination", () => {
+  assert.deepEqual(route("app=note&note="+file), {page:"note",jump:{id:file,kind:"note"}});
+  assert.deepEqual(route("app=memory&document="+file), {page:"memory",jump:{id:file,kind:"memory"}});
+});

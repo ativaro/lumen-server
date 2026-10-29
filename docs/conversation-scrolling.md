@@ -17,3 +17,15 @@ latest, next turn, composer height and 390/1024 px resizing. The test fixture is
 under web/tests and is not part of the production Vite entry points. Staging also
 checks an actual synthetic conversation with the deployed server, without API
 mocking. Production uses the identical pinned web image after acceptance.
+
+Source links to Drive Reader, Notes and memory use the existing in-app navigation
+without reloading the document. The conversation remains mounted while another
+source is open. Browser Back preserves the draft and scroll position; Reader also
+offers an explicit return to the conversation. Modified clicks and downloads keep
+normal browser behavior. Leaving a changed Notes editor still asks before discarding.
+No draft text is put in URLs or browser history.
+
+The existing Code activity view retains public progress and tool results in order;
+private reasoning is not rendered. Its regression covers streaming, failures, missing
+final responses and keyboard operation. The conversation regression additionally
+covers source return, typing while streaming, stop/retry and four Panorama themes.

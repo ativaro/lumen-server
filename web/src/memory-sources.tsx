@@ -23,7 +23,7 @@ export function MemorySources({ task, navigation = true }: { task: Task; navigat
     <ol>{value.items.map(source => <li key={source.id}><BookOpen size={16} aria-hidden="true" /><div>
       <strong>{source.title}</strong>
       <small>{tr(source.state === "changed" ? "Inzwischen geändert" : source.kind === "memory" ? "Lumen-Gedächtnis" : "Freigegebene Notiz")}</small>
-      {navigation ? <a href={"?app=note&document="+encodeURIComponent(source.id)}>{tr("Öffnen / korrigieren")}</a>
+      {navigation ? <a href={source.kind==='memory'?"?app=memory&document="+encodeURIComponent(source.id):"?app=note&note="+encodeURIComponent(source.id)}>{tr("Öffnen / korrigieren")}</a>
         : source.kind !== "memory" && <small>{tr("Öffne die Notiz zum Korrigieren in Lumen Notes.")}</small>}
       {source.kind === "memory" && <small>{tr("Vergessen ist im Lumen-Gedächtnis möglich.")}</small>}
     </div></li>)}</ol>

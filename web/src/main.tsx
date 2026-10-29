@@ -1,4 +1,4 @@
-import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation } from "./app-routes";
+import { desktopSessionApp, isDesktopApp, isDesktopPresentation, isMobilePresentation, readAppRoute, useAppHistory, useDesktopReferenceNavigation, type AppRoute } from "./app-routes";
 import { refreshQueue } from "./refresh-queue";
 import { invitationToken } from "./invitation-link";
 import { setupToken } from "./setup-link";
@@ -304,12 +304,15 @@ function App() {
     >([]),
     [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
+  const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
+    if(next.page==='reader'&&page!=='reader')setReaderReturn(['conversations','translate'].includes(page)?{page,jump}:null);
+    else if(next.page!=='reader')setReaderReturn(null);
     setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
-  }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) ||
+  }, next => (!unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page) && ["conversations", "reader", "translate", "note", "memory"].includes(next.page)) ||
     ((page === "settings" || next.page === "settings") && !unsaved) ||
-    !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+    !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")), !desktop);
   useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
     if (next.page !== page || profile?.user.desktop_app !== desktopSessionApp(page)) return false;
     const note = page === "note" ? document.querySelector<HTMLElement>(".knowledge-editor") : null;
@@ -677,7 +680,7 @@ function App() {
         <AppNavigation items={nav}
           active={page === "reader" ? "files" : page === "translate" ? "conversations" : page === "household" ? "projects" : page === "routines" ? "code" : page}
           select={id => {
-            if (id === "conversations" && ["conversations", "reader", "translate"].includes(page)) { setPage(id); return true; }
+            if (id === "conversations" && !unsaved && ["conversations", "reader", "translate", "note", "memory"].includes(page)) { setPage(id); return true; }
             return go(id);
           }} catalog={() => go("apps")}>
           {["conversations", "translate"].includes(page) && <RecentConversations key={profile.user.id} selectedId={selected?.id} selectedConversationId={selected?.conversation_id}
@@ -807,7 +810,7 @@ function App() {
             <button aria-current={page === "conversations" ? "page" : undefined} onClick={() => setPage("conversations")}>{tr("Gespräche")}</button>
             <button aria-current={page === "translate" ? "page" : undefined} onClick={() => setPage("translate")}>Compose</button>
           </nav>}
-          {!desktop && ["conversations", "reader", "translate"].includes(page) && <div className="conversation-page-host" hidden={page !== "conversations"}>
+          {!desktop && <div className="conversation-page-host" hidden={page !== "conversations"}>
             <ConversationPage
               key={profile.user.id}
 
@@ -1008,6 +1011,7 @@ function App() {
                 setPrompt(instruction);
               }}
               openReader={(id) => {
+                setReaderReturn(null);
                 setJump({ id, kind: "reader" });
                 setPage("reader");
               }}
@@ -1028,8 +1032,9 @@ function App() {
                 key={profile.user.id}
                 canCreate={canCreate}
                 initialId={jump?.kind === "reader" ? jump.id : new URLSearchParams(location.search).get("file") ?? undefined}
-                backLabel={tr("Zurück zu Drive")}
+                backLabel={tr(readerReturn ? "Zurück zum Gespräch" : "Zurück zu Drive")}
                 back={mobile ? undefined : (id) => {
+                  if(readerReturn){setPage(readerReturn.page);setJump(readerReturn.jump);setReaderReturn(null);return;}
                   setJump(id ? { id, kind: "file" } : null);
                   setPage("files");
                 }}

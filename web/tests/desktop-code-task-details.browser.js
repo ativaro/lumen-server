@@ -68,7 +68,7 @@ async page => {
   assert(!blocked.length,JSON.stringify(blocked));assert(!errors.length,errors.join('\n'));
   await page.goto(origin+'/tests/code-task-navigation.html');
   await page.getByText('Kontextquellen',{exact:false}).first().click();
-  assert(await page.getByRole('link',{name:'Öffnen / korrigieren',exact:true}).getAttribute('href')==='?app=note&document='+proposal.document_id,'Normal Notes link changed');
+  assert(await page.getByRole('link',{name:'Öffnen / korrigieren',exact:true}).getAttribute('href')==='?app=note&note='+proposal.document_id,'Normal Notes link changed');
   await page.getByText('Warum ist das so?',{exact:true}).click();
   assert(await page.getByRole('link',{name:'Ursprünglichen Auftrag öffnen',exact:true}).getAttribute('href')==='/?task='+taskId,'Normal task link changed');
   assert(await page.getByRole('link',{name:'Lumen Lieferbedingungen',exact:true}).getAttribute('href')==='/?document=60000000-0000-4000-8000-000000000001','Normal related-note link changed');

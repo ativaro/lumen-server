@@ -48,14 +48,15 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const folder = page === "files" ? query.get("folder") : null;
   const record = page === "media" ? query.get("record") : null;
   const validRecord = record && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(record) ? record : null;
-  const note = page === "note" ? query.get("note") : null;
+  const note = page === "note" ? query.get("note") || query.get("document") : null;
+  const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value:null;};
   const mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
-  return { page, jump: mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
+  return { page, jump: memory?{id:memory,kind:"memory"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
-export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean) {
+export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
   const latest = useRef({ route, restore, canLeave }); latest.current = { route, restore, canLeave };
   const previous = useRef("");
   const restoring = useRef(false);
@@ -89,7 +90,8 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page !== "devices") url.searchParams.delete("device");
     if (!["tasks", "conversations"].includes(route.page)) url.searchParams.delete("task");
     url.searchParams.delete("memory");
-    if (!["note", "memory"].includes(route.page)) url.searchParams.delete("document");
+    if (route.page !== "memory") url.searchParams.delete("document");
+    if(route.page==='memory'&&route.jump?.kind==='memory')url.searchParams.set('document',route.jump.id);
     if (route.page !== "photos") url.searchParams.delete("photo");
     if (route.jump && ["reader", "file"].includes(route.jump.kind)) url.searchParams.set("file", route.jump.id);
     const state = { lumenRoute: route, position: previous.current ? ++position.current : position.current };
@@ -117,23 +119,27 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
   }, [enabled]);
   useEffect(() => {
     if (!enabled) return;
-    const openSettings = (event: MouseEvent) => {
+    const openLink = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
       if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return;
       const url = new URL(link.href);
-      if (url.origin !== location.origin || url.pathname !== '/' || url.searchParams.get('app') !== 'settings' || url.hash || latest.current.route.page === 'settings') return;
+      const destination = url.searchParams.get('app');
+      const sourceId=destination==='reader'?url.searchParams.get('file'):destination==='note'?url.searchParams.get('note'):destination==='memory'?url.searchParams.get('document'):null;
+      const source = sourceLinks && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sourceId || '');
+      if (url.origin !== location.origin || url.pathname !== '/' || url.hash ||
+          !(source || destination === 'settings' && latest.current.route.page !== 'settings')) return;
       const next = readAppRoute(url);
       event.preventDefault();
       if (!latest.current.canLeave(next)) return;
-      // Setup links stay in the app so the unsent conversation and its sources survive.
+      // Internal source and setup links preserve the mounted conversation and its draft.
       history.pushState({lumenRoute: next, position: ++position.current}, '', url);
       restoring.current = true;
       latest.current.restore(next);
     };
-    document.addEventListener('click', openSettings);
-    return () => document.removeEventListener('click', openSettings);
-  }, [enabled]);
+    document.addEventListener('click', openLink);
+    return () => document.removeEventListener('click', openLink);
+  }, [enabled, sourceLinks]);
 }
 
 // Presentation changes no account or device authorization.
