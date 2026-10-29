@@ -48,6 +48,8 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, service_name):
     assert tools.status_code==200,tools.text
     assert len(tools.json())==1 and tools.json()[0]['name'].startswith('inspect_')
     selector=dict(kind='mcp',connection_id=saved['id'],tool=tools.json()[0]['name'],arguments={})
+    observed=watch.read(user,project,watch.MCPSource.model_validate(selector),saved['revision'])
+    assert json.loads(observed['text']) == {'value':'normal'}
     response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
     assert response.status_code==200,response.text
     routine=response.json()
@@ -104,3 +106,18 @@ def test_revoke_while_model_runs_blocks_publication(monkeypatch):
     task=due(response.json())[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
+
+
+def test_cancelled_stream_releases_relay_resources():
+    import asyncio
+    from types import SimpleNamespace
+    closed=[]
+    class Stream:
+        async def aclose(self):raise RuntimeError('stream closing failed')
+    class Resources:
+        async def close(self):closed.append(True)
+    async def run():
+        with pytest.raises(RuntimeError):
+            await watch.RelayStream(SimpleNamespace(body_iterator=Stream(),resources=Resources())).aclose()
+    asyncio.run(run())
+    assert closed==[True]

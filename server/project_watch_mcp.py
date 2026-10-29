@@ -72,10 +72,12 @@ class RelayStream(httpx2.AsyncByteStream):
             yield self.response.body
 
     async def aclose(self):
-        if hasattr(self.response, 'body_iterator'):
-            await self.response.body_iterator.aclose()
-        if hasattr(self.response, 'resources'):
-            await self.response.resources.close()
+        try:
+            if hasattr(self.response, 'body_iterator'):
+                await self.response.body_iterator.aclose()
+        finally:
+            if hasattr(self.response, 'resources'):
+                await self.response.resources.close()
 
 
 class RelayTransport(httpx2.AsyncBaseTransport):
@@ -155,8 +157,12 @@ async def observe(user, project_id, identity, selection=None, expected=None, che
                     result = await session.call_tool(tool.name, selection.arguments)
                     if not isinstance(result, types.CallToolResult) or result.is_error:
                         raise HTTPException(502, 'Der Dienst konnte den beobachteten Zustand nicht lesen.')
-                    value = dict(content=[c.model_dump(mode='json') for c in result.content], structured=result.structured_content)
-                    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+                    parts = [c.text for c in result.content if isinstance(c, types.TextContent)]
+                    if result.structured_content is not None:
+                        parts.append(json.dumps(result.structured_content, ensure_ascii=False, sort_keys=True))
+                    text = '\n\n'.join(parts)
+                    if not text.strip():
+                        raise HTTPException(422, 'Das MCP-Werkzeug lieferte keinen lesbaren Inhalt.')
                     if len(text)>30000:
                         raise HTTPException(422, 'Das MCP-Ergebnis überschreitet das Lesebudget.')
                     await check()
