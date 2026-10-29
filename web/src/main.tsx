@@ -280,6 +280,8 @@ function App() {
   const [unlockedVault, setUnlockedVault] = useState<string | null>(null);
   const [conversationVersion, setConversationVersion] = useState(0);
   const [photoRevision, setPhotoRevision] = useState(0);
+  const [photoReadyUser, setPhotoReadyUser] = useState("");
+  const photoReady = useRef("");
   const [taskKind, setTaskKind] = useState("assistant");
   const [plannedProjectTask, setPlannedProjectTask] = useState<{id?:string;project:import("./project-collections").Project} | null>(null);
   const [taskLimit, setTaskLimit] = useState(100);
@@ -492,6 +494,11 @@ function App() {
   }, [mobile, profile?.user.id, page, taskLimit]);
   useEffect(() => {
     if (desktop || mobile) return;
+    if (!profile) {
+      photoReady.current = "";
+      setPhotoReadyUser("");
+      return;
+    }
     let active = true;
     const controller = new AbortController();
     const updates = refreshQueue(() => {
@@ -544,7 +551,17 @@ function App() {
           if (typeof event.kind === "string" && (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "task.completed")) refreshPhotos();
         } catch { /* A malformed event must not interrupt the existing status polling. */ }
       };
-      events.onopen = refreshPhotos;
+      // Take the first photo snapshot after the live cursor, without discarding its images.
+      const initialPhotos = () => {
+        if (!active) return;
+        photoReady.current = profile.user.id;
+        setPhotoReadyUser(profile.user.id);
+      };
+      events.onopen = () => {
+        if (photoReady.current === profile.user.id) refreshPhotos();
+        else initialPhotos();
+      };
+      events.onerror = initialPhotos;
       events.addEventListener("revoked", () => {
         events.close();
         refreshPhotos();
@@ -1018,11 +1035,11 @@ function App() {
             />
           </div>}
           {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
-            <Photos key={profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
+            {!desktop && !mobile && photoReadyUser !== profile.user.id ? <p role="status">{tr("Fotos werden geladen …")}</p> : <Photos key={profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
-              openTask={(task) => { setSelected(task); setPage("tasks"); }} />
+              openTask={(task) => { setSelected(task); setPage("tasks"); }} />}
           </React.Suspense>}
           {page === "reader" && <div>
             <React.Suspense
