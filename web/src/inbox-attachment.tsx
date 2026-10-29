@@ -1,8 +1,8 @@
-import { useEffect,useRef,useState } from "react";
+import { lazy,Suspense,useEffect,useRef,useState } from "react";
 import { ArrowLeft,ArrowUpRight,BookOpen,FolderInput } from "lucide-react";
 import { api } from "./api";
-import Reader from "./reader";
 import { tr } from "./i18n";
+const Reader=lazy(()=>import("./reader"));
 
 export function InboxAttachment({message,name,part,close}:{message:string;name:string;part:number;close:()=>void}){
   const dialog=useRef<HTMLDialogElement>(null),intent=useRef(crypto.randomUUID()),pending=useRef(false);
@@ -15,7 +15,7 @@ export function InboxAttachment({message,name,part,close}:{message:string;name:s
     const c=new AbortController();void api<typeof projects>("/inbox/projects",undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted){setProjects(v);setProject(v[0]?.id||"");}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();
   },[target]);
   return <dialog className={"li-handoff"+(reading?" li-attachment-reader":"")} ref={dialog} onCancel={e=>{if(busy)e.preventDefault();else close();}} onClose={close} aria-labelledby="li-attachment-title">
-    {reading?<Reader fixed initialId={reading} canCreate={false} back={()=>setReading(null)} backLabel={tr("Zur Nachricht")}/>:<><button disabled={busy} onClick={close}><ArrowLeft size={16}/>{tr("Zur Nachricht")}</button><h2 id="li-attachment-title">{name}</h2>
+    {reading?<Suspense fallback={<p role="status">{tr("Reader wird geladen …")}</p>}><Reader fixed initialId={reading} canCreate={false} back={()=>setReading(null)} backLabel={tr("Zur Nachricht")}/></Suspense>:<><button disabled={busy} onClick={close}><ArrowLeft size={16}/>{tr("Zur Nachricht")}</button><h2 id="li-attachment-title">{name}</h2>
     {result?<><p className="li-notice">{tr("Die Kopie ist gespeichert. Der Rückweg zur Originalmail bleibt erhalten.")}</p>{target==="reader"?<button className="primary" onClick={()=>setReading(new URL(result.url).searchParams.get("file"))}><BookOpen size={16}/>{tr("Im Reader ansehen")}</button>:<a className="button primary" href={result.url} target="_blank" rel="noopener noreferrer">{tr("Öffnen")}<ArrowUpRight size={16}/></a>}</>:<>
     <p className="muted">{tr("Der Anhang wird als eigene Datei in deinem Drive gespeichert. Reader öffnet diese Kopie. Das Original bleibt im Postfach.")}</p>
     <label>{tr("Danach öffnen")}<select disabled={busy} value={target} onChange={e=>{setTarget(e.target.value);intent.current=crypto.randomUUID();setError("");}}><option value="reader">{tr("Lumen Reader")}</option><option value="drive">{tr("Drive")}</option><option value="project">{tr("Im Projekt verknüpfen")}</option></select></label>

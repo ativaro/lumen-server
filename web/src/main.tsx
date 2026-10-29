@@ -8,23 +8,17 @@ import { AppNavigation, serverApps as nav } from "./app-navigation";
 import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
-import { CodeLibrary } from "./code-library";
 import { clearCodeDrafts } from "./code-drafts";
-import { Backups } from "./backups";
 import { NotificationBell, Notifications } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
 import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
+import { Media } from "./media";
 import { Dictation } from "./dictation";
 import { tr, useLanguage, LanguageSwitch } from "./i18n";
 import { NativeSystem } from "./native-apps";
-import { Media } from "./media";
-import { Household } from "./household";
-import { CalendarView } from "./calendar";
-import { Inbox } from "./inbox";
 import { Translate } from "./translate";
-import { Projects } from "./projects";
-import { ProjectCollections, type ResourceKind } from "./project-collections";
+import type { ResourceKind } from "./project-collections";
 import { ContextPicker, type Attachment } from "./context-picker";
 import { Dashboard, AppCatalog } from "./dashboard";
 import { Empty, PageTitle } from "./ui";
@@ -52,7 +46,6 @@ import {
 } from "lucide-react";
 import { api, setCsrf, Profile, Task } from "./api";
 import { PersonaChoice } from "./persona";
-import { Documents, Files, SettingsPage, Routines } from "./pages";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
@@ -60,8 +53,20 @@ import "@fontsource/dm-sans/700.css";
 import "./style.css";
 import "./panorama.css";
 import "./mobile-shell.css";
+import "./appearance";
 const Photos = React.lazy(() => import("./photos"));
 const Reader = React.lazy(() => import("./reader"));
+const CodeLibrary = React.lazy(() => import("./code-library").then(module => ({default: module.CodeLibrary})));
+const Backups = React.lazy(() => import("./backups").then(module => ({default: module.Backups})));
+const Household = React.lazy(() => import("./household").then(module => ({default: module.Household})));
+const CalendarView = React.lazy(() => import("./calendar").then(module => ({default: module.CalendarView})));
+const Inbox = React.lazy(() => import("./inbox").then(module => ({default: module.Inbox})));
+const Projects = React.lazy(() => import("./projects").then(module => ({default: module.Projects})));
+const ProjectCollections = React.lazy(() => import("./project-collections").then(module => ({default: module.ProjectCollections})));
+const Documents = React.lazy(() => import("./knowledge").then(module => ({default: module.Documents})));
+const Files = React.lazy(() => import("./files").then(module => ({default: module.Files})));
+const SettingsPage = React.lazy(() => import("./settings").then(module => ({default: module.SettingsPage})));
+const Routines = React.lazy(() => import("./pages").then(module => ({default: module.Routines})));
 function Logo() {
   return <AppIcon name="mark" size={32}/>;
 }
@@ -778,6 +783,7 @@ function App() {
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
           key={profile.user.id}
         >
+          <React.Suspense fallback={<p role="status">{tr("Wird geladen …")}</p>}>
           {!connected && (
             <div className="notice" role="status">
               {tr("Verbindung unterbrochen. Lumen verbindet sich automatisch erneut.")}
@@ -1177,6 +1183,7 @@ function App() {
               onDirty={setUnsaved}
             />
           )}
+          </React.Suspense>
         </main>
         {!desktop && <footer className="statusbar">
           <span>
