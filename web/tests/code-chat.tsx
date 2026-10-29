@@ -1,6 +1,6 @@
 import {useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {CodeProject,type CodeDraft} from '../src/code-project';
+import {CodeProject,type CodeDraft,type CodeModels} from '../src/code-project';
 import {CodeChat,type CodeMessage} from '../src/code-chat';
 import {PublishedCodeApp} from '../src/code-app-use';
 import type {Entry} from '../src/code-library';
@@ -19,7 +19,7 @@ let task:any=null,questions:any[]=[],failures=0,configured=false,changed=false,d
 let modelFailures=new URLSearchParams(location.search).has('model-failure')?1:0;
 let openFailures=new URLSearchParams(location.search).has('open-failure')?1:0;
 let delayedUser:CodeMessage|null=null;
-Object.assign(window,{codeWrites:0});
+Object.assign(window,{codeWrites:0,modelReads:0});
 let uploadFixture:any=null,uploadCount=0;
 const streams=new Set<ReadableStreamDefaultController<Uint8Array>>();
 function emit(type:string,id?:string){for(const stream of streams)stream.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type,properties:{sessionID:session.id,messageID:id}})+'\n\n'));}
@@ -28,6 +28,8 @@ const fetchOriginal=window.fetch.bind(window);
 window.fetch=async(input,init={})=>{
  const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.origin),path=url.pathname,method=init.method||'GET';
  if(!path.startsWith('/api/'))return fetchOriginal(input,init);
+ if(path.endsWith('/runtime/models'))(window as any).modelReads++;
+ if(new URLSearchParams(location.search).has('slow-catalogue')&&method==='GET'&&path.endsWith('/engine/session')){const started=performance.now();await new Promise(resolve=>setTimeout(resolve,5000));(window as any).catalogueDelayMs=performance.now()-started;}
  if(new URLSearchParams(location.search).has('slow-project')&&(path.endsWith('/runtime/models')||path.endsWith('/runtime/turns')||path.endsWith('/message')))await new Promise(resolve=>setTimeout(resolve,5000));
  if(path==='/api/code-library')return Response.json({items:[entry,second],next:null});
  if(path==='/api/me')return Response.json({user:{id:'fixture-user',csrf:'fixture'}});
@@ -88,8 +90,8 @@ function stream(){
  message.parts.at(-1)!.text+='Die Änderung bleibt übersichtlich und gut bedienbar.\n\n'.repeat(8);emit('message.updated',id);
 }
 function Fixture(){
- useLanguage();const drafts=useRef(new Map<string,CodeDraft>());const [selected,setSelected]=useState(entry);
- return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;for(const stream of streams){streams.delete(stream);stream.close();}}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
+ useLanguage();const modelCache=useRef<Promise<CodeModels>|null>(null);const drafts=useRef(new Map<string,CodeDraft>());const [selected,setSelected]=useState(entry);
+ return <main style={{padding:24}}><header className="inline-actions" style={{marginBottom:16,flexWrap:'nowrap',overflowX:'auto',height:64}}><strong>Isolierte UI-Prüfung</strong><select aria-label="Zielzustand" onChange={e=>probeCase=e.target.value}>{['ready','host','tool'].map(v=><option key={v}>{v}</option>)}</select><select aria-label="Prüfnachweis" onChange={e=>proofCase=e.target.value}>{['missing','success','failed','stale','incomplete','running','starting','hashless'].map(v=><option key={v}>{v}</option>)}</select><button onClick={()=>{changed=true;}}>Prüffassung ändern</button><button onClick={()=>{denied=true;}}>Diff-Zugriff entziehen</button><button onClick={stream}>Antwort erweitern</button><button onClick={()=>{if(delayedUser){messages.push(delayedUser);emit('message.updated',delayedUser.info.id);delayedUser=null;}}}>Nutzerbeitrag bestätigen</button><button onClick={()=>{if(task){stream();task.state='completed';}}}>Antwort abschließen</button><button onClick={()=>{if(task)questions=[{id:'que_fixture',sessionID:session.id,questions:[{header:'Darstellung',question:'Wie soll die Zuganzeige aussehen?',options:[{label:'Kompakt',description:'Name und Farbe in einer Zeile'},{label:'Mit Symbol',description:'Mit zusätzlichem Spielstein'}],custom:true}]}];emit('question.created');}}>Rückfrage zeigen</button><button onClick={()=>{failures=2;for(const stream of streams){streams.delete(stream);stream.close();}}}>Verbindung kurz unterbrechen</button><button onClick={()=>{configured=true;}}>Testziel freigeben</button><label>Theme <select aria-label="Theme" onChange={e=>document.documentElement.dataset.theme=e.target.value}>{['graphite','glass','atelier','midnight'].map(t=><option key={t}>{t}</option>)}</select></label><LanguageSwitch/></header><CodeProject modelCache={modelCache} key={selected.id} entry={selected} back={()=>{}} details={()=>{}} openTask={()=>{}} onDirty={()=>{}} select={id=>setSelected(id===entry.id?entry:second)} create={()=>{}} drafts={drafts.current}/></main>;
 }
 function ActivityFixture(){
  useLanguage();const [phase,setPhase]=useState('running');

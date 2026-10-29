@@ -16,5 +16,6 @@ async page=>{
  await page.getByText('Bitte verbessere das Spiel, Schritt 1.',{exact:true}).waitFor({timeout:15000});
  if(await input.inputValue()!=='Mein Entwurf während der verzögerten Verlaufsliste.')throw Error('History replaced draft');
  await page.getByRole('button',{name:'Senden',exact:true}).waitFor();
+ if(await page.evaluate(()=>window.catalogueDelayMs||0)<4900)throw Error('Catalogue delay fixture did not run');
  return {passed:true,usableMs,delayedAPISeconds:5,inputAndFilesRemainUsable:true,draftPreserved:true};
 }
