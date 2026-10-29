@@ -364,3 +364,28 @@ def test_watch_rechecks_editor_rights_before_publishing_model_result(isolated_da
     assert client.get(f'/api/projects/{space}/suggestions').json()==[]
     with connection(user['id']) as db:
         assert not db.execute('SELECT 1 FROM routine_findings WHERE routine_id=%s',(routine['id'],)).fetchone()
+
+
+def test_pausing_watch_does_not_lock_project_while_waiting_for_scheduler(isolated_database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from server import project_watch
+    client, user, project_id, project, note, routine = setup_watch()
+    attempting = Event()
+    original = project_watch.owned
+    def owned(db, identity, lock=False):
+        if lock: attempting.set()
+        return original(db, identity, lock)
+    monkeypatch.setattr(project_watch, 'owned', owned)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with connection() as holder:
+            holder.execute('SELECT id FROM routines WHERE id=%s FOR UPDATE', (routine['id'],))
+            pause = pool.submit(client.put, '/api/projects/'+project_id+'/watch', json=dict(
+                revision=routine['revision'],project_revision=project['revision'],enabled=False,source_ids=[]))
+            assert attempting.wait(3)
+            # Other project work can finish while the scheduler owns the routine.
+            with connection() as other:
+                assert other.execute('SELECT id FROM project_collections WHERE id=%s FOR UPDATE NOWAIT', (project_id,)).fetchone()
+        response = pause.result(timeout=5)
+    assert response.status_code == 200, response.text
+    assert response.json()['enabled'] is False

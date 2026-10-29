@@ -168,12 +168,12 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
     except (ValueError, ZoneInfoNotFoundError):
         raise HTTPException(422, "Bitte eine gültige Zeitzone wählen.") from None
     with connection(user["id"]) as db:
-        collection(db, project_id, write=True)
-        # One owner per watch; order is identical for configuration, dispatch and feedback.
+        # Routine before project: the scheduler and completing worker hold that order.
         db.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"watch:{user['id']}:{project_id}",)
         )
         row = owned(db, project_id, lock=True)
+        collection(db, project_id, write=True)
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Mitdenken wurde inzwischen geändert. Bitte neu laden.")
         source_ids = body.model_dump(mode='json')['source_ids']
@@ -430,8 +430,8 @@ class Feedback(BaseModel):
 @router.post("/{project_id}/suggestions/{identity}")
 def feedback(project_id: UUID, identity: UUID, body: Feedback, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        collection(db, project_id, write=True)
         routine = owned(db, project_id, lock=True)
+        collection(db, project_id, write=True)
         if not routine or routine["id"] != identity or not routine["enabled"]:
             raise HTTPException(404, "Vorschlag nicht verfügbar.")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
