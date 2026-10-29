@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from typing import Literal
 from uuid import UUID
 
@@ -210,7 +211,8 @@ def read(user, project_id, selection, revision, check_only=False):
     token = broker.service_cipher().encrypt(json.dumps(value).encode()).decode()
     base = vault_mcp.connector_url(selection.connection_id).split('/api/internal/vault-mcp/', 1)[0]
     try:
-        response = httpx.post(base+'/api/internal/project-watch-mcp', headers={'Authorization':'Bearer '+token},
+        response = httpx.post(base+'/api/internal/project-watch-mcp', headers={
+            'Authorization':'Bearer '+token, 'Origin':os.environ.get('LUMEN_ORIGIN','https://localhost:18443')},
                               timeout=35, trust_env=False, follow_redirects=False)
         if response.status_code>=400:
             raise RuntimeError('Die ausgewählte MCP-Quelle ist nicht verfügbar oder nicht mehr freigegeben.')

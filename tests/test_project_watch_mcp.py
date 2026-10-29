@@ -1,4 +1,5 @@
 import json
+import os
 from uuid import uuid4
 
 import httpx
@@ -37,6 +38,7 @@ def fixture(monkeypatch,service_name="Fixture"):
     post=httpx.post
     def internal(url,**kwargs):
         if url.endswith('/api/internal/project-watch-mcp'):
+            assert kwargs['headers']['Origin']==os.environ['LUMEN_ORIGIN']
             return client.post('/api/internal/project-watch-mcp',headers=kwargs['headers'])
         return post(url,**kwargs)
     monkeypatch.setattr(httpx,'post',internal)
