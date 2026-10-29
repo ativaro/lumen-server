@@ -5310,5 +5310,13 @@
   "Dieser Dienst bietet keine ausdrücklich lesenden Werkzeuge an.": "This service offers no explicitly read-only tools.",
   "Bitte ein gültiges JSON-Objekt als Werkzeugparameter eingeben.": "Enter a valid JSON object for the tool parameters.",
   "Füge Projektquellen hinzu oder wähle unten Inbox, Kalender oder einen Dienst.": "Add project sources or select Inbox, a calendar or a service below.",
-  "Prüfintervall in Minuten": "Check interval in minutes"
+  "Prüfintervall in Minuten": "Check interval in minutes",
+  "Als Aufgabe planen": "Plan as a task",
+  "Aufgabe prüfen": "Review task",
+  "Die Aufgabe gehört zum Projekt. Projektmitglieder können diesen Text sehen. Originalquellen behalten ihre Freigaben.": "This task belongs to the project. Project members can see this text. Original sources keep their permissions.",
+  "Aufgabentext": "Task text",
+  "Danach kannst du eine Erinnerung oder eine vorhandene Code-Aktion wählen. Es startet nichts automatisch.": "You can then choose a reminder or an existing Code action. Nothing starts automatically.",
+  "Übernehmen und öffnen": "Save and open",
+  "Ursprünglichen Hinweis öffnen": "Open original finding",
+  "Ursprünglicher Hinweis ist nicht mehr freigegeben.": "The original finding is no longer available to you."
 }

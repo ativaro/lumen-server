@@ -23,8 +23,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 - `server/project_watch.py`: Konfiguration, ereignisgesteuerte Prüfung, Fassungsbindung,
   validierte Quellenbelege und revisionsgeschütztes Feedback.
-- `server/routines.py`, `worker.py`, `engine.py`: vorhandene Ausführung; keine neue
-  Warteschlange oder Modellinstanz. Rechte und Quellen werden direkt vor dem
+- `server/routines.py`, `worker.py`, `engine.py`: vorhandene Ausführung und Jobwarteschlange; keine zusätzliche Modellinstanz. Rechte und Quellen werden direkt vor dem
   Modellaufruf und vor Veröffentlichung erneut geprüft.
 - `server/migrations/067_project_watch.sql`: additive Felder auf Routinen, Aufträgen
   und Befunden. Migration 105 trennt die Projekt-ID vom technischen Speichercontainer.
@@ -136,3 +135,18 @@ Eine währenddessen pausierte oder geänderte Beobachtung erzeugt keinen alten M
 Gleicher Inhalt erzeugt weiterhin keinen neuen Modelllauf. Temporäre Transportfehler
 bleiben mit einem sichtbaren Hinweis bis zum nächsten Intervall aktiv; entzogener
 Zugriff stoppt die Beobachtung und verlangt eine bewusste erneute Freigabe.
+
+## Vom Hinweis zur Aufgabe
+
+„Als Aufgabe planen“ öffnet eine Prüfung des Titels und Aufgabentexts. Erst
+„Übernehmen und öffnen“ legt eine gewöhnliche Projektaufgabe an; Verwerfen schreibt
+nichts. Der geprüfte Text ist für Projektmitglieder sichtbar. Ein Herkunftsverweis
+führt zum ursprünglichen Modellauftrag, soweit dessen eigene Freigabe noch besteht.
+Doppelklick und Wiederholung nach Verbindungsabbruch öffnen dieselbe Aufgabe ohne
+spätere Änderungen zu überschreiben. Der stabile Befundschlüssel bezeichnet eine
+Aufgabe; liegt sie im Papierkorb, wird sie dort ausdrücklich wiederhergestellt.
+
+Im normalen Aufgabeneditor lassen sich Text, Fälligkeit, Erinnerung und eine
+vorhandene Code-Aktion wählen. Übernahme bedeutet weder „erledigt“ noch eine
+Aktionsfreigabe. Die vorhandenen Code-Prüfungen und persönlichen Erinnerungsregeln
+gelten unverändert. Es gibt keine neue Migration oder zweite Aufgabenverwaltung.

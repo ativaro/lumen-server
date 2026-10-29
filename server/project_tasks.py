@@ -117,9 +117,22 @@ def action_input(entry,text):
     return '' if flow and json.loads(flow).get('version')==3 else text
 
 
-def public(db,row,user,can_code=None,entries=None,reminders=None,histories=None):
+def origins(db,project_id,user):
+    try:
+        collections.grant(user,'conversation')
+    except HTTPException:
+        return {}
+    return {r['item_id']:dict(id=r['id'],available=r['id'] is not None) for r in db.execute('''
+        SELECT e.payload->>'item_id' AS item_id,t.id FROM events e LEFT JOIN tasks t
+        ON t.id=(e.payload->>'source_task')::uuid AND t.context_revision=(e.payload->>'source_revision')::int
+        AND t.state='completed' AND NOT t.dismissed
+        WHERE e.project_id=%s AND e.kind='project.suggestion-task' ORDER BY e.id''',(project_id,)).fetchall()}
+
+
+def public(db,row,user,can_code=None,entries=None,reminders=None,histories=None,source_origins=None):
     value={k:row[k] for k in ('id','project_id','title','notes','done','due','archived','revision','created','updated','code_entry_id','code_revision')}
     value.update(action=None,last_action=None,reminder=None,reminder_revision=0)
+    value['origin']=(source_origins if source_origins is not None else origins(db,row['project_id'],user)).get(str(row['id']))
     if row['code_entry_id']:
         entry=None
         allowed=can_code if can_code is not None else code_visible(db,user)
@@ -146,7 +159,8 @@ def listing(project_id:UUID,trashed:bool=False,user=Depends(current_user)):
         reminders={r['item_id']:r for r in db.execute('''SELECT r.item_id,r.due,r.phone,n.resolved,n.archived,n.snoozed_until,n.state_revision
             FROM project_task_reminders r JOIN notifications n ON n.id=r.notification_id WHERE r.project_id=%s AND r.user_id=%s''',(project_id,user['id'])).fetchall()}
         histories={r['item_id']:r for r in db.execute('SELECT item_id,kind,run_id AS id,entry_id FROM project_task_actions WHERE project_id=%s AND user_id=%s',(project_id,user['id'])).fetchall()}
-        return {'items':[public(db,row,user,can_code,entries,reminders,histories) for row in rows]}
+        source_origins=origins(db,project_id,user)
+        return {'items':[public(db,row,user,can_code,entries,reminders,histories,source_origins) for row in rows]}
 
 
 @router.post('')

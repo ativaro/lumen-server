@@ -113,6 +113,13 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
     const result = await api<Page<Resource>>(`/project-collections/resources/search?kind=${kind}&category=${pickView === "results" ? "results" : "all"}&query=${encodeURIComponent(term)}&offset=${resourceNext}`, undefined, undefined, request.signal);
     if (!request.signal.aborted) { setResources(old => [...old, ...result.items]); setResourceNext(result.next_offset); }
   }
+  function refreshTasks() {
+    if(!data)return;
+    const request=detailRequest.current;
+    void api<Detail>("/project-collections/"+data.project.id).then(fresh=>{
+      if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);
+    }).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});
+  }
   async function sendQuestion() {
     if(!data||busy||!question.trim()||!beforeQuestion())return;
     const request=detailRequest.current, project=data.project, text=question.trim();
@@ -224,7 +231,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
         {!data ? <p className="muted">{tr(error ? "Projekt konnte nicht geladen werden." : "Projekt wird geladen …")}</p> : <>
           {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
             busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={next=>{if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
-            startAnalysis={setAnalysisPurpose} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={()=>{const request=detailRequest.current;void api<Detail>("/project-collections/"+data.project.id).then(fresh=>{if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);}).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});}}
+            createdTask={id=>{setTasksDirty(false);setTaskFocus(id);setView("tasks");refreshTasks();}} startAnalysis={setAnalysisPurpose} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={refreshTasks}
             ask={() => void sendQuestion()}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}

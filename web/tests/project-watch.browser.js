@@ -2,7 +2,8 @@ async page=>{
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  const note='22222222-2222-4222-8222-222222222222',task='33333333-3333-4333-8333-333333333333';
- let saved, savedGoal;
+ let saved, savedGoal, taskBody;
+ await page.route("**/suggestions/*/task",async route=>{taskBody=route.request().postDataJSON();await route.fulfill({json:{id:task,created:true}});});
  const service='99999999-9999-4999-8999-999999999999';
  await page.route('**/api/services/mcp',route=>route.fulfill({json:[{id:service,title:'Statusdienst',enabled:true,allow_tools:true,project_ids:['11111111-1111-4111-8111-111111111111']}]}));
  await page.route('**/watch/mcp/*/tools',route=>route.fulfill({json:[{name:'read_status',description:'Status lesen',inputSchema:{type:'object',properties:{}}}]}));
@@ -52,6 +53,17 @@ async page=>{
  if(await page.getByTestId('opened').textContent()!=='inbox:'+account)throw Error('Message evidence target wrong');
  await page.getByRole('button',{name:'Kalender öffnen',exact:true}).click();
  if(await page.getByTestId('opened').textContent()!=='calendar:'+calendar)throw Error('Calendar evidence target wrong');
+ await page.getByRole('button',{name:'Als Aufgabe planen',exact:true}).click();
+ await page.getByRole('textbox',{name:'Aufgabentext',exact:true}).fill('Geprüfter eigener Text');
+ await page.waitForFunction(()=>document.querySelector('[data-testid=dirty]')?.textContent==='true');
+ await page.getByRole('button',{name:'Verwerfen',exact:true}).click();
+ if(taskBody)throw Error('Discard wrote a task');
+ await page.getByRole('button',{name:'Als Aufgabe planen',exact:true}).click();
+ await page.getByRole('textbox',{name:'Titel',exact:true}).fill('Freigabe persönlich klären');
+ await page.getByRole('textbox',{name:'Aufgabentext',exact:true}).fill('Geprüfter eigener Text');
+ await page.getByRole('button',{name:'Übernehmen und öffnen',exact:true}).click();
+ if(taskBody?.title!=='Freigabe persönlich klären'||taskBody.notes!=='Geprüfter eigener Text')throw Error('Reviewed text not used');
+ await page.waitForFunction(expected=>document.querySelector('[data-testid=opened]')?.textContent===expected,'created:'+task);
  await page.getByRole('button',{name:'Mitdenken pausieren',exact:true}).click();
  if(saved.enabled)throw Error('Watch did not pause');
  const layouts=[];

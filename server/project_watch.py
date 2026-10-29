@@ -3,7 +3,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -490,27 +490,65 @@ class Feedback(BaseModel):
     feedback: Literal["open", "done", "dismissed", "later"]
 
 
+class SuggestedTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    key: str = Field(min_length=1, max_length=160)
+    revision: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=160)
+    notes: str = Field(default="", max_length=12000)
+
+
+def current_finding(db, project_id, identity, key, revision):
+    routine = owned(db, project_id, lock=True)
+    collection(db, project_id, write=True)
+    if not routine or routine["id"] != identity or not routine["enabled"]:
+        raise HTTPException(404, "Vorschlag nicht verfügbar.")
+    db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
+    row = db.execute(
+        """SELECT f.*,t.watch_snapshot,t.context_ids,t.routine_revision,t.context_revision FROM routine_findings f
+        JOIN tasks t ON t.id=f.task_id WHERE f.routine_id=%s AND f.key=%s AND f.active FOR UPDATE OF f""",
+        (identity, key),
+    ).fetchone()
+    if not row or row["revision"] != revision or row["routine_revision"] != routine["revision"]:
+        raise HTTPException(409, "Vorschlag inzwischen geändert. Bitte neu laden.")
+    try:
+        validate(db, row)
+    except (RuntimeError, HTTPException):
+        raise HTTPException(409, "Quellen inzwischen geändert. Bitte die nächste Prüfung abwarten.") from None
+    return row
+
+
+@router.post("/{project_id}/suggestions/{identity}/task")
+def suggested_task(project_id: UUID, identity: UUID, body: SuggestedTask, user=Depends(current_user)):
+    from . import projects, project_tasks
+    try:
+        edited = project_tasks.Edit(revision=1, title=body.title, notes=body.notes)
+    except ValueError:
+        raise HTTPException(422, "Bitte einen gültigen Aufgabentext angeben.") from None
+    with connection(user["id"]) as db:
+        owned(db, project_id, lock=True)
+        task_id = uuid5(identity, "finding:" + body.key)
+        with project_tasks.access(user, project_id, True, transaction=db):
+            existing = db.execute("""SELECT i.* FROM project_items i JOIN events e
+                ON e.project_id=i.project_id AND e.kind='project.suggestion-task' AND e.payload->>'item_id'=i.id::text
+                WHERE i.project_id=%s AND i.id=%s""", (project_id, task_id)).fetchone()
+            if existing:
+                if existing['archived']:
+                    raise HTTPException(409, "Die übernommene Aufgabe liegt im Papierkorb. Bitte dort wiederherstellen.")
+                return dict(id=task_id, created=False)
+        row = current_finding(db, project_id, identity, body.key, body.revision)
+        projects.insert_item(db, project_id, projects.CreateItem(id=task_id, parent_id=project_id,
+                             kind='manual', title=edited.title), user, notes=edited.notes)
+        db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.suggestion-task',%s)",
+                   (project_id, Jsonb(dict(item_id=str(task_id), source_task=str(row['task_id']),
+                                          source_revision=row['context_revision'], key=body.key))))
+        return dict(id=task_id, created=True)
+
+
 @router.post("/{project_id}/suggestions/{identity}")
 def feedback(project_id: UUID, identity: UUID, body: Feedback, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        routine = owned(db, project_id, lock=True)
-        collection(db, project_id, write=True)
-        if not routine or routine["id"] != identity or not routine["enabled"]:
-            raise HTTPException(404, "Vorschlag nicht verfügbar.")
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(project_id),))
-        row = db.execute(
-            """SELECT f.*,t.watch_snapshot,t.context_ids,t.routine_revision FROM routine_findings f
-            JOIN tasks t ON t.id=f.task_id WHERE f.routine_id=%s AND f.key=%s AND f.active FOR UPDATE OF f""",
-            (identity, body.key),
-        ).fetchone()
-        if not row or row["revision"] != body.revision or row["routine_revision"] != routine["revision"]:
-            raise HTTPException(409, "Vorschlag inzwischen geändert. Bitte neu laden.")
-        try:
-            validate(db, row)
-        except (RuntimeError, HTTPException):
-            raise HTTPException(
-                409, "Quellen inzwischen geändert. Bitte die nächste Prüfung abwarten."
-            ) from None
+        current_finding(db, project_id, identity, body.key, body.revision)
         snooze = datetime.now(timezone.utc) + timedelta(hours=1) if body.feedback == "later" else None
         return db.execute(
             """UPDATE routine_findings SET feedback=%s,snoozed_until=%s,revision=revision+1

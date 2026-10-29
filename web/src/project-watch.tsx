@@ -13,15 +13,16 @@ type Suggestion = { routine_id: string; key: string; title: string; detail: stri
   revision: number; feedback: string; snoozed_until: string | null;
   evidence: { id: string; kind?: "note" | "project_task" | "file" | "inbox" | "calendar" | "mcp"; connection_id?:string; revision: number; quote: string }[] };
 
-export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile, openExternal}: {
-  projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;
+export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile, openExternal, createdTask}: {
+  projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;createdTask:(id:string)=>void;
   openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;openExternal?:(kind:"inbox"|"calendar",id:string)=>void;
 }) {
   const [data,setData]=useState<Overview|null>(null),[goal,setGoal]=useState('');
+  const [suggestionDirty,setSuggestionDirty]=useState(false);
   const [watchDirty,setWatchDirty]=useState(false),[saving,setSaving]=useState(false),[error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
   const goalDirty=!!data&&goal!==data.project.goal;
-  useEffect(()=>{onDirty(goalDirty||watchDirty||saving);return()=>onDirty(false);},[goalDirty,watchDirty,saving,onDirty]);
+  useEffect(()=>{onDirty(goalDirty||watchDirty||suggestionDirty||saving);return()=>onDirty(false);},[goalDirty,watchDirty,suggestionDirty,saving,onDirty]);
   useEffect(()=>{
     const controller=new AbortController();
     api<Overview>('/projects/'+projectId,undefined,undefined,controller.signal).then(value=>{
@@ -41,14 +42,14 @@ export function ProjectAttention({projectId, disabled, onDirty, openNote, openPr
     }catch(e){setError((e as Error).message);}finally{setSaving(false);}
   }
   return <section className="project-attention">
-    {error&&<p role="alert" className="error">{error}<button onClick={()=>setRefresh(value=>value+1)} disabled={goalDirty||watchDirty||saving}>{tr('Neu laden')}</button></p>}
+    {error&&<p role="alert" className="error">{error}<button onClick={()=>setRefresh(value=>value+1)} disabled={goalDirty||watchDirty||suggestionDirty||saving}>{tr('Neu laden')}</button></p>}
     {!data?<p role="status">{tr('Wird geladen …')}</p>:<>
-      <label>{tr('Projektziel')}<textarea rows={3} maxLength={8000} value={goal} disabled={disabled||saving||watchDirty} onChange={e=>setGoal(e.target.value)}/></label>
+      <label>{tr('Projektziel')}<textarea rows={3} maxLength={8000} value={goal} disabled={disabled||saving||watchDirty||suggestionDirty} onChange={e=>setGoal(e.target.value)}/></label>
       {goalDirty&&<button className="primary" disabled={disabled||saving||!goal.trim()} onClick={()=>void saveGoal()}>{tr('Projektziel speichern')}</button>}
       <ProjectWatch projectId={projectId} projectRevision={data.project.revision} goal={data.project.goal}
         notes={data.notes} files={data.files} tasks={data.items.filter(item=>item.kind==='manual'&&!item.archived&&!data.items.some(parent=>parent.id===item.parent_id&&parent.archived))}
-        disabled={disabled||saving||goalDirty} onDirty={setWatchDirty}/>
-      <ProjectSuggestions projectId={projectId} openNote={openNote} openProjectTask={openProjectTask} openFile={openFile} openExternal={openExternal}/>
+        disabled={disabled||saving||goalDirty||suggestionDirty} onDirty={setWatchDirty}/>
+      <ProjectSuggestions projectId={projectId} disabled={disabled||saving||goalDirty||watchDirty} onDirty={setSuggestionDirty} createdTask={createdTask} openNote={openNote} openProjectTask={openProjectTask} openFile={openFile} openExternal={openExternal}/>
     </>}
   </section>;
 }
@@ -130,10 +131,13 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
   </section>;
 }
 
-export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, openExternal, configure }: {
+export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, openExternal, configure, disabled, onDirty, createdTask }: {
+  disabled:boolean;onDirty:(dirty:boolean)=>void;createdTask:(id:string)=>void;
   projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; openExternal?:(kind:"inbox"|"calendar",id:string)=>void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
+  const [draft,setDraft]=useState<{item:Suggestion;title:string;notes:string}|null>(null);
+  useEffect(()=>{onDirty(!!draft||busy);return()=>onDirty(false);},[draft,busy,onDirty]);
   const [error, setError] = useState(""), [loaded, setLoaded] = useState(false), [history, setHistory] = useState(false);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -159,6 +163,15 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); setRefresh(v => v + 1); }
   }
+  async function createTask() {
+    if(!draft||busy)return;setBusy(true);setError("");
+    try {
+      const result=await api<{id:string}>(`/projects/${projectId}/suggestions/${draft.item.routine_id}/task`, {
+        key:draft.item.key,revision:draft.item.revision,title:draft.title,notes:draft.notes,
+      });
+      setDraft(null);createdTask(result.id);
+    }catch(e){setError((e as Error).message);}finally{setBusy(false);}
+  }
   const shown = items.filter(item => history || item.feedback === "open" && (!item.snoozed_until || Date.parse(item.snoozed_until) <= Date.now()));
   return <section className="project-suggestions panel" aria-label={tr("Lumen Heute")}>
     <div className="watch-heading"><h2>{tr("Lumen Heute")}</h2>{configure && <button className="text-button" onClick={configure}>{tr("Im Projekt einrichten")}</button>}</div>
@@ -174,12 +187,21 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}
+      {draft?.item.key===item.key?<form className="watch-task-review" onSubmit={e=>{e.preventDefault();void createTask();}}>
+        <h4>{tr("Aufgabe prüfen")}</h4>
+        <p>{tr("Die Aufgabe gehört zum Projekt. Projektmitglieder können diesen Text sehen. Originalquellen behalten ihre Freigaben.")}</p>
+        <label>{tr("Titel")}<input maxLength={160} value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
+        <label>{tr("Aufgabentext")}<textarea maxLength={12000} rows={5} value={draft.notes} disabled={busy} onChange={e=>setDraft({...draft,notes:e.target.value})}/></label>
+        <p className="muted">{tr("Danach kannst du eine Erinnerung oder eine vorhandene Code-Aktion wählen. Es startet nichts automatisch.")}</p>
+        <div className="watch-actions"><button className="primary" disabled={busy||disabled||!draft.title.trim()}>{tr("Übernehmen und öffnen")}</button>
+        <button type="button" disabled={busy} onClick={()=>setDraft(null)}>{tr("Verwerfen")}</button></div>
+      </form>:<button className="secondary" disabled={busy||disabled||!!draft} onClick={()=>setDraft({item,title:item.title.slice(0,160),notes:item.detail+"\n\n"+item.next_step})}>{tr("Als Aufgabe planen")}</button>}
       <div className="watch-actions">
         {item.feedback === "open" && !item.snoozed_until ? <>
-          <button className="primary" disabled={busy} onClick={() => respond(item, "done")}>{tr("Erledigt")}</button>
-          <button className="secondary" disabled={busy} onClick={() => respond(item, "later")}>{tr("In einer Stunde")}</button>
-          <button className="text-button" disabled={busy} onClick={() => respond(item, "dismissed")}>{tr("Nicht relevant")}</button>
-        </> : <button disabled={busy} onClick={() => respond(item, "open")}>{tr("Wieder öffnen")}</button>}
+          <button className="primary" disabled={busy||disabled||!!draft} onClick={() => respond(item, "done")}>{tr("Erledigt")}</button>
+          <button className="secondary" disabled={busy||disabled||!!draft} onClick={() => respond(item, "later")}>{tr("In einer Stunde")}</button>
+          <button className="text-button" disabled={busy||disabled||!!draft} onClick={() => respond(item, "dismissed")}>{tr("Nicht relevant")}</button>
+        </> : <button disabled={busy||disabled||!!draft} onClick={() => respond(item, "open")}>{tr("Wieder öffnen")}</button>}
       </div>
     </article>)}</div>
   </section>;

@@ -20,3 +20,7 @@
 .watch-card summary { cursor: pointer; color: var(--accent); }
 .watch-card button { white-space: normal; }
 @media(max-width: 500px) { .project-suggestions { padding: 14px; } .watch-card { padding: 14px; } }
+
+.watch-task-review { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 14px; }
+.watch-task-review label { display: grid; gap: 6px; margin: 12px 0; }
+.watch-task-review input, .watch-task-review textarea { width: 100%; min-width: 0; }
