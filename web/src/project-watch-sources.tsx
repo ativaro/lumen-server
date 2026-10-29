@@ -24,7 +24,7 @@ export function WatchExternalSources({value,change}:{value:ExternalSource[];chan
       .then(v=>{if(!c.signal.aborted)setFolders(v.folders);}).catch(e=>{if(!c.signal.aborted)setError(e.message);})
       .finally(()=>{if(!c.signal.aborted)setBusy(false);});return()=>c.abort();
   },[account]);
-  function add(source:ExternalSource){if(!value.some(v=>sourceKey(v)===sourceKey(source)))change([...value,source]);}
+  function add(source:ExternalSource){if(source.kind==='calendar')change([...value.filter(v=>v.kind!=='calendar'||v.calendar_id!==source.calendar_id),source]);else if(!value.some(v=>sourceKey(v)===sourceKey(source)))change([...value,source]);}
   const validRange=!!start&&!!end&&Date.parse(end)>Date.parse(start)&&Date.parse(end)-Date.parse(start)<=90*86400000;
   return <details className="watch-external"><summary>{tr('Inbox und Kalender einbeziehen')}</summary>
     <p>{tr('Nur die gewählten Inhalte werden im Beobachtungsauftrag an dein eingerichtetes Modell übergeben. Lumen sendet keine Mail und ändert keine Termine.')}</p>

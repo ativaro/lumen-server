@@ -49,3 +49,8 @@ test("project task reminders select the to-do inside Projects", () => {
  assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=projects&project="+project+"&project_task="+item)),{page:"projects",jump:{id:project,kind:"project",task:item}});
  assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=files&folder="+item)),{page:"files",jump:{id:item,kind:"folder"}});
 });
+
+
+test("calendar evidence can open its calendar without a vanished event", () => {
+ assert.deepEqual(readAppRoute(new URL("https://lumen.test/?app=inbox&calendar="+id)),{page:"inbox",jump:{id,kind:"calendar"}});
+});

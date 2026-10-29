@@ -52,7 +52,11 @@ def local_ids(values):
 
 
 def selections(values):
-    return [selection_type.validate_python(value) for value in values if isinstance(value, dict)]
+    result = [selection_type.validate_python(value) for value in values if isinstance(value, dict)]
+    calendars = [value.calendar_id for value in result if isinstance(value, CalendarWindow)]
+    if len(calendars) != len(set(calendars)):
+        raise RuntimeError('Bitte je Kalender einen zusammenhängenden Beobachtungszeitraum wählen.')
+    return result
 
 
 def authorize(db, user, selection, expected=None):
