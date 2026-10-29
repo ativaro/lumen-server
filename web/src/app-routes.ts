@@ -114,6 +114,25 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
   }, [enabled]);
+  useEffect(() => {
+    if (!enabled) return;
+    const openSettings = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+      if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return;
+      const url = new URL(link.href);
+      if (url.origin !== location.origin || url.pathname !== '/' || url.searchParams.get('app') !== 'settings' || url.hash || latest.current.route.page === 'settings') return;
+      const next = readAppRoute(url);
+      event.preventDefault();
+      if (!latest.current.canLeave(next)) return;
+      // Setup links stay in the app so the unsent conversation and its sources survive.
+      history.pushState({lumenRoute: next, position: ++position.current}, '', url);
+      restoring.current = true;
+      latest.current.restore(next);
+    };
+    document.addEventListener('click', openSettings);
+    return () => document.removeEventListener('click', openSettings);
+  }, [enabled]);
 }
 
 // Presentation changes no account or device authorization.

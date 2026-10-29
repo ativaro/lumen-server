@@ -307,7 +307,9 @@ function App() {
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
     setPage(next.page); setJump(next.jump); setPlannedProjectTask(null);
-  }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) || !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
+  }, next => (["conversations", "reader", "translate"].includes(page) && ["conversations", "reader", "translate"].includes(next.page)) ||
+    ((page === "settings" || next.page === "settings") && !unsaved) ||
+    !(unsaved || prompt.trim() || attachments.length) || confirm(tr("Ungespeicherte Änderungen verwerfen?")));
   useDesktopReferenceNavigation(profile?.user.desktop_app, desktop && Boolean(profile) && !loading && connected, next => {
     if (next.page !== page || profile?.user.desktop_app !== desktopSessionApp(page)) return false;
     const note = page === "note" ? document.querySelector<HTMLElement>(".knowledge-editor") : null;
