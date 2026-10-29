@@ -3,20 +3,22 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 import "./project-watch.css";
 
-type Note = { id: string; title: string; ai_allowed?: boolean };
+type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" };
 type Routine = { id: string; revision: number; enabled: boolean; source_ids: string[];
-  timezone: string; quiet_start: number; quiet_end: number; project_error: string };
+  prompt: string; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
-  evidence: { id: string; revision: number; quote: string }[] };
+  evidence: { id: string; kind?: "note" | "project_task"; revision: number; quote: string }[] };
 
-export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled, onDirty }: {
-  projectId: string; projectRevision: number; goal: string; notes: Note[]; disabled: boolean;
+export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, disabled, onDirty }: {
+  projectId: string; projectRevision: number; goal: string; notes: Source[]; tasks: {id: string; title: string}[]; disabled: boolean;
   onDirty: (dirty: boolean) => void;
 }) {
   const [state, setState] = useState<WatchState | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true}))];
+  const [prompt, setPrompt] = useState("");
   const [quiet, setQuiet] = useState([22, 7]);
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Zurich");
   const [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [error, setError] = useState("");
@@ -26,6 +28,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
     const controller = new AbortController();
     api<WatchState>(`/projects/${projectId}/watch`, undefined, undefined, controller.signal).then(value => {
       if (controller.signal.aborted) return;
+      setPrompt(value.routine?.prompt || "Prüfe die Auswirkungen auf das Projektziel.");
       setState(value); setSelected(value.routine?.source_ids || []); setDirty(false); setError("");
       if (value.routine) { setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
@@ -36,7 +39,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
     try {
       const routine = await api<Routine>(`/projects/${projectId}/watch`, {
         revision: state?.routine?.revision || 0, project_revision: projectRevision, enabled,
-        source_ids: selected, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
+        source_ids: selected, prompt, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
       }, "PUT");
       setState({routine, latest: null}); setDirty(false);
     } catch (e) { setError((e as Error).message); }
@@ -44,7 +47,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
   }
   return <section className="project-watch" aria-label={tr("Lumen Mitdenken")}>
     <h3>{tr("Lumen Mitdenken")}</h3>
-    <p>{tr("Lumen prüft Änderungen dieser Notizen und deines Projektplans gegen dein gespeichertes Ziel. Vorschläge führen keine Änderungen aus.")}</p>
+    <p>{tr("Lumen prüft Änderungen der gewählten Quellen und deines Projektplans gegen dein gespeichertes Ziel. Vorschläge führen keine Änderungen aus.")}</p>
     <p role="status">{tr(!state ? "Wird geladen …" : state.routine?.enabled ? "Mitdenken ist aktiv" : "Mitdenken ist pausiert")}</p>
     {error && <p className="error" role="alert">{error} <button disabled={busy} onClick={() => {
       if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setReload(v => v + 1);
@@ -53,16 +56,18 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
     {state?.latest?.error && <p role="status">{tr(state.latest.error)}</p>}
     {!goal.trim() && <p>{tr("Speichere zuerst ein Projektziel unter Notizen.")}</p>}
     <fieldset disabled={disabled || busy || !state}>
-      <legend>{tr("Diese Notizen und künftige Fassungen beobachten")}</legend>
-      {!notes.some(n => n.ai_allowed) && <p>{tr("Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.")}</p>}
-      <div className="watch-sources">{notes.map(note => <label key={note.id} className="watch-check">
+      <legend>{tr("Diese Quellen und künftige Fassungen beobachten")}</legend>
+      {!sources.some(n => n.ai_allowed) && <p>{tr("Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.")}</p>}
+      <div className="watch-sources">{sources.map(note => <label key={note.id} className="watch-check">
         <input type="checkbox" checked={selected.includes(note.id)} disabled={!note.ai_allowed}
           onChange={e => { setSelected(ids => e.target.checked ? [...ids, note.id] : ids.filter(id => id !== note.id)); setDirty(true); }} />
-        <span>{note.title}{!note.ai_allowed && ` · ${tr("Nicht für KI freigegeben")}`}</span>
+        <span>{note.title} · {tr(note.kind === "project_task" ? "Aufgabe" : "Notiz")}{!note.ai_allowed && ` · ${tr("Nicht für KI freigegeben")}`}</span>
       </label>)}</div>
-      {selected.some(id => !notes.some(note => note.id === id && note.ai_allowed)) &&
+      {selected.some(id => !sources.some(note => note.id === id && note.ai_allowed)) &&
         <p role="alert">{tr("Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.")} <button type="button"
-          onClick={() => { setSelected(ids => ids.filter(id => notes.some(n => n.id === id && n.ai_allowed))); setDirty(true); }}>{tr("Auswahl bereinigen")}</button></p>}
+          onClick={() => { setSelected(ids => ids.filter(id => sources.some(n => n.id === id && n.ai_allowed))); setDirty(true); }}>{tr("Auswahl bereinigen")}</button></p>}
+      <label>{tr("Worauf soll Lumen achten?")}<textarea value={prompt} maxLength={4000} rows={3}
+        onChange={e => { setPrompt(e.target.value); setDirty(true); }} /></label>
       <div className="watch-clock">
         <label>{tr("Ruhezeit ab")}<input type="number" min={0} max={23} value={quiet[0]} onChange={e => { setQuiet([Number(e.target.value), quiet[1]]); setDirty(true); }} /></label>
         <label>{tr("Ruhezeit bis")}<input type="number" min={0} max={23} value={quiet[1]} onChange={e => { setQuiet([quiet[0], Number(e.target.value)]); setDirty(true); }} /></label>
@@ -70,7 +75,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
       </div>
       <small>{tr("Gleiche Stunden schalten die Ruhezeit aus. Höchstens 24 automatische Läufe pro Tag über alle Routinen.")}</small>
       <div className="watch-actions">
-        <button disabled={!goal.trim() || !selected.length || selected.length > 20 || selected.some(id => !notes.some(n => n.id === id && n.ai_allowed))}
+        <button className="primary" disabled={!goal.trim() || !prompt.trim() || !selected.length || selected.length > 20 || selected.some(id => !sources.some(n => n.id === id && n.ai_allowed))}
           onClick={() => save(true)}>{tr(state?.routine?.enabled ? "Auswahl speichern und erneut prüfen" : "Mitdenken aktivieren")}</button>
         {state?.routine?.enabled && <button className="secondary" onClick={() => save(false)}>{tr("Mitdenken pausieren")}</button>}
         <button className="text-button" onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setReload(v => v + 1); }}>{tr("Prüfstatus aktualisieren")}</button>
@@ -79,8 +84,8 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, disabled
   </section>;
 }
 
-export function ProjectSuggestions({ projectId, openNote, configure }: {
-  projectId: string; openNote: (id: string) => void; configure?: () => void;
+export function ProjectSuggestions({ projectId, openNote, openProjectTask, configure }: {
+  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [loaded, setLoaded] = useState(false), [history, setHistory] = useState(false);
@@ -119,13 +124,13 @@ export function ProjectSuggestions({ projectId, openNote, configure }: {
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
       <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
-        <p>{source.quote}</p><button className="text-button" onClick={() => openNote(source.id)}>{tr("Notiz öffnen")} · {tr("Fassung")} {source.revision}</button>
+        <p>{source.quote}</p><button className="text-button" onClick={() => source.kind === "project_task" ? openProjectTask(source.id) : openNote(source.id)}>{tr(source.kind === "project_task" ? "Aufgabe öffnen" : "Notiz öffnen")} · {tr("Fassung")} {source.revision}</button>
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}
       <div className="watch-actions">
         {item.feedback === "open" && !item.snoozed_until ? <>
-          <button disabled={busy} onClick={() => respond(item, "done")}>{tr("Erledigt")}</button>
+          <button className="primary" disabled={busy} onClick={() => respond(item, "done")}>{tr("Erledigt")}</button>
           <button className="secondary" disabled={busy} onClick={() => respond(item, "later")}>{tr("In einer Stunde")}</button>
           <button className="text-button" disabled={busy} onClick={() => respond(item, "dismissed")}>{tr("Nicht relevant")}</button>
         </> : <button disabled={busy} onClick={() => respond(item, "open")}>{tr("Wieder öffnen")}</button>}

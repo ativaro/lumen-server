@@ -7,6 +7,7 @@ from server.worker import execute
 
 def test_event_burst_coalesces_and_own_results_do_not_loop(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
+    monkeypatch.setattr("server.worker.respond", lambda *args: '{"summary":"Keine Änderung","findings":[]}')
     a, user = account()
     b, other = account()
     routine = a.post(

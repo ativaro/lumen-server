@@ -223,7 +223,7 @@ def execute(task_id, generation=1):
             from .project_watch import validate as validate_watch
 
             with connection(task["actor_id"]) as db:
-                context, watch_notes = validate_watch(db, task)
+                context, watch_sources = validate_watch(db, task)
         evaluation = None
         audio = None
         photo_result = None
@@ -313,7 +313,7 @@ def execute(task_id, generation=1):
             if task.get("watch_snapshot"):
                 from .project_watch import parse
 
-                evaluation = parse(result, watch_notes)
+                evaluation = parse(result, watch_sources)
                 # Source-derived suggestions are served through the live consent/version check.
                 result = "Projektprüfung abgeschlossen. Aktuelle Vorschläge stehen in Lumen Heute und im Projekt unter Mitdenken."
             else:

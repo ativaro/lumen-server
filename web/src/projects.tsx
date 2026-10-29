@@ -463,9 +463,9 @@ export function Projects({
                 {error && <p role="alert" className="error">{error}</p>}
                 {editor === "watch" && data && !embedded && <>
                   <ProjectWatch projectId={project.id} projectRevision={data.project.revision}
-                    goal={data.project.goal} notes={data.notes} disabled={locked || busy || dirty}
+                    goal={data.project.goal} notes={data.notes} tasks={items.filter(item => item.kind === "manual" && !isArchived(item))} disabled={locked || busy || dirty}
                     onDirty={setWatchDirty} />
-                  <ProjectSuggestions projectId={project.id} openNote={id => { if (leave()) openNote(id); }} />
+                  <ProjectSuggestions projectId={project.id} openProjectTask={id => { const item = items.find(value => value.id === id); if (item) choose(item, "edit"); }} openNote={id => { if (leave()) openNote(id); }} />
                 </>}
                 {saved && saved.revision > draft.revision && (
                   <div className="lp-conflict" role="status">

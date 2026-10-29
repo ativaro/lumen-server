@@ -23,6 +23,7 @@ from test_task_context import task_publication_snapshot
 @pytest.fixture(autouse=True)
 def isolated(isolated_database, monkeypatch, tmp_path, record_property):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     monkeypatch.setattr('server.worker.respond', lambda *args: '{"action":"answer","text":"Completed"}')
     with connection() as db:
         assert db.execute("SELECT 1 FROM schema_migrations WHERE version='128_task_result_reader_nowait.sql'").fetchone()

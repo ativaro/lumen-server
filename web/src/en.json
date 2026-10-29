@@ -1872,12 +1872,10 @@
   "Lumen Mitdenken": "Lumen Proactive",
   "Mitdenken": "Proactive",
   "Lumen Heute": "Lumen Today",
-  "Lumen prüft Änderungen dieser Notizen und deines Projektplans gegen dein gespeichertes Ziel. Vorschläge führen keine Änderungen aus.": "Lumen checks changes to these notes and your project plan against your saved goal. Suggestions do not make changes.",
   "Mitdenken ist aktiv": "Proactive checks are active",
   "Mitdenken ist pausiert": "Proactive checks are paused",
   "Speichere zuerst ein Projektziel unter Notizen.": "First save a project goal in Notes.",
-  "Diese Notizen und künftige Fassungen beobachten": "Watch these notes and future versions",
-  "Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.": "First allow AI access to the notes in Lumen Knowledge.",
+  "Gib zuerst die gewünschten Notizen in Lumen Notes für die KI frei.": "First allow AI access to the notes in Lumen Notes.",
   "Nicht für KI freigegeben": "AI access not allowed",
   "Eine gewählte Quelle ist nicht mehr verfügbar. Auswahl bereinigen.": "A selected source is no longer available. Update your selection.",
   "Auswahl bereinigen": "Update selection",
@@ -5286,5 +5284,10 @@
   "Verfügbare Quellen": "Available sources",
   "Keine passenden Quellen gefunden.": "No matching sources found.",
   "Die Datei wird als Anhang verknüpft. Lumen kann ihren Inhalt bei Bedarf mit seinen Werkzeugen lesen.": "The file is linked as an attachment. Lumen can read its contents with its tools when needed.",
-  "Als Anhang hinzufügen": "Add as attachment"
+  "Als Anhang hinzufügen": "Add as attachment",
+  "Lumen prüft Änderungen der gewählten Quellen und deines Projektplans gegen dein gespeichertes Ziel. Vorschläge führen keine Änderungen aus.": "Lumen checks changes to the selected sources and your project plan against your saved goal. Suggestions do not make any changes.",
+  "Diese Quellen und künftige Fassungen beobachten": "Watch these sources and future versions",
+  "Worauf soll Lumen achten?": "What should Lumen watch for?",
+  "Prüfe die Auswirkungen auf das Projektziel.": "Check the impact on the project goal.",
+  "Aufgabe öffnen": "Open task"
 }

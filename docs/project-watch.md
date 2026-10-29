@@ -1,15 +1,15 @@
 # Lumen Mitdenken
 
 Erste Erweiterung für appübergreifende Proaktivität: Lumen Projekte beobachtet
-ausgewählte Notizen aus Lumen Wissen. Änderungen werden gegen das gespeicherte
-Projektziel geprüft. Belegte Vorschläge erscheinen in Lumen Heute und im Projekt.
+ausgewählte Notizen aus Lumen Notes und Aufgaben im Projekt. Änderungen werden
+gegen das gespeicherte Projektziel und den eigenen Beobachtungsauftrag geprüft. Belegte Vorschläge erscheinen in Lumen Heute und im Projekt.
 
 ## Verwendung
 
-1. In Lumen Wissen die gewünschten Notizen für die KI freigeben.
+1. In Lumen Notes die gewünschten Notizen für die KI freigeben.
 2. Im Projekt unter Notizen ein Ziel speichern, dann Mitdenken öffnen.
-3. Notizen und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
-   ausdrücklich auch zukünftige Fassungen der Notizen und Änderungen am Projektplan.
+3. Notizen, Projektaufgaben, Beobachtungsauftrag und Ruhezeiten wählen und Mitdenken aktivieren. Diese Auswahl umfasst
+   ausdrücklich auch zukünftige Fassungen der gewählten Quellen und Änderungen am Projektplan.
 4. Bei relevanten Änderungen erscheinen Begründung, nächster Schritt und genaue
    Quellenbelege. Die Meldungszentrale öffnet Lumen Heute mit dem betroffenen Projekt.
 5. Erledigt, Nicht relevant und In einer Stunde speichern Feedback zum Vorschlag.
@@ -34,7 +34,7 @@ und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
 ## Grenzen
 
-Eine Beobachtung pro Person und Projekt, 1–20 Notizen, höchstens 200
+Eine Beobachtung pro Person und Projekt, 1–20 Notizen oder Projektaufgaben, höchstens 200
 Projekteinträge und insgesamt 60.000 Zeichen Kontext. Die bestehenden 24
 automatischen Läufe pro Person innerhalb von 24 Stunden, Ruhezeiten und die
 Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
@@ -46,7 +46,9 @@ Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
 allgemeines persönliches Präferenzprofil. Exakte Zitate werden geprüft,
 die inhaltliche Interpretation bleibt eine Modellantwort.
 
-Der hier beschriebene Projektbeobachter verwendet ausgewählte Servernotizen.
+Der Projektbeobachter verwendet ausgewählte Servernotizen und Projektaufgaben.
+Die Fassung und der Quelltyp gehören zu jedem Beleg. Archivierte Aufgaben werden
+nicht mehr gelesen; unveränderte Ereignisstände starten keinen weiteren Lauf.
 Weitere proaktive Quellen haben eigene Verträge; sie erweitern diese Freigabe
 nicht automatisch. Aktuelle Desktop-Projekte und Notes öffnen dieselben Server-Apps.
 Der ältere Notizabgleich bleibt ein [Kompatibilitätsweg](note-sync.md).
