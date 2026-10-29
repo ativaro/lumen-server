@@ -40,6 +40,14 @@ def selected(db, draft):
     ).fetchall()
     if len(rows) != len(ids):
         raise HTTPException(409, "Ein geprüfter Anhang ist nicht mehr verfügbar. Entwurf neu laden.")
+    from .mail_document import image_ids
+    referenced=image_ids(draft['details'].get('body_html'))
+    if referenced-set(str(row['id']) for row in rows):
+        raise HTTPException(409,"Ein Bild im Text ist nicht mehr angehängt.")
+    for row in rows:
+        row['inline_type']=draft['details'].get('image_types',{}).get(str(row['id'])) if str(row['id']) in referenced else None
+        if str(row['id']) in referenced and not row['inline_type']:
+            raise HTTPException(409,"Bildanhang konnte nicht geprüft werden.")
     return sorted(rows, key=lambda row: ids.index(row["id"]))
 
 
@@ -51,8 +59,11 @@ async def upload(
     revision: int = Query(ge=1),
     name: str = Query(min_length=1, max_length=1024),
     size: int = Query(ge=0, le=2**63 - 1),
+    inline: bool = False,
     user=Depends(current_user),
 ):
+    if inline and size>10*1024**2:
+        raise HTTPException(413,"Bilder im Text dürfen höchstens 10 MiB groß sein.")
     await run_in_threadpool(check_upload, identity, attachment_id, name, revision, size, user)
     with storage.upload_slot(), tempfile.TemporaryFile() as output:
         received = 0
@@ -69,7 +80,7 @@ async def upload(
         if received != size:
             raise HTTPException(400, "Die Übertragung ist unvollständig.")
         output.seek(0)
-        return await run_in_threadpool(save_upload, identity, attachment_id, name, output, revision, user)
+        return await run_in_threadpool(save_upload, identity, attachment_id, name, output, revision, user, inline=inline)
 
 
 def check_upload(identity, attachment_id, name, revision, size, user, *, directory=None):
@@ -109,7 +120,7 @@ def check_upload(identity, attachment_id, name, revision, size, user, *, directo
         )
 
 
-def save_upload(identity, attachment_id, filename, stream, revision, user, *, source=None):
+def save_upload(identity, attachment_id, filename, stream, revision, user, *, source=None, inline=False):
     from psycopg.types.json import Jsonb
 
     with connection(user["id"]) as db:
@@ -122,6 +133,22 @@ def save_upload(identity, attachment_id, filename, stream, revision, user, *, so
     stream.seek(0, 2)
     size = stream.tell()
     stream.seek(0)
+    head=stream.read(16)
+    image_type=('image/png' if head.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if head.startswith(b'\xff\xd8\xff') else 'image/gif' if head.startswith((b'GIF87a',b'GIF89a')) else 'image/webp' if head.startswith(b'RIFF') and head[8:12]==b'WEBP' else None) if size<=10*1024**2 else None
+    stream.seek(0)
+    if image_type:
+        from PIL import Image
+        try:
+            with Image.open(stream) as picture:
+                if picture.width*picture.height>40000000:
+                    raise ValueError('Image dimensions exceed preview budget')
+                picture.verify()
+        except (ValueError,OSError,Image.DecompressionBombError):
+            image_type=None
+        finally:
+            stream.seek(0)
+    if inline and not image_type:
+        raise HTTPException(422,"Als Bild im Text sind PNG, JPEG, GIF und WebP möglich.")
     digest = hashlib.file_digest(stream, "sha256").hexdigest()
     stream.seek(0)
     with connection(user["id"]) as db:
@@ -141,6 +168,8 @@ def save_upload(identity, attachment_id, filename, stream, revision, user, *, so
             ):
                 raise HTTPException(409, "Diese Anhangkennung wurde bereits anders verwendet.")
             if previous["ready"]:
+                if bool(draft['details'].get('inline_images',{}).get(str(attachment_id)))!=inline:
+                    raise HTTPException(409,"Dieser Anhang wurde bereits anders verwendet.")
                 return public(draft)
         if draft["revision"] != revision or draft["state"] != "pending":
             raise HTTPException(409, "Entwurf inzwischen geändert. Bitte neu laden.")
@@ -185,6 +214,10 @@ def save_upload(identity, attachment_id, filename, stream, revision, user, *, so
             details = dict(
                 draft["details"], attachments=[dict(item, id=str(item["id"])) for item in manifest(db, draft)]
             )
+            if image_type:
+                details['image_types']={**details.get('image_types',{}),str(attachment_id):image_type}
+            if inline:
+                details['inline_images']={**details.get('inline_images',{}),str(attachment_id):True}
             if source:
                 details["attachment_sources"] = {**details.get("attachment_sources", {}), str(attachment_id): source}
             draft = db.execute(
@@ -215,6 +248,9 @@ def remove(identity: UUID, attachment_id: UUID, revision: int, user=Depends(curr
         ).fetchone()
         if not row:
             raise HTTPException(404, "Anhang nicht gefunden.")
+        from .mail_document import image_ids
+        if str(attachment_id) in image_ids(draft['details'].get('body_html')):
+            raise HTTPException(409,"Das Bild zuerst aus dem Nachrichtentext entfernen.")
         db.execute("UPDATE inbox_draft_attachments SET removed=true WHERE id=%s", (attachment_id,))
         details = dict(
             draft["details"], attachments=[dict(item, id=str(item["id"])) for item in manifest(db, draft)]
@@ -228,7 +264,7 @@ def remove(identity: UUID, attachment_id: UUID, revision: int, user=Depends(curr
 
 
 @router.get("/drafts/{identity}/attachments/{attachment_id}")
-def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
+def download(identity: UUID, attachment_id: UUID, preview: bool=False, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task_lock(db, user)
         row = db.execute(
@@ -237,6 +273,10 @@ def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
         ).fetchone()
         if not row:
             raise HTTPException(404, "Anhang nicht gefunden.")
+        draft=record(db,identity)
+        image_type=draft['details'].get('image_types',{}).get(str(attachment_id))
+        if preview and not image_type:
+            raise HTTPException(415,"Für diesen Anhang ist keine Bildvorschau verfügbar.")
 
     def content():
         with (
@@ -250,9 +290,9 @@ def download(identity: UUID, attachment_id: UUID, user=Depends(current_user)):
 
     return StreamingResponse(
         content(),
-        media_type="application/octet-stream",
+        media_type=image_type if preview else "application/octet-stream",
         headers={
-            "Content-Disposition": "attachment; filename*=UTF-8''" + quote(row["name"], safe=""),
+            "Content-Disposition": ("inline" if preview else "attachment")+"; filename*=UTF-8''" + quote(row["name"], safe=""),
             "Cache-Control": "no-store",
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "X-Content-Type-Options": "nosniff",
@@ -317,3 +357,19 @@ def from_drive(identity: UUID, file_id: UUID, body: DriveAttachment, user=Depend
         raise HTTPException(409, 'Der Dateiinhalt stimmt nicht mit dieser Fassung überein.') from None
     except OSError:
         raise HTTPException(503, 'Die Datei konnte nicht sicher übernommen werden. Bitte erneut versuchen.') from None
+
+
+@router.get('/drive/{file_id}/link')
+def drive_link(file_id:UUID,revision:int=Query(ge=1),user=Depends(current_user)):
+    from .inbox_handoffs import grant
+    from .files import _consumer_file,mobile_folder_access
+    from .desktop_app_session import origin
+    with connection(user['id']) as db:
+        actor=grant(db,user,'drive')
+        row=_consumer_file(db,file_id,actor)
+        mobile_folder_access(db,user,row['data_owner'],row['folder_id'])
+        if row['purpose']!='user' or row['trashed'] or not row['current']:
+            raise HTTPException(404,'Die Drive-Datei ist nicht mehr verfügbar.')
+        if row['revision']!=revision:
+            raise HTTPException(409,'Die Drive-Datei wurde geändert. Bitte erneut auswählen.')
+        return dict(url=origin()+'/?app=reader&file='+str(file_id),name=row['name'],id=file_id,revision=row['revision'])

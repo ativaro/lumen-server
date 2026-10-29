@@ -5443,5 +5443,12 @@
   "Vorlage hinzufügen": "Add template",
   "Vorlage entfernen": "Remove template",
   "Beim Schreiben an der Einfügestelle verwenden. Signaturen verwaltest du je Mailkonto.": "Insert at the cursor when writing. Manage signatures for each mail account.",
-  "Suche beenden": "Close search"
+  "Suche beenden": "Close search",
+  "Drive verwenden als": "Use Drive as",
+  "Dateikopie": "File copy",
+  "Link einfügen": "Insert link",
+  "Bildvorschau": "Image preview",
+  "Der Link vergibt keine zusätzlichen Rechte. Nur bereits berechtigte Lumen-Konten können die Datei öffnen.": "The link grants no additional access. Only Lumen accounts that already have permission can open the file.",
+  "Keine Datei in der Zwischenablage.": "No file in the clipboard.",
+  "Bilder im Text dürfen höchstens 10 MiB groß sein.": "Inline images may be at most 10 MiB."
 }

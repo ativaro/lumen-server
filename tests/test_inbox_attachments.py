@@ -242,6 +242,11 @@ def test_desktop_reader_is_limited_to_confirmed_inbox_files_and_current_drive_gr
     copied = client.post(path, json=dict(operation_id=str(uuid4()), target="reader"))
     assert copied.status_code == 200, copied.text
     file_id = copied.json()["id"]
+    link=client.get('/api/inbox/drive/'+file_id+'/link?revision=1')
+    assert link.status_code==200 and link.json()['url'].endswith('/?app=reader&file='+file_id)
+    foreign,_=account()
+    assert foreign.get('/api/inbox/drive/'+file_id+'/link?revision=1').status_code==404
+    assert client.get('/api/inbox/drive/'+file_id+'/link?revision=999').status_code==409
     assert client.get("/api/files/" + file_id).status_code == 200
     assert client.get("/api/files/" + file_id + "/content").content == b"Text for the Inbox Reader"
     assert client.get("/api/files/" + str(uuid4())).status_code == 403
@@ -255,3 +260,51 @@ def test_desktop_reader_is_limited_to_confirmed_inbox_files_and_current_drive_gr
     assert "inbox_source" not in other.get("/api/files/" + file_id).json()
     owner.put("/api/devices/" + device["id"] + "/permissions", json={"capabilities": ["inbox"]})
     assert client.get("/api/files/" + file_id + "/content").status_code == 403
+
+
+def test_inline_images_are_private_cid_parts_and_cannot_reference_foreign_attachments(inbox_target,monkeypatch,tmp_path):
+    import io
+    from PIL import Image
+    owner,user,cfg=setup(monkeypatch,tmp_path)
+    original=dict(id=str(uuid4()),account_id=cfg['id'],recipients=['to@example.test'],subject='Inline image',body='Hello')
+    draft=owner.post('/api/inbox/drafts',json=original).json()
+    image=str(uuid4())
+    image_data=io.BytesIO()
+    Image.new('RGB',(1,1),'white').save(image_data,format='PNG')
+    png=image_data.getvalue()
+    path='/api/inbox/drafts/'+draft['id']+'/attachments/'+image
+    uploaded=owner.post(path,params=dict(revision=1,name='clipboard.png',size=len(png),inline=True),content=png)
+    assert uploaded.status_code==200,uploaded.text
+    draft=uploaded.json()
+    assert draft['attachments'][0]['content_type']=='image/png' and draft['attachments'][0]['inline']
+    preview=owner.get(path+'?preview=true')
+    assert preview.content==png and preview.headers['content-type']=='image/png'
+    assert preview.headers['content-disposition'].startswith('inline') and preview.headers['cache-control']=='no-store'
+    stranger,_=account()
+    assert stranger.get(path+'?preview=true').status_code==404
+    html='<p>Hello<img src="cid:'+image+'@lumen.invalid" alt="Preview"></p>'
+    saved=owner.put('/api/inbox/drafts/'+draft['id'],json={**original,'revision':draft['revision'],'body_html':html})
+    assert saved.status_code==200,saved.text
+    draft=saved.json()
+    assert '[Bild: Preview]' in draft['body']
+    assert owner.delete(path+'?revision='+str(draft['revision'])).status_code==409
+    wrong='<p><img src="cid:'+str(uuid4())+'@lumen.invalid" alt="Forged"></p>'
+    assert owner.put('/api/inbox/drafts/'+draft['id'],json={**original,'revision':draft['revision'],'body_html':wrong}).status_code==422
+    for extra in (False,True):
+        with connection(user['id']) as db:
+            from server.inbox_attachments import selected
+            row=db.execute('SELECT * FROM mail_drafts WHERE id=%s',(draft['id'],)).fetchone()
+            assets=selected(db,row)
+        if extra:
+            assets.append({**assets[0],'id':str(uuid4()),'inline_type':None,'name':'copy.png'})
+        size,chunks=mail_outbound.prepare({**draft,'_attachments':assets},cfg['address'])
+        raw=b''.join(chunks)
+        parsed=BytesParser(policy=policy.default).parsebytes(raw)
+        assert len(raw)==size and not parsed.defects
+        embedded=[part for part in parsed.walk() if part.get('Content-ID')]
+        assert len(embedded)==1 and embedded[0]['Content-ID']=='<'+image+'@lumen.invalid>'
+        assert embedded[0].get_payload(decode=True)==png
+        assert embedded[0].get_content_type()=='image/png' and embedded[0].get_content_disposition()=='inline'
+        assert any(part.get_content_type()=='multipart/related' for part in parsed.walk())
+    assert owner.post('/api/inbox/drafts/'+draft['id']+'/attachments/'+str(uuid4()),params=dict(revision=draft['revision'],name='fake.svg',size=6,inline=True),content=b'<svg/>').status_code==422
+    assert owner.post('/api/inbox/drafts/'+draft['id']+'/attachments/'+str(uuid4()),params=dict(revision=draft['revision'],name='large.png',size=11*1024**2,inline=True),content=b'').status_code==413

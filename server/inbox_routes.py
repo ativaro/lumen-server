@@ -30,6 +30,7 @@ ROUTES = {
         "/api/inbox/contacts",
         "/api/inbox/recipients",
         "/api/inbox/drive",
+        "/api/inbox/drive/{file_id}/link",
         "/api/inbox/preferences",
         "/api/inbox/rules",
         "/api/inbox/organized",

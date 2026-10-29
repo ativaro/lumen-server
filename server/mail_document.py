@@ -3,13 +3,19 @@
 from html import escape
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
+import re
+
+CID=re.compile(r"cid:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})@lumen\.invalid")
+
+def image_ids(value):
+    return set(re.findall(r'<img src="'+CID.pattern+r'"',value or ""))
 
 
 class MailDocument(HTMLParser):
     tags = {'p', 'br', 'strong', 'em', 'u', 's', 'a', 'ul', 'ol', 'li',
-            'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr'}
-    void = {'br', 'hr'}
-    blocks = {'p', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
+            'img', 'blockquote', 'pre', 'code', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr'}
+    void = {'br', 'hr', 'img'}
+    blocks = {'p', 'img', 'blockquote', 'pre', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6'}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -29,6 +35,13 @@ class MailDocument(HTMLParser):
             if url.scheme in ('http', 'https') and not url.hostname:
                 raise ValueError('Ungültige Linkadresse in der Nachricht.')
             attributes = ' href="' + escape(href, quote=True) + '"'
+        if tag=='img':
+            src=dict(attrs).get('src','')
+            if not CID.fullmatch(src):
+                raise ValueError('Bilder müssen als geprüfte Anhänge eingefügt werden.')
+            alt=dict(attrs).get('alt','Bild')[:300]
+            attributes=' src="'+escape(src,quote=True)+'" alt="'+escape(alt,quote=True)+'"'
+            self.text.append('[Bild: '+alt+']')
         self.html.append('<' + tag + attributes + '>')
         if tag in self.void:
             self.text.append('\n' if tag == 'br' else '\n\n')

@@ -112,7 +112,7 @@ def public(row, include_body=True):
         "cc": row["details"].get("cc", []),
         "bcc": row["details"].get("bcc", []),
         "source_id": row["details"].get("source_id"),
-        "attachments": [dict(item, **({"source": row["details"]["attachment_sources"][item["id"]]}
+        "attachments": [dict(item, content_type=row["details"].get("image_types",{}).get(item["id"]), inline=bool(row["details"].get("inline_images",{}).get(item["id"])), **({"source": row["details"]["attachment_sources"][item["id"]]}
                          if item["id"] in row["details"].get("attachment_sources", {}) else {}))
                         for item in row["details"].get("attachments", [])],
         "sender_name": row["details"].get("sender_name", ""),
@@ -172,9 +172,17 @@ def save(body, user, update=False):
         headers = ({key: old['details'][key] for key in ('source_id', 'in_reply_to', 'references')
                     if key in old['details']} if old and body.source_id and
                    str(body.source_id) == old['details'].get('source_id') else source_headers(db, body, user))
+        from .mail_document import image_ids
+        referenced=image_ids(body.body_html)
+        allowed=(old['details'].get('image_types',{}) if old else {})
+        attached={item['id'] for item in old['details'].get('attachments',[])} if old else set()
+        if referenced-(set(allowed)&attached):
+            raise HTTPException(422,"Bilder im Text müssen zuerst in diesen Entwurf hochgeladen werden.")
         details = dict(
             attachments=old["details"].get("attachments", []) if old else [],
             attachment_sources=old["details"].get("attachment_sources", {}) if old else {},
+            image_types=old["details"].get("image_types",{}) if old else {},
+            inline_images=old["details"].get("inline_images",{}) if old else {},
             cc=body.cc,
             bcc=body.bcc,
             body_html=body.body_html,

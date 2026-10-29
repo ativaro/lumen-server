@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import { Bold, Italic, Underline, List, ListOrdered, Quote, Link, Undo2, Redo2 } from "lucide-react";
+import {mailImage} from "./mail-image";
 import {api} from "./api";
 import type {InboxPreferencesValue} from "./inbox-preferences";
 import { tr, useLanguage } from "./i18n";
@@ -12,19 +13,22 @@ function paragraphs(text: string) {
   ])}))};
 }
 
-export function MailText({html,text,readOnly,onChange,onReady,children,signature}:{
+export type MailTextHandle={image:(id:string,name:string)=>void;removeImage:(id:string)=>void;link:(url:string,name:string)=>void};
+
+export function MailText({html,text,readOnly,onChange,onReady,children,signature,draft,handle,onFiles}:{
   html:string|null;text:string;readOnly:boolean;onChange:(value:{body:string;body_html:string})=>void;
+  draft:string;handle:MutableRefObject<MailTextHandle|null>;onFiles:(files:File[],inline:boolean)=>void;
   onReady:()=>void;children?:React.ReactNode;signature?:string;
 }) {
   const language=useLanguage();
   const [link,setLink]=useState<string|null>(null),[error,setError]=useState(''),[templates,setTemplates]=useState<InboxPreferencesValue['templates']>(undefined);
 
-  const current=useRef({onChange,onReady});current.current={onChange,onReady};
+  const current=useRef({onChange,onReady,onFiles,readOnly});current.current={onChange,onReady,onFiles,readOnly};
   const emitted=useRef({html,text});
   const editor=useEditor({
-    injectCSS:false,extensions:[StarterKit.configure({link:{openOnClick:false}})],
+    injectCSS:false,extensions:[StarterKit.configure({link:{openOnClick:false}}),mailImage(draft)],
     content:html||paragraphs(text),shouldRerenderOnTransaction:true,
-    editorProps:{attributes:{class:"li-mail-rich",role:"textbox","aria-multiline":"true","aria-label":tr("Nachricht")}},
+    editorProps:{handlePaste:(_view,event)=>{const files=Array.from(event.clipboardData?.files||[]);if(files.length){event.preventDefault();if(!current.current.readOnly)current.current.onFiles(files,true);return true;}return false;},handleDrop:(_view,event)=>{const files=Array.from(event.dataTransfer?.files||[]);if(files.length){event.preventDefault();event.stopPropagation();if(!current.current.readOnly)current.current.onFiles(files,true);return true;}return false;},attributes:{class:"li-mail-rich",role:"textbox","aria-multiline":"true","aria-label":tr("Nachricht")}},
     onCreate(){current.current.onReady();},
     onUpdate({editor}){const value={body:editor.getText({blockSeparator:"\n\n"}),body_html:editor.getHTML()};emitted.current={html:value.body_html,text:value.body};current.current.onChange(value);},
   });
@@ -33,6 +37,7 @@ export function MailText({html,text,readOnly,onChange,onReady,children,signature
     if(!editor||(emitted.current.html===html&&emitted.current.text===text))return;
     editor.commands.setContent(html||paragraphs(text),{emitUpdate:false});emitted.current={html,text};
   },[editor,html,text]);
+  useLayoutEffect(()=>{handle.current=editor?{image:(id,name)=>{editor.chain().focus().insertContent({type:'mailImage',attrs:{src:'cid:'+id+'@lumen.invalid',alt:name}}).run();},removeImage:id=>{const positions:{pos:number;size:number}[]=[];editor.state.doc.descendants((node,pos)=>{if(node.type.name==='mailImage'&&node.attrs.src==='cid:'+id+'@lumen.invalid')positions.push({pos,size:node.nodeSize});});const tx=editor.state.tr;positions.reverse().forEach(({pos,size})=>tx.delete(pos,pos+size));editor.view.dispatch(tx);},link:(url,name)=>{editor.chain().focus().insertContent({type:'text',text:name,marks:[{type:'link',attrs:{href:url}}]}).run();}}:null;return()=>{handle.current=null;};},[editor,handle]);
   function button(label:string,icon:React.ReactNode,run:()=>void,active:boolean|undefined=undefined,disabled=false){return <button type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={active} disabled={readOnly||!editor||disabled} onMouseDown={e=>e.preventDefault()} onClick={run}>{icon}</button>;}
   function insert(value:string){if(editor)editor.chain().focus().insertContent(paragraphs(value).content).run();}
   return <><EditorContent editor={editor}/><div className="li-compose-format" role="group" aria-label={tr("Text formatieren")}>
