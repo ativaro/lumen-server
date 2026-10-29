@@ -28,7 +28,7 @@ def test_conversation_is_normal_tool_enabled_job_with_source_and_no_duplicate(mo
     assert response.status_code == 200, response.text
     task = response.json()
     assert task["kind"] == "assistant" and task["tools_enabled"] and task["prompt"] == payload["prompt"]
-    assert task["attachments"][0]["kind"] == "inbox" and SECRET not in response.text
+    assert task["attachments"] == [] and task["inbox_context"]["title"] == "Meeting offer" and SECRET not in response.text
     assert owner.post("/api/inbox/chat", json=payload).json()["id"] == task["id"]
     assert owner.post("/api/inbox/chat", json={**payload,"area":"contacts"}).status_code == 409
     def respond(job, context, check, progress):
@@ -112,7 +112,9 @@ def test_saved_tool_is_revision_bound_and_uses_same_conversation(monkeypatch,tmp
     request=dict(area="mail",resource=source["reference_id"],operation_id=str(uuid4()),prompt="Use Extract deadlines",tool_id=entry["id"],tool_revision=entry["revision"])
     response=owner.post('/api/inbox/chat',json=request)
     assert response.status_code==200,response.text
-    assert response.json()["attachments"][0]["tool"]["id"]==entry["id"]
+    with connection(user['id']) as db:
+        saved=db.execute('SELECT attachments FROM tasks WHERE id=%s',(response.json()['id'],)).fetchone()
+        assert saved["attachments"][0]["tool"]["id"]==entry["id"]
     assert lumen_tool_read(response.json(),user,uuid4(),UUID(entry["id"]),entry["revision"])["definition"]["prompt"].startswith("Extract")
     assert owner.post('/api/inbox/chat',json={**request,"tool_revision":entry["revision"]+1}).status_code==409
     assert owner.post('/api/inbox/chat',json={**request,"tool_id":None,"tool_revision":None}).status_code==409
@@ -129,8 +131,25 @@ def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(mo
     with connection(user['id']) as db:
         row=db.execute('SELECT * FROM tasks WHERE id=%s',(task['id'],)).fetchone()
         task_sources(db,row)
+        db.execute("UPDATE tasks SET state='completed',result='First reply' WHERE id=%s",(task['id'],))
+    followup=mobile.post('/api/tasks',json={"prompt":"Continue in native Mobile","parent_id":task['id'],"attachments":task['attachments'],"idempotency_key":str(uuid4())})
+    assert followup.status_code==200,followup.text
+    assert mobile.get('/api/inbox/chat?area=contacts').json()['id']==followup.json()['id']
+    def respond(job,context,check,progress):
+        check()
+        assert 'Kontakte' in context and 'Explicitly attached context' in context
+        return 'Native continuation retained the Inbox source.'
+    monkeypatch.setattr('server.worker.respond',respond)
+    monkeypatch.setattr('server.native_tools.run',respond)
+    monkeypatch.setattr('server.service_tasks.run',respond)
+    from server.worker import execute
+    execute(followup.json()['id'])
+    assert mobile.get('/api/tasks/'+followup.json()['id']).json()['state']=='completed'
     assert owner.post('/api/tasks',json={"prompt":"Forged","idempotency_key":str(uuid4()),"attachments":[{"id":str(uuid4()),"kind":"inbox","revision":1,"mode":"copy"}]}).status_code==422
     path='/api/devices/'+device+'/data-access'
     current=owner.get(path).json()
     assert owner.put(path,json={"areas":["inbox"],"revision":current['revision']}).status_code==200
     assert mobile.post('/api/inbox/chat',json={"area":"contacts","prompt":"Again","operation_id":str(uuid4())}).status_code==403
+    current=owner.get(path).json()
+    assert owner.put(path,json={"areas":["tasks"],"revision":current['revision']}).status_code==200
+    assert mobile.get('/api/tasks/'+task['id']).status_code==403

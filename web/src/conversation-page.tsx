@@ -103,6 +103,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
           <div className="conversation-current-turn" ref={turn}>
           <ConversationMessages key={"messages-" + selected.id} task={selected}>
           <details className="conversation-materials"><summary><FileText size={15}/>{tr("Quellen")}</summary>
+            {selected.inbox_context&&<p><a href={selected.inbox_context.url}>{selected.inbox_context.title} · {tr("In Lumen Inbox öffnen")}</a></p>}
             {!!selected.attachments?.length && <section><h3>{tr("Verwendeter Kontext")}</h3>
               {selected.attachments.map((a, i) => <p key={i}>{a.title}<small>{tr("Version")} {a.revision} · {tr(a.mode === "copy" ? "Kopie" : "Verknüpfung")}</small></p>)}
             </section>}

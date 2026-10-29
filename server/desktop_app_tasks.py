@@ -198,6 +198,10 @@ def check_reader(db, user, *, area='tasks'):
 
 def read_result(db, identity, user, *, area='tasks'):
     """Current read rights; never binds, replays or authorizes task mutation."""
+    from .inbox_chat import guard as inbox_chat_guard
+    if inbox_chat_guard(db, identity, user=user, executing=False):
+        check_reader(db, user, area=area)
+        return False
     if user.get('desktop_app') == 'inbox':
         if area != 'tasks':
             raise Denied()

@@ -77,7 +77,17 @@ def resolve_task(body: TaskRequest, user):
 
 
 def public_task(row):
-    return {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
+    result = {key: value for key, value in row.items() if key not in ("data_owner", "owner_user_id", "owner_project_id", "legacy_receipt_owner", "photo_background")}
+    inbox = next((ref for ref in row.get("attachments", []) if ref["kind"] == "inbox"), None)
+    if inbox:
+        from urllib.parse import urlencode
+        from .desktop_app_session import origin
+        scope = inbox["scope"]
+        query = {"app": "inbox", "mail": scope["resource"]} if scope["area"] == "mail" and scope["resource"] else {"app": "inbox", "area": scope["area"]}
+        result["inbox_context"] = dict(title=inbox["title"], url=origin()+"/?"+urlencode(query))
+        # Internal copies are inherited server-side; existing clients keep their source contract.
+        result["attachments"] = [ref for ref in row["attachments"] if ref["kind"] != "inbox"]
+    return result
 
 
 def check_private_sources(kind, data_owner, user_id):

@@ -153,6 +153,8 @@ def latest(area: Area, resource: UUID | None = None, calendar: UUID | None = Non
             AND attachments @> %s ORDER BY created DESC,id DESC LIMIT 1""", (user["id"], match)).fetchone()
         if not row:
             return None
+        row = db.execute("""SELECT id FROM tasks WHERE conversation_id=(SELECT conversation_id FROM tasks WHERE id=%s)
+            AND NOT dismissed ORDER BY created DESC,id DESC LIMIT 1""", (row["id"],)).fetchone()
         from .jobs import get_task, public_task
         return public_task(get_task(row["id"], user, transaction=db))
 

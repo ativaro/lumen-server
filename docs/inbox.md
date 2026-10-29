@@ -21,6 +21,9 @@ Assistant-Aufträge mit Tools/Skills, Streaming und den bestehenden Freigaben.
 Gerätesitzungen benötigen sowohl Inbox- als auch Auftragsrechte. Worker prüfen
 ursprüngliche Gerätefreigaben und aktuelle Quellen unter RLS erneut. Die internen
 Inbox-Kontextkopien können nicht über öffentliche Kontextparameter gefälscht werden.
+Sie werden intern vererbt und nicht als zusätzliche öffentliche Anhangsart
+ausgegeben. Bestehende native Chats können das Gespräch mit ihrem gewohnten
+Anhangsvertrag fortsetzen; der Quellenverweis führt zurück zu Inbox.
 Es gibt kein neues Datenmodell und keine Umschreibung vorhandener Daten.
 
 „In Notes“ speichert die bearbeitbare Antwort mit Quellenverweis und zunächst
