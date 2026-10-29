@@ -10,10 +10,15 @@
   Referrer-Policy no-referrer
   Permissions-Policy "camera=(), microphone=(self), geolocation=()"
  }
- @standard not path /bridge/code-library/*/preview/*
+ @standard not path /bridge/code-library/*/preview/* /inbox-message.html
  header @standard {
   X-Frame-Options DENY
   Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+ }
+ @mail_frame path /inbox-message.html
+ header @mail_frame {
+  X-Frame-Options SAMEORIGIN
+  Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox"
  }
  @code_stream path /api/code-library/*/runtime/* /bridge/code-library/*/runtime/* /bridge/code-library/*/preview/*
  handle @code_stream {

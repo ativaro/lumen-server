@@ -79,7 +79,7 @@ sichtbar gekennzeichneten Auszug begrenzt (512 KiB kodierter MIME-Teil, maximal
 Anhanggrößen aus der Mailstruktur sind Übertragungsgrößen einschließlich Kodierung.
 Downloads verwenden feste Blöcke, UIDVALIDITY und erneute Rechteprüfungen.
 
-HTML wird als Text dargestellt; Skripte werden nicht ausgeführt. Externe Bilder
+HTML wird in einem isolierten, skriptlosen Maildokument dargestellt. Externe Bilder
 bleiben zunächst aus. Nach ausdrücklichem Laden beziehungsweise gespeichertem Opt-in
 holt ein Same-Origin-Endpunkt nur bekannte öffentliche HTTPS-Bildadressen ab.
 Keine Cookies oder privaten Netzwerkziele; bis zu drei HTTPS-Weiterleitungen werden vor jedem Abruf erneut auf öffentliche Ziele geprüft. Unterstützte Rasterbilder
@@ -117,16 +117,9 @@ Standardkonto und externe Bilder sind unter Einstellungen steuerbar.
 
 ## Grenzen und Anschluss
 
-HTML-Mails werden als strukturierter, zum Theme passender Lesetext mit Absätzen,
-Überschriften, Tabellen und Linkbeschriftungen angezeigt. Nur explizit erlaubte
-Elemente werden neu erzeugt; fremde Skripte, Formulare, Styles und eingebettete
-Frames gelangen nicht in die Oberfläche. Externe Bilder bleiben hinter der
-vorhandenen Bildfreigabe und dem geschützten Serverabruf. Der reine Nachrichtentext
-bleibt für Lumen, Antwortentwürfe und Weitergaben verfügbar; HTML wird nicht in
-den Nachrichtenmetadaten gespeichert.
-Titel, Absender und Lesetext beginnen links an derselben Linie. Automatisch geladene oder einzeln freigegebene Bilder werden nur für das offene Postfach im begrenzten RAM-Cache gehalten; ein Kontowechsel leert ihn. Fehlgeschlagene Bilder lassen sich erneut laden.
-Dekorative Präsentationstabellen und unsichtbare Vorschautexte werden entfernt;
-echte Datentabellen bleiben erhalten. Mailköpfe werden in einer begrenzten
+HTML-Mails behalten ihr Originaldesign mit Tabellen, Schriften, Farben und Bildpositionen in einem separaten, gleichursprünglichen Dokument. Der leere Rahmen `/inbox-message.html` ist skriptlos und per Sandbox/CSP isoliert; fremde Skripte, Formulare, Frames, aktive Attribute und unsichere Links werden entfernt. Nur bereits freigegebene Bildadressen erhalten Blob-URLs aus dem geschützten Serverabruf. Externe Stylesheets, Schrift-Downloads, direkte Remote-Bilder und Verbindungen aus dem Maildokument bleiben gesperrt. Lumen-Bedienelemente liegen außerhalb der Mail. Textauswahl für Compose bleibt erhalten.
+Titel, Absender und Mailrahmen beginnen links an derselben Linie. Automatisch geladene oder einzeln freigegebene Bilder bleiben ausschließlich im begrenzten RAM-Cache des offenen Kontos; beim Kontowechsel wird er geleert. Bildfehler lassen sich erneut versuchen. Feste Newsletterbreiten werden bei Bedarf auf die verfügbare Ansicht verkleinert.
+Tabellen und per Mail-CSS ausgeblendete Vorschauen behalten ihr ursprüngliches Verhalten. Mailköpfe werden in einer begrenzten
 Sammelanfrage gelesen. Bereits geladene Nachrichten werden beim Wechsel innerhalb
 des offenen Postfachs aus dem vorhandenen Arbeitsspeicher wieder angezeigt;
 Kontowechsel und entfernte Listeneinträge behalten diese Inhalte nicht zugänglich.

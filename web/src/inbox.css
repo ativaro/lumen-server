@@ -103,17 +103,8 @@
 @media(max-width:600px){.inbox-app[data-detail=true][data-view=mail] .li-nav,.inbox-app[data-detail=true][data-view=mail] .li-mail-tools,.inbox-app[data-detail=true][data-view=mail] .li-mail-search,.inbox-app[data-detail=true][data-view=mail] .li-selection{display:none}.inbox-app[data-detail=true][data-view=mail] .li-mail-columns{border-top:0}}
 .li-mail-images{margin-top:24px;display:grid;gap:12px}.li-mail-images img{max-width:100%;height:auto;object-fit:contain}
 .inbox-app .inbox-reading>h2{font-size:24px;line-height:1.4;max-width:52ch;margin:0 0 24px;overflow-wrap:anywhere}
-.inbox-app .li-mail-document{font-size:16px;line-height:1.75;max-width:78ch;margin:0;overflow-wrap:anywhere;white-space:normal}
-.li-mail-document.li-mail-plain{white-space:pre-wrap}
-.li-mail-document p,.li-mail-document blockquote,.li-mail-document ul,.li-mail-document ol,.li-mail-document pre{margin:0 0 16px}
-.inbox-app .li-mail-document :is(h1,h2,h3,h4){font-size:20px;line-height:1.4;margin:24px 0 12px;font-weight:600;letter-spacing:normal}
-.li-mail-document a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
-.li-mail-document blockquote{border-left:2px solid var(--line);padding-left:16px;color:var(--muted)}
-.li-mail-document table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse;margin:16px 0}
-.li-mail-document td,.li-mail-document th{padding:8px 12px;text-align:left;vertical-align:top}
-/* Mail artwork often assumes white behind transparent logos, independently of the app theme. */
-.li-mail-document img{background:#fff;border-radius:4px;display:block;max-width:100%;height:auto;margin:16px 0;object-fit:contain}
-.li-mail-document pre{white-space:pre-wrap}.li-mail-document li{margin:4px 0}.li-mail-image-alt{display:block;color:var(--muted);font-size:14px}
+.inbox-app .li-mail-document{font-size:16px;line-height:1.75;max-width:78ch;margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+.li-mail-frame{display:block;width:100%;border:0;background:#fff;border-radius:6px}
 .li-analysis{padding:20px 0;border-bottom:1px solid var(--line)}.li-analysis>.inbox-body{margin:12px 0 16px}.li-analysis strong{font-weight:500}
 .li-handoff{position:fixed;inset:0 0 0 auto;margin:0;width:min(520px,100%);max-width:100%;max-height:none;height:100dvh;padding:32px;background:var(--surface);color:var(--text);border:0;border-left:1px solid var(--line);box-shadow:-12px 0 50px #0004;overflow:auto}
 .li-handoff::backdrop{background:#0005}.li-handoff>button:first-child{margin-bottom:32px}.li-handoff p{line-height:1.7}.li-handoff select{width:100%}.li-handoff label{display:grid;gap:8px;margin:24px 0}
@@ -128,5 +119,3 @@
 .li-connect{max-width:560px}.li-connect-details{margin:24px 0;border-top:1px solid var(--line);padding-top:16px}.li-connect-details>summary{cursor:pointer;min-height:38px;align-content:center;color:var(--muted);margin-bottom:12px}.li-connect-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .li-connect fieldset{border:0;margin:0;padding:0;min-width:0}
 .inbox-app .li-connect-panel{padding:24px}.li-connect-panel code{overflow-wrap:anywhere}.li-connect-panel button{max-width:100%;white-space:normal}
-
-.li-mail-image-slot{display:block;min-height:24px;max-width:100%}.li-mail-image-error{font-size:13px!important;text-align:left;max-width:100%}

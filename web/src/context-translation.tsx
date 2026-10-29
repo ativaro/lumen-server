@@ -15,7 +15,13 @@ export function ContextTranslation({ canCreate, source, children, unavailable }:
       ? selected.toString().slice(0, 18001) : "");
   }
   return <>
-    <div ref={content} onMouseUp={capture} onKeyUp={capture}>{children}</div>
+    <div ref={content} onMouseUp={capture} onKeyUp={capture} onLoadCapture={event => {
+      if (!(event.target instanceof HTMLIFrameElement)) return;
+      try {
+        const doc = event.target.contentDocument;
+        doc?.addEventListener("selectionchange", () => setSelection(doc.getSelection()?.toString().slice(0, 18001) || ""));
+      } catch { /* Foreign previews do not expose their selection. */ }
+    }}>{children}</div>
     <div className="inline-actions"><button className="secondary" disabled={!selection.trim() || selection.length > 18000 || !canCreate}
       onClick={() => { setDraft(selection); dialog.current?.showModal(); }}><Languages size={17}/>{tr("Auswahl mit Lumen Compose bearbeiten")}</button>
       <small>{unavailable || tr("Text markieren und übersetzen. Das Original bleibt unverändert.")}</small></div>

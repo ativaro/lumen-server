@@ -1,6 +1,5 @@
 {
   "Bild nicht verfügbar – erneut laden": "Image unavailable – retry",
-  "Bild wird geladen …": "Loading image …",
   "Nachrichteninhalt": "Message body",
   "Lumen prüft die Datei mit verfügbaren Werkzeugen.": "Lumen inspects the file with the available tools.",
   "Person hinzufügen": "Add person",
@@ -5367,5 +5366,6 @@
   "Direkte Anmeldung einrichten": "Set up direct sign-in",
   "Google-Einrichtung öffnen": "Open Google setup",
   "Microsoft-Einrichtung öffnen": "Open Microsoft setup",
-  "Anmeldung erneut prüfen": "Check sign-in again"
+  "Anmeldung erneut prüfen": "Check sign-in again",
+  "Diese Nachricht konnte nicht dargestellt werden.": "This message could not be displayed."
 }
