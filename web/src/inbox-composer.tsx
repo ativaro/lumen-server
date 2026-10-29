@@ -5,6 +5,7 @@ import { tr } from "./i18n";
 import { InboxRecipient } from "./inbox-recipient";
 import type { DriveMailFile } from "./inbox-file-picker";
 import type {MailTextHandle} from "./mail-text";
+import {saveOfflineDraft,offlineActive} from "./inbox-offline-store";
 import type { InboxAccount } from "./inbox-accounts";
 
 const InboxFilePicker=lazy(()=>import("./inbox-file-picker").then(module=>({default:module.InboxFilePicker})));
@@ -26,8 +27,8 @@ type Form=ReturnType<typeof formOf>;
 function payload(value:Form){return{id:value.id,account_id:value.account_id,recipients:[],cc:[],bcc:[],subject:value.subject,body:value.body,body_html:value.body_html,
   source_id:value.source_id,recipient_text:{to:value.toText,cc:value.ccText,bcc:value.bccText}};}
 
-export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,onSaved,onClose,controller}:{
-  initial:ComposeIntent;accounts:InboxAccount[];canCreate:boolean;inline?:boolean;onDirty:(dirty:boolean)=>void;
+export function MailComposer({userId,initial,accounts,canCreate,inline=false,onDirty,onSaved,onClose,controller}:{
+  userId?:string;initial:ComposeIntent;accounts:InboxAccount[];canCreate:boolean;inline?:boolean;onDirty:(dirty:boolean)=>void;
   onSaved?:(draft:MailDraft)=>void;onClose:()=>void;controller?:MutableRefObject<MailComposerHandle|null>;
 }){
   const [form,setForm]=useState(()=>formOf(initial,accounts)),[draft,setDraft]=useState<MailDraft|null>(()=>initial.revision?initial as MailDraft:null);
@@ -37,6 +38,7 @@ export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,on
   const inFlight=useRef<Promise<MailDraft>|null>(null),alive=useRef(true),acting=useRef(false);
   const callbacks=useRef({onDirty,onSaved,onClose});callbacks.current={onDirty,onSaved,onClose};
   const [saving,setSaving]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false);
+  const [offlineError,setOfflineError]=useState("");
   const [details,setDetails]=useState(!inline),[cc,setCc]=useState(!!form.ccText),[bcc,setBcc]=useState(!!form.bccText),[at,setAt]=useState("");
   const [queue,setQueue]=useState<{id:string;file:File;inline:boolean}[]>([]),[uploading,setUploading]=useState(false),[forwarded,setForwarded]=useState<Set<number>>(new Set());
   const [sourcePicker,setSourcePicker]=useState(false);
@@ -82,6 +84,12 @@ export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,on
       .then(value=>{if(!c.signal.aborted&&!acting.current)accept(value);}).catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{pending=false;});},1000);
     return()=>{c.abort();clearInterval(timer);};
   },[draft?.id,state]);
+  useEffect(()=>{
+    if(!userId||!offlineActive(userId)||!editing)return;
+    const snapshot={payload:payload(form),base:server.current?.revision||0,pending:hash!==savedHash.current,attachments:server.current?.attachments?.length||0,updated:Date.now()};
+    const timer=setTimeout(()=>{void saveOfflineDraft(userId,snapshot).then(()=>{if(alive.current)setOfflineError("");}).catch(()=>{if(alive.current)setOfflineError(tr("Die lokale Offlinekopie konnte nicht gespeichert werden. Dein Serverentwurf bleibt erhalten."));});},250);
+    return()=>clearTimeout(timer);
+  },[hash,userId,draft?.revision,editing]);
   async function act(fn:()=>Promise<void>){if(acting.current)return false;acting.current=true;setBusy(true);setError("");try{await fn();return true;}catch(e){if(alive.current)setError((e as Error).message);return false;}finally{acting.current=false;if(alive.current)setBusy(false);}}
   async function send(sendAt:string|null){
     if(queue.length)throw Error(tr("Warte, bis alle Anhänge übertragen sind."));
@@ -123,6 +131,7 @@ export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,on
     {!inline&&<header className="li-pagehead"><div><h2>{title}</h2>{editing&&saveStatus}</div>{editing&&<div className="li-compose-top-actions">{sendControls}{closeButton}</div>}</header>}
     {sourcePicker&&<Suspense fallback={<p role="status">{tr("Dateiauswahl wird geöffnet …")}</p>}><InboxFilePicker busy={busy} error={error} onLocal={attachLocal} onDrive={attachDrive} onLink={linkDrive} close={()=>setSourcePicker(false)}/></Suspense>}
     {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{error}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
+    {offlineError&&<p role="status" className="li-notice">{offlineError}</p>}
     {editing?<>{inline&&<header className="li-compose-head"><div><Reply size={17}/><span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
       <fieldset disabled={blocked}><div className="li-compose-fields">
         {details&&(accounts.length>1?<label><span>{tr("Von")}</span><select value={form.account_id} onChange={e=>update({account_id:e.target.value})}>{accounts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>:<p className="li-compose-from">{tr("Von")} <span>{sender?.address}</span></p>)}

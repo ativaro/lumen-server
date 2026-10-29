@@ -3,6 +3,8 @@
 import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {Inbox} from '/src/inbox.tsx';
+import {createInboxOffline,forgetInboxOffline,saveOfflineDraft,saveOfflineMail,inboxOfflineEntries,offlineFromDraft,lockInboxOffline,unlockInboxOffline,offlineActive} from '/src/inbox-offline-store.ts';
+import {offlineOwner} from '/src/inbox-offline-crypto.ts';
 import '/src/style.css';
 import '/src/appearance.css';
 import '/src/panorama.css';
@@ -10,6 +12,23 @@ import '@fontsource/dm-sans/400.css';
 import '@fontsource/dm-sans/500.css';
 const id='9b294c71-6151-4620-9310-c1a8dbca2e72', account='6295ca30-4a42-4721-9899-0617db30a381';
 const params=new URLSearchParams(location.search),width=Number(params.get('width'))||1280;
+if(params.has('offline')){
+ const button=document.createElement('button');button.textContent='Synthetische Offlinekopie prüfen';button.onclick=async()=>{const user='inbox-offline-synthetic',other='inbox-offline-other-synthetic',pass='Only synthetic offline passphrase';const output=document.createElement('output');document.body.append(output);try{
+  await forgetInboxOffline(user);await forgetInboxOffline(other);
+  await createInboxOffline(user,[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}],pass);
+  const draft={payload:{id:crypto.randomUUID(),account_id:account,recipients:[],cc:[],bcc:[],subject:'Offline-Test',body:'Eigener Text mit Leerzeilen\n\n\nEnde',body_html:'<p>Eigener Text mit Leerzeilen</p><p></p><p>Ende</p>',recipient_text:{to:'lea@example.test',cc:'',bcc:''}},base:0,pending:true,attachments:0,updated:Date.now()};
+  await saveOfflineDraft(user,draft);if(await saveOfflineDraft(other,draft))throw Error('Fremdes Konto konnte schreiben');
+  const message={reference_id:crypto.randomUUID(),account_id:account,reference_revision:1,subject:'Offline-Mail',sender:'lea@example.test',to:'own@example.test',sent:'2026-10-29',folder:'INBOX',uid:1,validity:'1',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,body:'Nur synthetischer Mailtext'};
+  await saveOfflineMail(user,message);
+  lockInboxOffline();let denied=false;try{await inboxOfflineEntries();}catch{denied=true;}if(!denied)throw Error('Gesperrter Zugriff erlaubt');
+  const owner=await offlineOwner(user,location.origin);await unlockInboxOffline(owner,pass);const first=await inboxOfflineEntries();if(first.entries.length!==2)throw Error('Kopien fehlen');
+  await createInboxOffline(other,[],pass);if((await inboxOfflineEntries()).entries.length)throw Error('Konten vermischt');await forgetInboxOffline(other);await unlockInboxOffline(owner,pass);
+  // A 32 MiB quota must evict read copies, never drafts.
+  for(let index=0;index<18;index++)await saveOfflineMail(user,{...message,reference_id:crypto.randomUUID(),body:'x'.repeat(1900000)});
+  const full=await inboxOfflineEntries();if(!full.entries.some(row=>row.id==='draft:'+draft.payload.id)||full.entries.length>18)throw Error('Quota oder Entwurfserhalt falsch');
+  output.textContent='Offline-Prüfung bestanden: Kontotrennung, Sperre, Quota und Entwurfserhalt.';
+ }catch(error){output.textContent='Offline-Prüfung fehlgeschlagen: '+error.message;}};document.body.append(button);
+}
 document.body.style.margin='0';document.getElementById('root').style.maxWidth=width+'px';document.documentElement.dataset.theme=params.get('theme')||'graphite';
 document.body.classList.add('panorama');
 if(params.has('mobile'))document.body.classList.add('mobile-app');
@@ -106,5 +125,5 @@ window.fetch=async(url,options={})=>{
  if(path.startsWith('/api/inbox/oauth/'))return response([]);
  throw Error('Nicht vorbereiteter Testaufruf: '+method+' '+path);
 };
-if(params.has('frame')){const frame=document.createElement('iframe');const nested=new URLSearchParams(params);nested.delete('frame');frame.src=location.pathname+'?'+nested;frame.style.cssText='width:'+width+'px;max-width:100%;height:1050px;border:0';frame.title='Inbox-Prüfgröße';document.getElementById('root').append(frame);}else{createRoot(document.getElementById('root')).render(React.createElement(Inbox,{canCreate:true,admin:false,onDirty:()=>{},...(params.has('scenario')&&!params.has('direct')?{}:{initial:{id:messages.find(m=>m.uid===Number(params.get('initial')))?.reference_id||id,kind:'inbox_message'}})}));}
+if(params.has('frame')){const frame=document.createElement('iframe');const nested=new URLSearchParams(params);nested.delete('frame');frame.src=location.pathname+'?'+nested;frame.style.cssText='width:'+width+'px;max-width:100%;height:1050px;border:0';frame.title='Inbox-Prüfgröße';document.getElementById('root').append(frame);}else{createRoot(document.getElementById('root')).render(React.createElement(Inbox,{userId:params.has('offline')?'inbox-offline-synthetic':undefined,canCreate:true,admin:false,onDirty:()=>{},...(params.has('scenario')&&!params.has('direct')?{}:{initial:{id:messages.find(m=>m.uid===Number(params.get('initial')))?.reference_id||id,kind:'inbox_message'}})}));}
 </script></body></html>

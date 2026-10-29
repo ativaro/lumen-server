@@ -13,6 +13,7 @@ import { NotificationBell, Notifications } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
 import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
+import {lockInboxOffline} from "./inbox-offline-store";
 import { Media } from "./media";
 import { Dictation } from "./dictation";
 import { tr, useLanguage, LanguageSwitch } from "./i18n";
@@ -372,12 +373,15 @@ function App() {
       } else throw e;
     }
   }
+  useEffect(()=>{lockInboxOffline();},[profile?.user.id]);
+  const [inboxOfflineFallback,setInboxOfflineFallback]=useState(false);
   async function load() {
     try {
       const p = await api<AppProfile>("/me");
       if (desktop && (!p.user.desktop_app || p.user.desktop_app !== desktopSessionApp(readAppRoute().page))) {
         setProfile(null); setCsrf(""); return;
       }
+      setInboxOfflineFallback(false);
       setCsrf(p.user.csrf);
       setProfile(p);
       if (desktop) return;
@@ -397,7 +401,8 @@ function App() {
           setSelected(task);setPage(isConversation(task) && new URLSearchParams(location.search).get("app") !== "tasks" ? "conversations" : "tasks");
         } catch(e) {setError((e as Error).message);}
       }
-    } catch {
+    } catch(e) {
+      setInboxOfflineFallback(![401,403].includes((e as {status?:number}).status||0));
       setProfile(null);
     } finally {
       setLoading(false);
@@ -668,9 +673,9 @@ function App() {
   if ((desktop || mobile) && (!profile || desktop && (!isDesktopApp(page) || profile.user.desktop_app !== desktopSessionApp(page)))) return <main className="auth"><section className="auth-form">
     <Logo /><h1>Lumen</h1>
     <p role="alert">{tr(desktop && (!isDesktopApp(page) || profile) ? "Diese App ist nicht verfügbar." : "Anmeldung erforderlich.")}</p>
-    {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}
+    {!profile && <button onClick={() => void load()}>{tr("Erneut laden")}</button>}{inboxOfflineFallback&&<a href="/inbox-offline.html">Eigene Offline-Inbox öffnen</a>}
   </section></main>;
-  if (!profile) return <Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />;
+  if (!profile) return <><Auth key={pendingInvitation + ownerSetup} token={pendingInvitation} setup={ownerSetup} done={() => { setPendingInvitation(""); setOwnerSetup(""); void load(); }} />{inboxOfflineFallback&&<p className="li-offline-unlock"><a href="/inbox-offline.html">Eigene Offline-Inbox öffnen</a></p>}</>;
   if (!desktop && profile.installation_pending) return <InstallationSetup done={() => void load()} />;
   if (pendingInvitation) return <main className="auth"><section className="auth-form">
     <Logo /><h1>{tr("Lumen Einladung")}</h1>
@@ -1079,7 +1084,7 @@ function App() {
             />
           )}
           {page === "inbox" && (
-            <Inbox initial={jump} onNavigate={setJump}
+            <Inbox userId={profile.user.id} initial={jump} onNavigate={setJump}
               key={profile.user.id}
               embedded={desktop || mobile}
               canCreate={canCreate}

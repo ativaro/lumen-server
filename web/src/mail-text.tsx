@@ -15,10 +15,10 @@ function paragraphs(text: string) {
 
 export type MailTextHandle={image:(id:string,name:string)=>void;removeImage:(id:string)=>void;link:(url:string,name:string)=>void};
 
-export function MailText({html,text,readOnly,onChange,onReady,children,signature,draft,handle,onFiles}:{
+export function MailText({html,text,readOnly,onChange,onReady,children,signature,draft,handle,onFiles,offline=false}:{
   html:string|null;text:string;readOnly:boolean;onChange:(value:{body:string;body_html:string})=>void;
   draft:string;handle:MutableRefObject<MailTextHandle|null>;onFiles:(files:File[],inline:boolean)=>void;
-  onReady:()=>void;children?:React.ReactNode;signature?:string;
+  offline?:boolean;onReady:()=>void;children?:React.ReactNode;signature?:string;
 }) {
   const language=useLanguage();
   const [link,setLink]=useState<string|null>(null),[error,setError]=useState(''),[templates,setTemplates]=useState<InboxPreferencesValue['templates']>(undefined);
@@ -26,7 +26,7 @@ export function MailText({html,text,readOnly,onChange,onReady,children,signature
   const current=useRef({onChange,onReady,onFiles,readOnly});current.current={onChange,onReady,onFiles,readOnly};
   const emitted=useRef({html,text});
   const editor=useEditor({
-    injectCSS:false,extensions:[StarterKit.configure({link:{openOnClick:false}}),mailImage(draft)],
+    injectCSS:false,extensions:[StarterKit.configure({link:{openOnClick:false}}),mailImage(draft,offline)],
     content:html||paragraphs(text),shouldRerenderOnTransaction:true,
     editorProps:{handlePaste:(_view,event)=>{const files=Array.from(event.clipboardData?.files||[]);if(files.length){event.preventDefault();if(!current.current.readOnly)current.current.onFiles(files,true);return true;}return false;},handleDrop:(_view,event)=>{const files=Array.from(event.dataTransfer?.files||[]);if(files.length){event.preventDefault();event.stopPropagation();if(!current.current.readOnly)current.current.onFiles(files,true);return true;}return false;},attributes:{class:"li-mail-rich",role:"textbox","aria-multiline":"true","aria-label":tr("Nachricht")}},
     onCreate(){current.current.onReady();},
@@ -50,10 +50,10 @@ export function MailText({html,text,readOnly,onChange,onReady,children,signature
     {button('Link bearbeiten',<Link size={17}/>,()=>setLink(editor?.getAttributes('link').href||''),editor?.isActive('link'))}
     {button('Rückgängig',<Undo2 size={17}/>,()=>editor?.chain().focus().undo().run(),undefined,!editor?.can().undo())}
     {button('Wiederholen',<Redo2 size={17}/>,()=>editor?.chain().focus().redo().run(),undefined,!editor?.can().redo())}
-    <details className="li-text-insert" onToggle={e=>{if(e.currentTarget.open&&templates===undefined)void api<InboxPreferencesValue>('/inbox/preferences').then(v=>setTemplates(v.templates||[])).catch(e=>setError(e.message));}}><summary>{tr('Text einfügen')}</summary><div>
+    {!offline&&<details className="li-text-insert" onToggle={e=>{if(e.currentTarget.open&&templates===undefined)void api<InboxPreferencesValue>('/inbox/preferences').then(v=>setTemplates(v.templates||[])).catch(e=>setError(e.message));}}><summary>{tr('Text einfügen')}</summary><div>
       <button type="button" disabled={readOnly||!signature} onClick={()=>insert(signature||'')}>{tr('Signatur einfügen')}</button>
       {templates?.length?<select aria-label={tr('Vorlage einfügen')} disabled={readOnly} defaultValue="" onChange={e=>{insert(templates[Number(e.target.value)].body);e.currentTarget.value='';}}><option value="" disabled>{tr('Vorlage einfügen')}</option>{templates.map((item,index)=><option value={index} key={index}>{item.name}</option>)}</select>:<span className="muted">{tr('Vorlagen unter Einstellungen verwalten.')}</span>}
-    </div></details>{children}
+    </div></details>}{children}
   </div>
   {link!==null&&<div className="li-link-editor"><label>{tr('Link-Adresse')}<input autoFocus value={link} maxLength={2000} onChange={e=>setLink(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){setLink(null);editor?.commands.focus();}if(e.key==='Enter'){e.preventDefault();e.currentTarget.parentElement?.parentElement?.querySelector('button')?.click();}}}/></label><button type="button" disabled={readOnly} onClick={()=>{try{if(link){const url=new URL(link);if(!['https:','http:','mailto:'].includes(url.protocol))throw Error();editor?.chain().focus().extendMarkRange('link').setLink({href:link}).run();}else editor?.chain().focus().extendMarkRange('link').unsetLink().run();setError('');setLink(null);}catch{setError(tr('Bitte eine gültige Link-Adresse eingeben.'));}}}>{tr('Übernehmen')}</button><button type="button" onClick={()=>{setLink(null);editor?.commands.focus();}}>{tr('Abbrechen')}</button></div>}
   {error&&<p role="alert" className="error">{error}</p>}

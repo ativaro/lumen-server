@@ -13,6 +13,7 @@ import { PhotoThumbnailCache } from "./photo-thumbnail-cache";
 import type { InboxMessageCache } from "./inbox-cache";
 import {inboxShortcut,adjacentMessage} from "./inbox-shortcuts";
 import { InboxSync,type InboxSyncState } from "./inbox-sync";
+import {saveOfflineMail} from "./inbox-offline-store";
 import { InboxThread } from "./inbox-thread";
 import { InboxChat } from "./inbox-chat";
 
@@ -28,8 +29,8 @@ type Receipt = { id: string; state: string; results: InboxMessage[]; detail: str
 const mailDate=(value:string,detail=false)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString(locale(),detail?{dateStyle:"medium",timeStyle:"short"}:{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});};
 const boxNames: Record<string, string> = { inbox: "Posteingang", favorites: "Favoriten", later: "Später", waiting: "Warten auf Antwort", archive: "Archiv", trash: "Papierkorb", spam: "Spam", sent: "Gesendet" };
 
-export function InboxMail({ mailCache,images,account, box, embedded, canCreate, chatOpen, closeChat, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty, intent, accounts, closeIntent, onSaved, controller }: {
-  mailCache:InboxMessageCache;images:PhotoThumbnailCache;
+export function InboxMail({ userId,mailCache,images,account, box, embedded, canCreate, chatOpen, closeChat, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty, intent, accounts, closeIntent, onSaved, controller }: {
+  userId?:string;mailCache:InboxMessageCache;images:PhotoThumbnailCache;
   intent:ComposeIntent|null;accounts:InboxAccount[];closeIntent:()=>void;onSaved:(draft:MailDraft)=>void;controller:MutableRefObject<MailComposerHandle|null>;
   account: InboxAccount | undefined; box: string; embedded: boolean; canCreate: boolean;
   initialReference?: string | null; onSelected?:(id:string|null)=>void; onDirty:(value:boolean)=>void; chatOpen:boolean; closeChat:()=>void;
@@ -135,7 +136,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
       let message = cached?{...cached,...known,...await api<InboxMessage>("/inbox/messages/"+item.reference_id+"/reference")}:await mailCache.provider(()=>api<InboxMessage>("/inbox/messages/" + item.reference_id));
       mailCache.put(message);
       if (token !== selection.current) return;
-      setSelected(message); update([message]);onSelected?.(message.reference_id);
+      setSelected(message); update([message]);void saveOfflineMail(userId,message).catch(()=>setNotice(tr("Offlinekopie konnte nicht gespeichert werden. Die Servermail bleibt erhalten.")));onSelected?.(message.reference_id);
       if (message.unread) {
         const result = await api<Receipt>("/inbox/messages/actions", { operation_id: crypto.randomUUID(), action: "read", messages: [{ id: message.reference_id, revision: message.reference_revision }] });
         if (token === selection.current && result.state === "accepted") update(result.results);
@@ -253,7 +254,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
           {!!selected.attachments?.length && <div className="li-attachments"><h3>{tr("Anhänge")}</h3>{selected.attachments.map(a => <div key={a.id} className="li-row"><button disabled={busy||reading||!canCreate} onClick={()=>setAttachment(a)}>{a.name} · {tr("Öffnen / Ablegen")}</button><a className="button" href={"/api/inbox/accounts/" + selected.account_id + "/messages/" + selected.uid + "/attachments/" + a.id + "?validity=" + selected.validity + "&folder=" + encodeURIComponent(selected.folder)} download><Download size={16}/>{a.name} <small title={tr("Übertragungsgröße beim Mailanbieter")}>≈ {new Intl.NumberFormat(undefined, { style: "unit", unit: a.size<1024?"byte":a.size<1024**2?"kilobyte":"megabyte", maximumFractionDigits: 1 }).format(a.size/(a.size<1024?1:a.size<1024**2?1024:1024**2))}</small></a></div>)}</div>}
           {showImages&&!selected.body_html&&!!selected.external_images?.length&&<div className="li-mail-images">{selected.external_images.map((img,index)=><img key={index} src={"/api/inbox/messages/"+selected.reference_id+"/images/"+index} alt={img.alt||tr("Externes Bild – möglicherweise nicht verfügbar")} loading="lazy" referrerPolicy="no-referrer"/>)}</div>}
 </>}</details>
-          {composing&&<MailComposer key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate&&!chatDirty&&!accessDenied} inline onDirty={setComposeDirty} onSaved={value=>{setComposeDraft(value);onSaved(value);}} onClose={closeIntent} controller={controller}/>}
+          {composing&&<MailComposer userId={userId} key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate&&!chatDirty&&!accessDenied} inline onDirty={setComposeDirty} onSaved={value=>{setComposeDraft(value);onSaved(value);}} onClose={closeIntent} controller={controller}/>}
           </InboxThread>
         </> : <div className="li-empty">{reading?<p role="status">{tr("Nachricht wird geladen …")}</p>:<><MailOpen size={28}/><h3>{tr("Deine Post im Blick")}</h3><p>{tr("Wähle eine Nachricht. Antworten, Anhänge und nächste Schritte bleiben hier zusammen.")}</p></>}</div>}
       </fieldset>

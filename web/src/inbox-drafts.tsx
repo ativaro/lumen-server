@@ -5,8 +5,8 @@ import { tr } from "./i18n";
 import type { InboxAccount } from "./inbox-accounts";
 import { MailComposer, draftStatus, type MailDraft, type ComposeIntent, type MailComposerHandle } from "./inbox-composer";
 type DraftSummary=Omit<MailDraft,"body"|"body_html">;
-export function InboxDrafts({accounts,account,view,intent,canCreate,onDirty,onDetail,closeIntent,onCompose,onSaved,controller}:{
-  accounts:InboxAccount[];account:string;view:string;intent:ComposeIntent|null;canCreate:boolean;onDirty:(value:boolean)=>void;
+export function InboxDrafts({userId,accounts,account,view,intent,canCreate,onDirty,onDetail,closeIntent,onCompose,onSaved,controller}:{
+  userId?:string;accounts:InboxAccount[];account:string;view:string;intent:ComposeIntent|null;canCreate:boolean;onDirty:(value:boolean)=>void;
   onDetail:(value:boolean)=>void;closeIntent:()=>void;onCompose:(intent:Partial<ComposeIntent>)=>void;
   onSaved:(draft:MailDraft)=>void;controller:MutableRefObject<MailComposerHandle|null>;
 }){
@@ -21,7 +21,7 @@ export function InboxDrafts({accounts,account,view,intent,canCreate,onDirty,onDe
   useEffect(()=>{if(!intent)void act(()=>load());return()=>{generation.current++;};},[intent?.token]);
   const pendingSend=rows.some(d=>["queued","sending"].includes(d.state||""));
   useEffect(()=>{if(!pendingSend||intent)return;const timer=setInterval(()=>{if(!pending.current&&!document.hidden)void load().catch(e=>setError(e.message));},2000);return()=>clearInterval(timer);},[pendingSend,!!intent]);
-  if(intent)return <MailComposer key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate} onDirty={onDirty} onSaved={onSaved} onClose={closeIntent} controller={controller}/>;
+  if(intent)return <MailComposer userId={userId} key={intent.token} initial={intent} accounts={accounts} canCreate={canCreate} onDirty={onDirty} onSaved={onSaved} onClose={closeIntent} controller={controller}/>;
   const visible=rows.filter(d=>(!account||d.account_id===account)&&(view==="scheduled"?d.state==="scheduled":view==="sent"?["accepted","uncertain","sending","queued"].includes(d.state||""):d.state===(trash?"declined":"pending")));
   return <section className="li-drafts" aria-label={tr("Entwürfe und Versand")}>
     <div className="li-pagehead"><h2>{tr(view==="scheduled"?"Geplant":view==="sent"?"Versandverlauf":trash?"Papierkorb":"Entwürfe")}</h2><div className="inline-actions">{view==="drafts"&&<button aria-pressed={trash} disabled={busy} onClick={()=>setTrash(v=>!v)}>{tr(trash?"Entwürfe":"Papierkorb")}</button>}<button disabled={busy} onClick={()=>void act(()=>load())}>{tr("Aktualisieren")}</button></div></div>
