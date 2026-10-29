@@ -136,6 +136,12 @@ Gleicher Inhalt erzeugt weiterhin keinen neuen Modelllauf. Temporäre Transportf
 bleiben mit einem sichtbaren Hinweis bis zum nächsten Intervall aktiv; entzogener
 Zugriff stoppt die Beobachtung und verlangt eine bewusste erneute Freigabe.
 
+Quellenbelege dürfen ausschließlich die ausgewählten Quellen mit exakter Art,
+ID, Revision und Textstelle nennen. Projektzeilen liefern den Planungskontext.
+Bei ungültigen Belegen erhält das Modell einmal die Gelegenheit zur Korrektur;
+erneut ungültige Antworten werden ohne Veröffentlichung zurückgewiesen. Vor
+diesem zusätzlichen Modellaufruf werden die aktuellen Rechte erneut geprüft.
+
 ## Vom Hinweis zur Aufgabe
 
 „Als Aufgabe planen“ öffnet eine Prüfung des Titels und Aufgabentexts. Erst

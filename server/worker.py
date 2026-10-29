@@ -319,7 +319,15 @@ def execute(task_id, generation=1):
             if task.get("watch_snapshot"):
                 from .project_watch import parse
 
-                evaluation = parse(result, watch_sources)
+                try:
+                    evaluation = parse(result, watch_sources)
+                except RuntimeError:
+                    check()
+                    retry = dict(task, prompt=task["prompt"] +
+                        "\nYour previous answer failed evidence validation. Generate a fresh result using only "
+                        "the exact kind, id, revision and verbatim body quotes of entries in sources. "
+                        "Project rows are context, not citable sources. Return findings:[] if no valid finding remains.")
+                    evaluation = parse(respond(retry, context, check, None), watch_sources)
                 # Source-derived suggestions are served through the live consent/version check.
                 result = "Projektprüfung abgeschlossen. Aktuelle Vorschläge stehen in Lumen Heute und im Projekt unter Mitdenken."
             else:

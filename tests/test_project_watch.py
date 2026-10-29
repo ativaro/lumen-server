@@ -1,4 +1,5 @@
 import json
+import pytest
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -132,6 +133,50 @@ def test_watch_rejects_ambiguous_note_and_task_identity(isolated_database):
     response = client.put(f'/api/projects/{project_id}/watch', json=dict(
         revision=routine['revision'], project_revision=project['revision'], enabled=True, source_ids=[item['id']]))
     assert response.status_code == 409
+
+
+@pytest.mark.parametrize('valid_retry', [True, False])
+def test_watch_repairs_invalid_goal_citation_once_without_relaxing_evidence(isolated_database, monkeypatch, valid_retry):
+    client, _, project_id, project, note, routine = setup_watch()
+    task = due(routine)[0]
+    invalid = json.loads(output(note))
+    invalid['findings'][0]['evidence'].append(dict(id=str(project_id), kind='project_task',
+        revision=project['revision'], quote=project['goal']))
+    calls = []
+
+    def respond(task, context, check, progress):
+        check()
+        calls.append(task['prompt'])
+        if len(calls) == 1:
+            return json.dumps(invalid)
+        assert 'sources' in task['prompt'] and 'evidence' in task['prompt']
+        return output(note) if valid_retry else json.dumps(invalid)
+
+    monkeypatch.setattr('server.worker.respond', respond)
+    execute(task['id'])
+    assert len(calls) == 2
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == ('completed' if valid_retry else 'failed')
+    findings = client.get(f'/api/projects/{project_id}/suggestions').json()
+    assert len(findings) == (1 if valid_retry else 0)
+    if valid_retry:
+        assert [item['id'] for item in findings[0]['evidence']] == [note['id']]
+
+
+def test_watch_does_not_retry_after_source_permission_is_revoked(isolated_database, monkeypatch):
+    client, _, project_id, _, note, routine = setup_watch()
+    task = due(routine)[0]
+    calls = []
+
+    def respond(*args):
+        calls.append(True)
+        client.patch('/api/documents/'+note['id'], json={**note, 'ai_allowed':False}).raise_for_status()
+        return '{}'
+
+    monkeypatch.setattr('server.worker.respond', respond)
+    execute(task['id'])
+    assert calls == [True]
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state'] == 'failed'
+    assert client.get(f'/api/projects/{project_id}/suggestions').json() == []
 
 
 def test_watch_change_to_evidence_and_feedback(isolated_database, monkeypatch, tmp_path):

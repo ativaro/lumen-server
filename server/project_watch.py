@@ -370,6 +370,8 @@ def instruction():
         "Return JSON with summary and findings. Each finding needs key, title, detail (why it matters now), "
         "next_step (a concrete human action), evidence [{id,kind,revision,quote}], and optional due. "
         "Use exact verbatim quotes from supplied source bodies, their real kind, UUIDs and revisions. "
+        "Only entries in sources are citable evidence; project rows provide planning context, not additional sources. "
+        "Never relabel a project row as a note or project_task. "
         "key must start with the cited source's anchor_id (or id when absent) followed by a colon and a stable condition name; "
         "keep that key across rephrasing and new revisions. Include only actionable, currently relevant findings; "
         "return findings:[] when nothing needs attention. Do not repeat completed work. "
