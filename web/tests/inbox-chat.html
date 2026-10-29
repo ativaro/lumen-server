@@ -46,14 +46,14 @@ window.fetch=async(url,options={})=>{
  if(path==='/api/inbox/drafts'&&method==='GET')return response([...drafts.values()]);
  if(path==='/api/inbox/drafts'&&method==='POST'){
   if(params.has('slow'))await new Promise(resolve=>setTimeout(resolve,1800));
-  const value=drafts.get(body.id)||{...canonical(body),revision:1,state:'pending'};drafts.set(body.id,value);return response(value);
+  const value=drafts.get(body.id)||{...canonical(body),revision:1,state:'pending',expires:params.has('expired')?'2000-01-01T00:00:00Z':'2099-01-01T00:00:00Z'};drafts.set(body.id,value);return response(value);
  }
  if(path.startsWith('/api/inbox/drafts/')){
   const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET')return response(draft);
   if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(path.endsWith('/decline')||path.endsWith('/restore')||path.endsWith('/cancel')){const value={...draft,state:path.endsWith('/decline')?'declined':'pending',revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}
-  const value={...draft,...canonical(body),revision:draft.revision+1,state:'pending'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
+  const value={...draft,...canonical(body),revision:draft.revision+1,state:'pending',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
  }
  if(path==='/api/inbox/contacts')return response({items:[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'',note:'',favorite:false}],next:null});
  if(path==='/api/inbox/tasks')return response({items:[],next:null});

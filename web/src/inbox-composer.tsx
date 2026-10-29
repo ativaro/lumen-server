@@ -8,7 +8,7 @@ const MailText=lazy(()=>import("./mail-text").then(module=>({default:module.Mail
 export type MailDraft={id:string;revision:number;account_id:string;recipients:string[];cc:string[];bcc:string[];
   subject:string;body:string;body_html?:string|null;recipient_text?:{to:string;cc:string;bcc:string}|null;
   source_id?:string|null;sender_name?:string;attachments?:{id:string;name:string;size:number}[];
-  state?:string;scheduled_at?:string|null;detail?:string;};
+  state?:string;expires?:string;scheduled_at?:string|null;detail?:string;};
 export type ComposeIntent=Partial<MailDraft>&{token:string;mode?:"reply"|"reply_all"|"forward";source_attachments?:{id:number;name:string;size:number}[]};
 export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)=>void};
 export const draftStatus:Record<string,string>={pending:"Entwurf",queued:"Wird gesendet …",scheduled:"Geplant",sending:"Wird gesendet …",accepted:"Vom Mailserver angenommen",uncertain:"Versand unklar – im Postfach prüfen",declined:"Im Papierkorb"};
@@ -42,7 +42,7 @@ export function MailComposer({initial,accounts,canCreate,inline=false,onDirty,on
   async function persist():Promise<MailDraft>{
     if(inFlight.current)return inFlight.current;
     const snapshot=payload(formRef.current),signature=JSON.stringify(snapshot);
-    if(!retry.current&&server.current&&savedHash.current===signature)return server.current;
+    if(!retry.current&&server.current&&savedHash.current===signature&&(!server.current.expires||Date.parse(server.current.expires)>Date.now()+60000))return server.current;
     if(!server.current)first.current ||= snapshot;
     const submitted=retry.current?.value||(server.current?snapshot:first.current!);
     setSaving(true);

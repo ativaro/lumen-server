@@ -188,7 +188,7 @@
 .li-compose-fields>label+label,.li-compose-subject{border-top:1px solid var(--line)}
 .li-compose-to{display:flex;align-items:center;gap:8px}.li-compose-to>button{border:0;background:transparent;color:var(--muted);padding:6px;font-size:12px}
 .li-compose-from{display:flex;align-items:center;gap:16px;font-size:12px;color:var(--muted);min-height:42px;margin:0}.li-compose-from>span{font-size:14px;color:var(--text)}
-.li-mail-rich{min-height:300px;font-size:16px;line-height:1.8;outline:none;padding:24px 0;overflow-wrap:anywhere}
+.li-mail-rich{white-space:pre-wrap;min-height:300px;font-size:16px;line-height:1.8;outline:none;padding:24px 0;overflow-wrap:anywhere}
 .li-compose-inline .li-mail-rich{min-height:200px;padding:24px 20px}
 .li-mail-rich:focus-visible{box-shadow:inset 2px 0 var(--accent)}
 .li-mail-rich p{margin:0 0 1em;min-height:1em}.li-mail-rich p:last-child{margin-bottom:0}
