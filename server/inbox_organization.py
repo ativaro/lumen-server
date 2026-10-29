@@ -92,6 +92,8 @@ class Preferences(BaseModel):
     notify_mail: bool = False
     notify_calendar: bool = False
     notify_followup: bool = False
+    shortcuts: bool = False
+    auto_next: bool = False
     auto_analyze: bool = False
     load_images: bool = False
     quiet_start: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")

@@ -5498,5 +5498,19 @@
   "Nicht mehr verbundenes Konto": "Account no longer connected",
   "Regel aus dieser Mail": "Create rule from email",
   "Post von": "Mail from",
-  "Mit Label versehen": "Apply label"
+  "Mit Label versehen": "Apply label",
+  "Tastenkürzel": "Keyboard shortcuts",
+  "Tastenkürzel verwenden": "Enable keyboard shortcuts",
+  "Vorherige Nachricht": "Previous message",
+  "Nächste Nachricht": "Next message",
+  "Nächste / vorherige Nachricht": "Next / previous message",
+  "Antworten / allen antworten / weiterleiten": "Reply / reply all / forward",
+  "Verknüpfte Nachricht": "Linked message",
+  "Zur Nachrichtenliste": "Back to message list",
+  "Entf": "Delete",
+  "Nach Archivieren oder Papierkorb weiterblättern": "Open another message after archiving or moving to trash",
+  "Öffnet die nächste noch angezeigte Mail; am Ende die vorherige.": "Opens the next displayed message, or the previous one at the end.",
+  "J/K wechseln die Mail, R antwortet, E archiviert. In Eingabefeldern bleiben Mailaktionen aus.": "J/K switch messages, R replies and E archives. Mail actions are disabled in input fields.",
+  "Mailaktionen bleiben beim Schreiben und in Dialogen aus. Gedrückthalten wiederholt keine Aktion.": "Mail actions are disabled while typing and in dialogs. Holding a key never repeats an action.",
+  "Ordner unter Konten zuordnen.": "Assign the folder in Accounts."
 }

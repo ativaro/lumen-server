@@ -3,14 +3,14 @@ import { api } from "./api";
 import { tr } from "./i18n";
 
 export type SavedMailSearch={name:string;account_id:string;filters:Record<string,string|boolean|null>};
-export type InboxPreferencesValue = {saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
+export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
 export function InboxPreferences({ accounts, onDirty }: { accounts: { id: string; title: string; address: string }[]; onDirty: (dirty: boolean) => void }) {
   const [value, setValue] = useState<InboxPreferencesValue | null>(null), [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const dirty = !!value && JSON.stringify(value) !== saved;
   useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   useEffect(() => { void api<InboxPreferencesValue>("/inbox/preferences").then(v => { const initial = { ...v, timezone: v.revision ? v.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone }; setValue(initial); setSaved(JSON.stringify(initial)); }).catch(e => setError(e.message)); }, []);
-  function toggle(key: "notify_mail" | "notify_calendar" | "notify_followup" | "auto_analyze" | "load_images" | "quiet_enabled", title: string, description: string) {
+  function toggle(key: "notify_mail" | "notify_calendar" | "notify_followup" | "auto_analyze" | "load_images" | "quiet_enabled"|"shortcuts"|"auto_next", title: string, description: string) {
     return <div className="li-setting"><label className="check"><input type="checkbox" checked={value![key]} onChange={e => setValue({ ...value!, [key]: e.target.checked })} />{tr(title)}</label><p>{tr(description)}</p></div>;
   }
   return <section><div className="li-pagehead"><div><h2>{tr("Einstellungen")}</h2><p>{tr("Deine Post soll sich nach dir richten.")}</p></div></div>
@@ -27,6 +27,8 @@ export function InboxPreferences({ accounts, onDirty }: { accounts: { id: string
         {toggle("auto_analyze", "Neue Nachrichten automatisch auf nächste Schritte prüfen", "Optional: Lumen bereitet Vorschläge vor. Versand und Übernahmen bestätigst du.")}
         {toggle("load_images", "Externe Bilder laden", "Absender können das Laden von Bildern erkennen. Ausgeschaltet bleiben externe Bilder verborgen.")}
       </div><div className="li-form-section"><h3>{tr("Lesen und Synchronisieren")}</h3>
+        {toggle('shortcuts','Tastenkürzel verwenden','J/K wechseln die Mail, R antwortet, E archiviert. In Eingabefeldern bleiben Mailaktionen aus.')}
+        {toggle('auto_next','Nach Archivieren oder Papierkorb weiterblättern','Öffnet die nächste noch angezeigte Mail; am Ende die vorherige.')}
         <label>{tr("Neue Post abrufen")}<select value={value.poll_minutes} onChange={e => setValue({ ...value, poll_minutes: Number(e.target.value) })}><option value="0">{tr("Manuell")}</option><option value="5">{tr("Alle 5 Minuten")}</option><option value="15">{tr("Alle 15 Minuten")}</option></select></label>
         <label>{tr("Wochenbeginn")}<select value={value.week_start} onChange={e => setValue({ ...value, week_start: e.target.value as typeof value.week_start })}><option value="monday">{tr("Montag")}</option><option value="sunday">{tr("Sonntag")}</option></select></label>
         <label>{tr("Standardkonto für neue Post")}<select value={value.default_account || ""} onChange={e => setValue({ ...value, default_account: e.target.value || null })}><option value="">{tr("Erstes verbundenes Konto")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>

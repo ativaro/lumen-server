@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {inboxShortcut,adjacentMessage} from '../src/inbox-shortcuts.ts';
+const plain={key:'j',ctrlKey:false,metaKey:false,altKey:false,shiftKey:false,repeat:false,isComposing:false,defaultPrevented:false};
+assert.equal(inboxShortcut(plain,false),'next');
+for(const flag of ['ctrlKey','metaKey','altKey','repeat','isComposing','defaultPrevented','shiftKey'])assert.equal(inboxShortcut({...plain,[flag]:true},false),null);
+assert.equal(inboxShortcut(plain,true),null);
+assert.equal(inboxShortcut({...plain,key:'?',shiftKey:true},false),'help');
+assert.equal(inboxShortcut({...plain,key:'Delete'},false),'trash');
+assert.equal(inboxShortcut({...plain,key:'Enter'},false),null);
+const rows=[{reference_id:'first'},{reference_id:'second'}];
+assert.equal(adjacentMessage(rows,'first',1)?.reference_id,'second');
+assert.equal(adjacentMessage(rows,'first',-1),null);
+assert.equal(adjacentMessage(rows,'second',1),null);
+assert.equal(adjacentMessage(rows,'external',-1)?.reference_id,'second');
+console.log('Inbox shortcut input, modifier, repeat and navigation guards passed');

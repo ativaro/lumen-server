@@ -205,3 +205,14 @@ def test_suggestions_rank_frequent_accepted_recipients_without_exposing_them_to_
     rows=owner.get('/api/inbox/recipients').json()
     assert [row['email'] for row in rows]==['bob@example.test','alice@example.test']
     assert other.get('/api/inbox/recipients').json()==[]
+
+
+def test_reading_preferences_are_opt_in_and_revision_protected():
+    owner,_=account()
+    other,_=account()
+    original=owner.get('/api/inbox/preferences').json()
+    assert not original['shortcuts'] and not original['auto_next']
+    response=owner.put('/api/inbox/preferences',json={**original,'shortcuts':True,'auto_next':True})
+    assert response.status_code==200 and response.json()['shortcuts']
+    assert other.get('/api/inbox/preferences').json()['auto_next'] is False
+    assert owner.put('/api/inbox/preferences',json=original).status_code==409
