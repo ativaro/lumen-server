@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 
 from .auth import current_user
 from .db import connection
+from .mail_search import MailSearch
 from .inbox import task_lock, email_address, owned
 
 router = APIRouter(prefix="/api/inbox")
@@ -69,9 +70,23 @@ class RecipientGroup(BaseModel):
         return self
 
 
+class SavedMailSearch(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    name: str=Field(min_length=1,max_length=100)
+    account_id: UUID
+    filters: MailSearch
+
+    @model_validator(mode='after')
+    def valid(self):
+        if self.filters.cursor or not self.name.strip() or any(ord(c)<32 for c in self.name):
+            raise ValueError('Ungültige gespeicherte Suche.')
+        return self
+
+
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(default=0, ge=0)
+    saved_searches: list[SavedMailSearch]=Field(default_factory=list,max_length=30)
     recipient_groups: list[RecipientGroup]=Field(default_factory=list,max_length=30)
     templates: list[MailTemplate]=Field(default_factory=list,max_length=30)
     notify_mail: bool = False
@@ -86,6 +101,13 @@ class Preferences(BaseModel):
     poll_minutes: Literal[0, 5, 15] = 5
     week_start: Literal["monday", "sunday"] = "monday"
     default_account: UUID | None = None
+
+    @field_validator('saved_searches')
+    @classmethod
+    def unique_searches(cls,values):
+        if len({(value.account_id,value.name.strip().casefold()) for value in values})!=len(values):
+            raise ValueError('Eine Suche mit diesem Namen besteht bereits.')
+        return values
 
     @field_validator("timezone")
     @classmethod
@@ -243,6 +265,8 @@ def save_preferences(body: Preferences, user=Depends(current_user)):
         private_lock(db, user)
         if body.default_account:
             owned(db, body.default_account, user)
+        for saved in body.saved_searches:
+            owned(db,saved.account_id,user)
         old = db.execute("SELECT * FROM inbox_preferences WHERE owner_id=%s", (user["id"],)).fetchone()
         if (old["revision"] if old else 0) != body.revision:
             raise HTTPException(409, "Einstellungen inzwischen geändert. Bitte neu laden.")

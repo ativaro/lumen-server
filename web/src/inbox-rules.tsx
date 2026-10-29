@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUp, Plus } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import type {InboxMessage} from "./inbox-mail";
 import type { InboxScope } from "./inbox-chat";
 
-type Rule = { id: string; revision: number; name: string; account_id: string; field: "sender" | "subject" | "attachment"; value: string; action: "move" | "important" | "snooze"; destination: string | null; enabled: boolean; position: number; last_error?: string; checked_at?: string | null };
+type Rule = { id: string; revision: number; name: string; account_id: string;source_id?:string|null; field: "sender" | "subject" | "attachment"; value: string; action: "move" | "important" | "snooze"|"label";label?:string|null; destination: string | null; enabled: boolean; position: number; last_error?: string; checked_at?: string | null };
 type Account = { id: string; title: string; address: string };
 type Folder = { id: string; name: string };
 
-export function InboxRules({ accounts, canCreate, onDirty, onContext }: { accounts: Account[]; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void }) {
-  const [rows, setRows] = useState<Rule[]>([]), [editing, setEditing] = useState<Rule | null>(null);
+export function InboxRules({ initial,accounts, canCreate, onDirty, onContext }: { initial?:InboxMessage|null;accounts: Account[]; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext:(scope:InboxScope)=>void }) {
+  const [rows, setRows] = useState<Rule[]>([]), [editing, setEditing] = useState<Rule | null>(()=>initial?{id:crypto.randomUUID(),revision:0,name:(tr('Post von')+' '+initial.sender).slice(0,200),account_id:initial.account_id,source_id:initial.reference_id,field:'sender',value:(initial.sender.match(/<([^>]+)>/)?.[1]||initial.sender).slice(0,300),action:'important',destination:null,label:null,enabled:false,position:0}:null);
   const [folders, setFolders] = useState<Folder[]>([]), [preview, setPreview] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(()=>onContext(editing?.revision?{area:"rules",resource:editing.id,title:editing.name}:{area:"rules"}),[editing?.id,editing?.revision,onContext]);
@@ -25,15 +26,17 @@ export function InboxRules({ accounts, canCreate, onDirty, onContext }: { accoun
     return () => controller.abort();
   }, [editing?.account_id]);
   function edit(rule?: Rule) { setPreview(""); setConfirmDelete(false); setEditing(rule ? { ...rule } : { id: crypto.randomUUID(), revision: 0, name: "", account_id: accounts[0]?.id || "", field: "sender", value: "", action: "important", destination: null, enabled: true, position: rows.length }); }
-  function sentence(r: Rule) { return tr(r.field === "sender" ? "Absender enthält" : r.field === "subject" ? "Betreff enthält" : "Anhangname enthält") + " „" + r.value + "“ → " + tr(r.action === "move" ? "Verschieben" : r.action === "important" ? "Wichtig markieren" : "Morgen um 09:00 vorlegen"); }
+  function sentence(r: Rule) { return tr(r.field === "sender" ? "Absender enthält" : r.field === "subject" ? "Betreff enthält" : "Anhangname enthält") + " „" + r.value + "“ → " + tr(r.action === "move" ? "Verschieben" : r.action === "important" ? "Wichtig markieren" : r.action==='label'?'Label':"Morgen um 09:00 vorlegen")+(r.action==='label'?' „'+r.label+'“':''); }
   return <section>{error && <p className="error" role="alert">{error}</p>}
     {editing ? <section className="li-editor"><button disabled={busy} onClick={() => setEditing(null)}><ArrowLeft size={16} />{tr("Zur Regelübersicht")}</button><h2>{tr(editing.revision ? "Regel bearbeiten" : "Neue Regel")}</h2>
+      {editing.source_id&&<a className="button" href={'?app=inbox&mail='+editing.source_id}>{tr('Originalmail öffnen')}</a>}
       <form onSubmit={e => { e.preventDefault(); void run(async () => { await api("/inbox/rules" + (editing.revision ? "/" + editing.id : ""), payload(editing), editing.revision ? "PUT" : "POST"); setEditing(null); await load(); }); }}><fieldset disabled={busy || !canCreate}>
         <label>{tr("Name")}<input required maxLength={200} value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} /></label>
         <label>{tr("Für Konto")}<select required disabled={editing.revision > 0} value={editing.account_id} onChange={e => setEditing({ ...editing, account_id: e.target.value, destination: null })}>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
         <label>{tr("Wenn")}<select value={editing.field} onChange={e => setEditing({ ...editing, field: e.target.value as Rule["field"] })}><option value="sender">{tr("Absender enthält")}</option><option value="subject">{tr("Betreff enthält")}</option><option value="attachment">{tr("Anhangname enthält")}</option></select></label>
         <label>{tr("Diesen Text")}<input required maxLength={300} value={editing.value} onChange={e => setEditing({ ...editing, value: e.target.value })} /></label>
-        <label>{tr("Dann")}<select value={editing.action} onChange={e => setEditing({ ...editing, action: e.target.value as Rule["action"], destination: null })}><option value="move">{tr("In einen Mailordner verschieben")}</option><option value="important">{tr("Wichtig markieren")}</option><option value="snooze">{tr("Morgen um 09:00 vorlegen")}</option></select></label>
+        <label>{tr("Dann")}<select value={editing.action} onChange={e => setEditing({ ...editing, action: e.target.value as Rule["action"], destination: null,label:null })}><option value="move">{tr("In einen Mailordner verschieben")}</option><option value="important">{tr("Wichtig markieren")}</option><option value="label">{tr("Mit Label versehen")}</option><option value="snooze">{tr("Morgen um 09:00 vorlegen")}</option></select></label>
+        {editing.action==='label'&&<label>{tr('Label')}<input required maxLength={100} value={editing.label||''} onChange={e=>setEditing({...editing,label:e.target.value})}/></label>}
         {editing.action === "move" && <label>{tr("Zielordner")}<select required value={editing.destination || ""} onChange={e => setEditing({ ...editing, destination: e.target.value })}><option value="">{tr("Ordner auswählen")}</option>{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}
         <label className="check"><input type="checkbox" checked={editing.enabled} onChange={e => setEditing({ ...editing, enabled: e.target.checked })} />{tr("Für neue Nachrichten aktivieren")}</label>
         <div className="li-notice" aria-live="polite">{preview || tr("Vorhandene Mails bleiben unverändert. Aktivierung und Änderungen beginnen mit künftig eintreffender Post.")}</div>

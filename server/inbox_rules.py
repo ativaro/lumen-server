@@ -22,9 +22,11 @@ class Rule(BaseModel):
     revision: int = Field(default=0, ge=0)
     name: str = Field(min_length=1, max_length=200)
     account_id: UUID
+    source_id: UUID | None = None
     field: Literal["sender", "subject", "attachment"] = "sender"
     value: str = Field(min_length=1, max_length=300)
-    action: Literal["move", "important", "snooze"] = "move"
+    action: Literal["move", "important", "snooze","label"] = "move"
+    label: str | None = Field(default=None,max_length=100)
     destination: str | None = Field(default=None, max_length=1400)
     enabled: bool = True
     position: int = Field(default=0, ge=0, le=1000000)
@@ -34,6 +36,12 @@ class Rule(BaseModel):
         self.name, self.value = self.name.strip(), self.value.strip()
         if not self.name or not self.value or "\0" in self.name + self.value:
             raise ValueError("Regelname und Suchtext erforderlich.")
+        if self.action=='label':
+            if not self.label or not self.label.strip() or any(ord(c)<32 for c in self.label):
+                raise ValueError('Ein gültiges Label angeben.')
+            self.label=self.label.strip()
+        elif self.label is not None:
+            raise ValueError('Label nur bei der Labelaktion angeben.')
         if self.action == "move":
             folder_name(self.destination)
         elif self.destination is not None:
@@ -100,6 +108,11 @@ def save(body, user, update):
     with connection(user["id"]) as db:
         private_lock(db, user)
         owned(db, body.account_id, user)
+        if body.source_id:
+            from .inbox_messages import reference
+            source=reference(db,body.source_id,user,available=False)
+            if source['account_id']!=body.account_id:
+                raise HTTPException(422,'Die Originalmail gehört zu einem anderen Konto.')
         previous = db.execute("SELECT * FROM inbox_rules WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
         if update and not previous:
             raise HTTPException(404, "Regel nicht gefunden.")

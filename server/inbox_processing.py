@@ -71,7 +71,16 @@ def account_tick(account_id, user):
                             )
                         if matches(rule["payload"], candidate):
                             action = rule["payload"]["action"]
-                            if action == "snooze":
+                            if action=='label':
+                                current=guard.execute('SELECT metadata FROM inbox_message_states WHERE id=%s FOR UPDATE',(message['reference_id'],)).fetchone()
+                                names=current['metadata'].get('labels',[])
+                                value=rule['payload']['label']
+                                if value.casefold() not in {label.casefold() for label in names}:
+                                    if len(names)>=20:
+                                        raise HTTPException(422,'Nachricht hat bereits 20 Labels. Regel prüfen.')
+                                    from psycopg.types.json import Jsonb
+                                    guard.execute("UPDATE inbox_message_states SET metadata=metadata||%s,revision=revision+1,updated=now() WHERE id=%s",(Jsonb(dict(labels=names+[value])),message['reference_id']))
+                            elif action == "snooze":
                                 settings = guard.execute("SELECT payload FROM inbox_preferences").fetchone()
                                 zone = ZoneInfo(
                                     settings["payload"].get("timezone", "UTC") if settings else "UTC"

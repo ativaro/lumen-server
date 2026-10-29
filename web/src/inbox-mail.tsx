@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MutableRefObject } from "react";
-import { Archive, ArrowLeft, Clock, Download, FolderInput, Mail, MailOpen, MoreHorizontal, RefreshCw, Reply, ReplyAll, Search, Star, Trash2, Forward } from "lucide-react";
+import { Archive, ArrowLeft, Clock, Download, FolderInput, Mail, MailOpen, MoreHorizontal, RefreshCw, Reply, ReplyAll, Search, Star, Trash2, Forward, Tag } from "lucide-react";
 import { api } from "./api";
 import { tr,locale } from "./i18n";
 import type { InboxAccount } from "./inbox-accounts";
@@ -18,7 +18,7 @@ import { InboxChat } from "./inbox-chat";
 export type InboxMessage = {
   reference_id: string; reference_revision: number; account_id: string; folder: string; uid: number; validity: string;
   subject: string; sender: string; sent: string; to: string; cc?: string; body?: string; body_html?: string; truncated?: boolean;
-  unread?: boolean; favorite: boolean; snoozed_until: string | null; followup_at: string | null; wait_for_reply: boolean;
+  labels?:string[];unread?: boolean; favorite: boolean; snoozed_until: string | null; followup_at: string | null; wait_for_reply: boolean;
   external_images?: {src:string;alt:string}[];
   attachments?: { id: number; name: string; size: number }[];
 };
@@ -33,8 +33,9 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   account: InboxAccount | undefined; box: string; embedded: boolean; canCreate: boolean;
   initialReference?: string | null; onSelected?:(id:string|null)=>void; onDirty:(value:boolean)=>void; chatOpen:boolean; closeChat:()=>void;
   onCompose: (intent: ComposeIntent) => void; onDetail: (value: boolean) => void; onBusy: (value: boolean) => void;
-  onMaterial: (kind: "task" | "event", message: InboxMessage) => void;
+  onMaterial: (kind: "task" | "event"|"rule", message: InboxMessage) => void;
 }) {
+  const [labelRows,setLabelRows]=useState<{name:string;count:number}[]>([]),[activeLabel,setActiveLabel]=useState(''),[tagging,setTagging]=useState(false),[newLabel,setNewLabel]=useState(''),[searchName,setSearchName]=useState(''),[savingSearch,setSavingSearch]=useState(false);
   const [syncRevision,setSyncRevision]=useState(0),[manualSync,setManualSync]=useState(0),[accessDenied,setAccessDenied]=useState(false);
   const [rows, setRows] = useState<InboxMessage[]>([]), [folders, setFolders] = useState<Folder[]>([]);
   const [selected, setSelected] = useState<InboxMessage | null>(null), [marked, setMarked] = useState<Set<string>>(new Set());
@@ -56,9 +57,11 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   const folderAccount=useRef<string|null>(null);
   const initialHandled=useRef<string|null>(null);
   const generation = useRef(0), selection = useRef(0), pending = useRef(false);
-  const organized = ["favorites", "later", "waiting"].includes(box);
+  const organized = !!activeLabel||["favorites", "later", "waiting"].includes(box);
   const chosenFolder = box === "inbox" ? folder : box === "provider" ? folder : account?.preferences[(box + "_folder") as keyof InboxAccount["preferences"]] || "";
   useEffect(()=>{const c=new AbortController();void api<InboxPreferencesValue>("/inbox/preferences",undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setPreferences(v);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[]);
+  useEffect(()=>{if(!account){setLabelRows([]);return;}const c=new AbortController();void api<{items:typeof labelRows}>('/inbox/labels?account='+account.id,undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)setLabelRows(value.items);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[account?.id]);
+  useEffect(()=>{setActiveLabel('');setTagging(false);},[account?.id,box]);
   useEffect(()=>setShowImages(!!preferences?.load_images),[selected?.reference_id,preferences?.load_images]);
   useEffect(() => { onDetail(!!selected); return () => onDetail(false); }, [selected, onDetail]);
   useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
@@ -67,7 +70,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
     const token = ++generation.current;
     let items: InboxMessage[], more: typeof next;
     if (organized) {
-      const page = await api("/inbox/organized?view=" + box + (cursor ? "&after=" + cursor : ""), undefined, undefined, signal);
+      const page = await api("/inbox/organized?view=" + (activeLabel?"label&label="+encodeURIComponent(activeLabel):box) + (cursor ? "&after=" + cursor : ""), undefined, undefined, signal);
       items = page.items.filter((m: InboxMessage) => m.account_id === account.id); more = page.next;
     } else if(search||filterKey){
       const options=filterKey?JSON.parse(filterKey):{};
@@ -97,7 +100,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
       await load(undefined,c.signal);
     })().then(()=>{if(!c.signal.aborted&&initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}}).catch(e => { if (!c.signal.aborted) failed(e); }).finally(() => { if (!c.signal.aborted) setBusy(false); });
     return () => { c.abort(); generation.current++; selection.current++; };
-  }, [account?.id, box, chosenFolder, search,filterKey]);
+  }, [account?.id, box, chosenFolder, search,filterKey,activeLabel]);
   useEffect(()=>{if(initialReference&&account&&initialHandled.current!==initialReference){initialHandled.current=initialReference;void open({reference_id:initialReference} as InboxMessage);}},[initialReference,account?.id]);
   function update(items: InboxMessage[]) {
     for(const item of items){const old=mailCache.read(item.reference_id);if(old)mailCache.put({...old,...item});else mailCache.put(item);}
@@ -119,7 +122,7 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
   }
   async function open(item: InboxMessage) {
     initialHandled.current=item.reference_id;
-    const token = ++selection.current; setSelected(item.sender!==undefined?item:null); setChatPane("Inhalt"); setReading(true); setOrganizing(false); setHandoff(null); setError("");
+    const token = ++selection.current; setSelected(item.sender!==undefined?item:null); setChatPane("Inhalt");setTagging(false); setReading(true); setOrganizing(false); setHandoff(null); setError("");
     try {
       const known=rows.find(row=>row.reference_id===item.reference_id)||item;
       const cached=mailCache.read(item.reference_id);
@@ -165,17 +168,25 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
     setRows(old=>{const merged=new Map(old.filter(item=>!gone.has(item.reference_id)).map(item=>[item.reference_id,item]));for(const item of fresh)merged.set(item.reference_id,{...merged.get(item.reference_id),...item});return [...merged.values()].sort((a,b)=>b.uid-a.uid);});
     if(selected&&gone.has(selected.reference_id)){if(!composing){setSelected(null);onSelected?.(null);}else setNotice(tr('Die Originalmail ist nicht mehr verfügbar. Dein Entwurf bleibt erhalten.'));}
   }
+  async function labelMessage(names:string[]){if(!selected)return;const value=await api<InboxMessage>('/inbox/messages/'+selected.reference_id,{revision:selected.reference_revision,labels:names},'PATCH');update([value]);setNewLabel('');setLabelRows((await api<{items:typeof labelRows}>('/inbox/labels?account='+selected.account_id)).items);if(activeLabel)setRows(old=>old.filter(row=>row.labels?.includes(activeLabel)));}
+  function applySaved(index:number){const saved=preferences?.saved_searches?.[index];if(!saved)return;const values=Object.fromEntries(Object.entries(saved.filters).filter(([key,value])=>value!==null&&key!=='cursor'&&key!=='query'&&value!==''));setFilters({sender:'',recipient:'',after_date:'',before_date:'',status:'any',flagged:false,...values,scope:values.folder?'folder':'all'} as typeof filters);setQuery(String(saved.filters.query||''));setSearch(String(saved.filters.query||''));setFilterKey(JSON.stringify(values));setActiveLabel('');}
+  async function saveSearch(){if(!account||!searchName.trim())return;const prefs=await api<InboxPreferencesValue>('/inbox/preferences');const saved=await api<InboxPreferencesValue>('/inbox/preferences',{...prefs,saved_searches:[...(prefs.saved_searches||[]),{name:searchName.trim(),account_id:account.id,filters:{...(filterKey?JSON.parse(filterKey):{}),query:search}}]},'PUT');setPreferences(saved);setSearchName('');setSavingSearch(false);setNotice(tr('Suche gespeichert.'));}
   const selectedItems = rows.filter(m => marked.has(m.reference_id));
   return <section aria-label={tr("Post")} className="li-mail">
     {error && <p role="alert" className="error">{error}</p>}{notice && <p role="status" className="li-notice">{notice}</p>}
-    <div className="li-mail-tools">{account&&<InboxSync generation={manualSync} account={account.id} folder={String(chosenFolder||folder)} visible={rows.map(item=>item.reference_id)} canCreate={canCreate} apply={synced} failed={failed}/>}<h2>{tr(boxNames[box] || "Mailordner")}</h2><button disabled={busy || !account} onClick={() => void act(async()=>{await load();if(canCreate){await api("/inbox/accounts/"+account!.id+"/sync",{});setManualSync(v=>v+1);}})}><RefreshCw size={16}/>{tr("Aktualisieren")}</button></div>
-    <div className="li-mail-search"><form onSubmit={e => { e.preventDefault(); if(locked||busy||!account)return; setSearch(query.trim());const {scope,...fields}=filters;const active=Object.fromEntries(Object.entries(fields).filter(([k,v])=>v&&!(k==='status'&&v==='any')));setFilterKey(query.trim()||Object.keys(active).length?JSON.stringify({...active,...(scope==='folder'?{folder:String(chosenFolder)}:{})}):''); }}><label className="li-search"><Search size={17}/><input type="search" disabled={locked||!account} aria-label={tr("Post durchsuchen")} placeholder={tr(organized ? "In dieser Liste suchen" : "In allen Mailordnern suchen")} maxLength={300} value={query} onChange={e => setQuery(e.target.value)}/></label>{!organized && <><button disabled={busy||locked}>{tr("Suchen")}</button>{(search||filterKey)&&<button type="button" disabled={locked||busy} onClick={()=>{setQuery('');setSearch('');setFilterKey('');}}>{tr('Suche beenden')}</button>}<details className="li-search-filters"><summary>{tr('Filter')}</summary><div className="li-filter-fields">
+    <div className="li-mail-tools">{account&&<InboxSync generation={manualSync} account={account.id} folder={String(chosenFolder||folder)} visible={rows.map(item=>item.reference_id)} canCreate={canCreate} apply={synced} failed={failed}/>}<h2>{activeLabel||tr(boxNames[box] || "Mailordner")}</h2><button disabled={busy || !account} onClick={() => void act(async()=>{await load();if(canCreate){await api("/inbox/accounts/"+account!.id+"/sync",{});setManualSync(v=>v+1);}})}><RefreshCw size={16}/>{tr("Aktualisieren")}</button></div>
+    <div className="li-mail-search"><form onSubmit={e => { e.preventDefault(); if(locked||busy||!account)return; setActiveLabel('');setSearch(query.trim());const {scope,...fields}=filters;const active=Object.fromEntries(Object.entries(fields).filter(([k,v])=>v&&!(k==='status'&&v==='any')));setFilterKey(query.trim()||Object.keys(active).length?JSON.stringify({...active,...(scope==='folder'?{folder:String(chosenFolder)}:{})}):''); }}><label className="li-search"><Search size={17}/><input type="search" disabled={locked||!account} aria-label={tr("Post durchsuchen")} placeholder={tr(organized ? "In dieser Liste suchen" : "In allen Mailordnern suchen")} maxLength={300} value={query} onChange={e => setQuery(e.target.value)}/></label>{!organized && <><button disabled={busy||locked}>{tr("Suchen")}</button>{(search||filterKey)&&<button type="button" disabled={locked||busy} onClick={()=>{setQuery('');setSearch('');setFilterKey('');}}>{tr('Suche beenden')}</button>}<details className="li-search-filters"><summary>{tr('Filter')}</summary><div className="li-filter-fields">
       <label>{tr('Suchbereich')}<select value={filters.scope} onChange={e=>setFilters({...filters,scope:e.target.value})}><option value="all">{tr('Alle Mailordner')}</option><option value="folder">{tr('Aktueller Mailordner')}</option></select></label>
       {(['sender','recipient'] as const).map(key=><label key={key}>{tr(key==='sender'?'Von':'An')}<input value={filters[key]} maxLength={254} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}
       {(['after_date','before_date'] as const).map(key=><label key={key}>{tr(key==='after_date'?'Ab Datum':'Vor Datum')}<input type="date" value={filters[key]} onChange={e=>setFilters({...filters,[key]:e.target.value})}/></label>)}
       <label>{tr('Lesestatus')}<select value={filters.status} onChange={e=>setFilters({...filters,status:e.target.value})}><option value="any">{tr('Alle')}</option><option value="unread">{tr('Ungelesen')}</option><option value="read">{tr('Gelesen')}</option></select></label><label className="check"><input type="checkbox" checked={filters.flagged} onChange={e=>setFilters({...filters,flagged:e.target.checked})}/>{tr('Nur markierte')}</label>
       </div></details></>}</form>
-      {!(search||filterKey)&&<label>{tr("Mailordner")}<select value={folder} disabled={busy||locked} onChange={e => setFolder(e.target.value)}>{!folders.length && <option value="INBOX">{tr("Posteingang")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}</div>
+      {!(search||filterKey||activeLabel)&&<label>{tr("Mailordner")}<select value={folder} disabled={busy||locked} onChange={e => setFolder(e.target.value)}>{!folders.length && <option value="INBOX">{tr("Posteingang")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>}</div>
+    {account&&!!(labelRows.length||preferences?.saved_searches?.some(row=>row.account_id===account.id)||search||filterKey)&&<div className="li-saved-views">{!!labelRows.length&&<label>{tr('Label')}<select disabled={busy||locked} value={activeLabel} onChange={e=>{setActiveLabel(e.target.value);setSearch('');setFilterKey('');setQuery('');}}><option value="">{tr('Alle Labels')}</option>{labelRows.map(label=><option value={label.name} key={label.name}>{label.name} · {label.count}</option>)}</select></label>}
+      {!!preferences?.saved_searches?.some(row=>row.account_id===account.id)&&<label>{tr('Gespeicherte Suche')}<select disabled={busy||locked} value="" onChange={e=>applySaved(Number(e.target.value))}><option value="" disabled>{tr('Auswählen')}</option>{preferences.saved_searches.map((saved,index)=>saved.account_id===account.id?<option value={index} key={index}>{saved.name}</option>:null)}</select></label>}
+      {(search||filterKey)&&<button disabled={busy||locked} onClick={()=>setSavingSearch(v=>!v)}>{tr('Suche speichern')}</button>}
+      {savingSearch&&<form onSubmit={e=>{e.preventDefault();void act(saveSearch);}}><label>{tr('Name der Suche')}<input required maxLength={100} disabled={busy||locked} value={searchName} onChange={e=>setSearchName(e.target.value)}/></label><button disabled={busy||locked||!searchName.trim()}>{tr('Speichern')}</button><button type="button" onClick={()=>setSavingSearch(false)}>{tr('Abbrechen')}</button></form>}
+    </div>}
     {!account && <p className="li-empty">{tr("Füge unter Konten dein Mailkonto hinzu.")}</p>}
     {account && !organized && !chosenFolder && <p className="li-notice">{tr("Diesem Bereich ist noch kein Mailordner zugeordnet. Wähle ihn unter Konten → Ordnerzuordnung.")}</p>}
     {!!rows.length && <div className="li-selection"><label className="check"><input type="checkbox" checked={allMarked} disabled={busy||locked} onChange={e => setMarked(e.target.checked ? new Set(visible.map(m => m.reference_id)) : new Set())}/>{tr("Alle geladenen auswählen")}</label>
@@ -200,17 +211,21 @@ export function InboxMail({ mailCache,images,account, box, embedded, canCreate, 
         {selected ? <><button className="li-mobile-back" onClick={() => { selection.current++; setSelected(null);onSelected?.(null); }}><ArrowLeft size={16}/>{tr("Nachrichten")}</button>
           <h2>{selected.subject || tr("Ohne Betreff")}</h2><InboxThread key={account?.id} anchor={selected} blocked={accessDenied} generation={syncRevision} mailCache={mailCache} choose={item=>void open(item)} disabled={locked||busy} showImages={showImages} cache={images}><details className="li-original" key={composing?"reply":"read"} open={!composing}><summary>{selected.sender.replace(/\s*<[^>]+>\s*$/, "")} · {tr("Original ansehen")}</summary><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
           <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await mailCache.provider(()=>api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode)); onCompose({ ...values, mode, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
+          <button disabled={busy||reading||locked||!canCreate} aria-pressed={tagging} onClick={()=>setTagging(v=>!v)}><Tag size={16}/>{tr('Labels')}</button>
           <button disabled={busy || reading} onClick={startOrganizing}><Clock size={16}/>{tr("Später / Nachfassen")}</button>
           <details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}>
             <summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary>
             <div className="li-message-menu" onClick={e=>{if((e.target as HTMLElement).closest("button"))(e.currentTarget.parentElement as HTMLDetailsElement).open=false;}}>
               {([["note","In Notes speichern"],["project","Zum Projekt hinzufügen"]] as const).map(([target,label])=><button key={target} disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target})}>{tr(label)}</button>)}
+              <button disabled={busy||reading||locked||!canCreate} onClick={()=>onMaterial("rule",selected)}>{tr('Regel aus dieser Mail')}</button>
               <button disabled={busy||reading||!canCreate} onClick={()=>onMaterial("task",selected)}>{tr("Aufgabe erstellen")}</button>
               <button disabled={busy||reading||!canCreate} onClick={()=>onMaterial("event",selected)}>{tr("Termin erstellen")}</button>
               <button disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target:"project_task"})}>{tr("Projektaufgabe erstellen")}</button>
             </div>
           </details></div>
-          {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {
+          {!!selected.labels?.length&&<div className="li-mail-labels">{selected.labels.map(name=><span key={name}>{name}<button disabled={busy||locked||!canCreate} aria-label={tr('Label entfernen')+': '+name} onClick={()=>void act(()=>labelMessage(selected.labels!.filter(value=>value!==name)))}>×</button></span>)}</div>}
+        {tagging&&<form className="li-label-add" onSubmit={e=>{e.preventDefault();if(!canCreate||locked||busy)return;if(newLabel.trim())void act(()=>labelMessage([...(selected.labels||[]),newLabel.trim()]));}}><label>{tr('Label hinzufügen')}<input autoFocus list="inbox-known-labels" maxLength={100} value={newLabel} onChange={e=>setNewLabel(e.target.value)}/></label><datalist id="inbox-known-labels">{labelRows.map(label=><option key={label.name} value={label.name}/>)}</datalist><button disabled={busy||locked||!canCreate||!newLabel.trim()}>{tr('Hinzufügen')}</button></form>}
+        {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {
             const result = await api<InboxMessage>("/inbox/messages/" + selected.reference_id, { revision: organizationRevision, snoozed_until: snooze ? new Date(snooze).toISOString() : null, followup_at: followup ? new Date(followup).toISOString() : null, wait_for_reply: waiting }, "PATCH"); update([result]); setOrganizing(false);
           }); }}><label>{tr("Bis dahin zurückstellen")}<input type="datetime-local" value={snooze} onChange={e => setSnooze(e.target.value)}/></label><label>{tr("Nachfassen am")}<input type="datetime-local" value={followup} onChange={e => setFollowup(e.target.value)}/></label><label className="check"><input type="checkbox" checked={waiting} onChange={e => setWaiting(e.target.checked)}/>{tr("Ich warte auf eine Antwort")}</label><div className="inline-actions"><button disabled={busy||locked}>{tr("Merken")}</button><button type="button" onClick={() => setOrganizing(false)}>{tr("Abbrechen")}</button></div></form>}
           {reading ? <p role="status">{tr("Nachricht wird geladen …")}</p> : <>{!!selected.external_images?.length&&!showImages&&<p className="li-mail-image-control"><button onClick={()=>setShowImages(true)}>{tr("Externe Bilder für diese Nachricht laden")}</button></p>}{!embedded ? <ContextTranslation canCreate={canCreate} source={selected.subject}><InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages} cache={images} collapseQuotes/></ContextTranslation> : <InboxMailBody html={selected.body_html} text={selected.body} images={selected.external_images || []} message={selected.reference_id} showImages={showImages} cache={images}/ >}{selected.truncated && <p className="muted">{tr("Sehr langer Nachrichtentext wurde gekürzt. Das Original bleibt im Postfach erhalten.")}</p>}

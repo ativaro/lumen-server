@@ -36,6 +36,7 @@ ROUTES = {
         "/api/inbox/preferences",
         "/api/inbox/rules",
         "/api/inbox/organized",
+        "/api/inbox/labels",
         "/api/inbox/messages/{identity}/reference",
         "/api/inbox/messages/{identity}/thread",
         "/api/inbox/messages/{identity}",

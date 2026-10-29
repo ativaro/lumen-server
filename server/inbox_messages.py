@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID, uuid5
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
@@ -113,7 +113,20 @@ class OrganizationEdit(BaseModel):
     favorite: bool | None = None
     snoozed_until: datetime | None = None
     followup_at: datetime | None = None
+    labels: list[str] | None = Field(default=None,max_length=20)
     wait_for_reply: bool | None = None
+
+    @field_validator('labels')
+    @classmethod
+    def label_names(cls,values):
+        if values is None:
+            return values
+        if any(not value.strip() or len(value)>100 or any(ord(c)<32 for c in value) for value in values):
+            raise ValueError('Ungültiges Label.')
+        names=[value.strip() for value in values]
+        if len({value.casefold() for value in names})!=len(names):
+            raise ValueError('Labels doppelt angegeben.')
+        return names
 
     @field_validator("snoozed_until", "followup_at")
     @classmethod
@@ -139,7 +152,7 @@ def message(identity: UUID, user=Depends(current_user)):
 @router.patch("/messages/{identity}")
 def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user)):
     fields = body.model_fields_set - {"revision"}
-    if not fields or any(getattr(body, key) is None for key in fields & {"favorite", "wait_for_reply"}):
+    if not fields or any(getattr(body, key) is None for key in fields & {"favorite", "wait_for_reply","labels"}):
         raise HTTPException(422, "Wähle eine gültige Nachrichtenaktion.")
     with connection(user["id"]) as db:
         row = reference(db, identity, user)
@@ -148,9 +161,9 @@ def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user))
             for key in ("favorite", "snoozed_until", "followup_at", "wait_for_reply")
         }
         changed = db.execute(
-            """UPDATE inbox_message_states SET favorite=%s,snoozed_until=%s,followup_at=%s,wait_for_reply=%s,
+            """UPDATE inbox_message_states SET favorite=%s,snoozed_until=%s,followup_at=%s,wait_for_reply=%s,metadata=metadata||%s,
                revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *""",
-            (*values.values(), identity, body.revision),
+            (*values.values(),Jsonb(dict(labels=body.labels) if "labels" in fields else {}), identity, body.revision),
         ).fetchone()
         if not changed:
             raise HTTPException(409, "Nachricht inzwischen geändert. Bitte neu laden.")
@@ -159,9 +172,12 @@ def organize(identity: UUID, body: OrganizationEdit, user=Depends(current_user))
 
 @router.get("/organized")
 def organized(
-    view: Literal["favorites", "later", "waiting"], after: UUID | None = None, user=Depends(current_user)
+    view: Literal["favorites", "later", "waiting","label"], after: UUID | None = None,label: str | None = Query(default=None,max_length=100), user=Depends(current_user)
 ):
+    if view=="label" and not label:
+        raise HTTPException(422,"Ein Label auswählen.")
     predicate = {
+        "label":"coalesce(m.metadata->'labels','[]'::jsonb) ? %s",
         "favorites": "m.favorite",
         "later": "m.snoozed_until IS NOT NULL",
         "waiting": "m.wait_for_reply",
@@ -174,7 +190,7 @@ def organized(
             + predicate
             + """
                AND (%s::uuid IS NULL OR m.id>%s) ORDER BY m.id LIMIT 201""",
-            (after, after),
+            ((label,after,after) if view=="label" else (after,after)),
         ).fetchall()
         return dict(
             items=[metadata(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None
@@ -290,3 +306,15 @@ def thread(identity: UUID, user=Depends(current_user)):
         from .inbox_sync import public as sync_public
         state=db.execute("SELECT * FROM inbox_sync_state WHERE account_id=%s",(seed["account_id"],)).fetchone()
         return dict(items=items, truncated=len(rows) > 100, coverage="complete" if sync_public(state,db)["complete"] else "known_headers")
+
+
+@router.get('/labels')
+def labels(account:UUID|None=None,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        if account:
+            owned(db,account,user)
+        rows=db.execute("""SELECT label,count(*) n FROM inbox_message_states m JOIN mail_accounts a ON a.id=m.account_id
+           CROSS JOIN LATERAL jsonb_array_elements_text(m.metadata->'labels') label
+           WHERE NOT a.revoked AND (%s::uuid IS NULL OR m.account_id=%s) GROUP BY label ORDER BY label LIMIT 201""",(account,account)).fetchall()
+        return dict(items=[dict(name=row['label'],count=row['n']) for row in rows[:200]],limited=len(rows)>200)
