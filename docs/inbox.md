@@ -7,10 +7,17 @@ zugehörigen Installationsabnahme auf einem Server verfügbar.
 
 ## Im Gespräch
 
-Auf breiten Ansichten steht Lumen rechts neben dem geöffneten Inhalt, auf Höhe
-seines Anfangs. Die Mail-Liste ist über „Nachrichten“ erreichbar. Auf schmalen
+„Mit Lumen“ öffnet das zunächst ausgeblendete Gespräch. Auf breiten Ansichten
+steht es rechts neben dem geöffneten Inhalt, auf Höhe seines Anfangs.
+Ausblenden erhält Gespräch und ungespeicherte Eingaben; der Inhalt nutzt wieder
+die volle Breite. Die Mail-Liste ist über „Nachrichten“ erreichbar. Auf schmalen
 Ansichten wechseln „Inhalt“ und „Lumen“ zwischen den beiden Flächen. Das
-aufgeklappte Aktionsmenü verschiebt nicht den gesamten Mailtext.
+aufgeklappte Aktionsmenü verschiebt weder den „Mehr“-Knopf noch den Mailtext.
+Es bietet „In Notes speichern“, „Zum Projekt hinzufügen“, „Aufgabe erstellen“,
+„Termin erstellen“ und „Projektaufgabe erstellen“ über die vorhandenen
+Weitergaben. Notes übernimmt die Mail als Kopie, das Projekt erhält einen
+privaten Link zum Original. Die Aktionen im Lumen-Gespräch beziehen sich dagegen
+auf dessen Ergebnis.
 
 Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden
 denselben Gesprächsbaustein. Gespeicherte ausgewählte Inhalte werden serverseitig

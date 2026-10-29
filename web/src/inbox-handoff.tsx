@@ -16,7 +16,7 @@ export function InboxHandoff({ message, target, analysis, close }: {message:stri
     void api<Project[]>("/inbox/projects",undefined,undefined,c.signal).then(rows=>{if(!c.signal.aborted){setProjects(rows);setProject(rows[0]?.id||"");}}).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return()=>c.abort();
   },[target]);
-  const names={note:"In Notes speichern",project:"Im Projekt verknüpfen",project_task:"Projektaufgabe erstellen",conversation:"Mit Lumen besprechen"};
+  const names={note:"In Notes speichern",project:"Zum Projekt hinzufügen",project_task:"Projektaufgabe erstellen",conversation:"Mit Lumen besprechen"};
   return <dialog className="li-handoff" ref={dialog} onCancel={e=>{if(busy)e.preventDefault();else close();}} onClose={close} aria-labelledby="li-handoff-title">
     <button disabled={busy} onClick={close}><ArrowLeft size={16}/>{tr("Zur Nachricht")}</button><h2 id="li-handoff-title">{tr(names[target])}</h2>
     {result?<><p className="li-notice">{tr(result.mode==="link"?"Der Link zur Mail ist im Projekt abgelegt.":"Die Kopie ist gespeichert. Der Rückweg zur Originalmail bleibt erhalten.")}</p><a className="button primary" href={result.url} target="_blank" rel="noopener noreferrer">{tr("Öffnen")}<ArrowUpRight size={16}/></a></>:<>

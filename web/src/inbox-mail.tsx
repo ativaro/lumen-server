@@ -24,9 +24,9 @@ type Receipt = { id: string; state: string; results: InboxMessage[]; detail: str
 const mailDate=(value:string,detail=false)=>{const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString(locale(),detail?{dateStyle:"medium",timeStyle:"short"}:{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});};
 const boxNames: Record<string, string> = { inbox: "Posteingang", favorites: "Favoriten", later: "Später", waiting: "Warten auf Antwort", archive: "Archiv", trash: "Papierkorb", spam: "Spam", sent: "Gesendet" };
 
-export function InboxMail({ account, box, embedded, canCreate, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty }: {
+export function InboxMail({ account, box, embedded, canCreate, chatOpen, closeChat, onCompose, onDetail, onBusy, onMaterial, initialReference, onSelected, onDirty }: {
   account: InboxAccount | undefined; box: string; embedded: boolean; canCreate: boolean;
-  initialReference?: string | null; onSelected?:(id:string|null)=>void; onDirty:(value:boolean)=>void;
+  initialReference?: string | null; onSelected?:(id:string|null)=>void; onDirty:(value:boolean)=>void; chatOpen:boolean; closeChat:()=>void;
   onCompose: (intent: ComposeIntent) => void; onDetail: (value: boolean) => void; onBusy: (value: boolean) => void;
   onMaterial: (kind: "task" | "event", message: InboxMessage) => void;
 }) {
@@ -40,6 +40,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
   const [attachment,setAttachment]=useState<{id:number;name:string}|null>(null);
   const [handoff,setHandoff]=useState<{target:InboxHandoffTarget;analysis?:string}|null>(null);
   const [chatPane,setChatPane]=useState("Inhalt"),[chatDirty,setChatDirty]=useState(false);
+  useEffect(()=>{if(chatOpen)setChatPane("Lumen");},[chatOpen]);
   useEffect(()=>{onDirty(chatDirty);return()=>onDirty(false);},[chatDirty,onDirty]);
   const folderAccount=useRef<string|null>(null);
   const initialHandled=useRef<string|null>(null);
@@ -139,8 +140,8 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
       <button disabled={busy || !account?.preferences.trash_folder} onClick={() => void act(() => change("move", selectedItems, account?.preferences.trash_folder || undefined))}><Trash2 size={16}/>{tr("Papierkorb")}</button></>}
     </div>}
     {chooser && <div className="li-notice"><label>{tr("Zielordner")}<select value={target} onChange={e => setTarget(e.target.value)}><option value="">{tr("Ordner wählen")}</option>{folders.map(f => <option value={f.id} key={f.id}>{f.name}</option>)}</select></label><button disabled={busy || !target || !marked.size} onClick={() => void act(() => change("move", selectedItems, target))}>{tr("Auswahl verschieben")}</button></div>}
-    <div className="inbox-columns li-mail-columns" data-reading={!!selected} data-pane={chatPane}>
-      {selected&&<div className="li-chat-pane-switch" aria-label={tr("Inhaltsansicht")}><button aria-pressed={chatPane==="Inhalt"} onClick={()=>setChatPane("Inhalt")}>{tr("Inhalt")}</button><button aria-pressed={chatPane==="Lumen"} onClick={()=>setChatPane("Lumen")}>Lumen</button></div>}
+    <div className="inbox-columns li-mail-columns" data-reading={!!selected} data-pane={chatOpen?chatPane:"Inhalt"} data-chat-open={chatOpen}>
+      {selected&&chatOpen&&<div className="li-chat-pane-switch" aria-label={tr("Inhaltsansicht")}><button aria-pressed={chatPane==="Inhalt"} onClick={()=>setChatPane("Inhalt")}>{tr("Inhalt")}</button><button aria-pressed={chatPane==="Lumen"} onClick={()=>setChatPane("Lumen")}>Lumen</button></div>}
       <section className="panel inbox-list" aria-label={tr("Nachrichtenliste")}>
         {busy && <p role="status">{tr("Postfach wird aktualisiert …")}</p>}
         {visible.map(m => <div className={"li-message-row" + (m.reference_id === selected?.reference_id ? " active" : "")} key={m.reference_id}>
@@ -156,7 +157,15 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
           <h2>{selected.subject || tr("Ohne Betreff")}</h2><dl className="li-mail-meta"><dt>{tr("Von")}</dt><dd>{selected.sender}</dd><dt>{tr("An")}</dt><dd>{selected.to}</dd>{selected.cc && <><dt>CC</dt><dd>{selected.cc}</dd></>}<dt>{tr("Datum")}</dt><dd>{mailDate(selected.sent,true)}</dd></dl>
           <div className="li-message-actions">{([["reply", "Antworten", Reply], ["reply_all", "Allen antworten", ReplyAll], ["forward", "Weiterleiten", Forward]] as const).map(([mode, label, Icon]) => <button key={mode} disabled={busy || reading || !canCreate} onClick={() => void act(async () => { const values = await api("/inbox/messages/" + selected.reference_id + "/compose?mode=" + mode); onCompose({ ...values, token: crypto.randomUUID() }); })}><Icon size={16}/>{tr(label)}</button>)}
           <button disabled={busy || reading} onClick={startOrganizing}><Clock size={16}/>{tr("Später / Nachfassen")}</button>
-          <details><summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary><button onClick={() => onMaterial("task", selected)}>{tr("Aufgabe daraus erstellen")}</button><button onClick={() => onMaterial("event", selected)}>{tr("Termin daraus erstellen")}</button>{([["project_task","Projektaufgabe erstellen"]] as const).map(([target,label])=><button key={target} disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target})}>{tr(label)}</button>)}</details></div>
+          <details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}>
+            <summary><MoreHorizontal size={16}/>{tr("Mehr")}</summary>
+            <div className="li-message-menu" onClick={e=>{if((e.target as HTMLElement).closest("button"))(e.currentTarget.parentElement as HTMLDetailsElement).open=false;}}>
+              {([["note","In Notes speichern"],["project","Zum Projekt hinzufügen"]] as const).map(([target,label])=><button key={target} disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target})}>{tr(label)}</button>)}
+              <button disabled={busy||reading||!canCreate} onClick={()=>onMaterial("task",selected)}>{tr("Aufgabe erstellen")}</button>
+              <button disabled={busy||reading||!canCreate} onClick={()=>onMaterial("event",selected)}>{tr("Termin erstellen")}</button>
+              <button disabled={busy||reading||!canCreate} onClick={()=>setHandoff({target:"project_task"})}>{tr("Projektaufgabe erstellen")}</button>
+            </div>
+          </details></div>
           {organizing && <form className="li-notice" onSubmit={e => { e.preventDefault(); void act(async () => {
             const result = await api<InboxMessage>("/inbox/messages/" + selected.reference_id, { revision: selected.reference_revision, snoozed_until: snooze ? new Date(snooze).toISOString() : null, followup_at: followup ? new Date(followup).toISOString() : null, wait_for_reply: waiting }, "PATCH"); update([result]); setOrganizing(false);
           }); }}><label>{tr("Bis dahin zurückstellen")}<input type="datetime-local" value={snooze} onChange={e => setSnooze(e.target.value)}/></label><label>{tr("Nachfassen am")}<input type="datetime-local" value={followup} onChange={e => setFollowup(e.target.value)}/></label><label className="check"><input type="checkbox" checked={waiting} onChange={e => setWaiting(e.target.checked)}/>{tr("Ich warte auf eine Antwort")}</label><div className="inline-actions"><button disabled={busy||chatDirty}>{tr("Merken")}</button><button type="button" onClick={() => setOrganizing(false)}>{tr("Abbrechen")}</button></div></form>}
@@ -166,7 +175,7 @@ export function InboxMail({ account, box, embedded, canCreate, onCompose, onDeta
 </>}
         </> : <div className="li-empty"><MailOpen size={28}/><h3>{tr("Deine Post im Blick")}</h3><p>{tr("Wähle eine Nachricht. Antworten, Anhänge und nächste Schritte bleiben hier zusammen.")}</p></div>}
       </fieldset>
-      {selected&&!reading&&<InboxChat key={selected.reference_id} scope={{area:"mail",resource:selected.reference_id,title:selected.subject}} message={selected} canCreate={canCreate} onDirty={setChatDirty}/>}
+      {selected&&!reading&&<InboxChat key={selected.reference_id} scope={{area:"mail",resource:selected.reference_id,title:selected.subject}} message={selected} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty}/>}
     </div>
     {attachment&&selected&&<InboxAttachment message={selected.reference_id} part={attachment.id} name={attachment.name} close={()=>setAttachment(null)}/>}
     {handoff&&selected&&<InboxHandoff key={selected.reference_id+handoff.target+(handoff.analysis||"")} message={selected.reference_id} target={handoff.target} analysis={handoff.analysis} close={()=>setHandoff(null)}/>}

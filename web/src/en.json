@@ -4790,7 +4790,6 @@
   "Anhänge der Originalmail": "Attachments from the original email",
   "Anhänge hinzufügen": "Add attachments",
   "Anhänge noch nicht übertragen": "attachments not transferred yet",
-  "Aufgabe daraus erstellen": "Create a task from this",
   "Ausführung unklar. Postfach neu laden. Die Aktion wird nicht automatisch wiederholt.": "Action uncertain. Reload your mailbox. The action will not be repeated automatically.",
   "Ausgeblendete Kalender": "Hidden calendars",
   "Auswahl aktualisiert.": "Selection updated.",
@@ -4952,7 +4951,7 @@
   "Teilnehmende (ohne Einladungsversand)": "Attendees (no invitations sent)",
   "Teilnehmende werden im Termin vermerkt. Es werden keine Einladungsmails automatisch versendet.": "Attendees are recorded in the event. No invitation emails are sent automatically.",
   "Telefon": "Phone",
-  "Termin daraus erstellen": "Create an event from this",
+  "Termin erstellen": "Create event",
   "Termin gelöscht.": "Event deleted.",
   "Termin gespeichert.": "Event saved.",
   "Termin hinzufügen": "Add event",
@@ -5367,5 +5366,7 @@
   "Google-Einrichtung öffnen": "Open Google setup",
   "Microsoft-Einrichtung öffnen": "Open Microsoft setup",
   "Anmeldung erneut prüfen": "Check sign-in again",
-  "Diese Nachricht konnte nicht dargestellt werden.": "This message could not be displayed."
+  "Diese Nachricht konnte nicht dargestellt werden.": "This message could not be displayed.",
+  "Lumen ausblenden": "Hide Lumen",
+  "Mit Lumen": "With Lumen"
 }

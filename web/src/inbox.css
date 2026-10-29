@@ -92,7 +92,7 @@
 .inbox-app .li-icon{border:0;background:transparent;padding:4px;min-width:32px}
 .li-mail-meta{display:grid;grid-template-columns:60px minmax(0,1fr);gap:8px 12px;font-size:14px;color:var(--muted);margin:0 0 24px;max-width:78ch}.li-mail-meta dd{margin:0;overflow-wrap:anywhere}.li-mail-meta dt{font-weight:500}
 .li-message-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:16px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:24px}.li-message-actions button{font-size:12px}
-.li-message-actions summary{display:flex;gap:6px;align-items:center;cursor:pointer;padding:8px}.li-message-actions details[open]{flex-basis:100%}
+.li-message-actions summary{display:flex;gap:6px;align-items:center;cursor:pointer;padding:8px}
 .li-attachments{border-top:1px solid var(--line);margin-top:32px;padding-top:24px}.li-attachments a{display:flex;align-items:center;gap:8px;margin:8px 0;overflow-wrap:anywhere}.li-attachments small{margin-left:auto;color:var(--muted)}
 .li-draft-row{display:flex;width:100%;align-items:center;text-align:left;gap:16px!important;border:0!important;border-radius:0!important;background:transparent!important;border-bottom:1px solid var(--line)!important;padding:20px 0!important}
 .li-draft-row>span:first-of-type{flex:1;display:grid;gap:6px}.li-draft-row small,.li-draft-row>span:last-child{font-size:12px;color:var(--muted)}.li-draft-row strong{font-weight:500}
@@ -113,7 +113,7 @@
 .li-handoff.li-attachment-reader{width:min(1200px,100%)}
 
 .li-mailbox-select{display:none!important}
-.mobile-app .inbox-app>.li-header{display:none}
+.mobile-app .inbox-app>.li-header{display:flex;justify-content:flex-end}.mobile-app .inbox-app>.li-header>h1,.mobile-app .inbox-app>.li-header>.lumen-app-icon{display:none}
 @media(max-width:600px){.li-mailboxes>button{display:none}.li-mailbox-select{display:grid!important}.li-mailboxes>label{flex:1 1 140px;max-width:calc(50% - 4px)}.mobile-app .li-shell{min-height:0}}
 /* Progressive disclosure keeps connection setup focused on address and sign-in. */
 .li-connect{max-width:560px}.li-connect-details{margin:24px 0;border-top:1px solid var(--line);padding-top:16px}.li-connect-details>summary{cursor:pointer;min-height:38px;align-content:center;color:var(--muted);margin-bottom:12px}.li-connect-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -122,16 +122,21 @@
 
 /* Content and its conversation share one view; the message list stays one click away. */
 .li-with-chat{display:grid;grid-template-columns:minmax(0,1fr) minmax(320px,380px);gap:24px;align-items:start}
+.li-with-chat[data-chat-open=false]{display:block}
+.li-header>.li-chat-toggle{margin-inline-start:auto}
 .li-area-content{min-width:0;border:0;margin:0;padding:0}
 .inbox-app .li-mail-columns[data-reading=true]{grid-template-columns:minmax(0,1fr) minmax(320px,380px)}
+.inbox-app .li-mail-columns[data-reading=true][data-chat-open=false]{grid-template-columns:minmax(0,1fr)}
 .inbox-app .li-mail-columns[data-reading=true]>.inbox-list{display:none}
 .inbox-app .li-mail-columns[data-reading=true]>.inbox-reading{min-width:0}
 .inbox-app .li-mail-columns[data-reading=true] .li-mobile-back{display:inline-flex;margin-bottom:24px}
 .li-chat{min-width:0;display:flex;flex-direction:column;gap:16px;border-left:1px solid var(--line);padding:0 0 0 24px;position:sticky;top:24px}
+.li-chat[hidden]{display:none}
 .li-mail-columns>.li-chat{padding:24px}
 .li-chat>header,.li-chat>header h2,.li-chat-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0}
 .li-chat>header h2{justify-content:flex-start;font-size:18px}
-.li-chat>header>button,.li-chat-editor-heading>button{border:0;background:transparent;padding:8px}
+.li-chat-editor-heading>button{border:0;background:transparent;padding:8px}
+.li-chat-header-actions{display:flex;gap:4px}.li-chat-header-actions>button{padding:8px;border:0;background:transparent}
 .li-chat-context{font-size:12px;color:var(--muted);padding-bottom:16px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;margin:0}
 .li-chat-turns{display:grid;gap:16px;max-height:520px;overflow:auto;scrollbar-gutter:stable}
 .li-chat .conversation-message-row{margin:0;max-width:100%;width:100%;gap:8px}
@@ -150,9 +155,9 @@
 .li-chat-editor fieldset{border:0;margin:0;padding:0;display:grid;gap:12px;min-width:0}
 .li-chat-editor small{font-size:12px;color:var(--muted)}
 .li-chat-pane-switch{display:none}
-.li-message-actions>details{position:relative}.li-message-actions>details[open]{flex-basis:auto}
-.li-message-actions>details[open]>button{display:flex;width:100%;margin:4px 0}
-@media(min-width:1001px){.li-message-actions>details[open]{background:var(--window);border:1px solid var(--line);border-radius:var(--radius);padding:8px;position:absolute;right:0;top:0;z-index:3;min-width:230px;max-width:100%}.li-message-actions{position:relative}}
+.li-message-actions>details{position:relative;margin-inline-start:auto}
+.li-message-menu{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:3;width:240px;max-width:calc(100vw - 48px);padding:8px;background:var(--window);border:1px solid var(--line);border-radius:var(--radius)}
+.li-message-menu>button{display:flex;justify-content:flex-start;text-align:start;width:100%;margin:4px 0;white-space:normal}
 @media(max-width:1000px){
  .li-with-chat{display:block}.li-chat{position:static;border-left:0;padding:0}
  .li-chat-pane-switch{display:flex;gap:8px;margin-bottom:16px;grid-column:1/-1}

@@ -16,7 +16,7 @@ type Saved = {url:string;message:string;task?:string;target?:"note"|"project";op
 type Analysis = {id:string;purpose:string;state:string;result:string|null};
 const terminal = (task:Task|null) => !task || ["completed","failed","cancelled","interrupted"].includes(task.state);
 
-export function InboxChat({scope,canCreate,message,onDirty}:{scope:InboxScope;canCreate:boolean;message?:InboxMessage;onDirty:(dirty:boolean)=>void}) {
+export function InboxChat({scope,canCreate,message,onDirty,visible,close}:{scope:InboxScope;canCreate:boolean;message?:InboxMessage;onDirty:(dirty:boolean)=>void;visible:boolean;close:()=>void}) {
   const [task,setTask]=useState<Task|null>(null),[prompt,setPrompt]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState("");
   const [panel,setPanel]=useState<"note"|"project"|"tool"|"reply"|null>(null),[title,setTitle]=useState(""),[body,setBody]=useState("");
   const [projects,setProjects]=useState<Project[]>([]),[project,setProject]=useState(""),[tools,setTools]=useState<Tool[]>([]),[tool,setTool]=useState("");
@@ -69,8 +69,8 @@ export function InboxChat({scope,canCreate,message,onDirty}:{scope:InboxScope;ca
     const value=await api<MailDraft>("/inbox/drafts"+(draft.revision?"/"+draft.id:""),{id:draft.id,revision:draft.revision,account_id:draft.account_id,recipients:draft.recipients,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body,source_id:message?.reference_id},draft.revision?"PUT":"POST");setDraft(value);setConfirmSend(true);
   }
   const disabled=busy||loading||!canCreate;
-  return <aside className="li-chat" aria-label={tr("Lumen zum geöffneten Inhalt")}>
-    <header><h2><LumenHalo active={active}/>Lumen</h2><button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} onClick={()=>setSteps(v=>!v)}><ListTree size={17}/></button></header>
+  return <aside id="inbox-lumen-chat" className="li-chat" hidden={!visible} aria-label={tr("Lumen zum geöffneten Inhalt")}>
+    <header><h2><LumenHalo active={active}/>Lumen</h2><div className="li-chat-header-actions"><button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} onClick={()=>setSteps(v=>!v)}><ListTree size={17}/></button><button aria-label={tr("Lumen ausblenden")} onClick={close}><X size={17}/></button></div></header>
     <p className="li-chat-context">{tr("Zu")} {scope.title||tr(({mail:"Post",calendar:"Kalender",tasks:"Aufgaben",contacts:"Kontakte",rules:"Regeln",accounts:"Konten",preferences:"Einstellungen"} as Record<string,string>)[scope.area])}</p>
     <div className="li-chat-turns" aria-busy={loading}>
       {task?<><ConversationHistory task={task} dialog/><ConversationMessages task={task}/></>:<p className="muted" role="status">{tr(loading?"Gespräch wird geladen …":"Frag Lumen oder sag, was es mit diesem Inhalt tun soll.")}</p>}
