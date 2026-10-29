@@ -163,3 +163,17 @@ def test_external_images_use_the_existing_public_dns_transport_and_current_accou
     assert foreign.get(path).status_code == 404
     owner.delete("/api/inbox/accounts/" + cfg["id"])
     assert owner.get(path).status_code == 404 and len(calls) == 1
+
+
+def test_templates_are_private_revisioned_bounded_and_do_not_enable_ai():
+    owner,_=account()
+    other,_=account()
+    old=owner.get('/api/inbox/preferences').json()
+    template=dict(name='Rückfrage',body='Hallo,\n\nbitte sende mir die Unterlagen.\n\nDanke!')
+    changed=owner.put('/api/inbox/preferences',json={**old,'templates':[template]})
+    assert changed.status_code==200 and changed.json()['templates']==[template]
+    assert changed.json()['auto_analyze'] is False
+    assert other.get('/api/inbox/preferences').json()['templates']==[]
+    assert owner.put('/api/inbox/preferences',json={**old,'templates':[]}).status_code==409
+    for invalid in ([template]*31,[dict(name='',body='text')],[dict(name='ok',body='bad\0')]):
+        assert owner.put('/api/inbox/preferences',json={**changed.json(),'templates':invalid}).status_code==422

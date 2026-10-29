@@ -40,9 +40,23 @@ class Contact(BaseModel):
         return value.strip()
 
 
+class MailTemplate(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    name: str=Field(min_length=1,max_length=100)
+    body: str=Field(min_length=1,max_length=6000)
+
+    @field_validator("name","body")
+    @classmethod
+    def clean(cls,value):
+        if "\0" in value or not value.strip():
+            raise ValueError("Ungültige Vorlage.")
+        return value
+
+
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(default=0, ge=0)
+    templates: list[MailTemplate]=Field(default_factory=list,max_length=30)
     notify_mail: bool = False
     notify_calendar: bool = False
     notify_followup: bool = False

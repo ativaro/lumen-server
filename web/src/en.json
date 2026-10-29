@@ -5434,5 +5434,14 @@
   "Vor Datum": "Before date",
   "Lesestatus": "Read status",
   "Nur markierte": "Starred only",
-  "Die Suche umfasst die ersten 200 Ordner.": "Search covers the first 200 folders."
+  "Die Suche umfasst die ersten 200 Ordner.": "Search covers the first 200 folders.",
+  "Textvorlagen": "Text templates",
+  "Text einfügen": "Insert text",
+  "Signatur einfügen": "Insert signature",
+  "Vorlage einfügen": "Insert template",
+  "Vorlagen unter Einstellungen verwalten.": "Manage templates in Settings.",
+  "Vorlage hinzufügen": "Add template",
+  "Vorlage entfernen": "Remove template",
+  "Beim Schreiben an der Einfügestelle verwenden. Signaturen verwaltest du je Mailkonto.": "Insert at the cursor when writing. Manage signatures for each mail account.",
+  "Suche beenden": "Close search"
 }

@@ -14,7 +14,7 @@ document.body.style.margin='0';document.getElementById('root').style.maxWidth=wi
 document.body.classList.add('panorama');
 if(params.has('mobile'))document.body.classList.add('mobile-app');
 const message={reference_id:id,reference_revision:1,account_id:account,folder:'INBOX',uid:1,validity:'1',subject:'Freigabe für das Empfangsmöbel',sender:'Lea Muster <lea@nordlicht.example>',to:'alex@example.test',sent:'2026-10-29T09:00:00Z',body:'Hallo Alex,\n\nanbei die überarbeitete Offerte. Bitte prüfe Variante A bis Freitag. Für Rückfragen habe ich morgen um 14 Uhr Zeit.\n\nHerzliche Grüße\nLea',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,unread:false,attachments:[],external_images:[]};
-const accounts=[{id:account,title:'Privat',address:'alex@example.test',preferences:{archive_folder:'Archive',trash_folder:'Trash',sent_folder:'Sent',signature:''}}];
+const accounts=[{id:account,title:'Privat',address:'alex@example.test',preferences:{archive_folder:'Archive',trash_folder:'Trash',sent_folder:'Sent',signature:params.has('templates')?'Alex\nNordlicht':''}}];
 const driveFolder='87041eae-a659-44e6-a7f4-8ff972ff5319';
 const driveFiles=[{id:'1b01bc5c-5763-4fbb-9c63-85816992c472',name:'Offerte.pdf',size:24000,revision:1,version:1,folder_id:null},{id:'b94d7f0a-dab2-49dd-b077-eae4a335d812',name:'Massplan.png',size:35000,revision:1,version:1,folder_id:driveFolder}];
 const delay=Math.max(0,Math.min(2000,Number(params.get('delay'))||0));
@@ -37,6 +37,7 @@ if(params.has('deny-sync')){const reconnect=document.createElement('button');rec
 const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
+let preferences={revision:1,templates:params.has('templates')?[{name:'Rückfrage',body:'Bitte sende mir die Unterlagen.'}]:[],default_account:account,poll_minutes:0,load_images:true,week_start:'monday',quiet_start:'22:00',quiet_end:'08:00',quiet_enabled:true,timezone:'Europe/Zurich',notify_mail:false,notify_calendar:false,notify_followup:false,auto_analyze:false};
 window.fetch=async(url,options={})=>{
  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
  const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):null;
@@ -47,7 +48,7 @@ window.fetch=async(url,options={})=>{
  if(params.has('deny-sync')&&!sessionRecovered&&path.endsWith('/sync')&&method==='GET'&&++syncCalls>1)return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
  if(path.endsWith('/sync'))return response({revision:liveRevision,folders_total:2,folders_done:2,complete:true,limited:false,error:'',messages:params.has('live')?messages.filter(m=>m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).map(({body,body_html,...row})=>row):[],gone:[],validity:'1'});
  if(path==='/api/inbox/accounts')return response(accounts);
- if(path==='/api/inbox/preferences')return response({revision:1,default_account:account,poll_minutes:0,load_images:true,week_start:'monday',quiet_start:'22:00',quiet_end:'08:00',timezone:'Europe/Zurich',notify_mail:false,notify_followup:false,push_mail:false,push_followup:false,auto_analyze:false});
+ if(path==='/api/inbox/preferences'){if(method==='PUT')preferences={...body,revision:preferences.revision+1};return response(preferences);}
  if(path.endsWith('/folders'))return response({folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'}]});
  if(path===`/api/inbox/accounts/${account}/search`){const q=new URL(url,location.origin).searchParams;const list=messages.filter(m=>(!q.get('folder')||m.folder===q.get('folder'))&&(!q.get('query')||(m.subject+' '+m.body).toLowerCase().includes(q.get('query').toLowerCase()))&&(!q.get('sender')||m.sender.includes(q.get('sender')))&&(!q.get('recipient')||m.to.includes(q.get('recipient')))&&(!q.get('status')||q.get('status')==='any'||m.unread===(q.get('status')==='unread'))&&(!q.get('flagged')||m.favorite));return response({messages:list.map(({body,body_html,...row})=>row),next:null,folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'}]});}
  if(path===`/api/inbox/accounts/${account}/messages`){const before=Number(new URL(url,location.origin).searchParams.get('before'))||1001;const list=messages.filter(m=>m.uid<before&&m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).sort((a,b)=>b.uid-a.uid);return response({...((new URL(url,location.origin).searchParams.has('include_folders'))?{folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'}]}:{}),messages:list.slice(0,30).map(({body,body_html,...row})=>row),before:list.length>30?list[29].uid:null});}
