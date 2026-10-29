@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import {detectedProvider,providerServers} from '../src/inbox-provider-settings.ts';
+assert.equal(detectedProvider(' Example@Bluewin.CH '),'bluewin');
+assert.equal(detectedProvider('x@bluewin.ch.evil.invalid'),'');
+assert.equal(detectedProvider('x@@bluewin.ch'),'');
+assert.equal(detectedProvider('x@icloud.com'),'icloud');assert.equal(detectedProvider('x@ik.me'),'infomaniak');
+assert.equal(detectedProvider('x@outlook.com'),'microsoft');assert.equal(detectedProvider('x@my-company.ch'),'');
+assert.deepEqual(providerServers('bluewin').map(s=>[s.host,s.port,s.tls]),[['imaps.bluewin.ch',993,'ssl'],['smtpauths.bluewin.ch',465,'ssl']]);
+assert.deepEqual(providerServers('microsoft'),[]);assert.deepEqual(providerServers('custom'),[]);
+assert(providerServers('icloud').every(s=>s.port!==25));
+console.log('PASS: exact-domain detection, no suffix guessing, provider TLS settings, no password fallback for Microsoft');

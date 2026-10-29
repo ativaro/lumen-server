@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, AtSign, CalendarDays, Plus, RefreshCw, Settings2 } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
+import { InboxConnect } from "./inbox-connect";
 import { InboxOAuth } from "./inbox-oauth";
 
 export type AccountOptions = { sender_name?: string; signature?: string; archive_folder?: string | null; trash_folder?: string | null; sent_folder?: string | null; drafts_folder?: string | null; spam_folder?: string | null };
@@ -18,27 +19,27 @@ export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty }: 
   const [removing, setRemoving] = useState<{ kind: "mail" | "calendar"; id: string; title: string } | null>(null);
   const [targetProtocol, setTargetProtocol] = useState("imap");
   useEffect(() => { onDirty(pane === "mail" || pane === "caldav"); return () => onDirty(false); }, [pane, onDirty]);
-  async function connected() { await refresh(); await load(); close(); setNotice(tr("Konto verbunden.")); }
+  async function connected(notice?:string) { await refresh(); await load(); close(); setNotice(notice||tr("Konto verbunden.")); }
   async function load() { const [t, c] = await Promise.all([api<Target[]>("/inbox/targets"), api<CalendarAccount[]>("/calendar/accounts")]); setTargets(t); setCalendars(c); }
   async function run(fn: () => Promise<void>) { if (busy) return; setBusy(true); setError(""); setNotice(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
   useEffect(() => { void run(load); }, []);
   async function edit(a: InboxAccount) { const details = await api<InboxAccount & { username: string }>("/inbox/accounts/" + a.id + "/settings"); setForm({ ...empty(), ...details, username: details.username }); setFolders([]); setPane("mail"); }
   async function editCalendar(c: CalendarAccount) { const details=await api<CalendarAccount & {username:string}>("/calendar/accounts/"+c.id+"/settings");setForm({...empty(),...details});setPane("caldav"); }
-  function begin(kind: "mail" | "caldav") { setForm(empty()); setFolders([]); setPane(kind); setError(""); }
+  function begin(kind: "caldav") { setForm(empty()); setFolders([]); setPane(kind); setError(""); }
   function close() { setPane(null); setForm(empty()); setRemoving(null); }
   const back = <button disabled={busy} onClick={close}><ArrowLeft size={16} />{tr("Zur Kontenübersicht")}</button>;
   return <section>{error && <p className="error" role="alert">{error}</p>}{notice && <p className="li-notice" role="status">{notice}</p>}
-    {pane === "choose" ? <section className="li-editor">{back}<h2>{tr("Konto hinzufügen")}</h2><p className="muted">{tr("Wähle, was du verbinden möchtest. Vorhandene Daten bleiben beim Anbieter.")}</p><InboxOAuth onConnected={connected} admin={admin} /><div className="inline-actions"><button className="secondary" onClick={() => begin("mail")}><AtSign size={18} />{tr("E-Mail · IMAP und SMTP")}</button><button className="secondary" onClick={() => begin("caldav")}><CalendarDays size={18} />{tr("Kalender · CalDAV")}</button></div></section>
+    {pane === "choose" ? <section className="li-editor">{back}<h2>{tr("E-Mail verbinden")}</h2><InboxConnect admin={admin} canCreate={canCreate} targets={targets} onConnected={connected} onDirty={onDirty}/><details className="li-connect-details"><summary>{tr("Kalender verbinden")}</summary><button className="secondary" onClick={()=>begin("caldav")}><CalendarDays size={18}/>{tr("Kalender · CalDAV")}</button></details></section>
     : pane === "mail" || pane === "caldav" ? <section className="li-editor">{back}<h2>{tr(pane === "caldav" ? form.revision?"Kalenderkonto verwalten":"Kalenderkonto verbinden" : form.revision ? "Mailkonto verwalten" : "Mailkonto verbinden")}</h2>
-      <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void run(async () => {
+      <form onSubmit={e => { e.preventDefault(); void run(async () => {
         if (pane === "caldav" && form.revision) await api("/calendar/accounts/"+form.id+"/settings",{revision:form.revision,title:form.title,target_id:form.target_id,path:form.path,username:form.username,...(form.password?{password:form.password}:{})},"PATCH");
         else if (pane === "caldav") await api("/calendar/accounts", { id: form.id, title: form.title, target_id: form.target_id, path: form.path, username: form.username, password: form.password, store_credentials: true });
         else if (form.revision) await api("/inbox/accounts/" + form.id + "/settings", { revision: form.revision, title: form.title, preferences: form.preferences, ...(!form.auth_provider ? {username: form.username, imap_target: form.imap_target, smtp_target: form.smtp_target, ...(form.password ? { password: form.password } : {})} : {}) }, "PATCH");
-        else await api("/inbox/accounts", { id: form.id, title: form.title, address: form.address, username: form.username, password: form.password, imap_target: form.imap_target, smtp_target: form.smtp_target, preferences: form.preferences, store_credentials: data.get("store_credentials") === "on" });
         await refresh(); await load(); close(); setNotice(tr("Konto gespeichert."));
       }); }}><fieldset disabled={busy || !canCreate}>
         <label>{tr("Kontoname")}<input required maxLength={100} value={form.title} onChange={e => setForm({ ...form, title: e.target.value })} /></label>
         {pane === "mail" && <label>{tr("E-Mail-Adresse")}<input type="email" required readOnly={!!form.revision} maxLength={254} value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} /></label>}
+        <details className="li-connect-details" open={pane==="caldav" ? true : undefined}><summary>{tr("Verbindungseinstellungen")}</summary>
         {!form.auth_provider && (pane === "mail" ? ["imap", "smtp"] : ["caldav"]).map(protocol => <label key={protocol}>{protocol.toUpperCase()}<select required value={pane === "caldav" ? form.target_id : form[protocol === "imap" ? "imap_target" : "smtp_target"]} onChange={e => setForm({ ...form, [pane === "caldav" ? "target_id" : protocol + "_target"]: e.target.value })}><option value="">{tr("Freigegebenen Server wählen")}</option>{targets.filter(t => t.protocol === protocol).map(t => <option key={t.id} value={t.id}>{t.host}:{t.port} · {t.tls.toUpperCase()}</option>)}</select></label>)}
         {pane === "caldav" && <label>{tr("Kalenderpfad")}<input required maxLength={2000} value={form.path} onChange={e => setForm({ ...form, path: e.target.value })} /></label>}
         {!form.auth_provider && <><label>{tr("Benutzername")}<input required maxLength={300} autoComplete="username" value={form.username} onChange={e => setForm({ ...form, username: e.target.value })} /></label>
@@ -46,10 +47,11 @@ export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty }: 
         {form.revision > 0 && <p className="muted">{tr("Leer lassen, um das gespeicherte Passwort beizubehalten. Bei einem anderen Server oder Benutzernamen das Passwort neu eingeben.")}</p>}
         </>}
         {form.auth_provider && <p className="muted">{tr("Die Anmeldung und Mailserver werden vom Anbieter verwaltet.")}</p>}
-        {pane === "mail" && <div className="li-form-section"><h3>{tr("Absender und Signatur")}</h3><label>{tr("Absendername")}<input maxLength={200} value={form.preferences.sender_name || ""} onChange={e => setForm({ ...form, preferences: { ...form.preferences, sender_name: e.target.value } })} /></label><label>{tr("Signatur")}<textarea rows={4} maxLength={10000} value={form.preferences.signature || ""} onChange={e => setForm({ ...form, preferences: { ...form.preferences, signature: e.target.value } })} /></label>
+        </details>
+        {pane === "mail" && <details className="li-connect-details"><summary>{tr("Absender, Signatur und Mailordner")}</summary><div className="li-form-section"><label>{tr("Absendername")}<input maxLength={200} value={form.preferences.sender_name || ""} onChange={e => setForm({ ...form, preferences: { ...form.preferences, sender_name: e.target.value } })} /></label><label>{tr("Signatur")}<textarea rows={4} maxLength={10000} value={form.preferences.signature || ""} onChange={e => setForm({ ...form, preferences: { ...form.preferences, signature: e.target.value } })} /></label>
           {form.revision > 0 && <><h3>{tr("Mailordner")}</h3><button type="button" disabled={busy} onClick={() => void run(async () => { const result = await api<{ folders: { id: string; name: string }[] }>("/inbox/accounts/" + form.id + "/folders"); setFolders(result.folders); })}>{tr("Ordner vom Mailserver laden")}</button>
             {(["archive_folder", "trash_folder", "sent_folder", "drafts_folder", "spam_folder"] as const).map((key, i) => <label key={key}>{tr(["Archiv", "Papierkorb", "Gesendet", "Entwürfe", "Spam"][i])}<select value={form.preferences[key] || ""} onChange={e => setForm({ ...form, preferences: { ...form.preferences, [key]: e.target.value || null } })}><option value="">{tr("Nicht zugeordnet")}</option>{!folders.some(f => f.id === form.preferences[key]) && form.preferences[key] && <option value={form.preferences[key]!}>{tr("Gespeicherter Ordner")}</option>}{folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}</select></label>)}</>}
-        </div>}
+        </div></details>}
         {!form.revision && <label className="check"><input type="checkbox" name="store_credentials" required />{tr("Zugang dauerhaft auf diesem Server speichern.")}</label>}
         <p className="muted">{tr("Zugangsdaten werden mit dem separaten Serverschlüssel verschlüsselt gespeichert. Der Serverbetreiber kann sie entschlüsseln.")}</p>
         {!targets.length && <p className="li-notice">{tr("Erlaube zuerst den Mail- oder CalDAV-Server über die Administration in der Kontenübersicht.")}</p>}

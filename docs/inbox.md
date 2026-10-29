@@ -5,6 +5,39 @@ Kontakte, Regeln, Konten und Einstellungen. Desktop und Mobile verwenden dieselb
 Serverdaten und Fachfunktionen. Änderungen in dieser Quelle sind erst nach der
 zugehörigen Installationsabnahme auf einem Server verfügbar.
 
+## Mailkonto einrichten
+
+Unter Konten → Konto hinzufügen beginnt die Einrichtung mit der E-Mail-Adresse.
+Bluewin, Infomaniak, iCloud und Gmail haben dokumentierte TLS-Vorgaben; bekannte
+Adressdomains werden erkannt. Für eigene Domains lässt sich der Anbieter wählen.
+Kontoname und Benutzername entsprechen zunächst der Adresse. Abweichende Angaben
+und eigene Serverports stehen unter Weitere Einstellungen. Bei einem anderen
+Anbieter können Administratoren die Server direkt im selben Ablauf angeben;
+Nichtadministratoren verwenden ausschliesslich bereits freigegebene Ziele.
+Beim ausdrücklichen Verbinden werden fehlende Ziele nur mit Administratorrechten
+über den bestehenden Freigabeweg eingerichtet. Empfang und SMTP-Anmeldung werden
+geprüft, ohne eine Nachricht zu senden. Bei Prüfungsfehlern bleibt das gespeicherte
+Konto unter Verwalten korrigierbar. Zugangsdaten werden nicht im Browser gespeichert.
+
+Google/Microsoft verwenden die vorhandene OAuth-Registrierung, wenn sie eingerichtet
+ist. Im normalen Browser öffnet der erste Anmeldeklick den Anbieter; danach bleibt
+eine ausdrückliche Bestätigung des erkannten Kontos. Der Kontoname ist optional.
+Ohne Google-Registrierung ist das dokumentierte App-Passwort möglich, sofern der
+Google-Account es unterstützt. Microsoft/Outlook hat keinen Basic-Auth-Ersatzweg.
+Eine fehlende Anbieterregistrierung muss weiterhin vom Serverbetreiber eingerichtet
+werden; diese Änderung registriert keine externe Anwendung und hinterlegt keine
+neuen Client-Secrets. Eingebettete Clients behalten den expliziten Browser-Link.
+
+Verbindungseinstellungen, Signatur und Spezialordner bestehender Konten sind
+eingeklappt. Bestehende Werte und Zugangsdaten werden dadurch nicht verändert.
+
+Anbieterdokumentation, geprüft am 29.10.2026:
+[Swisscom](https://www.swisscom.ch/de/privatkunden/hilfe/e-mail/einrichten.html),
+[Infomaniak](https://www.infomaniak.com/en/support/faq/521),
+[Apple](https://support.apple.com/102525),
+[Google](https://support.google.com/accounts/answer/185833),
+[Microsoft](https://support.microsoft.com/en-us/outlook/pop-imap-and-smtp-settings-for-outlook-com).
+
 ## Post und Versand
 
 Eigene IMAP-/SMTP-Konten bleiben privat. Mailserver werden durch den Administrator

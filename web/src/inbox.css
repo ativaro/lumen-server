@@ -111,3 +111,6 @@
 .li-mailbox-select{display:none!important}
 .mobile-app .inbox-app>.li-header{display:none}
 @media(max-width:600px){.li-mailboxes>button{display:none}.li-mailbox-select{display:grid!important}.li-mailboxes>label{flex:1 1 140px;max-width:calc(50% - 4px)}.mobile-app .li-shell{min-height:0}}
+/* Progressive disclosure keeps connection setup focused on address and sign-in. */
+.li-connect{max-width:560px}.li-connect-details{margin:24px 0;border-top:1px solid var(--line);padding-top:16px}.li-connect-details>summary{cursor:pointer;min-height:38px;align-content:center;color:var(--muted);margin-bottom:12px}.li-connect-details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.li-connect fieldset{border:0;margin:0;padding:0;min-width:0}
