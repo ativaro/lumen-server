@@ -18,6 +18,14 @@ Keine heimliche Mikrofonaufnahme oder automatische Übertragung an Anbieter.
 4. MCP: mit den vorhandenen Aufgaben-/Artefaktfreigaben; Bibliothek unter Artefaktrecht lesen, Verarbeitung unter Aufgabenrecht starten. Keine frei wählbaren URLs, lokalen Pfade oder
    unbestätigte Aufnahme. Quellenfreigaben werden bei Ausführung erneut geprüft.
 
+Im Gespräch startet `lumen_media_transcribe` einen dauerhaften Auftrag und liefert
+dessen ID. `lumen_media_result` liest später Status und fertiges Transkript oder
+Hörskript mit der Medienfreigabe und den weiterhin gültigen Quellrechten. Laufende
+Aufträge liefern keinen fertigen Text; lange Ergebnisse haben `next_offset`.
+Das LLM kann so das Ergebnis selbst verwenden, ohne erneute Transkription oder
+manuelles Kopieren. Es wartet dafür nicht innerhalb derselben Modellrunde auf
+einen nachgelagerten Auftrag. Private Ergebnisse bleiben privat.
+
 Abnahme pro vollständigem Weg: synthetische Datei, Browser-Wiedergabe, überprüfbares
 Transkript/Ergebnisartefakt, Wiederholung/Abbruch, Entzug und zweiter Nutzer,
 DE/EN, Tastatur und Mobilansicht. Ein Upload ohne echte Transkription schließt

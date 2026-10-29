@@ -213,6 +213,35 @@ def tasks(user=Depends(current_user)):
         check_reader(db, user)
         return result
 
+def result(identity, user, *, destination=None, offset=0):
+    from .context import ensure_audience, sources, validate
+    from .mobile_devices import AUDIO_KINDS, lock, task_sources
+    from .speech import recording
+
+    with connection(user['id']) as db, audio_app_access.request(db, user, native=True) as actor:
+        # Model tools carry live device grants, not the browser cookie used by task pages.
+        row = db.execute('SELECT * FROM tasks WHERE id=%s AND NOT dismissed', (identity,)).fetchone()
+        if not row or row['kind'] not in AUDIO_KINDS:
+            raise HTTPException(404, 'Audio-Ergebnis nicht gefunden.')
+        audio_app_access.task_guard(db, identity, original_authority=False)
+        if user.get('device_kind') == 'mobile':
+            lock(db, user, 'media')
+        ensure_audience(db, [row['data_owner']], destination)
+        if audio_app_access.REVISION in actor:
+            audio_app_access.source_access(db, actor, row['context_ids'], row['attachments'], row['media_file'])
+        task_sources(db, {**row, 'actor_id': user['id'], 'tool_device_id': user.get('device_id')})
+        validate(db, row['attachments'], destination=destination)
+        sources(db, row['context_ids'], destination=destination)
+        if row['media_file']:
+            if recording(row['media_file'], user, row['data_owner'])['trashed']:
+                raise HTTPException(403, 'Die Aufnahme ist nicht mehr freigegeben.')
+        text = (row['result'] or '') if row['state'] == 'completed' else ''
+        return dict(id=str(row['id']), title=row['title'], kind=row['kind'], state=row['state'],
+                    revision=row['revision'], text=text[offset:offset + 12000],
+                    next_offset=offset + 12000 if len(text) > offset + 12000 else None,
+                    error=row['error'], open_url='/?app=media')
+
+
 def submit_media(body, user):
     if user.get('device_kind') == 'desktop' and not user.get('csrf'):
         return audio_app_access.submit(body, user)

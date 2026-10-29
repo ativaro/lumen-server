@@ -210,6 +210,29 @@ def test_context_picker_and_reference_revision_remain_real_granted_sources(audio
     assert audio.client.post('/api/context/preview', json=ref).status_code == 403
 
 
+def test_audio_native_result_rechecks_recording_grants(audio, monkeypatch):
+    from server import assistant_tools
+    from test_native_tools import running
+
+    monkeypatch.setattr(speech, 'ready', lambda: True)
+    recording_response = upload(audio)
+    assert recording_response.status_code == 200, recording_response.text
+    recording = recording_response.json()
+    response = audio.client.post('/api/media/transcribe', json=dict(
+        file_id=recording['id'], language='en', idempotency_key=str(uuid4())))
+    response.raise_for_status()
+    task = response.json()
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',result='Verified transcript' WHERE id=%s", (task['id'],))
+    parent = running(audio.owner, audio.user)
+    parent['tool_device_id'] = UUID(audio.device['id'])
+    value = assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
+    assert value['text'] == 'Verified transcript'
+    scopes(audio.owner, audio.device, ['media', 'tasks'])
+    with pytest.raises(HTTPException):
+        assistant_tools.invoke(parent, 'lumen_media_result', {'id': task['id']}, uuid4())
+
+
 def test_audio_native_mcp_producers_use_the_same_jobs_and_grants(audio, monkeypatch):
     from server import assistant_tools, native_tools
     from test_native_tools import running, rpc
