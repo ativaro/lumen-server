@@ -30,6 +30,7 @@ class Watch(BaseModel):
     timezone: str = Field(default="Europe/Zurich", max_length=80)
     quiet_start: int = Field(default=22, ge=0, le=23)
     quiet_end: int = Field(default=7, ge=0, le=23)
+    interval_minutes: int | None = Field(default=None, ge=15, le=525600)
 
 
 def owned(db, project_id, lock=False):
@@ -206,13 +207,14 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
             ).fetchone()
         saved = db.execute(
             """UPDATE routines SET enabled=%s,source_ids=%s,timezone=%s,quiet_start=%s,quiet_end=%s,
-            prompt=COALESCE(%s,prompt),revision=revision+1,next_run=now(),last_event=0,project_error='' WHERE id=%s RETURNING *""",
+            interval_minutes=COALESCE(%s,interval_minutes),prompt=COALESCE(%s,prompt),revision=revision+1,next_run=now(),last_event=0,project_error='' WHERE id=%s RETURNING *""",
             (
                 body.enabled,
                 Jsonb(source_ids),
                 body.timezone,
                 body.quiet_start,
                 body.quiet_end,
+                body.interval_minutes,
                 body.prompt.strip() if body.prompt is not None else None,
                 row["id"],
             ),
@@ -220,9 +222,9 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
         return {k: v for k, v in saved.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
-def dispatch(db, routine, now):
+def source_event(db, routine):
     ids = external.local_ids(routine['source_ids'])
-    latest = db.execute(
+    return db.execute(
         """SELECT COALESCE(max(e.id),0) AS n FROM events e WHERE
         (e.project_id=%s AND e.kind='project.changed')
         OR (e.kind='document.changed' AND e.payload->>'id'=ANY(%s::text[]))
@@ -230,23 +232,84 @@ def dispatch(db, routine, now):
             AND (e.payload->>'family'=f.family::text OR e.payload->>'id'=f.id::text)))""",
         (routine["project_id"], ids, ids),
     ).fetchone()["n"]
-    has_external = bool(external.selections(routine['source_ids']))
-    if latest <= routine["last_event"] and not has_external:
+
+
+def schedule_probe(db, routine):
+    from procrastinate.exceptions import AlreadyEnqueued
+    from .worker import _dispatch_queue
+    try:
+        with db.transaction():
+            _dispatch_queue.configure_task('lumen.watch.capture', connection=db, queue='watch-sources',
+                lock='watch:'+str(routine['id']), queueing_lock='watch:'+str(routine['id'])+':'+str(routine['revision'])
+            ).defer(routine_id=str(routine['id']), revision=routine['revision'])
+    except AlreadyEnqueued:
+        pass
+
+
+def dispatch(db, routine, now):
+    if external.selections(routine['source_ids']):
+        schedule_probe(db, routine)
+        return
+    latest = source_event(db, routine)
+    if latest <= routine['last_event']:
         return
     try:
-        destination = personal_owner({"id": routine["user_id"]})
-        # Scheduler's connection is privileged; read context under the real actor's RLS.
-        with connection(routine["user_id"]) as scoped:
-            snapshot, _, sources = capture(scoped, routine["project_id"], routine["source_ids"], content=False)
+        with connection(routine['user_id']) as scoped:
+            snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False)
     except (RuntimeError, HTTPException):
-        db.execute(
-            "UPDATE routines SET enabled=false,revision=revision+1,project_error=%s WHERE id=%s",
-            (
-                "Projekt oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.",
-                routine["id"],
-            ),
-        )
+        unavailable(db, routine)
         return
+    enqueue_evaluation(db, routine, snapshot, sources, latest)
+
+
+def unavailable(db, routine):
+    db.execute("UPDATE routines SET enabled=false,revision=revision+1,project_error=%s WHERE id=%s",
+               ('Projekt oder Quellen nicht mehr verfügbar. Auswahl prüfen und erneut aktivieren.', routine['id']))
+
+
+def probe(routine_id, revision):
+    with connection() as db:
+        routine = db.execute("SELECT * FROM routines WHERE id=%s AND revision=%s AND enabled AND watch_project",
+                             (routine_id, revision)).fetchone()
+    if not routine:
+        return
+    failed = None
+    try:
+        with connection(routine['user_id']) as scoped:
+            snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False)
+    except (RuntimeError, HTTPException) as error:
+        failed = error
+    from .routines import quiet_until, DAILY_BUDGET
+    with connection() as db:
+        # Serialize only publication with the scheduler, never the external read.
+        db.execute('SELECT pg_advisory_xact_lock(86249003)')
+        current = db.execute("""SELECT r.* FROM routines r JOIN users u ON u.id=r.user_id
+            WHERE r.id=%s AND r.revision=%s AND r.enabled AND r.watch_project AND u.active
+            AND lumen_data_actor_role(r.data_owner,r.user_id) IN ('manager','editor') FOR UPDATE OF r""",
+            (routine_id, revision)).fetchone()
+        if not current:
+            return
+        if failed:
+            if isinstance(failed, HTTPException) and failed.status_code >= 500:
+                db.execute("UPDATE routines SET project_error=%s WHERE id=%s",
+                           ('Eine Quelle ist vorübergehend nicht erreichbar. Die nächste Prüfung folgt im gewählten Intervall.', routine_id))
+            else:
+                unavailable(db, current)
+            return
+        db.execute("UPDATE routines SET project_error='' WHERE id=%s", (routine_id,))
+        if quiet_until(current, datetime.now(timezone.utc)):
+            return
+        if db.execute("SELECT count(*) n FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL AND created>now()-interval '24 hours'",
+                      (current['user_id'],)).fetchone()['n'] >= DAILY_BUDGET:
+            return
+        if db.execute("SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (routine_id,)).fetchone():
+            return
+        enqueue_evaluation(db, current, snapshot, sources, source_event(db, current))
+
+
+def enqueue_evaluation(db, routine, snapshot, sources, latest):
+    destination = personal_owner({'id':routine['user_id']})
+    has_external = bool(external.selections(routine['source_ids']))
     previous = db.execute("""SELECT watch_snapshot FROM tasks WHERE routine_id=%s
         AND routine_revision=%s AND state='completed' ORDER BY created DESC LIMIT 1""",
         (routine['id'], routine['revision'])).fetchone()

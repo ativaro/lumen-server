@@ -27,6 +27,7 @@ async page=>{
  if(savedGoal?.goal!=='Material und Freigabe vor Beginn bereitstellen'||savedGoal.title!==project.title)throw Error('Goal not saved independently');
  await page.getByRole('checkbox',{name:'Freigabe einholen · Aufgabe'}).check();
  await page.getByRole('checkbox',{name:'Konditionen.txt · Datei'}).check();
+ await page.getByRole('spinbutton',{name:'Prüfintervall in Minuten'}).fill('60');
  await page.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('Melde fehlende Freigaben vor dem Start.');
  await page.getByText('Inbox und Kalender einbeziehen',{exact:true}).click();
  await page.getByRole('combobox',{name:/Mailkonto/}).selectOption(account);
@@ -39,7 +40,7 @@ async page=>{
  await page.getByRole('combobox',{name:/Lesewerkzeug/}).selectOption('read_status');
  await page.getByRole('button',{name:'Lesewerkzeug hinzufügen',exact:true}).click();
  await page.getByRole('button',{name:'Mitdenken aktivieren',exact:true}).click();
- if(!saved?.enabled||saved.prompt!=='Melde fehlende Freigaben vor dem Start.'||saved.source_ids.length!==6||!saved.source_ids.includes(task))throw Error('Watch selection or prompt lost');
+ if(saved?.interval_minutes!==60||!saved?.enabled||saved.prompt!=='Melde fehlende Freigaben vor dem Start.'||saved.source_ids.length!==6||!saved.source_ids.includes(task))throw Error('Watch selection or prompt lost');
  await page.getByText('Quellenbelege',{exact:true}).click();
  await page.getByRole('button',{name:'Aufgabe öffnen'}).click();
  if(await page.getByTestId('opened').textContent()!=='project_task:'+task)throw Error('Task evidence target wrong');

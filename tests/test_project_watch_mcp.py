@@ -77,7 +77,7 @@ def test_mcp_writer_foreign_target_and_invalid_ticket_never_called(monkeypatch):
     client,user,saved,project,root,h,state,calls=fixture(monkeypatch)
     selector=dict(kind='mcp',connection_id=saved['id'],tool='write_'+saved['id'][:8],arguments={})
     response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector]))
-    assert response.status_code==409,response.text
+    assert response.status_code==403,response.text
     assert not calls
     other,_,_=setup()
     assert other.get(f"/api/projects/{project}/watch/mcp/{saved['id']}/tools").status_code==404

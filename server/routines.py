@@ -12,6 +12,7 @@ from .db import connection
 from .jobs import check_private_sources
 
 router = APIRouter(prefix="/api")
+DAILY_BUDGET = 24
 
 
 class Routine(BaseModel):
@@ -207,7 +208,7 @@ def preview(body: Routine, user=Depends(current_user)):
         "kind": body.kind,
         "writes": False,
         "service_refs": service_refs,
-        "daily_budget": 24,
+        "daily_budget": DAILY_BUDGET,
         "max_parallel": 1,
         "location": "server",
     }
@@ -219,6 +220,8 @@ def next_time(r, now):
         from .code_clock import starts
         dates=starts(clock,now.timestamp(),count=1,zone=r['timezone'])
         return datetime.fromtimestamp(dates[0],timezone.utc) if dates else None
+    if r.get("watch_project"):
+        return now + timedelta(minutes=r["interval_minutes"])
     if r["trigger"] == "schedule":
         return croniter(r["cron"], now.astimezone(ZoneInfo(r["timezone"]))).get_next(datetime)
     if r["trigger"] != "interval":
@@ -271,7 +274,7 @@ def tick(now=None):
                     if wake:
                         db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
                         continue
-                    if count >= 24:
+                    if count >= DAILY_BUDGET:
                         continue
                     if db.execute(
                         "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)

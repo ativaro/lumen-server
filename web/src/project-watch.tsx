@@ -7,7 +7,7 @@ import {WatchExternalSources,type ExternalSource} from "./project-watch-sources"
 
 type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" | "file" };
 type Routine = { id: string; revision: number; enabled: boolean; source_ids: (string|ExternalSource)[];
-  prompt: string; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
+  prompt: string; interval_minutes:number; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
   revision: number; feedback: string; snoozed_until: string | null;
@@ -63,6 +63,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
   const sources: Source[] = [...notes.map(n => ({...n, kind: "note" as const})), ...tasks.map(t => ({...t, kind: "project_task" as const, ai_allowed: true})), ...files.map(f=>({id:f.anchor_id,title:f.name,kind:'file' as const,ai_allowed:true}))];
   const [prompt, setPrompt] = useState("");
   const [quiet, setQuiet] = useState([22, 7]);
+  const [interval,setIntervalMinutes]=useState(15);
   const [zone, setZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Zurich");
   const [busy, setBusy] = useState(false), [dirty, setDirty] = useState(false), [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -73,7 +74,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       if (controller.signal.aborted) return;
       setPrompt(value.routine?.prompt || "Prüfe die Auswirkungen auf das Projektziel.");
       setState(value); setSelected((value.routine?.source_ids || []).filter((s):s is string=>typeof s==="string")); setExternal((value.routine?.source_ids || []).filter((s):s is ExternalSource=>typeof s!=="string")); setDirty(false); setError("");
-      if (value.routine) { setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
+      if (value.routine) { setIntervalMinutes(value.routine.interval_minutes||15); setQuiet([value.routine.quiet_start, value.routine.quiet_end]); setZone(value.routine.timezone); }
     }).catch(e => { if (!controller.signal.aborted) setError(e.message); });
     return () => controller.abort();
   }, [projectId, reload]);
@@ -82,7 +83,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
     try {
       const routine = await api<Routine>(`/projects/${projectId}/watch`, {
         revision: state?.routine?.revision || 0, project_revision: projectRevision, enabled,
-        source_ids: [...selected,...external], prompt, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
+        source_ids: [...selected,...external], prompt, interval_minutes:interval, timezone: zone, quiet_start: quiet[0], quiet_end: quiet[1],
       }, "PUT");
       setState({routine, latest: null}); setDirty(false);
     } catch (e) { setError((e as Error).message); }
@@ -113,13 +114,14 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
       <label>{tr("Worauf soll Lumen achten?")}<textarea value={prompt} maxLength={4000} rows={3}
         onChange={e => { setPrompt(e.target.value); setDirty(true); }} /></label>
       <div className="watch-clock">
+        <label>{tr("Prüfintervall in Minuten")}<input type="number" min={15} max={525600} value={interval} onChange={e=>{setIntervalMinutes(Number(e.target.value));setDirty(true);}}/></label>
         <label>{tr("Ruhezeit ab")}<input type="number" min={0} max={23} value={quiet[0]} onChange={e => { setQuiet([Number(e.target.value), quiet[1]]); setDirty(true); }} /></label>
         <label>{tr("Ruhezeit bis")}<input type="number" min={0} max={23} value={quiet[1]} onChange={e => { setQuiet([quiet[0], Number(e.target.value)]); setDirty(true); }} /></label>
         <label>{tr("Zeitzone")}<input value={zone} maxLength={80} onChange={e => { setZone(e.target.value); setDirty(true); }} /></label>
       </div>
       <small>{tr("Gleiche Stunden schalten die Ruhezeit aus. Höchstens 24 automatische Läufe pro Tag über alle Routinen.")}</small>
       <div className="watch-actions">
-        <button className="primary" disabled={!goal.trim() || !prompt.trim() || !selected.length && !external.length || selected.length+external.length > 20 || selected.some(id => !sources.some(n => n.id === id && n.ai_allowed))}
+        <button className="primary" disabled={!goal.trim() || !prompt.trim() || !Number.isInteger(interval) || interval<15 || interval>525600 || !selected.length && !external.length || selected.length+external.length > 20 || selected.some(id => !sources.some(n => n.id === id && n.ai_allowed))}
           onClick={() => save(true)}>{tr(state?.routine?.enabled ? "Auswahl speichern und erneut prüfen" : "Mitdenken aktivieren")}</button>
         {state?.routine?.enabled && <button className="secondary" onClick={() => save(false)}>{tr("Mitdenken pausieren")}</button>}
         <button className="text-button" onClick={() => { if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setReload(v => v + 1); }}>{tr("Prüfstatus aktualisieren")}</button>

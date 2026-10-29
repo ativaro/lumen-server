@@ -124,3 +124,15 @@ verwendet. Der Modellkontext enthält das gelesene Ergebnis und Quellenbelege, k
 Verbindungsgeheimnisse. Aktuelle Eigentümerschaft, Projektfreigabe und Revision werden
 vor und während des Abrufs sowie vor Veröffentlichung geprüft. Ein Widerruf stoppt
 die Beobachtung. Es entstehen keine neuen dauerhaften Dienstfreigaben.
+
+## Intervall und laufende Prüfungen
+
+Das Prüfintervall ist im Projekt einstellbar, mindestens15 Minuten. Ruhezeiten und
+das gemeinsame Tageslimit von24 automatischen Modellläufen gelten weiterhin.
+Externe Quellen werden über die vorhandene dauerhafte Jobwarteschlange gelesen;
+pro Worker laufen maximal zwei Quellenprüfungen gleichzeitig. Der zentrale Scheduler hält
+während eines Netzabrufs weder seine globale Sperre noch die Routine gesperrt.
+Eine währenddessen pausierte oder geänderte Beobachtung erzeugt keinen alten Modellauftrag.
+Gleicher Inhalt erzeugt weiterhin keinen neuen Modelllauf. Temporäre Transportfehler
+bleiben mit einem sichtbaren Hinweis bis zum nächsten Intervall aktiv; entzogener
+Zugriff stoppt die Beobachtung und verlangt eine bewusste erneute Freigabe.

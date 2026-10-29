@@ -19,6 +19,12 @@ queue = procrastinate.App(connector=procrastinate.PsycopgConnector(conninfo=os.e
 _dispatch_queue = procrastinate.App(connector=procrastinate.SyncPsycopgConnector())
 
 
+@queue.task(name="lumen.watch.capture")
+def capture_watch(routine_id, revision):
+    from .project_watch import probe
+    probe(routine_id, revision)
+
+
 @queue.task(name="lumen.inbox.process")
 def process_inbox():
     from .inbox_processing import process
@@ -677,6 +683,11 @@ async def main():
                     queue.run_worker_async(
                         queues=["default"],
                         concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
+                    )
+                ),
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["watch-sources"], concurrency=2, install_signal_handlers=False, delete_jobs="always"
                     )
                 ),
                 asyncio.create_task(

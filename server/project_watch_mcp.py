@@ -173,7 +173,13 @@ async def observe(user, project_id, identity, selection=None, expected=None, che
             return await _quiet(run())
     except HTTPException:
         raise
-    except Exception:
+    except Exception as error:
+        pending = [error]
+        while pending:
+            cause = pending.pop()
+            if isinstance(cause, HTTPException):
+                raise cause from None
+            pending.extend(getattr(cause, 'exceptions', ()))
         raise HTTPException(502, 'Die ausgewählte MCP-Quelle konnte nicht vollständig gelesen werden.') from None
 
 
@@ -215,7 +221,8 @@ def read(user, project_id, selection, revision, check_only=False):
             'Authorization':'Bearer '+token, 'Origin':os.environ.get('LUMEN_ORIGIN','https://localhost:18443')},
                               timeout=35, trust_env=False, follow_redirects=False)
         if response.status_code>=400:
-            raise RuntimeError('Die ausgewählte MCP-Quelle ist nicht verfügbar oder nicht mehr freigegeben.')
+            status = response.status_code if response.status_code in (400,403,404,409,413,422) else 503
+            raise HTTPException(status, 'Die ausgewählte MCP-Quelle ist nicht verfügbar oder nicht mehr freigegeben.')
         return response.json()
     except (httpx.HTTPError, ValueError):
-        raise RuntimeError('Die ausgewählte MCP-Quelle ist nicht verfügbar oder nicht mehr freigegeben.') from None
+        raise HTTPException(503, 'Die ausgewählte MCP-Quelle ist vorübergehend nicht erreichbar.') from None
