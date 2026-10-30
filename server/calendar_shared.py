@@ -169,6 +169,11 @@ def calendar_record(row):
 
 def event_record(row, user):
     payload = event_values(row['payload'])
+    payload['can_invite']=row['creator_id']==user['id']
+    if row['payload'].get('_responses'):
+        payload['responses']=[dict(email=email,status=value['response']['status']) for email,value in row['payload']['_responses'].items()]
+    if row['payload'].get('_invitation'):
+        payload['invitation']={key:row['payload']['_invitation'].get(key) for key in ('uid','organizer','sequence','method')}
     if row['payload'].get('_series_parent'):
         payload['series_parent']=row['payload']['_series_parent']
     if row['payload'].get('_trashed'):

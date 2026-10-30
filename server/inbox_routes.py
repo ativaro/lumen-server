@@ -56,6 +56,9 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares",
     },
     "POST": {
+        "/api/calendar/invitations/preview",
+        "/api/calendar/local/{identity}/invitations",
+        "/api/calendar/local/{identity}/events/{event_id}/invitation",
         "/api/inbox/chat",
         "/api/inbox/chat/{identity}/save",
         "/api/inbox/chat/{identity}/undo",

@@ -276,3 +276,5 @@
 .lcalendar .li-editor form>fieldset{border:0;padding:0;margin:0;min-width:0}.lcalendar .li-editor form .inline-actions{position:sticky;bottom:0;background:var(--surface);padding:16px 0;margin-top:16px;border-top:1px solid var(--line);z-index:5}
 
 .lcalendar .li-fields{align-items:start}
+
+.lcalendar .li-calendar-invitation{max-width:750px;margin-block:24px}.lcalendar .li-calendar-invitation summary{cursor:pointer}.lcalendar .li-calendar-invitation .li-fields{margin-block:16px}

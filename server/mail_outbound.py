@@ -10,9 +10,9 @@ from . import storage
 CHUNK = 57 * 1024
 
 
-def attachment_headers(name,inline_type=None,identity=None):
+def attachment_headers(name,inline_type=None,identity=None,content_type=None):
     part = EmailMessage()
-    part["Content-Type"] = inline_type or "application/octet-stream"
+    part["Content-Type"] = inline_type or content_type or "application/octet-stream"
     part["Content-Transfer-Encoding"] = "base64"
     part.add_header("Content-Disposition", "inline" if inline_type else "attachment", filename=name)
     if inline_type:
@@ -61,7 +61,7 @@ def prepare(draft, address):
     prefix=raw[:split]
     middle=raw[split:-len(ending)]
     ordered=inline+regular
-    heads=[b'--'+(inner if row.get('inline_type') else outer)+b'\r\n'+attachment_headers(row['name'],row.get('inline_type'),row.get('id')) for row in ordered]
+    heads=[b'--'+(inner if row.get('inline_type') else outer)+b'\r\n'+attachment_headers(row['name'],row.get('inline_type'),row.get('id'),row.get('content_type')) for row in ordered]
     size=len(prefix)+len(middle)+len(ending)+sum(len(head)+encoded_size(row['size']) for head,row in zip(heads,ordered))
 
     def chunks():

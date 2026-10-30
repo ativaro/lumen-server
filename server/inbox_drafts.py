@@ -140,7 +140,7 @@ def source_headers(db, body, user):
     return {"source_id": str(body.source_id), "in_reply_to": msgid, "references": " ".join(refs + [msgid])}
 
 
-def save(body, user, update=False):
+def save(body, user, update=False, *, calendar=None):
     with connection(user["id"]) as db:
         task_lock(db, user)
         account = owned(db, body.account_id, user)
@@ -191,6 +191,12 @@ def save(body, user, update=False):
             sender_name=account["preferences"].get("sender_name", ""),
             **headers,
         )
+        if old and old['details'].get('calendar'):
+            if old['account_id']!=body.account_id:
+                raise HTTPException(409,'Den Einladungsabsender im Kalender neu wählen.')
+            details['calendar']=old['details']['calendar']
+        elif calendar is not None:
+            details['calendar']=calendar
         if update:
             row = db.execute(
                 """UPDATE mail_drafts SET account_id=%s,recipients=%s,subject=%s,body=%s,details=%s,revision=revision+1,
@@ -320,6 +326,14 @@ def dispatch(identity, user, expected):
         if not item['details'].get('recipients_valid', True) or not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         account = owned(db, item["account_id"], user)
+        from .calendar_invitations import check_draft
+        try:
+            check_draft(db,item,user)
+        except HTTPException as error:
+            if error.status_code not in (403,404,409):
+                raise
+            db.execute("UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,detail='Termin oder Freigabe geändert. Einladung im Kalender neu vorbereiten.',revision=revision+1 WHERE id=%s",(identity,))
+            return public(record(db,identity))
         if item["account_revision"] != account["revision"] or not device_valid(db, item):
             db.execute(
                 """UPDATE mail_drafts SET state='pending',approved_revision=NULL,scheduled_at=NULL,
@@ -340,6 +354,10 @@ def dispatch(identity, user, expected):
         with connection(user["id"]) as db:
             task_lock(db, user)
             current = owned(db, item["account_id"], user)
+            try:
+                check_draft(db,item,user)
+            except HTTPException:
+                raise mail_transport.DeliveryRefused('Termin oder Freigabe geändert. Einladung im Kalender neu vorbereiten.') from None
             if current["revision"] != account["revision"]:
                 raise ValueError("Account changed after confirmation")
             target(account["smtp_target"], "smtp")
@@ -407,6 +425,8 @@ def approve(identity: UUID, body: Approval, user=Depends(current_user)):
         from .inbox_attachments import selected
 
         selected(db, row)
+        from .calendar_invitations import check_draft
+        check_draft(db,row,user)
         device_revision = None
         if user.get("device_id"):
             device_revision = db.execute(

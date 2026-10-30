@@ -45,6 +45,9 @@ def selected(db, draft):
     if referenced-set(str(row['id']) for row in rows):
         raise HTTPException(409,"Ein Bild im Text ist nicht mehr angehängt.")
     for row in rows:
+        calendar=draft['details'].get('calendar',{})
+        if str(row['id'])==calendar.get('attachment'):
+            row['content_type']='text/calendar; charset=utf-8; method='+calendar['method']
         row['inline_type']=draft['details'].get('image_types',{}).get(str(row['id'])) if str(row['id']) in referenced else None
         if str(row['id']) in referenced and not row['inline_type']:
             raise HTTPException(409,"Bildanhang konnte nicht geprüft werden.")
