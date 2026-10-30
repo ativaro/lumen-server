@@ -15,15 +15,15 @@ export function InboxRules({initial,accounts,canCreate,onDirty,onContext,initial
  const [rows,setRows]=useState<Entry[]>([]),[next,setNext]=useState<number|null>(null),[entry,setEntry]=useState<Entry|null>(null),[projects,setProjects]=useState<Project[]>([]);
  const [creating,setCreating]=useState(!!initial),[plan,setPlan]=useState<SentencePlan>(()=>blank()),[name,setName]=useState(''),[request,setRequest]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[review,setReview]=useState(false),[trash,setTrash]=useState(false),[pick,setPick]=useState<Entry[]|null>(null),[reuse,setReuse]=useState<Entry|null>(null);
  const [templates,setTemplates]=useState<{id:string;title:string;description:string;modes:string[]}[]>([]),[policy,setPolicy]=useState('');
+ const startedTemplate=useRef('');
  const operation=useRef(crypto.randomUUID()),drafts=useRef(new Map<string,BlockDraft>()),pending=useRef(false);
  function blank():SentencePlan{const start=makeNode('manual');start.title=tr('Wenn eine neue Mail eintrifft');start.config=JSON.stringify({kind:'message',text:'',trigger:{kind:'message',account_id:initial?.account_id||accounts[0]?.id||'',mailbox:initial?.folder||'INBOX',sender:'',...(initial?{sample:{uid:initial.uid,validity:initial.validity}}:{})}});return {version:3,nodes:[start]};}
  async function act(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError('');try{await fn();}catch(e){setError((e as Error).message);}finally{pending.current=false;setBusy(false);}}
  async function load(offset=0){const value=await api<{items:Entry[];next:number|null}>('/inbox/rules?archived='+trash+'&offset='+offset);setRows(old=>offset?[...old,...value.items]:value.items);setNext(value.next);}
- useEffect(()=>{void act(async()=>{await load();const result=await api<Project[]>('/inbox/projects');setProjects(result);setTemplates(await api('/inbox/rule-templates'));});},[trash]);
+ useEffect(()=>{void act(async()=>{await load();const result=await api<Project[]>('/inbox/projects');setProjects(result);setTemplates(await api('/inbox/rule-templates'));if(initialTemplate&&startedTemplate.current!==initialTemplate){await useTemplate(initialTemplate);startedTemplate.current=initialTemplate;}});},[trash,initialTemplate]);
  useEffect(()=>{onContext(entry?{area:'rules',resource:entry.id,title:entry.title}:{area:'rules'});},[entry?.id,entry?.revision,onContext]);
  useEffect(()=>{if(!entry)onDirty(creating);return()=>onDirty(false);},[creating,entry,onDirty]);
  async function useTemplate(id:string){const value=await api<{title:string;plan:SentencePlan;policy:string}>('/inbox/rule-templates?identity='+id);setPlan(value.plan);setName(value.title);setRequest('');setPolicy(value.policy);setCreating(true);setReuse(null);setReview(false);operation.current=crypto.randomUUID();}
- useEffect(()=>{if(initialTemplate)void act(()=>useTemplate(initialTemplate));},[initialTemplate]);
  function begin(){setPolicy('');setPlan(blank());setName('');setRequest('');setCreating(true);setReuse(null);setReview(false);operation.current=crypto.randomUUID();}
  function back(){setEntry(null);setPolicy('');setCreating(false);setReuse(null);setReview(false);setPick(null);onDirty(false);void act(()=>load());}
  function check(){const problem=sentenceError(plan);if(problem){setError(problem);return;}if(!['message','calendar'].includes(JSON.parse(plan.nodes[0].config).trigger?.kind)){setError(tr('Wähle eine Mail oder einen Termin als Auslöser.'));return;}setReview(true);}

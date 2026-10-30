@@ -39,4 +39,4 @@ window.fetch=async(input:any,init?:RequestInit)=>{
  throw Error('Unexpected fixture request '+method+' '+path);
 };
 document.documentElement.dataset.theme='graphite';
-createRoot(document.getElementById('root')!).render(<main className="panorama" style={{maxWidth:1280,padding:24,margin:'auto'}}><InboxRules accounts={[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}]} canCreate onDirty={()=>{}} onContext={()=>{}}/></main>);
+createRoot(document.getElementById('root')!).render(<main className="panorama" style={{maxWidth:1280,padding:24,margin:'auto'}}><InboxRules initialTemplate={new URLSearchParams(location.search).get('template')||undefined} accounts={[{id:account,title:'Synthetisches Postfach',address:'own@example.test'}]} canCreate onDirty={()=>{}} onContext={()=>{}}/></main>);

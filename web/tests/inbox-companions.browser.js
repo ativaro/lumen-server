@@ -14,5 +14,7 @@ async tab=>{
  assert(saved.length===2&&saved[0].body.policy==='inbox_tasks'&&saved[1].body.policy==='read','Explicit policies persisted');
  assert(JSON.parse(saved[1].body.plan.nodes[0].config).trigger.calendar_id,'Calendar reference persisted');
  assert(!calls.some(c=>c.method==='POST'&&c.path.endsWith('/block-runs')),'Saving never executes');
- return {mail_template:true,calendar_template:true,permissions_persisted:true,no_run_on_save:true};
+ await tab.goto('http://127.0.0.1:18670/tests/inbox-rules.html?template=meeting_brief');
+ await b('30 Minuten vor Terminbeginn').waitFor({state:'visible'});
+ return {calendar_entry_seed:true,mail_template:true,calendar_template:true,permissions_persisted:true,no_run_on_save:true};
 }
