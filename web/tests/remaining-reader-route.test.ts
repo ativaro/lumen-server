@@ -58,3 +58,5 @@ test("Calendar source URL preserves exact occurrence without retargeting other a
  assert.equal(route('app=note&'+query).jump,null);
  assert.equal(route('app=inbox&calendar='+file+'&event='+file+'&occurrence=javascript:bad').jump?.occurrence,undefined);
 });
+
+test('Calendar UUID source routes normalize case for native client links',()=>{assert.equal(route('app=inbox&calendar='+file.toUpperCase()).jump?.id,file);});

@@ -51,7 +51,7 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const note = page === "note" ? query.get("note") || query.get("document") : null;
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
-  const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value:null;};
+  const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};
   const draft=inboxId("draft"),mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
   const occurrence=query.get('occurrence'),selectedOccurrence=occurrence&&occurrence.length<=100&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(occurrence)&&!Number.isNaN(Date.parse(occurrence))?occurrence:null;
   return { page, jump: memory?{id:memory,kind:"memory"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}

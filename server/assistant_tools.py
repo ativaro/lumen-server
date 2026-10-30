@@ -1425,14 +1425,17 @@ def lumen_calendar_propose(
     user,
     call_id,
     account_id: UUID,
-    calendar: Query,
-    title: Title,
+    calendar: Annotated[str,Field(min_length=1,max_length=2000)],
+    title: Annotated[str,Field(min_length=1,max_length=500)],
     start: Query,
     end: Query,
-    description: Text = "",
-    location: Query = "",
+    description: Annotated[str,Field(max_length=12000)] = "",
+    location: Annotated[str,Field(max_length=500)] = "",
+    path: Annotated[str,Field(max_length=2000)] = "",
+    etag: Annotated[str,Field(max_length=500)] = "",
+    source_id: UUID | None = None,
 ):
-    """Propose a new calendar event only when requested. start/end are timezone-aware ISO timestamps or all-day ISO dates. User approves the exact preview in Inbox; no provider write or invitation is sent here."""
+    """Propose a requested new or edited connected-calendar event. Editing requires the observed path and ETag; retain unchanged fields. start/end are timezone-aware ISO timestamps or all-day ISO dates. User approves the exact preview in Inbox; no provider write or invitation is sent here."""
     from .calendar import accounts, propose, Proposal
 
     if account_id not in {row["id"] for row in accounts(user=user)}:
@@ -1446,7 +1449,7 @@ def lumen_calendar_propose(
             start=start,
             end=end,
             description=description,
-            location=location,
+            location=location,path=path,etag=etag,source_id=source_id,
         ),
         user,
     )

@@ -794,8 +794,9 @@ def lumen_calendar_propose(
     location: str = "",
     path: str = "",
     etag: str = "",
+    source_id: str | None = None,
 ) -> dict:
-    """Propose a single event; does NOT write to CalDAV. User reviews and approves in Inbox. Dates require timezone or all-day ISO date. Editing needs original path and strong ETag; series/invitations cannot be edited. Reuse request_id on retry."""
+    """Propose a single event; does NOT write to the provider. User reviews and approves in Inbox. Dates require timezone or all-day ISO date. Editing needs original path and observed ETag; series/invitations cannot be edited. Reuse request_id on retry."""
     from .calendar import propose, Proposal
 
     return jsonable_encoder(
@@ -810,7 +811,7 @@ def lumen_calendar_propose(
                 description=description,
                 location=location,
                 path=path,
-                etag=etag,
+                etag=etag,source_id=source_id,
             ),
             caller.get(),
         )

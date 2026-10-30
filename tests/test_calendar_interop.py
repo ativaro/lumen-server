@@ -1,4 +1,5 @@
 from uuid import uuid4
+from fastapi.encoders import jsonable_encoder
 
 from test_calendar_search import fixture
 from server import assistant_tools as tools, mcp
@@ -195,3 +196,48 @@ def test_whole_series_chat_does_not_reuse_a_single_occurrence_conversation(isola
     ).json()
     assert client.get(query).json()["id"] == whole["id"]
     assert client.get(query + "&occurrence=2026-11-09T08%3A00%3A00%2B00%3A00").json()["id"] == first["id"]
+
+
+def test_regular_connected_edit_keeps_observed_path_and_etag(monkeypatch, tmp_path, isolated_database):
+    from test_calendar_cache import source as connected
+    from test_assistant_tools import task_for
+    from server import calendar_dav
+
+    client, user, identity, calendar, state = connected(monkeypatch, tmp_path)
+    observed = []
+
+    def prepare(target, credentials, body):
+        observed.append(body)
+        return dict(
+            before=dict(title="Old"),
+            after=jsonable_encoder(
+                {key: body[key] for key in ("title", "start", "end", "description", "location")}
+            ),
+            path=body["path"],
+            etag=body["etag"],
+            ics="Only synthetic",
+        )
+
+    monkeypatch.setattr(calendar_dav, "prepare", prepare)
+    from uuid import UUID
+
+    result = tools.invoke(
+        task_for(user),
+        "lumen_calendar_propose",
+        dict(
+            account_id=identity,
+            calendar="/dav",
+            title="A" * 300,
+            start="2026-11-02T10:00:00+01:00",
+            end="2026-11-02T11:00:00+01:00",
+            path="/dav/" + ("a" * 240) + ".ics",
+            etag='"observed"',
+        ),
+        uuid4(),
+    )
+    assert (
+        result["state"] == "pending"
+        and observed[0]["path"].endswith(".ics")
+        and observed[0]["etag"] == '"observed"'
+    )
+    assert observed[0]["account_id"] == UUID(identity)
