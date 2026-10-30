@@ -158,3 +158,18 @@ def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(mo
     current=owner.get(path).json()
     assert owner.put(path,json={"areas":["tasks"],"revision":current['revision']}).status_code==200
     assert mobile.get('/api/tasks/'+task['id']).status_code==403
+
+
+def test_preferences_context_is_structured_json_instead_of_model_repr(isolated_database):
+    import json
+    owner,user=account()
+    prefs=owner.get('/api/inbox/preferences').json()
+    saved=owner.put('/api/inbox/preferences',json={**prefs,'auto_analyze':False,'poll_minutes':5}).json()
+    task=owner.post('/api/inbox/chat',json={'area':'preferences','operation_id':str(uuid4()),'prompt':'Erkläre meine Einstellungen.'})
+    assert task.status_code==200,task.text
+    with connection(user['id']) as db:
+        row=db.execute('SELECT attachments FROM tasks WHERE id=%s',(UUID(task.json()['id']),)).fetchone()
+    text=row['attachments'][0]['text'].split('\n',1)[1]
+    snapshot=json.loads(text)
+    assert isinstance(snapshot,dict) and snapshot==saved
+    assert snapshot['auto_analyze'] is False and snapshot['poll_minutes']==5
