@@ -70,7 +70,7 @@ def policy(db,task):
 
 def permit(mode,name,spec):
     if not mode:return
-    local=spec['capability'] in ('inbox','notes','projects','drive','artifacts')
-    meta=name in ('lumen_tool_read','lumen_wait')
-    if (not spec['writes'] and (local or meta)) or (mode=='inbox_tasks' and name=='lumen_inbox_task_create'):return
+    local=spec['capability'] in ('inbox','projects','drive','artifacts')
+    read_tool=name in ('lumen_notes_search','lumen_notes_read','lumen_tool_read','lumen_wait')
+    if (not spec['writes'] and (local or read_tool)) or (mode=='inbox_tasks' and name=='lumen_inbox_task_create'):return
     raise HTTPException(403,'Dieser Ablauf darf nur freigegebene Lumen-Inhalte lesen'+(' und persönliche Aufgaben anlegen.' if mode=='inbox_tasks' else '.'))

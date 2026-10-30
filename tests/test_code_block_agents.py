@@ -52,6 +52,7 @@ def test_saved_tool_is_bound_to_exact_revision():
 
 def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
     owner,user=account()
+    note=owner.post('/api/documents',json={'title':'Meeting preparation','body':'Use variant B.','ai_override':True}).json()
     for policy in ('read','inbox_tasks'):
         value=plan({'kind':'text','text':'Only this scope'},node('agent','Prepare my day.'))
         response=owner.post('/api/code-library',json=dict(kind='automation',title='Scoped agent',definition={'flow':json.dumps(value),'assistant_policy':policy}))
@@ -60,6 +61,9 @@ def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
         with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
         names={v['name'] for v in assistant_tools.catalogue(task)}
         assert 'lumen_inbox_contacts' in names
+        assert {'lumen_notes_search','lumen_notes_read'} <= names
+        assert assistant_tools.invoke(task,'lumen_notes_read',{'id':note['id']},UUID(int=8))['body']=='Use variant B.'
+        assert note['id'] in [str(v['id']) for v in assistant_tools.invoke(task,'lumen_notes_search',{'query':'Meeting preparation'},UUID(int=9))]
         assert 'lumen_web_read' not in names and 'lumen_notes_propose_edit' not in names
         assert ('lumen_inbox_task_create' in names)==(policy=='inbox_tasks')
         with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_web_read',{'url':'https://example.com'},UUID(int=6))
