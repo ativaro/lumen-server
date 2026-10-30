@@ -87,6 +87,8 @@ def _guard(db, identity, request_access, device=None, csrf=None, *, user=None, e
 def access(db, identity, user):
     """Request/replay: a bound task requires its exact originating app cookie."""
     if user.get("desktop_app") == "inbox":
+        from .inbox_rules import code_task
+        if code_task(db,identity,user):return True
         from .inbox_chat import guard as chat_guard
         if chat_guard(db, identity, user=user, executing=False):
             return True
@@ -203,6 +205,8 @@ def read_result(db, identity, user, *, area='tasks'):
         check_reader(db, user, area=area)
         return False
     if user.get('desktop_app') == 'inbox':
+        from .inbox_rules import code_task
+        if area=='tasks' and code_task(db,identity,user):return True
         if area != 'tasks':
             raise Denied()
         from .inbox_chat import guard

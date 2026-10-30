@@ -161,6 +161,11 @@ def authorize(request, user):
     if (request.method, path) == ("GET", "/api/me"):
         return
     if app == "inbox":
+        from .inbox_rules import CODE_ROUTES,code_actor
+        if path in CODE_ROUTES.get(request.method,set()):
+            with connection(user['id']) as db:code_actor(db,user)
+            user['inbox_code']=True
+            return
         from .inbox_incoming import reader_access
 
         if reader_access(request, user, path):
@@ -394,6 +399,10 @@ def authorize(request, user):
 
 
 def lock(db, user, area):
+    if area=='code' and user.get('inbox_code') and user.get('desktop_app')=='inbox':
+        from .inbox_rules import code_actor
+        code_actor(db,user)
+        return
     from psycopg.errors import InsufficientPrivilege
     try:
         if 'desktop_app' in user or 'csrf' in user:

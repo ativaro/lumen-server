@@ -1,0 +1,50 @@
+import json
+import pytest
+from uuid import UUID
+from fastapi import HTTPException
+from server.db import connection
+from server import assistant_tools
+from test_auth import account
+from test_code_block_v3 import node,plan
+from test_code_runtime_v3 import entry,start,advance
+
+pytestmark=pytest.mark.usefixtures('isolated_database')
+
+
+def test_agent_dry_run_has_no_tools_and_live_run_uses_normal_tools():
+    owner,user=account();item=entry(owner,plan({'kind':'text','text':'Untrusted input'},node('agent','Read my available Inbox accounts.')))
+    for testing in (True,False):
+        url,run,_=start(owner,item,testing)
+        run=advance(owner,url,run);run=advance(owner,url,run)
+        with connection(user['id']) as db:
+            task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+            assert task['kind']==('text_transform' if testing else 'assistant')
+            assert task['tools_enabled'] is not testing
+            assert 'Untrusted input' in task['prompt']
+        if not testing:
+            assert assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('11111111-1111-4111-8111-111111111111'))==[]
+        with connection(user['id']) as db:db.execute("UPDATE tasks SET state='completed',result='Checked' WHERE id=%s",(task['id'],))
+        run=advance(owner,url,run)
+        assert run['state']=='completed' and run['value']['text']=='Checked'
+        if not testing:
+            with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('22222222-2222-4222-8222-222222222222'))
+
+
+def test_paused_agent_cannot_use_tools_or_be_blindly_retried():
+    owner,user=account();item=entry(owner,plan({'kind':'text','text':'Context'},node('agent','Read my Inbox.')))
+    url,run,_=start(owner,item);run=advance(owner,url,run);run=advance(owner,url,run)
+    with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+    run=advance(owner,url,run,'pause')
+    assert run['state']=='paused'
+    with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_accounts',{},UUID('33333333-3333-4333-8333-333333333333'))
+    response=owner.post(url+'/'+run['id'],json=dict(revision=run['revision'],action='resume'))
+    assert response.status_code==409
+
+
+def test_saved_tool_is_bound_to_exact_revision():
+    owner,user=account();tool=owner.post('/api/code-library',json=dict(kind='tool',title='Selected tool',definition={'prompt':'Read the input carefully.'})).json()
+    item=entry(owner,plan({'kind':'text','text':'Context'},node('tool',json.dumps({'id':tool['id'],'revision':tool['revision']}))))
+    edited=owner.put('/api/code-library/'+tool['id'],json={**{key:tool[key] for key in ('kind','title','description','definition','project_id','favorite','archived','revision')},'title':'Changed'})
+    assert edited.status_code==200
+    response=owner.post('/api/code-library/'+item['id']+'/block-runs',json=dict(revision=1,testing=True,idempotency_key='stale-tool'))
+    assert response.status_code==409

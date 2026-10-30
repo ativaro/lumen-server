@@ -1,0 +1,150 @@
+import json
+from uuid import UUID, uuid4
+from server.db import connection
+from server import mail_transport
+from test_auth import account
+from test_inbox import setup
+from test_code_block_v3 import node, plan
+from test_code_runtime_v3 import start, advance
+
+
+def mailbox(monkeypatch,tmp_path):
+    owner,user,cfg=setup(monkeypatch,tmp_path)
+    row=dict(uid=10,validity='11',folder='INBOX',subject='Offerte',sender='Mara <mara@example.test>',to='alex@example.test',sent='',body='Bitte prüfen.',attachments=[])
+    def inbox(*args):
+        return dict(row) if args[3] else dict(messages=[{k:v for k,v in row.items() if k not in ('body','attachments')}],validity='11',before=None)
+    monkeypatch.setattr(mail_transport,'inbox',inbox)
+    source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sender='',sample=dict(uid=10,validity='11')))
+    return owner,user,cfg,row,source
+
+
+def test_rule_is_same_code_entry_and_can_only_be_activated_after_test(monkeypatch,tmp_path):
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    body=dict(id=str(uuid4()),name='Post prüfen',plan=plan(source,node('mail_action',json.dumps({'action':'important'}))))
+    response=owner.post('/api/inbox/rules',json=body)
+    assert response.status_code==200,response.text
+    item=response.json();identity=item['id']
+    assert owner.post('/api/inbox/rules',json=body).json()['id']==identity
+    assert owner.get('/api/inbox/rules').json()['items'][0]['id']==identity
+    assert owner.get('/api/code-library/'+identity).json()['definition']==item['definition']
+    preview=owner.post('/api/code-library/'+identity+'/block-preview',json={'revision':item['revision']})
+    assert preview.status_code==200,preview.text
+    assert 'Wichtig markieren' in preview.json()['labels']
+    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
+    assert not trigger['enabled']
+    denied=owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True))
+    assert denied.status_code==409
+    other,_=account()
+    assert other.get('/api/inbox/rules').json()['items']==[]
+    assert other.get('/api/inbox/rules/'+identity).status_code==404
+    url,run,_=start(owner,item,True)
+    while run['state']=='running':run=advance(owner,url,run)
+    assert run['state']=='completed'
+    assert row['folder']=='INBOX'
+    with connection(user['id']) as db:
+        assert not db.execute('SELECT 1 FROM inbox_mail_operations').fetchone()
+    trigger=owner.get('/api/code-library/'+identity+'/block-trigger').json()
+    assert owner.patch('/api/code-library/'+identity+'/block-trigger',json=dict(revision=item['revision'],trigger_revision=trigger['revision'],enabled=True)).status_code==200
+
+
+def test_mail_label_then_move_keeps_same_source_and_does_not_replay(monkeypatch,tmp_path):
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    value=plan(source,node('mail_action',json.dumps({'action':'label','label':'Prüfen'})),node('mail_action',json.dumps({'action':'move','folder':'QXJjaGl2ZQ'})),node('notify'))
+    created=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Sortieren',plan=value));assert created.status_code==200,created.text
+    item=created.json();calls=[]
+    def move(*args):
+        calls.append(args);row.update(folder='QXJjaGl2ZQ',uid=11,validity='12')
+        return dict(folder=row['folder'],validity=12,uids={10:11})
+    monkeypatch.setattr(mail_transport,'change',move)
+    url,run,_=start(owner,item)
+    for _ in value['nodes']:run=advance(owner,url,run)
+    assert run['state']=='completed',run
+    assert len(calls)==1 and row['folder']=='QXJjaGl2ZQ'
+    assert advance(owner,url,run)['state']=='completed' and len(calls)==1
+    with connection(user['id']) as db:
+        mail=db.execute('SELECT id,metadata FROM inbox_message_states WHERE account_id=%s',(UUID(cfg['id']),)).fetchone()
+        assert mail['metadata']['labels']==['Prüfen']
+
+
+def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path):
+    from test_desktop_inbox import connect
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    body=dict(id=str(uuid4()),name='Private rule',plan=plan(source,node('mail_action',{'action':'important'})))
+    _,limited=connect(owner,user,['inbox'])
+    assert limited.get('/api/inbox/rules').status_code==403
+    assert limited.post('/api/inbox/rules',json=body).status_code==403
+    device,client=connect(owner,user,['inbox','code','tasks'])
+    created=client.post('/api/inbox/rules',json=body)
+    assert created.status_code==200,created.text
+    identity=created.json()['id']
+    assert client.get('/api/inbox/rules').json()['items'][0]['id']==identity
+    assert client.get('/api/inbox/rules/'+identity).status_code==200
+    assert client.get('/api/code-library/'+identity).status_code==200
+    assert client.get('/api/code-library/capabilities').status_code==200
+    assert client.post('/api/code-library/'+identity+'/runs',json={}).status_code==403
+    with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
+    assert client.get('/api/code-library/'+identity).status_code==403
+
+
+def test_empty_legacy_store_retirement_refuses_existing_rules(isolated_database):
+    from pathlib import Path
+    import pytest
+    import psycopg
+    sql=Path('server/migrations/183_inbox_rules_shared_code.sql').read_text()
+    with connection() as db:
+        db.execute('CREATE TABLE inbox_rules (id int)');db.execute('INSERT INTO inbox_rules VALUES(1)')
+    with pytest.raises(psycopg.errors.RaiseException):
+        with connection() as db:db.execute(sql)
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM inbox_rules').fetchone()['n']==1
+        db.execute('DELETE FROM inbox_rules');db.execute(sql)
+        assert db.execute("SELECT to_regclass('inbox_rules') AS table").fetchone()['table'] is None
+
+
+def test_mail_reply_remains_a_pending_draft_and_changed_source_stops_effects(monkeypatch,tmp_path):
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='Reply draft',plan=plan(source,node('mail_action',{'action':'reply'})))).json()
+    url,run,_=start(owner,item)
+    for _ in range(2):run=advance(owner,url,run)
+    assert run['state']=='completed',run
+    with connection(user['id']) as db:
+        drafts=db.execute('SELECT state FROM mail_drafts').fetchall()
+        assert drafts and all(r['state']=='pending' for r in drafts)
+    url,run,_=start(owner,item)
+    row['body']='Changed externally after this run started'
+    run=advance(owner,url,run)
+    assert run['state']=='failed'
+    with connection(user['id']) as db:assert len(db.execute('SELECT id FROM mail_drafts').fetchall())==len(drafts)
+
+
+def test_common_scheduler_labels_only_new_mail_once(monkeypatch,tmp_path,isolated_database):
+    from datetime import datetime,timedelta,timezone
+    from server import code_block_triggers as triggers
+    from test_code_triggers_v3 import test_saved,enable,due
+    owner,user,cfg,row,source=mailbox(monkeypatch,tmp_path)
+    item=owner.post('/api/inbox/rules',json=dict(id=str(uuid4()),name='New only',plan=plan(source,node('mail_action',{'action':'label','label':'Finanzen'})))).json()
+    test_saved(owner,item);assert enable(owner,item).status_code==200
+    now=datetime.now(timezone.utc)
+    def tick(offset):
+        due(item,now+timedelta(seconds=offset));triggers.tick(now+timedelta(seconds=offset))
+        with triggers._connector_lock:futures=list(triggers._connector_polls.values())
+        for future in futures:future.result(timeout=5)
+    tick(0)
+    with connection(user['id']) as db:assert not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchone()
+    row.update(uid=11,subject='New Invoice')
+    for i in range(1,6):tick(i)
+    with connection(user['id']) as db:
+        live=db.execute('SELECT * FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchall()
+        assert len(live)==1 and live[0]['state']=='completed',[(r['state'],r['value']) for r in live]
+        changed=db.execute('SELECT metadata FROM inbox_message_states WHERE account_id=%s AND uid=11',(UUID(cfg['id']),)).fetchone()
+        assert changed['metadata']['labels']==['Finanzen']
+    tick(7)
+    with connection(user['id']) as db:assert db.execute('SELECT count(*) n FROM code_block_runs WHERE entry_id=%s AND NOT testing',(item['id'],)).fetchone()['n']==1
+
+
+def test_generated_mail_plan_cannot_bind_guessed_accounts():
+    from server.code_block_proposals import generated
+    source=dict(kind='message',trigger=dict(kind='message',account_id=str(uuid4()),mailbox='INBOX',sample=dict(uid=1,validity='2')))
+    result=generated(json.dumps(plan(source,node('mail_action',{'action':'important'}))))
+    trigger=json.loads(result['nodes'][0]['config'])['trigger']
+    assert trigger['account_id']=='' and 'sample' not in trigger

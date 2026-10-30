@@ -13,11 +13,11 @@ MAX_LOOP_ITEMS = 20
 MAX_EXECUTIONS = 1000
 KINDS = frozenset(('manual', 'read_file', 'if_pdf', 'ai', 'condition', 'choose',
                    'ai_check', 'for_each', 'end_each', 'delay', 'filter_text',
-                   'project_note', 'approval', 'save_file', 'save_note', 'create_task', 'notify'))
+                   'project_note', 'approval', 'save_file', 'save_note', 'create_task', 'notify', 'mail_action', 'agent', 'tool'))
 BASE_FIELDS = {'weekday', 'hour', 'success'}
 SOURCE_FIELDS = {
     'text': {'text'}, 'file': {'text', 'filename', 'extension', 'size'},
-    'message': {'text', 'sender', 'subject', 'has_attachment'},
+    'message': {'text', 'sender', 'recipient', 'subject', 'attachment_names', 'has_attachment'},
     'calendar': {'text', 'subject'}, 'project': {'text', 'project_id', 'project_status'},
 }
 
@@ -61,7 +61,7 @@ def source(value):
     if not isinstance(value, dict) or not isinstance(value.get('kind'), str) or value['kind'] not in SOURCE_FIELDS:
         raise ValueError('Eine verfügbare Eingabequelle wählen.')
     kind = value['kind']
-    fields = {'text': {'text'}, 'message': {'text', 'sender', 'subject', 'has_attachment'},
+    fields = {'text': {'text'}, 'message': {'text', 'sender', 'recipient', 'subject', 'attachment_names', 'has_attachment'},
               'calendar': {'text', 'subject'}, 'file': {'ref'},
               'project': {'project_id', 'revision'}}[kind]
     if set(value) - fields - {'kind', 'trigger', 'blocks'}:
@@ -137,7 +137,7 @@ def available(nodes, index) -> set[str]:
             fields |= SOURCE_FIELDS[source(config(node))['kind']]
         if node['kind'] == 'read_file':
             fields |= SOURCE_FIELDS['file']
-        if node['kind'] in ('ai', 'ai_check'):
+        if node['kind'] in ('ai', 'ai_check', 'agent', 'tool'):
             fields |= {'text', 'result'}
         if node['kind'] == 'ai_check':
             fields.add('matched')
@@ -268,6 +268,14 @@ def validate(value: dict) -> dict:
         kind = node['kind']
         if kind == 'manual':
             source(config(node))
+        elif kind == 'mail_action':
+            from .code_mail import validate as mail_action
+            mail_action(config(node))
+            if source(config(nodes[0])).get('trigger',{}).get('kind')!='message':raise ValueError('Mailaktionen brauchen eine eingehende Mail als Quelle.')
+        elif kind == 'tool' and node['config']:
+            ref=config(node)
+            if set(ref)!={'id','revision'} or type(ref['revision']) is not int or ref['revision']<1:raise ValueError('Werkzeugfassung fehlt.')
+            UUID(ref['id'])
         elif kind == 'read_file' and node['config']:
             context_ref(config(node))
         elif kind == 'project_note' and node['config']:

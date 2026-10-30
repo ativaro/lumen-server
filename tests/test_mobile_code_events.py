@@ -212,10 +212,10 @@ def test_project_filters_only_start_for_the_selected_real_project_change(mode):
 @pytest.mark.usefixtures('isolated_database')
 @pytest.mark.parametrize('change',['subtree_move','membership'])
 def test_recursive_scope_rechecks_subtree_and_source_rights_before_output(monkeypatch,tmp_path,change):
-    from test_code_folder_triggers import prepared,source,folder,upload,poll,live_runs
+    from test_code_folder_triggers import prepared,source,folder,upload,poll,live_runs,revoke_project_source
     from test_code_triggers_v3 import test_saved
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
-    client,user,target,sample,_=prepared();child=folder(client,'Authorized child',target['id'])
+    client,user,target,sample,_=prepared(project_source=change=='membership');child=folder(client,'Authorized child',target['id'])
     chosen=source(target,sample);chosen['trigger']['recursive']=True
     item=entry(client,plan(chosen,node('save_note','Never after subtree removal')))
     test_saved(client,item);assert enable(client,item).status_code==200
@@ -226,7 +226,7 @@ def test_recursive_scope_rechecks_subtree_and_source_rights_before_output(monkey
         moved=client.patch('/api/file-folders/'+child['id'],json=dict(name=child['name'],parent_id=outside['id'],revision=child['revision'],trashed=False))
         assert moved.status_code==200,moved.text
     else:
-        with connection() as db:db.execute('DELETE FROM memberships WHERE user_id=%s',(user['id'],))
+        revoke_project_source(user,target)
     poll(item)
     with connection() as db:
         assert not db.execute("SELECT 1 FROM documents WHERE author_id=%s AND title='Never after subtree removal'",(user['id'],)).fetchone()

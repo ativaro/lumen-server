@@ -1032,15 +1032,10 @@ def lumen_inbox_organize(task, user, call_id, message_id: UUID, changes: Organiz
 
 
 @tool("inbox", private=True, writes=True)
-def lumen_inbox_rule_prepare(task, user, call_id, account_id: UUID, name: Title,
-                            field: Literal["sender", "subject", "attachment"], value: Query,
-                            action: Literal["move", "important", "snooze", "label"],
-                            source_id: UUID | None = None, destination: Annotated[str, Field(max_length=1400)] | None = None,
-                            label: Annotated[str, Field(max_length=100)] | None = None):
-    """Prepare a requested PAUSED future-mail rule with the normal Inbox validator. Discover an opaque destination folder ID before move. An exact source reference preserves provenance. Never activates rules or changes existing mail; user reviews/activates in Inbox. Retry uses this call's fixed request ID."""
+def lumen_inbox_rule_prepare(task, user, call_id, name: Title, plan: dict):
+    """Create a PAUSED mail-triggered Code automation, visible as the same rule in Inbox. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
     from .inbox_rules import create, Rule
-    return create(Rule(id=call_id, account_id=account_id, name=name, field=field, value=value,
-                       action=action, source_id=source_id, destination=destination, label=label, enabled=False), user)
+    return create(Rule(id=call_id,name=name,plan=plan),user)
 
 
 @tool("inbox", private=True)

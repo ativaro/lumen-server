@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { Archive, AtSign, CalendarDays, Clock, ContactRound, Hourglass, ListFilter, ListTodo, Mail, Plus, RefreshCw, Send, Settings2, ShieldCheck, Star, Trash2 } from "lucide-react";
 import { CalendarView } from "./calendar";
 import { readAppRoute, type AppRoute } from "./app-routes";
@@ -8,7 +8,7 @@ import { Empty } from "./ui";
 import { AppIcon } from "./app-icon";
 import { LumenHalo } from "./lumen-halo";
 import { InboxContacts } from "./inbox-contacts";
-import { InboxRules } from "./inbox-rules";
+const InboxRules=lazy(()=>import("./inbox-rules").then(m=>({default:m.InboxRules})));
 import { InboxPreferences } from "./inbox-preferences";
 import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
 import { InboxMessageCache } from "./inbox-cache";
@@ -109,7 +109,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
       {area==="calendar" && <CalendarView onOffline={()=>setOfflineTrigger(v=>v+1)} key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
-      {area==="rules" && <InboxRules key={ruleSeed?.reference_id||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
+      {area==="rules" && <Suspense fallback={<p role="status">{tr("Regeln werden geladen …")}</p>}><InboxRules key={ruleSeed?.reference_id||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/></Suspense>}
       {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
       </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>

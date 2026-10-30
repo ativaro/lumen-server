@@ -100,21 +100,21 @@ def source(db, scope, user, *, metadata=False):
         elif not metadata:
             from .calendar_external import overview
             value = overview(False,user)
-    elif scope.area in ("contacts", "rules"):
+    elif scope.area == "rules":
         if scope.resource:
-            table = "inbox_contacts" if scope.area == "contacts" else "inbox_rules"
-            row = db.execute("SELECT * FROM " + table + " WHERE id=%s", (scope.resource,)).fetchone()
+            value = inbox_rules.rule(scope.resource,user)
+            title = value['title']
+        elif not metadata:
+            value = inbox_rules.rules(offset=0,archived=False,user=user)
+    elif scope.area == "contacts":
+        if scope.resource:
+            row = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (scope.resource,)).fetchone()
             if not row:
                 raise HTTPException(404, "Dieser Inbox-Inhalt ist nicht mehr verfügbar.")
-            if scope.area == "rules":
-                inbox.owned(db, row["account_id"], user)
-                value = inbox_rules.record(row)
-                title = value["name"]
-            else:
-                value = inbox_organization.contact_record(row)
-                title = value["name"]
+            value = inbox_organization.contact_record(row)
+            title = value["name"]
         elif not metadata:
-            value = inbox_organization.contacts("", None, user) if scope.area == "contacts" else inbox_rules.rules(user)
+            value = inbox_organization.contacts("", None, user)
     elif scope.area == "preferences" and not metadata:
         value = inbox_organization.preferences(user)
     elif scope.area == "accounts" and scope.resource:

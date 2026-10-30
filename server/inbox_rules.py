@@ -1,205 +1,96 @@
-"""Private, understandable rules; activation starts after the current mailbox."""
-
+"""Inbox is a view of the same mail-triggered Code automations."""
+import json
 from uuid import UUID
-from typing import Literal
-
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.encoders import jsonable_encoder
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from psycopg.types.json import Jsonb
-
 from .auth import current_user
-from .db import connection
-from .inbox import owned, read_mail, task_lock
-from .inbox_organization import private_lock
-from .mail_transport import folder_name
+from .code_library import Entry, create as create_entry, listing, details
+from .code_blocks import parse
 
-router = APIRouter(prefix="/api/inbox")
+router = APIRouter(prefix='/api/inbox')
+
+
+CODE_ROUTES = {
+    'GET': {'/api/code-library','/api/code-library/capabilities','/api/code-library/{identity}',
+            '/api/code-library/{identity}/block-runs','/api/code-library/{identity}/block-trigger',
+            '/api/code-library/event-catalog','/api/code-library/event-sources',
+            '/api/code-library/content/catalog','/api/code-library/block-proposal/{task_id}',
+            '/api/code-library/{identity}/block-proposal/{task_id}'},
+    'POST': {'/api/code-library/block-proposal','/api/code-library/{identity}/block-proposal',
+             '/api/code-library/{identity}/block-preview','/api/code-library/{identity}/block-runs',
+             '/api/code-library/{identity}/block-runs/{run_id}','/api/code-library/content/preview',
+             '/api/code-library/clock-preview','/api/code-library/{identity}/event-test'},
+    'PUT': {'/api/code-library/{identity}'},
+    'PATCH': {'/api/code-library/{identity}/block-trigger'},
+}
+
+
+def code_actor(db,user):
+    if user.get('desktop_app')=='inbox':
+        from .desktop_app_session import lock
+        from .code_app_access import device
+        lock(db,user,'inbox')
+        principal=device(db,user)
+        return principal
+    if user.get('device_id'):
+        from .devices import require
+        require(user,'code')
+    return user
+
+
+def code_task(db,identity,user):
+    from .code_app_access import read_task
+    try:
+        with db.transaction():
+            principal=code_actor(db,user)
+            read_task(db,identity,principal)
+            return True
+    except HTTPException as error:
+        if error.status_code in (403,404):return False
+        raise
 
 
 class Rule(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra='forbid')
     id: UUID
-    revision: int = Field(default=0, ge=0)
-    name: str = Field(min_length=1, max_length=200)
-    account_id: UUID
-    source_id: UUID | None = None
-    field: Literal["sender", "subject", "attachment"] = "sender"
-    value: str = Field(min_length=1, max_length=300)
-    action: Literal["move", "important", "snooze","label"] = "move"
-    label: str | None = Field(default=None,max_length=100)
-    destination: str | None = Field(default=None, max_length=1400)
-    enabled: bool = True
-    position: int = Field(default=0, ge=0, le=1000000)
+    name: str = Field(min_length=1,max_length=160)
+    plan: dict
 
-    @model_validator(mode="after")
-    def valid(self):
-        self.name, self.value = self.name.strip(), self.value.strip()
-        if not self.name or not self.value or "\0" in self.name + self.value:
-            raise ValueError("Regelname und Suchtext erforderlich.")
-        if self.action=='label':
-            if not self.label or not self.label.strip() or any(ord(c)<32 for c in self.label):
-                raise ValueError('Ein gültiges Label angeben.')
-            self.label=self.label.strip()
-        elif self.label is not None:
-            raise ValueError('Label nur bei der Labelaktion angeben.')
-        if self.action == "move":
-            folder_name(self.destination)
-        elif self.destination is not None:
-            raise ValueError("Zielordner nur beim Verschieben angeben.")
+    @model_validator(mode='after')
+    def checked(self):
+        self.plan = parse(self.plan)
+        source = json.loads(self.plan['nodes'][0]['config'])
+        if self.plan['version'] != 3 or source.get('kind') != 'message' or source.get('trigger',{}).get('kind') != 'message':
+            raise ValueError('Eine Inbox-Regel beginnt mit einer neuen Mail.')
         return self
 
 
-class Order(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    ids: list[UUID] = Field(min_length=1, max_length=1000)
+@router.get('/rules')
+def rules(offset: int = Query(0,ge=0), archived: bool = False, user=Depends(current_user)):
+    from .db import connection
+    with connection(user['id']) as db:
+        principal=code_actor(db,user)
+        return listing(query='',kind='automation',project_id=None,favorite=False,archived=archived,
+                   attention=False,sort='recent',offset=offset,editor='',trigger='message',user=principal)
 
 
-def record(row):
-    return dict(
-        row["payload"],
-        id=row["id"],
-        account_id=row["account_id"],
-        enabled=row["enabled"],
-        position=row["position"],
-        revision=row["revision"],
-        last_error=row["last_error"],
-        checked_at=row["checked_at"],
-    )
+@router.get('/rules/{identity}')
+def rule(identity: UUID, user=Depends(current_user)):
+    from .db import connection
+    with connection(user['id']) as db:
+        principal=code_actor(db,user)
+        item = details(identity,principal)
+    try:
+        source = json.loads(parse(item['definition']['flow'])['nodes'][0]['config'])
+        assert item['kind']=='automation' and source.get('trigger',{}).get('kind')=='message'
+    except (KeyError,ValueError,AssertionError):
+        raise HTTPException(404,'Diese Automation ist keine Inbox-Regel.') from None
+    return item
 
 
-def config(body):
-    return body.model_dump(mode="json", exclude={"id", "revision", "account_id", "enabled", "position"})
-
-
-def matches(rule, message):
-    value = str(message.get("sender" if rule["field"] == "sender" else "subject", ""))
-    if rule["field"] == "attachment":
-        value = " ".join(str(a["name"]) for a in message.get("attachments", []))
-    return rule["value"].casefold() in value.casefold()
-
-
-@router.get("/rules")
-def rules(user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        task_lock(db, user)
-        return [
-            record(r)
-            for r in db.execute(
-                "SELECT r.* FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.created,r.id"
-            ).fetchall()
-        ]
-
-
-@router.post("/rules/preview")
-def preview(body: Rule, user=Depends(current_user)):
-    mailbox = read_mail(body.account_id, user)
-    items = []
-    for message in mailbox["messages"]:
-        candidate = message
-        if body.field == "attachment":
-            candidate = read_mail(body.account_id, user, uid=message["uid"], validity=message["validity"])
-        if matches(config(body), candidate):
-            items.append({key: message.get(key) for key in ("reference_id", "subject", "sender")})
-    return dict(items=items, inspected=len(mailbox["messages"]), has_more=mailbox["before"] is not None)
-
-
-def save(body, user, update):
-    baseline = read_mail(body.account_id, user) if body.enabled else None
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        owned(db, body.account_id, user)
-        if body.source_id:
-            from .inbox_messages import reference
-            source=reference(db,body.source_id,user,available=False)
-            if source['account_id']!=body.account_id:
-                raise HTTPException(422,'Die Originalmail gehört zu einem anderen Konto.')
-        previous = db.execute("SELECT * FROM inbox_rules WHERE id=%s FOR UPDATE", (body.id,)).fetchone()
-        if update and not previous:
-            raise HTTPException(404, "Regel nicht gefunden.")
-        if update and (body.revision < 1 or previous["revision"] != body.revision):
-            raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
-        if previous and not update:
-            if jsonable_encoder({k: v for k, v in record(previous).items() if k not in ("last_error", "checked_at")}) != jsonable_encoder({
-                **body.model_dump(mode="python"),
-                "revision": previous["revision"],
-            }):
-                raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
-            return record(previous)
-        validity = (
-            int(baseline["validity"]) if baseline else previous["baseline_validity"] if previous else None
-        )
-        uid = (
-            max((m["uid"] for m in baseline["messages"]), default=0)
-            if baseline
-            else previous["baseline_uid"]
-            if previous
-            else None
-        )
-        if update:
-            if previous["account_id"] != body.account_id:
-                raise HTTPException(400, "Für ein anderes Konto eine neue Regel anlegen.")
-            row = db.execute(
-                """UPDATE inbox_rules SET payload=%s,enabled=%s,position=%s,baseline_validity=%s,
-                   baseline_uid=%s,last_error='',revision=revision+1,updated=now() WHERE id=%s RETURNING *""",
-                (Jsonb(config(body)), body.enabled, body.position, validity, uid, body.id),
-            ).fetchone()
-        else:
-            row = db.execute(
-                """INSERT INTO inbox_rules(id,owner_id,account_id,payload,enabled,position,baseline_validity,baseline_uid)
-                   VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING RETURNING *""",
-                (
-                    body.id,
-                    user["id"],
-                    body.account_id,
-                    Jsonb(config(body)),
-                    body.enabled,
-                    body.position,
-                    validity,
-                    uid,
-                ),
-            ).fetchone()
-            if not row:
-                raise HTTPException(409, "Diese Regelkennung wurde bereits verwendet.")
-        return record(row)
-
-
-@router.post("/rules")
+@router.post('/rules')
 def create(body: Rule, user=Depends(current_user)):
-    return save(body, user, False)
-
-
-@router.put("/rules/{identity}")
-def edit(identity: UUID, body: Rule, user=Depends(current_user)):
-    if identity != body.id:
-        raise HTTPException(400, "Regelkennung stimmt nicht überein.")
-    return save(body, user, True)
-
-
-@router.post("/rules/order")
-def reorder(body: Order, user=Depends(current_user)):
-    if len(set(body.ids)) != len(body.ids):
-        raise HTTPException(422, "Doppelte Regelkennung.")
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        known = db.execute(
-            "SELECT r.id FROM inbox_rules r JOIN mail_accounts a ON a.id=r.account_id WHERE NOT a.revoked ORDER BY r.position,r.id FOR UPDATE OF r"
-        ).fetchall()
-        if {r["id"] for r in known} != set(body.ids):
-            raise HTTPException(409, "Regelliste inzwischen geändert. Bitte neu laden.")
-        for position, identity in enumerate(body.ids):
-            db.execute(
-                "UPDATE inbox_rules SET position=%s,revision=revision+1,updated=now() WHERE id=%s",
-                (position, identity),
-            )
-
-
-@router.delete("/rules/{identity}")
-def remove(identity: UUID, revision: int, user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        if not db.execute(
-            "DELETE FROM inbox_rules WHERE id=%s AND revision=%s RETURNING id", (identity, revision)
-        ).fetchone():
-            raise HTTPException(409, "Regel inzwischen geändert. Bitte neu laden.")
-    return {"ok": True}
+    from .db import connection
+    with connection(user['id']) as db:
+        principal=code_actor(db,user)
+        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan)}),principal,body.id)

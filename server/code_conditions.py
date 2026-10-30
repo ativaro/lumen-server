@@ -7,7 +7,7 @@ FIELDS = {
     'item': ('Aktuelle Textzeile', 'text'), 'item_index': ('Elementnummer', 'number'),
     'text': ('Text', 'text'), 'filename': ('Dateiname', 'text'),
     'extension': ('Dateityp', 'text'), 'size': ('Dateigröße in Bytes', 'number'),
-    'sender': ('Absender', 'text'), 'subject': ('Betreff', 'text'),
+    'sender': ('Absender', 'text'), 'recipient': ('Empfänger', 'text'), 'attachment_names': ('Anhangname', 'text'), 'subject': ('Betreff', 'text'),
     'has_attachment': ('Anhang vorhanden', 'boolean'),
     'project_id': ('Projektkennung', 'text'), 'project_status': ('Projektstatus', 'text'),
     'weekday': ('Wochentag (0 = Montag)', 'number'), 'hour': ('Stunde', 'number'),

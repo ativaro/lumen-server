@@ -21,6 +21,9 @@ CATALOG.update({
     'ai_check':('Verarbeiten','Mit KI prüfen','Eine Prüffrage mit Ja/Nein und Begründung beantworten.'),
     'for_each':('Steuern','Für jede Textzeile','Bis zu zwanzig Zeilen nacheinander verarbeiten.'),
     'end_each':('Steuern','Ergebnisse sammeln','Ergebnisse der Wiederholung zusammenführen.'),
+    'mail_action':('Handeln','Mail bearbeiten','Verschieben, markieren, ablegen oder eine Antwort vorbereiten.'),
+    'agent':('Verarbeiten','Mit Lumen erledigen','Mit freigegebenen Werkzeugen und Skills arbeiten; im Test nur simulieren.'),
+    'tool':('Verarbeiten','Werkzeug ausführen','Eine ausgewählte gespeicherte Werkzeugfassung mit Lumen ausführen.'),
     'delay':('Steuern','Warten','Die Wartezeit dauerhaft speichern und danach fortsetzen.'),
     'filter_text':('Verarbeiten','Text filtern','Passende Textzeilen behalten.'),
     'project_note':('Handeln','Projekt ergänzen','Das Ergebnis in die gewählte Projektnotiz übernehmen.'),
@@ -68,7 +71,7 @@ def encode(plan):
 
 def portable_prompt(plan):
     # Only instructions travel. Source/output paths, grants and identity never do.
-    return '\n'.join(str(i+1)+'. '+CATALOG[n['kind']][1]+(': '+n['config'] if n['kind']=='ai' else '') for i,n in enumerate(parse(plan)['nodes']))
+    return '\n'.join(str(i+1)+'. '+CATALOG[n['kind']][1]+(': '+n['config'] if n['kind'] in ('ai','agent') else '') for i,n in enumerate(parse(plan)['nodes']))
 
 
 def capabilities():
@@ -82,12 +85,13 @@ def capabilities():
         'choose':{'cases':[{'when':{'field':'text','op':'contains','value':'example'},'nodes':['owned-node-id']}],'otherwise':['other-owned-node-id']},
         'for_each':{'nodes':['owned-node-id'],'end':'end-node-id'},'project_note':{'project_id':'explicit-selected-UUID','revision':1},
         'create_task':{'project_id':'explicit-selected-UUID','parent_id':'explicit-selected-initiative-UUID'},
+        'tool':{'id':'explicit-selected-UUID','revision':1},'mail_action':{'action':'important'},
     }
     contract=dict(version=3,kinds={kind:dict(group=CATALOG[kind][0],title=CATALOG[kind][1],description=CATALOG[kind][2]) for kind in sorted(KINDS)},
         source_kinds=sorted(SOURCE_FIELDS),condition_fields_by_source={kind:sorted(fields) for kind,fields in SOURCE_FIELDS.items()},
         source_config_examples=dict(text=dict(kind='text',text=''),file=dict(kind='file',ref=None),message=dict(kind='message',text='',sender='',subject='',has_attachment=False),calendar=dict(kind='calendar',text='',subject=''),project=dict(kind='project',project_id='',revision=0)),context_ref=ContextRef.model_json_schema(),
         fields={key:dict(title=title,type=kind,operators=list(OPERATORS[kind])) for key,(title,kind) in FIELDS.items()},
-        config_examples={**{kind:json.dumps(value,ensure_ascii=False,separators=(',',':')) for kind,value in examples.items()},'ai':'Describe the transformation','ai_check':'Question answered with matched:boolean and text:string','filter_text':'Keep lines containing this text','delay':'30','end_each':'matching-for_each-node-id','save_file':'result.txt','save_note':'Result title','approval':'','notify':'','if_pdf':''},
+        config_examples={**{kind:json.dumps(value,ensure_ascii=False,separators=(',',':')) for kind,value in examples.items()},'ai':'Describe the transformation','agent':'Describe the task. Ordinary tools and approvals apply; test runs only simulate.', 'ai_check':'Question answered with matched:boolean and text:string','filter_text':'Keep lines containing this text','delay':'30','end_each':'matching-for_each-node-id','save_file':'result.txt','save_note':'Result title','approval':'','notify':'','if_pdf':''},
         triggers=dict(manual=None,clock=dict(kind='clock',clock=default(),timezone='Europe/Zurich'),file=dict(kind='file'),project=dict(kind='project'),folder=dict(kind='folder',folder_id='',revision=0),note=dict(kind='note',event='changed'),message=dict(kind='message',account_id='',mailbox='INBOX',sender=''),calendar=dict(kind='calendar',account_id='',calendar='',event='upcoming',minutes=30),service=dict(kind='service',service_id='',revision=0,event='')),
         rules=['Every node has id:32 unique lowercase hex, kind, title and config:string.','First and only start node is manual for every trigger. Its kind does not select a manual trigger; its title describes the chosen start. Serialize one complete start_config_examples object as JSON for manual.config. condition_fields_by_source describes runtime fields, not allowed source config keys.','Source kind selects the input. For automatic starts the complete selected trigger object from triggers is nested at manual.config.trigger, never merged into the source. Manual start omits trigger.','Node IDs and branch/loop ownership are local to this plan.','Use current explicit ContextRef/project IDs and revisions; unbound file refs may be null and project IDs empty in drafts.','Message/calendar without trigger are pasted data. Their explicit message/calendar triggers use selected owned IMAP/CalDAV accounts and real selected samples; use event-catalog/event-sources, never invent connector IDs. Service triggers require an explicitly configured bearer-authenticated incoming connection; Notes created requires a selected project and independently readable sample.','Clock trigger is optional on any source. File/project triggers match that input kind; file follows only the selected Drive version family.','choose takes first matching typed case, else otherwise. all/any/not are condition groups. Flat node order must match nested ownership; no cycles.','for_each owns its body and matching end_each; the latter config is the loop node ID.','Only the one-node initial draft is temporary. Saving pauses starts and never runs or activates.','Read current plan before CAS edit. Test reads/AI but creates no result actions; activation requires that exact plan\'s successful test.','AI and AI checks return JSON text; ai_check also returns matched:boolean. Human approval is never given by a tool.'],
         folder_trigger_rules=['Folder is a Drive folder ID and its current revision, never a local path or ContextRef.','Use a file source with an explicitly selected readable test file in that folder; recursive:true explicitly includes its authorized subtree, false is the compatible default. Unbound drafts use source.ref:null and source.trigger:{kind:"folder",folder_id:"",revision:0}; no successful test or activation without a real test file.','After activation only new uploads, changes, moves and restores of current user files in the explicitly chosen scope are eligible. Existing backlog never starts. Optional event created/changed filters; any is the default. A new family replaced before polling is still created and uses its latest head; subsequent replacements are changed.','Each run binds its actual event file ID, family, content version and metadata revision. Move-out, replacement, trash or lost access stops further effects.'],
@@ -95,6 +99,8 @@ def capabilities():
         legacy_version2=dict(kinds=sorted(LEGACY_KINDS),preserved=True))
     contract['start_config_examples']={}
     contract['event_settings_version']=1
+    contract['mail_actions']={'important':{},'read':{},'unread':{},'label':{'label':'Label text'},'move':{'folder':'explicit-selected-IMAP-folder'},'snooze':{'minutes':60},'reply':{},'attachments':{},'project':{'project_id':'explicit-selected-UUID','revision':1}}
+    contract['rules'].extend(['mail_action requires a live message trigger and action plus its exact fields from mail_actions. A reply is only a pending draft; no send. The source is the actual triggering mail, not guessed IDs.','agent executes the stored instruction with normal Lumen tools and approvals. Test mode only simulates agent/tool steps without tools. tool executes the exact selected saved tool ID/revision; never invent it.'])
     contract['rules'].append('An editor changing an existing extended event source must send event_settings_version:1 on PUT; retaining the source while editing actions needs no capability marker. Never drop unknown trigger settings.')
     contract['content_blocks']=dict(config_key='blocks',max_blocks=6,
         examples=[dict(kind='tasks',project_id='explicit-project-UUID',scope='open',ids=[]),

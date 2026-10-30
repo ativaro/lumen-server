@@ -36,7 +36,13 @@ def generated(raw):
             else:unbound['text']=''
             if 'trigger' in source:
                 trigger=source['trigger']
-                unbound['trigger']=dict(kind='folder',folder_id='',revision=0) if trigger['kind']=='folder' else trigger
+                unbound['trigger']=(dict(kind='folder',folder_id='',revision=0) if trigger['kind']=='folder' else
+                    dict(kind='message',account_id='',mailbox='INBOX',sender=trigger.get('sender','')) if trigger['kind']=='message' else trigger)
             node['config']=json.dumps(unbound,ensure_ascii=False,separators=(',',':'))
-        elif node['kind'] in ('read_file','project_note','create_task'):node['config']=''
+        elif node['kind'] in ('read_file','project_note','create_task','tool'):node['config']=''
+        elif node['kind']=='mail_action':
+            action=config(node)
+            if action['action']=='move':action['folder']=''
+            elif action['action']=='project':action.update(project_id='',revision=0)
+            node['config']=json.dumps(action,ensure_ascii=False,separators=(',',':'))
     return parse(value)

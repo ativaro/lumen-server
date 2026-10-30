@@ -5,7 +5,7 @@ import {tr} from './i18n';
 import type {SentencePlan} from './code-sentence-plan';
 
 const terminal=new Set(['completed','failed','cancelled','interrupted']);
-export function FirstProposal({request,change,plan,propose,disabled=false,automatic=false,started}:{request:string;change:(v:string)=>void;plan:SentencePlan;propose:(value:SentencePlan,request:string,signature:string)=>void;disabled?:boolean;automatic?:boolean;started:()=>void}){
+export function FirstProposal({request,change,plan,propose,disabled=false,automatic=false,started,context=''}:{request:string;change:(v:string)=>void;plan:SentencePlan;propose:(value:SentencePlan,request:string,signature:string)=>void;disabled?:boolean;automatic?:boolean;started:()=>void;context?:string}){
  const [task,setTask]=useState<Task|null>(null),[sending,setSending]=useState(false),[stopping,setStopping]=useState(false),[error,setError]=useState(''),[ready,setReady]=useState(false),[retry,setRetry]=useState(0);
  const live=useRef(true),pending=useRef(false),intent=useRef({request:'',key:''}),submitted=useRef({request:'',signature:''}),current=useRef({request,propose}),ignored=useRef(new Set<string>());
  current.current={request,propose};
@@ -33,7 +33,7 @@ export function FirstProposal({request,change,plan,propose,disabled=false,automa
   pending.current=true;setSending(true);setError('');setReady(false);
   if(intent.current.request!==request||task&&terminal.has(task.state)||task&&ignored.current.has(task.id))intent.current={request,key:crypto.randomUUID()};
   submitted.current={request,signature:JSON.stringify(plan)};setTask(null);
-  try{const value=await api<Task>('/code-library/block-proposal',{request,idempotency_key:intent.current.key});if(live.current)setTask(value);}
+  try{const value=await api<Task>('/code-library/block-proposal',{request:context+request,idempotency_key:intent.current.key});if(live.current)setTask(value);}
   catch(e){if(live.current)setError((e as Error).message);}
   finally{pending.current=false;if(live.current)setSending(false);}
  }

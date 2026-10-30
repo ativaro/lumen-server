@@ -133,7 +133,7 @@ def message(trigger, user, sample=False, previous=None):
 
 
 def mail_data(row):
-    return dict(text=row.get('body', ''), sender=row['sender'], subject=row['subject'], has_attachment=bool(row.get('attachments')))
+    return dict(message_id=str(row.get('reference_id','')), text=row.get('body', ''), sender=row['sender'], subject=row['subject'], recipient=row.get('to',''), attachment_names='\n'.join(a['name'] for a in row.get('attachments',[])), has_attachment=bool(row.get('attachments')))
 
 
 def calendar(trigger, user, sample=False, previous=None, now=None):
@@ -186,7 +186,9 @@ def snapshot(db, source, user):
     checked(db, source, user)
     if chosen.get('kind') in ('message','calendar'):
         observed=message(chosen,user,sample=True) if chosen['kind']=='message' else calendar(chosen,user,sample=True)
-        return dict(data=observed['data'],proof=dict(kind=chosen['kind'],signature=observed['proof']))
+        proof=dict(kind=chosen['kind'],signature=observed['proof'])
+        if chosen['kind']=='message':proof['message_id']=observed['data']['message_id']
+        return dict(data=observed['data'],proof=proof)
     if chosen.get('kind') == 'service':
         from .code_service_events import binding
         from .service_access import owned
@@ -205,6 +207,13 @@ def sample(db,source,user):
 
 
 def check_snapshot(db,source,user,proof):
+    if proof.get('message_id'):
+        from .inbox_messages import message
+        row=message(UUID(proof['message_id']),user)
+        if (str(row['account_id'])!=source['trigger']['account_id']
+            or signature(dict(validity=row['validity'],uid=row['uid'],data=mail_data(row)))!=proof['signature']):
+            raise HTTPException(409,'Die Ereignisquelle wurde geändert. Erneut prüfen.')
+        return
     current=snapshot(db,source,user)
     if not current or current['proof']!=proof:
         raise HTTPException(409,'Die Ereignisquelle wurde geändert. Erneut auswählen und vollständig testen.')

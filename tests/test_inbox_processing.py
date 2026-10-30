@@ -6,61 +6,6 @@ from server.db import connection
 from test_inbox import setup
 
 
-def test_ordered_rules_process_oldest_batch_and_stop_after_move(monkeypatch, tmp_path):
-    owner, user, cfg = setup(monkeypatch, tmp_path)
-    monkeypatch.setattr(mail_transport, "inbox", lambda *a: {"messages": [], "validity": "7", "before": None})
-    rules = []
-    for position, action in enumerate(("important", "move", "important")):
-        body = dict(
-            id=str(uuid4()),
-            name=action,
-            account_id=cfg["id"],
-            field="subject",
-            value="Invoice",
-            action=action,
-            position=position,
-            **({"destination": "QXJjaGl2ZQ"} if action == "move" else {}),
-        )
-        response = owner.post("/api/inbox/rules", json=body)
-        assert response.status_code == 200, response.text
-        rules.append(response.json())
-
-    def arrivals(*args):
-        assert args[2] == 0 and args[3] == 7
-        return {
-            "messages": [
-                {
-                    "uid": 2,
-                    "validity": "7",
-                    "folder": "INBOX",
-                    "subject": "Invoice",
-                    "sender": "sender@example.test",
-                }
-            ],
-            "validity": "7",
-            "through": 2,
-            "has_more": False,
-        }
-
-    monkeypatch.setattr(mail_transport, "arrivals", arrivals)
-    effects = []
-
-    def change(target, credentials, folder, validity, uids, action, destination):
-        effects.append(action)
-        return {
-            "folder": destination if action == "move" else folder,
-            "validity": 7,
-            "uids": {2: 91 if action == "move" else 2},
-        }
-
-    monkeypatch.setattr(mail_transport, "change", change)
-    inbox_processing.account_tick(cfg["id"], user)
-    assert effects == ["star", "move"]
-    with connection(user["id"]) as db:
-        rows = db.execute("SELECT baseline_uid FROM inbox_rules WHERE account_id=%s", (cfg["id"],)).fetchall()
-        assert [r["baseline_uid"] for r in rows] == [2, 2, 2]
-
-
 def test_scheduled_send_runs_without_browser_once_and_account_edit_requires_review(
     monkeypatch, tmp_path, isolated_database
 ):

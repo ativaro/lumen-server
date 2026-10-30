@@ -34,6 +34,12 @@ def request(db, user):
         lock(db,user,'code');lock(db,user,'tasks')
         device(db,principal,principal[REVISION])
         return
+    if user.get('desktop_app')=='inbox' and user.get('inbox_code'):
+        from .inbox_rules import code_actor
+        principal=code_actor(db,user)
+        yield principal
+        code_actor(db,user)
+        return
     if user.get('desktop_app') != 'code':
         yield user
         return
@@ -81,6 +87,10 @@ def effects(db, user, plan):
             areas.add('artifacts')
         elif kind == 'notify':
             areas.add('notifications')
+        elif kind == 'mail_action':
+            areas.add('inbox')
+            if config(node)['action']=='attachments':areas.add('drive')
+            if config(node)['action']=='project':areas.add('projects')
     try:
         for area in sorted(areas):
             db.execute('SELECT lumen_lock_code_area(%s,%s)', (user['device_id'], area))
@@ -165,7 +175,7 @@ def cancel_block_child(db,run,identity,user):
             or str(task['tool_device_id'])!=run['value'].get('device_id')
             or str(identity)!=step.get('task_id')
             or not task['idempotency_key'].startswith('block:'+str(run['id'])+':')
-            or task['kind']!='text_transform' or task['tools_enabled']):
+            or (run['value']['plan']['nodes'][run['cursor']]['kind'] not in ('agent','tool') and (task['kind']!='text_transform' or task['tools_enabled']))):
         raise HTTPException(403,'Dieser Auftrag gehört nicht zum aktuellen Code-Schritt.')
     cancel_task_effect(db,task)
     task_guard(db,identity)
@@ -243,7 +253,11 @@ def source_areas(db,user):
 def _tool_task(db,identity,*,hold_task=True):
     try:
         if not db.execute('SELECT lumen_lock_code_tool_task(%s,%s) AS bound',(identity,hold_task)).fetchone()['bound']:
-            return None
+            from .code_block_agents import guard
+            candidate=db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
+            run=guard(db,candidate) if candidate and candidate.get('tool_device_id') else None
+            if not run or run['testing'] or candidate['kind']!='assistant':return None
+            device(db,{'id':run['owner_id'],'device_id':run['value']['device_id']},run['value'][REVISION])
     except InsufficientPrivilege:
         raise HTTPException(403,'Die ursprüngliche Werkzeug- oder Gerätefreigabe ist nicht mehr gültig.') from None
     task=db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
@@ -316,6 +330,8 @@ def invocation(task):
     with connection(task['actor_id']) as db:
         # Target tools may change their own task (e.g. to wait for approval), so
         # this boundary holds device/entry rights, not a cross-connection task lock.
+        from .code_block_agents import guard
+        guard(db,task,required=True)
         bound=tool_guard(db,task['id'],hold_task=False)
         # Existing Code tools can create durable automations. Carry the same
         # revision into those typed producers while its device row stays locked.

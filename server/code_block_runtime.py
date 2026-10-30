@@ -98,6 +98,10 @@ def effect(db,run,node,previous,user):
                 value['steps'][index].update(state='skipped',error='Sonst-Pfad')
         return output
     if kind in ('save_note','save_file','create_task','project_note') and not text.strip():raise ValueError('Kein Ergebnis zum Speichern vorhanden.')
+    token=uuid5(run['id'],effect_key(node,previous))
+    if kind=='mail_action':
+        from .code_mail import perform
+        return perform(db,run,node,previous,user,token)
     if run['testing']:return {**output,'effect':dict(test=True,kind=kind,title=node['title'])}
     token=uuid5(run['id'],effect_key(node,previous))
     if kind in ('save_note','save_file','notify'):
@@ -170,9 +174,15 @@ def advance(db,item,run,command,user,now=None,*,request_user=None):
             from .code_app_access import cancel_block_child
             cancel_block_child(db,run,UUID(step['task_id']),request_user or user)
         run['state']='cancelled';return save(db,run)
-    if command=='pause':run['state']='paused';return save(db,run)
+    if command=='pause':
+        if node['kind'] in ('agent','tool') and step.get('task_id'):
+            from .code_app_access import cancel_block_child
+            cancel_block_child(db,run,UUID(step['task_id']),request_user or user)
+        run['state']='paused';return save(db,run)
     if item['archived'] or item['revision']!=run['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Diesen Durchlauf abbrechen und neu starten.')
     if command=='resume':
+        if node['kind'] in ('agent','tool') and step.get('task_id'):
+            raise HTTPException(409,'Der Werkzeugschritt kann bereits Aktionen ausgeführt haben. Prüfe seinen Verlauf und starte bei Bedarf bewusst einen neuen Durchlauf.')
         if run['state'] not in ('paused','failed'):raise HTTPException(409,'Dieser Durchlauf wartet nicht auf Fortsetzen.')
         if step['state']=='failed':step.update(state='pending',error='',task_id=None,attempt=step['attempt']+1)
         run['state']='running';return save(db,run)
@@ -196,6 +206,14 @@ def advance(db,item,run,command,user,now=None,*,request_user=None):
                 elif node['kind']=='delay':
                     until=step.setdefault('until',now.timestamp()+int(node['config']))
                     if now.timestamp()>=until:finish(run,step,previous)
+                elif node['kind'] in ('agent','tool'):
+                    if not step.get('task_id'):
+                        from .code_block_agents import start as start_agent
+                        start_agent(db,item,run,node,step,previous,principal)
+                    else:
+                        task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(step['task_id']),)).fetchone()
+                        if not task or task['state'] in ('failed','cancelled','interrupted'):raise ValueError((task or {}).get('error') or 'Lumen-Schritt gestoppt. Verlauf prüfen; keine automatische Wiederholung.')
+                        if task['state']=='completed':finish(run,step,{**previous,'text':task['result'] or '', 'result':task['result'] or ''})
                 elif node['kind'] in ('ai','ai_check'):
                     if not step.get('task_id'):
                         format={'text':'Ergebnistext',**({'matched':True} if node['kind']=='ai_check' else {})}
@@ -218,6 +236,8 @@ def advance(db,item,run,command,user,now=None,*,request_user=None):
 
 
 def check_child(db,task):
+    from .code_block_agents import guard
+    if guard(db,task,required=True):return
     if not task.get('rerun_of') and not task.get('idempotency_key','').startswith(('block:','rerun:')):return
     ancestors=db.execute('''WITH RECURSIVE lineage AS (SELECT id,rerun_of,idempotency_key FROM tasks WHERE id=%s
       UNION SELECT t.id,t.rerun_of,t.idempotency_key FROM tasks t JOIN lineage l ON t.id=l.rerun_of)

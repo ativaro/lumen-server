@@ -1,17 +1,18 @@
 import {validateContents} from './code-content.ts';
 export type Node={id:string;kind:string;title:string;config:string};
 export type SentencePlan={version:2|3;nodes:Node[]};
-export type Project={id:string;title:string};
+export type Project={id:string;title:string;revision?:number};
 export type Condition={all:Condition[]}|{any:Condition[]}|{not:Condition}|{field:string;op:string;value:string|number|boolean};
 export type TreeNode=Node&{steps?:TreeNode[];end?:Node;cases?:{when:Condition;steps:TreeNode[]}[];otherwise?:TreeNode[]};
 export const legacyPdfError='Wenn PDF braucht zuerst Datei lesen und danach Mich informieren für den Sonst-Pfad.';
 
-export const names:Record<string,string>={manual:'Manuell starten',read_file:'Datei lesen',if_pdf:'Wenn PDF / Sonst',ai:'KI befragen',condition:'Bedingung prüfen',choose:'Einen Weg wählen',ai_check:'Mit KI prüfen',for_each:'Textzeilen durchlaufen',end_each:'Wiederholung beenden',delay:'Warten',filter_text:'Text filtern',project_note:'Projekt ergänzen',approval:'Auf Bestätigung warten',save_file:'Datei speichern',save_note:'Notiz speichern',create_task:'Aufgabe erstellen',notify:'Mich informieren'};
-export const fields:Record<string,[string,'text'|'number'|'boolean']>={item:['Aktuelle Textzeile','text'],item_index:['Elementnummer','number'],text:['Text','text'],filename:['Dateiname','text'],extension:['Dateityp','text'],size:['Dateigröße in Bytes','number'],sender:['Absender','text'],subject:['Betreff','text'],has_attachment:['Anhang vorhanden','boolean'],project_id:['Projektkennung','text'],project_status:['Projektstatus','text'],weekday:['Wochentag (0 = Montag)','number'],hour:['Stunde','number'],result:['Ergebnistext','text'],matched:['KI-Prüfung trifft zu','boolean'],success:['Vorheriger Schritt erfolgreich','boolean']};
+export const names:Record<string,string>={manual:'Manuell starten',read_file:'Datei lesen',if_pdf:'Wenn PDF / Sonst',ai:'KI befragen',condition:'Bedingung prüfen',choose:'Einen Weg wählen',ai_check:'Mit KI prüfen',for_each:'Textzeilen durchlaufen',end_each:'Wiederholung beenden',delay:'Warten',filter_text:'Text filtern',project_note:'Projekt ergänzen',approval:'Auf Bestätigung warten',save_file:'Datei speichern',save_note:'Notiz speichern',create_task:'Aufgabe erstellen',notify:'Mich informieren',mail_action:'Mail bearbeiten',agent:'Mit Lumen erledigen',tool:'Werkzeug ausführen'};
+export const fields:Record<string,[string,'text'|'number'|'boolean']>={item:['Aktuelle Textzeile','text'],item_index:['Elementnummer','number'],text:['Text','text'],filename:['Dateiname','text'],extension:['Dateityp','text'],size:['Dateigröße in Bytes','number'],sender:['Absender','text'],recipient:['Empfänger','text'],attachment_names:['Anhangname','text'],subject:['Betreff','text'],has_attachment:['Anhang vorhanden','boolean'],project_id:['Projektkennung','text'],project_status:['Projektstatus','text'],weekday:['Wochentag (0 = Montag)','number'],hour:['Stunde','number'],result:['Ergebnistext','text'],matched:['KI-Prüfung trifft zu','boolean'],success:['Vorheriger Schritt erfolgreich','boolean']};
 export const operators:Record<string,string[]>={text:['contains','equals','starts_with','ends_with','exists'],number:['equals','greater','less','at_least','at_most','exists'],boolean:['equals','exists']};
 export const defaultCondition=():Condition=>({field:'text',op:'contains',value:''});
 export function makeNode(kind:string):TreeNode{
  const n:TreeNode={id:crypto.randomUUID().replaceAll('-',''),kind,title:names[kind],config:''};
+ if(kind==='mail_action')n.config=JSON.stringify({action:'important'});
  if(kind==='manual')n.config=JSON.stringify({kind:'text',text:''});
  if(kind==='condition')n.config=JSON.stringify(defaultCondition());
  if(kind==='delay')n.config='0';
@@ -27,15 +28,15 @@ export function sourceWithKind(value:Record<string,any>,kind:string):Record<stri
  return next;
 }
 export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
- const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
+ const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project','message'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
  if(value.blocks)next.blocks=structuredClone(value.blocks);
  if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
  return next;
 }
-export function toolNode(value:{kind:string;archived:boolean;title:string;revision:number;definition:Record<string,string>}):TreeNode{
+export function toolNode(value:{id:string;kind:string;archived:boolean;title:string;revision:number;definition:Record<string,string>}):TreeNode{
  const prompt=value.definition.prompt;
- if(value.kind!=='tool'||value.archived||!Number.isInteger(value.revision)||value.revision<1||!prompt?.trim()||prompt.length>4096)throw Error('Diese Werkzeuganleitung kann nicht als KI-Schritt übernommen werden.');
- return {...makeNode('ai'),title:value.title+' · Version '+value.revision,config:prompt};
+ if(value.kind!=='tool'||value.archived||!Number.isInteger(value.revision)||value.revision<1||!prompt?.trim()||prompt.length>20000)throw Error('Diese Werkzeuganleitung kann nicht als KI-Schritt übernommen werden.');
+ return {...makeNode('tool'),title:value.title+' · Version '+value.revision,config:JSON.stringify({id:value.id,revision:value.revision})};
 }
 export function newRoutine():SentencePlan{
  const start=makeNode('manual'),action=makeNode('ai'),today=new Date();
@@ -56,7 +57,7 @@ const validDate=(v:any)=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Num
 function reference(v:any){if(!objectValue(v)||!['id','kind','revision'].every(k=>k in v)||Object.keys(v).some(k=>!['id','kind','revision','mode'].includes(k))||!uuid(v.id)||!['note','file','conversation'].includes(v.kind)||!Number.isInteger(v.revision)||v.revision<1||'mode' in v&&!['reference','copy'].includes(v.mode))throw Error('Ungültige Quellenreferenz.');}
 function projectReference(v:any){if(!objectValue(v)||Object.keys(v).some(k=>!['project_id','revision'].includes(k))||'project_id' in v&&(typeof v.project_id!=='string'||v.project_id!==''&&!uuid(v.project_id))||'revision' in v&&(!Number.isInteger(v.revision)||v.revision<0))throw Error('Ungültige Projektreferenz.');}
 function source(v:any){
- const allowed:Record<string,string[]>={text:['text'],file:['ref'],message:['text','sender','subject','has_attachment'],calendar:['text','subject'],project:['project_id','revision']};
+ const allowed:Record<string,string[]>={text:['text'],file:['ref'],message:['text','sender','recipient','subject','attachment_names','has_attachment'],calendar:['text','subject'],project:['project_id','revision']};
  if(!objectValue(v)||!allowed[v.kind]||Object.keys(v).some(k=>!['kind','trigger','blocks',...allowed[v.kind]].includes(k)))throw Error('Eine verfügbare Eingabequelle wählen.');
  if('blocks' in v)validateContents(v.blocks);
  for(const k of allowed[v.kind])if(k in v){if(k==='ref'){if(v.ref!==null)reference(v.ref);}else if(k==='has_attachment'){if(typeof v[k]!=='boolean')throw Error('Ungültige Eingabe.');}else if(!['project_id','revision'].includes(k)&&(typeof v[k]!=='string'||[...v[k]].length>8000||v[k].includes('\0')))throw Error('Ungültige Eingabe.');}
@@ -66,6 +67,8 @@ function source(v:any){
    if(!('clock' in t)||Object.keys(t).some(k=>!['kind','clock','timezone'].includes(k)))throw Error('Ungültige Auslöserfelder.');
    const c=t.clock;if(!objectValue(c)||!exact(c,['kind','time','date','days','month_day','minutes'])||!['once','daily','weekly','monthly','interval'].includes(c.kind)||typeof c.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(c.time)||!validDate(c.date)||!Array.isArray(c.days)||c.days.length>7||c.days.some((d:any)=>!Number.isInteger(d)||d<0||d>6)||c.kind==='weekly'&&!c.days.length||!Number.isInteger(c.month_day)||c.month_day<1||c.month_day>31||!Number.isInteger(c.minutes)||c.minutes<15||c.minutes>525600)throw Error('Ungültiger Zeitplan.');
    if('timezone' in t){if(typeof t.timezone!=='string'||!t.timezone||t.timezone.length>80||/[\x00-\x1f\x7f-\x9f]/.test(t.timezone)||/^[+-]/.test(t.timezone))throw Error('Ungültige Zeitzone.');try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
+  }else if(t.kind==='message'){
+   if(v.kind!=='message'||Object.keys(t).some(k=>!['kind','account_id','mailbox','sender','sample'].includes(k))||t.account_id&&!uuid(t.account_id)||['mailbox','sender'].some(k=>k in t&&(typeof t[k]!=='string'||t[k].length>2000||/[\x00-\x1f]/.test(t[k])))||t.sample&&(!exact(t.sample,['uid','validity'])||!Number.isInteger(t.sample.uid)||t.sample.uid<1||!/^[0-9]+$/.test(t.sample.validity)))throw Error('Eine gültige Mailquelle auswählen.');
   }else if(t.kind==='folder'){
    if(!exact(t,['kind','folder_id','revision'])||v.kind!=='file'||typeof t.folder_id!=='string'||!Number.isInteger(t.revision)||t.revision<0||(t.folder_id?!uuid(t.folder_id)||t.revision<1:t.revision!==0)||v.ref&&v.ref.kind!=='file')throw Error('Einen Drive-Ordner mit seiner Fassung auswählen.');
   }else if(!['file','project'].includes(t.kind)||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');
@@ -123,11 +126,11 @@ export function patchTree(items:TreeNode[],id:string,patch:(n:TreeNode)=>TreeNod
 }
 export function available(plan:SentencePlan,index:number):string[]{
  const result=new Set(['weekday','hour','success']);
- const sourceFields:Record<string,string[]>={text:['text'],file:['text','filename','extension','size'],message:['text','sender','subject','has_attachment'],calendar:['text','subject'],project:['text','project_id','project_status']};
+ const sourceFields:Record<string,string[]>={text:['text'],file:['text','filename','extension','size'],message:['text','sender','recipient','subject','attachment_names','has_attachment'],calendar:['text','subject'],project:['text','project_id','project_status']};
  for(const [i,n] of plan.nodes.slice(0,index).entries()){
   if(n.kind==='manual'){let kind='text';try{kind=config(n).kind;}catch{};(sourceFields[kind]||[]).forEach(f=>result.add(f));}
   if(n.kind==='read_file')sourceFields.file.forEach(f=>result.add(f));
-  if(['ai','ai_check'].includes(n.kind)){result.add('text');result.add('result');}
+  if(['ai','ai_check','agent','tool'].includes(n.kind)){result.add('text');result.add('result');}
   if(n.kind==='ai_check')result.add('matched');
   if(n.kind==='for_each'){const end=plan.nodes.findIndex(s=>s.id===config(n).end);if(i<index&&index<end){result.add('item');result.add('item_index');}}
  }
@@ -150,6 +153,8 @@ export function sentenceError(plan:SentencePlan):string{
   if((i===0)!==(n.kind==='manual'))return 'Der erste und einzige Start ist manuell.';
   try{
    if(plan.version===3&&n.kind==='manual')source(config(n));
+   if(n.kind==='tool'&&n.config){const c=config(n);if(!exact(c,['id','revision'])||!uuid(c.id)||!Number.isInteger(c.revision)||c.revision<1)return 'Werkzeugfassung auswählen.';}
+   if(n.kind==='mail_action'){const c=config(n);if(config(plan.nodes[0]).trigger?.kind!=='message')return 'Mailaktionen brauchen eine eingehende Mail.';const keys:Record<string,string[]>={move:['folder'],label:['label'],important:[],read:[],unread:[],snooze:['minutes'],reply:[],attachments:[],project:['project_id','revision']};if(!keys[c.action]||!exact(c,['action',...keys[c.action]])||c.action==='move'&&!c.folder||c.action==='label'&&!c.label?.trim()||c.action==='snooze'&&(!Number.isInteger(c.minutes)||c.minutes<1||c.minutes>43200)||c.action==='project'&&(!uuid(c.project_id)||!Number.isInteger(c.revision)||c.revision<1))return 'Mailaktion vollständig einrichten.';}
    if(n.kind==='read_file'&&n.config)reference(config(n));
    if(n.kind==='create_task'&&n.config){const c=config(n);if(!exact(c,['project_id','parent_id'])||Object.values(c).some(v=>typeof v!=='string'||v!==''&&!uuid(v)))return 'Projekt und Vorhaben auswählen.';}
    if(n.kind==='project_note'&&n.config)projectReference(config(n));

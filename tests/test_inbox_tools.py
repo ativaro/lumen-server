@@ -1,3 +1,4 @@
+import json
 from uuid import uuid4
 import pytest
 from fastapi import HTTPException
@@ -73,13 +74,15 @@ def test_private_tools_and_mcp_keep_foreign_mail_out(monkeypatch, tmp_path):
 def test_rule_tool_is_paused_idempotent_and_preserves_source(monkeypatch, tmp_path):
     client, _, cfg, task, row = mailbox(monkeypatch, tmp_path)
     request = uuid4()
-    values = dict(account_id=cfg['id'], name='Angebot', field='sender', value='lea@example.test',
-        action='label', label='Angebot', source_id=row['reference_id'])
-    first = tools.invoke(task, 'lumen_inbox_rule_prepare', values, request)
-    second = tools.invoke(task, 'lumen_inbox_rule_prepare', values, request)
-    assert first == second and not first['enabled']
-    assert str(first['source_id']) == str(row['reference_id'])
-    assert client.get('/api/inbox/rules').json()[0]['enabled'] is False
+    from test_code_block_v3 import node, plan
+    source=dict(kind='message',text='',trigger=dict(kind='message',account_id=cfg['id'],mailbox='INBOX',sample=dict(uid=row['uid'],validity=str(row['validity']))))
+    values=dict(name='Angebot',plan=plan(source,node('mail_action',json.dumps(dict(action='label',label='Angebot')))))
+    first=tools.invoke(task,'lumen_inbox_rule_prepare',values,request)
+    second=tools.invoke(task,'lumen_inbox_rule_prepare',values,request)
+    assert first['id']==second['id']
+    assert client.get('/api/inbox/rules').json()['items'][0]['id']==first['id']
+    assert not client.get('/api/code-library/'+first['id']+'/block-trigger').json()['enabled']
+
 
 
 def test_inbox_tool_schema_and_mobile_grants_are_complete():

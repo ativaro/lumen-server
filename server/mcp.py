@@ -662,14 +662,10 @@ def lumen_inbox_organize(message_id: str, changes: dict) -> dict:
 
 
 @server.tool()
-def lumen_inbox_rule_prepare(account_id: str, request_id: str, name: str, field: str, value: str,
-                             action: str, source_id: str | None = None, destination: str | None = None,
-                             label: str | None = None) -> dict:
-    """Prepare a PAUSED future-mail rule for review in Inbox. Preserve source_id; use an actual opaque destination folder for move. Reuse request_id on retry. Never activates a rule or changes existing mail."""
+def lumen_inbox_rule_prepare(request_id: str, name: str, plan: dict) -> dict:
+    """Create a PAUSED mail-triggered v3 Code automation shared by Inbox and Code. Discover actual capabilities and mail source IDs first. Reuse request_id for retry. Does not activate or send mail."""
     from .inbox_rules import create, Rule
-    return jsonable_encoder(create(Rule(id=UUID(request_id), account_id=UUID(account_id), name=name,
-        field=field, value=value, action=action, source_id=UUID(source_id) if source_id else None,
-        destination=destination, label=label, enabled=False), caller.get()))
+    return jsonable_encoder(create(Rule(id=UUID(request_id),name=name,plan=plan),caller.get()))
 
 
 @server.tool()

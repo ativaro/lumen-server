@@ -32,8 +32,12 @@ def configured(plan):
     if value['kind']=='project' and (not value.get('project_id') or not value.get('revision')):raise ValueError('Bitte eine Projektfassung auswählen.')
     for node in plan['nodes']:
         kind=node['kind']
+        if kind=='tool' and not node['config']:raise ValueError('Ein gespeichertes Werkzeug auswählen.')
+        if kind=='mail_action':
+            from .code_mail import validate
+            validate(config(node),bound=True)
         if kind=='read_file':ContextRef(**config(node))
-        elif kind in ('ai','ai_check') and not node['config'].strip():raise ValueError('Bitte den KI-Auftrag beschreiben.')
+        elif kind in ('ai','ai_check','agent') and not node['config'].strip():raise ValueError('Bitte den KI-Auftrag beschreiben.')
         elif kind=='save_file':
             from .files import FolderName
             FolderName(name=node['config'])
@@ -118,6 +122,11 @@ def device_grants(user,plan):
         elif node['kind']=='save_note':areas.add('notes')
         elif node['kind']=='save_file':areas.add('artifacts')
         elif node['kind']=='notify':areas.add('notifications')
+        elif node['kind']=='mail_action':
+            areas.add('inbox')
+            action=config(node)['action']
+            if action=='attachments':areas.add('drive')
+            if action=='project':areas.add('projects')
     for area in sorted(areas):require(user,area)
 
 
@@ -136,7 +145,11 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
     for ref in references(plan):read(db,ref,metadata_only=True,destination=destination)
     projects={}
     for node in plan['nodes']:
-        if node['kind'] in ('project_note','create_task'):projects[config(node)['project_id']]=True
+        if node['kind']=='tool':
+            from .code_library import record
+            ref=config(node);tool=record(db,UUID(ref['id']))
+            if tool['kind']!='tool' or tool['archived'] or tool['revision']!=ref['revision']:raise HTTPException(409,'Das gewählte Werkzeug wurde geändert. Neu auswählen und testen.')
+        if node['kind'] in ('project_note','create_task') or node['kind']=='mail_action' and config(node)['action']=='project':projects[config(node)['project_id']]=True
         elif node['kind']=='manual' and config(node)['kind']=='project':projects.setdefault(config(node)['project_id'],False)
     # Opposite source/target projects still take one sorted collection lock order.
     for identity,write in sorted(projects.items()):
@@ -144,6 +157,7 @@ def check(db,plan,user,*,destination=None,revisions=None,events=None,metadata=No
         if not write:db.execute('SELECT id FROM project_collections WHERE id=%s FOR SHARE',(UUID(identity),)).fetchone()
     for node in plan['nodes']:
         if node['kind']=='manual' and config(node)['kind']=='project':project_value(db,config(node),revisions=revisions)
+        elif node['kind']=='mail_action' and config(node)['action']=='project':project_value(db,config(node),write=True,revisions=revisions)
         elif node['kind']=='project_note':project_value(db,config(node),write=True,revisions=revisions)
         elif node['kind']=='create_task':
             target=config(node);info=project(db,UUID(target['project_id']),write=True)
@@ -177,7 +191,7 @@ def input_value(db,node,user,*,revisions=None,contents=None):
         current=project_value(db,value,revisions=revisions)
         state=project_state(db,current['id'])
         return {**result,'text':current['title']+'\n\n'+current['notes'],'project_id':str(current['id']),'project_status':state['status'],'project_revision':current['revision'],'project_event':project_event(db,current['id']),'project_metadata':state['signature']}
-    return {**result,**{key:item for key,item in value.items() if key in ('text','sender','subject','has_attachment')}}
+    return {**result,**{key:item for key,item in value.items() if key in ('text','sender','recipient','subject','attachment_names','has_attachment')}}
 
 
 def file_value(db,ref):
@@ -221,6 +235,10 @@ def labels(db,plan,user,contents=None):
                 from .code_content import resolve
                 result_value=contents or resolve(db,value['blocks'],user,metadata_only=True,zone=value.get('trigger',{}).get('timezone','Europe/Zurich'))
                 label='\n'.join(group['kind']+': '+', '.join(x.get('title','Eigener Text') for x in group['items']) for group in result_value['groups'])
+            elif value.get('trigger',{}).get('kind')=='message':
+                from .inbox import owned
+                from .mail_transport import folder_name
+                chosen=value['trigger'];label=owned(db,UUID(chosen['account_id']),user)['title']+' · '+folder_name(chosen['mailbox']).decode('utf-8',errors='replace')+' · '+str(chosen['sample']['uid'])
             elif value['kind']=='file':label=read(db,value['ref'],metadata_only=True)['title']+' · v'+str(value['ref']['revision'])
             elif value['kind']=='project':label=project_value(db,value)['title']+' · v'+str(value['revision'])
         elif kind=='read_file':
@@ -228,6 +246,19 @@ def labels(db,plan,user,contents=None):
         elif kind in ('project_note','create_task'):
             value=config(node);label=project(db,UUID(value['project_id']))['title']
             if kind=='project_note':label+=' · v'+str(value['revision'])
+        elif kind=='tool':
+            from .code_library import record
+            label=record(db,UUID(config(node)['id']))['title']+' · v'+str(config(node)['revision'])
+        elif kind=='mail_action':
+            value=config(node);action=value['action']
+            names={'move':'In Ordner verschieben','label':'Label hinzufügen','important':'Wichtig markieren','read':'Als gelesen markieren','unread':'Als ungelesen markieren','snooze':'Später vorlegen','reply':'Antwortentwurf vorbereiten','attachments':'Anhänge in Drive ablegen','project':'Im Projekt verknüpfen'}
+            label=names[action]
+            if action=='project':label+=' · '+project(db,UUID(value['project_id']))['title']
+            elif action=='label':label+=' · '+value['label']
+            elif action=='snooze':label+=' · '+str(value['minutes'])+' min'
+            elif action=='move':
+                from .mail_transport import folder_name
+                label+=' · '+folder_name(value['folder']).decode('utf-8',errors='replace')
         elif kind=='save_file':label='Persönliche Dateien · '+label
         elif kind=='save_note':label='Lumen Notes · '+(label or node['title'])
         elif kind=='notify':label='Persönliche Lumen-Benachrichtigungen'
