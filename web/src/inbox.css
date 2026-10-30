@@ -278,3 +278,7 @@
 .lcalendar .li-fields{align-items:start}
 
 .lcalendar .li-calendar-invitation{max-width:750px;margin-block:24px}.lcalendar .li-calendar-invitation summary{cursor:pointer}.lcalendar .li-calendar-invitation .li-fields{margin-block:16px}
+
+.li-calendar-find form{max-width:850px;gap:16px}.li-calendar-find fieldset{border:0;padding:0;margin:8px 0}.li-calendar-find fieldset .li-toolbar{margin:0}.li-calendar-find .li-time-window{grid-template-columns:repeat(3,minmax(0,1fr))}.li-calendar-find .li-row{flex-wrap:wrap;gap:12px}
+
+@media(max-width:600px){.li-calendar-find .li-time-window{grid-template-columns:minmax(0,1fr)}}
