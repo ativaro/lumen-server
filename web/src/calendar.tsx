@@ -163,14 +163,16 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
     openedSource.current=source.reference_id;setBaseline("");setOriginal(null);setCalendar(target);setAllDay(false);setEditing({id:crypto.randomUUID(),calendar_id:target.id,title:source.subject.slice(0,200),start:selectedDay+"T09:00",end:selectedDay+"T09:30",description:(source.body||"").slice(0,12000),location:"",revision:0,source_id:source.reference_id,repeat:"none",timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:0,attendees:[]});setPane("event");
   }, [source?.reference_id, calendars.length]);
   useEffect(()=>{
-    if(!initial||!calendars.length||openedInitial.current===initial.calendar+":"+(initial.event||"")+":"+(initial.occurrence||""))return;
-    if(!initial.event){openedInitial.current=initial.calendar+":";setVisible([initial.calendar]);setView("agenda");return;}
+    const key=initial?[initial.calendar,initial.event||'',initial.occurrence||''].join(':'):'';
+    if(!initial||!ready||openedInitial.current===key)return;
+    if(!calendars.some(row=>row.id===initial.calendar&&!row.archived&&row.role!=='invited')){openedInitial.current=key;setError(tr('Dieser Kalender ist nicht mehr freigegeben.'));return;}
+    if(!initial.event){openedInitial.current=key;setVisible([initial.calendar]);return;}
     const c=new AbortController();
     void api<Appointment>("/calendar/view/"+initial.calendar+"/events/"+initial.event+(initial.occurrence?"?"+new URLSearchParams({occurrence:initial.occurrence}):""),undefined,undefined,c.signal).then(event=>{
-      if(!c.signal.aborted){openedInitial.current=initial.calendar+":"+initial.event+":"+(initial.occurrence||"");selectDate(eventDay(event));editEvent(event);}
+      if(!c.signal.aborted){openedInitial.current=key;selectDate(eventDay(event));editEvent(event);}
     }).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return()=>c.abort();
-  },[initial?.calendar,initial?.event,initial?.occurrence,calendars.length]);
+  },[initial?.calendar,initial?.event,initial?.occurrence,calendars.length,ready]);
   function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
   function refreshEvents() {cache.clear();requests.current.forEach(c=>c.abort());forceSource.current=true;setReload(old=>old+1);}
   const foreign=!!calendar?.source&&calendar.source!=="native";

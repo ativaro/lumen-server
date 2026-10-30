@@ -173,7 +173,8 @@ def latest(area: Area, resource: UUID | None = None, calendar: UUID | None = Non
         source(db, scope, user, metadata=True)
         match = Jsonb([{"kind": "inbox", "scope": scope.model_dump(mode="json")}])
         row = db.execute("""SELECT id FROM tasks WHERE actor_id=%s AND NOT dismissed
-            AND attachments @> %s ORDER BY created DESC,id DESC LIMIT 1""", (user["id"], match)).fetchone()
+            AND attachments @> %s AND EXISTS(SELECT 1 FROM jsonb_array_elements(attachments) ref
+            WHERE ref->>'kind'='inbox' AND ref->'scope'=%s) ORDER BY created DESC,id DESC LIMIT 1""", (user["id"], match,Jsonb(scope.model_dump(mode="json")))).fetchone()
         if not row:
             return None
         row = db.execute("""SELECT id FROM tasks WHERE conversation_id=(SELECT conversation_id FROM tasks WHERE id=%s)

@@ -173,3 +173,25 @@ def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
         uuid4(),
     )
     assert proposal["state"] == "pending" and proposal["before"]["title"] == event["title"]
+
+
+def test_whole_series_chat_does_not_reuse_a_single_occurrence_conversation(isolated_database):
+    client, identity, event = fixture()
+    scope = dict(area="calendar", calendar=identity, resource=event["id"])
+    first = client.post(
+        "/api/inbox/chat",
+        json={
+            **scope,
+            "occurrence": "2026-11-09T08:00:00+00:00",
+            "operation_id": str(uuid4()),
+            "prompt": "First occurrence",
+        },
+    ).json()
+    query = "/api/inbox/chat?area=calendar&calendar=" + identity + "&resource=" + event["id"]
+    assert client.get(query).json() is None
+    assert client.get(query + "&occurrence=2026-11-09T08%3A00%3A00%2B00%3A00").json()["id"] == first["id"]
+    whole = client.post(
+        "/api/inbox/chat", json={**scope, "operation_id": str(uuid4()), "prompt": "Whole series"}
+    ).json()
+    assert client.get(query).json()["id"] == whole["id"]
+    assert client.get(query + "&occurrence=2026-11-09T08%3A00%3A00%2B00%3A00").json()["id"] == first["id"]

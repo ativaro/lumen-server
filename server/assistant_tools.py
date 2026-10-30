@@ -1111,7 +1111,7 @@ def lumen_inbox_calendar_search(task,user,call_id,filters:CalendarSearch):
 
 @tool("inbox",private=True)
 def lumen_inbox_calendar_availability(task,user,call_id,filters:CalendarAvailability):
-    """Find free intervals from fresh chosen calendar contents, up to31 days. This never implies availability in other or inaccessible calendars. No appointment is created."""
+    """Find free intervals from fresh chosen calendars, up to31 days. filters: calendars UUIDs, start/end ISO DATES (end exclusive, not timestamps), timezone IANA, duration minutes, start_time/end_time HH:MM, weekdays integers0Monday..6Sunday. Never implies availability in other calendars. No appointment is created."""
     from .calendar_search import availability
     return availability(filters,user)
 
