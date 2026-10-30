@@ -31,3 +31,6 @@ const foldedSpan={title:'Fold crossing',start:'2026-10-25T02:30:00+02:00',end:'2
 assert.deepEqual(calendarLanes([foldedSpan],'2026-10-25').map(e=>[e.start,e.end]),[[150,195]]);
 assert.deepEqual(calendarLanes([all],'2026-10-30'),[]);
 console.log('Calendar period, exclusive all-day ends, cross-midnight, overlap lanes, stable instances and DST passed.');
+
+assert.equal(calendarOverlaps({start:'2026-10-31',end:'2026-11-02'},'2026-10-01','2026-11-01'),true);
+assert.equal(calendarOverlaps({start:'2026-11-06',end:'2026-11-07'},'2026-10-01','2026-11-01'),false);

@@ -198,7 +198,7 @@ def _invoke(task, name, arguments, call_id,delegated):
     user.update(delegated)
     permitted(task, spec, user)
     args = spec["model"].model_validate(arguments)
-    result = jsonable_encoder(spec["fn"](task, user, call_id, **args.model_dump(exclude_unset=True)))
+    result = jsonable_encoder(spec["fn"](task, user, call_id, **{key:getattr(args,key) for key in args.model_fields_set}))
     if name in RESOURCE_TOOLS:
         with connection(user["id"]) as db:
             result_sources(db, task, name, arguments, result)

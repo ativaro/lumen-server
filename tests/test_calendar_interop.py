@@ -141,3 +141,35 @@ def test_native_edit_proposal_rechecks_revision_before_approval():
         client.get("/api/calendar/view/" + identity + "/events/" + event["id"]).json()["title"]
         == "Proposed edit"
     )
+
+
+def test_regular_tool_dispatch_preserves_validated_calendar_parameters():
+    from server.content import personal_owner
+    from uuid import UUID
+
+    client, identity, event = fixture()
+    user = dict(id=UUID(client.get("/api/me").json()["user"]["id"]))
+    task = dict(
+        id=uuid4(), actor_id=user["id"], data_owner=personal_owner(user), attachments=[], generation=1
+    )
+    filters = dict(calendars=[identity], start="2026-11-02", end="2026-11-03", timezone="Europe/Zurich")
+    result = tools.invoke(
+        task, "lumen_inbox_calendar_search", dict(filters={**filters, "query": "Remote"}), uuid4()
+    )
+    assert result["total"] == 1
+    free = tools.invoke(task, "lumen_inbox_calendar_availability", dict(filters=filters), uuid4())
+    assert free["free"][0]["start"] == "2026-11-02T10:00:00+01:00"
+    proposal = tools.invoke(
+        task,
+        "lumen_inbox_calendar_edit",
+        dict(
+            calendar_id=identity,
+            change=dict(
+                request_id=str(uuid4()),
+                whole_series=True,
+                event={**event, "revision": 1, "title": "Reviewed complete series"},
+            ),
+        ),
+        uuid4(),
+    )
+    assert proposal["state"] == "pending" and proposal["before"]["title"] == event["title"]
