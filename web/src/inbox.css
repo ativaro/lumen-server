@@ -274,3 +274,5 @@
 .li-recurrence{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:20px 0;margin-bottom:20px}.lcalendar .li-weekdays{display:flex;flex-wrap:wrap;gap:12px;border:0;padding:8px 0 16px}.li-weekdays legend{font-size:12px;color:var(--muted);margin-bottom:8px}
 
 .lcalendar .li-editor form>fieldset{border:0;padding:0;margin:0;min-width:0}.lcalendar .li-editor form .inline-actions{position:sticky;bottom:0;background:var(--surface);padding:16px 0;margin-top:16px;border-top:1px solid var(--line);z-index:5}
+
+.lcalendar .li-fields{align-items:start}

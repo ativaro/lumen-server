@@ -8,8 +8,8 @@ import { tr, locale } from "./i18n";
 import { Empty, PageTitle } from "./ui";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string;
-  created:string; updated?:string; kind?:string; origin?:NoticeOrigin; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
-export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'calendar_event'; id:string; item_id?:string };
+  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
+export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'calendar_event'; id:string; item_id?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
 export function NotificationPreferences() {
@@ -119,12 +119,12 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
             <time dateTime={row.updated??row.created}>{new Date(row.updated??row.created).toLocaleString(locale())}</time>
             <button aria-label={tr(row.archived?'Wiederherstellen':'Meldung schließen')} disabled={busy} onClick={()=>void change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button>
           </div>
-          <h2>{row.title}</h2>{row.body&&<p>{row.body}</p>}
+          <h2>{row.title}</h2>{row.body&&<p>{row.body}</p>}{row.source_current===false&&<p className="muted">{tr("Diese Erinnerung ist nicht mehr aktiv.")}</p>}
           <div className="notification-actions">
             {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}
-            {row.kind!=='question'&&<button className="secondary" disabled={busy} onClick={()=>void talk(row)}><MessageCircle size={17}/>{tr('Mit Lumen besprechen')}</button>}
-            {!row.archived&&row.kind!=='decision'&&<button className="secondary" disabled={busy} onClick={()=>void change(row,{resolved:!row.resolved})}><CircleCheck size={17}/>{tr(row.resolved?'Wieder öffnen':'Erledigen')}</button>}
+            {row.kind!=='question'&&<button className="secondary" disabled={busy||row.source_current===false} onClick={()=>void talk(row)}><MessageCircle size={17}/>{tr('Mit Lumen besprechen')}</button>}
+            {!row.archived&&row.kind!=='decision'&&<button className="secondary" disabled={busy||row.source_current===false} onClick={()=>void change(row,{resolved:!row.resolved})}><CircleCheck size={17}/>{tr(row.resolved?'Wieder öffnen':'Erledigen')}</button>}
           </div>
           {answer?.id===row.id&&<form className="notification-reply" onSubmit={e=>{e.preventDefault();void reply(row);}}>
             <label htmlFor={'notice-answer-'+row.id}>{tr('Deine Antwort')}</label>

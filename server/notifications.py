@@ -1,6 +1,6 @@
 """One user's Lumen inbox, shared by web and paired devices. No foreign-app ingestion."""
 
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
 from uuid import UUID
 from typing import Literal, get_args
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,11 +22,25 @@ class Origin(BaseModel):
     ]
     id: UUID
     item_id: UUID | None = None
+    occurrence: str | None = Field(default=None,max_length=80)
+    due: datetime | None = None
+    event_revision: int | None = Field(default=None,ge=1,strict=True)
+    starts_at: datetime | None = None
 
     @model_validator(mode="after")
     def project_item(self):
         if self.item_id and self.kind not in ("project", "calendar_event"):
             raise ValueError("Die Unterreferenz ist für diese Quelle nicht zulässig.")
+        if self.kind=='calendar_event':
+            if not self.item_id or not self.occurrence or not self.due or self.due.tzinfo is None or not self.event_revision or not self.starts_at or self.starts_at.tzinfo is None or self.due>=self.starts_at:
+                raise ValueError('Kalendererinnerungen brauchen Termin, Vorkommen und genaue Fälligkeit.')
+            from .calendar_recurrence import occurrence_key
+            point=date.fromisoformat(self.occurrence) if len(self.occurrence)==10 else datetime.fromisoformat(self.occurrence)
+            if isinstance(point,datetime) and point.tzinfo is None:
+                raise ValueError('Zeitzone erforderlich.')
+            self.occurrence=occurrence_key(point)
+        elif self.occurrence is not None or self.due is not None or self.event_revision is not None or self.starts_at is not None:
+            raise ValueError('Kalenderzeit nur für Kalenderquellen.')
         return self
 
 
@@ -215,13 +229,17 @@ def page(user, after, descending=False):
             + " LIMIT 100",
             (user["id"], after or (9223372036854775807 if descending else 0)),
         ).fetchall()
+        next_cursor=rows[-1]['id'] if len(rows)==100 else None
+        from .calendar_reminders import decorate,unread as calendar_unread
+        rows=decorate(db,rows,user,datetime.now(timezone.utc))
         unread = db.execute(
             """SELECT count(*) AS n FROM notifications WHERE user_id=%s
             AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved
-            AND (snoozed_until IS NULL OR snoozed_until<=now())""",
+            AND coalesce(origin->>'kind','')<>'calendar_event' AND (snoozed_until IS NULL OR snoozed_until<=now())""",
             (user["id"],),
         ).fetchone()["n"]
-    return {"items": rows, "next": rows[-1]["id"] if len(rows) == 100 else None, "unread": unread}
+        unread+=calendar_unread(db,user,datetime.now(timezone.utc))
+    return {"items":rows,"next":next_cursor,"unread":unread}
 
 
 @router.get("/api/notifications")
@@ -260,6 +278,10 @@ def update(identity, body, user):
         raise HTTPException(422, "Bitte einen Zeitpunkt mit Zeitzone innerhalb eines Jahres wählen.")
     with connection(user["id"]) as db:
         row = owned(db, identity, user, lock=True)
+        from .calendar_reminders import decorate
+        projected=decorate(db,[row],user,datetime.now(timezone.utc))[0]
+        if fields.get('resolved') is False and projected.get('source_current') is False:
+            raise HTTPException(409,'Diese Terminerinnerung ist nicht mehr aktiv. Bitte den Kalender öffnen.')
         if fields.get('resolved') and row['kind'] == 'decision':
             reference = row['origin']
             if reference.get('kind')=='task' and db.execute("SELECT 1 FROM tasks WHERE id=%s AND actor_id=%s AND state='waiting_approval'",(UUID(reference['id']),user['id'])).fetchone():
@@ -267,7 +289,7 @@ def update(identity, body, user):
             if reference.get('kind') == 'service_call' and db.execute("SELECT 1 FROM service_calls WHERE id=%s AND user_id=%s AND state='pending'", (UUID(reference['id']), user['id'])).fetchone():
                 raise HTTPException(409, 'Bitte zuerst die konkrete Anfrage bestätigen oder ablehnen.')
         if all(row[key] == value for key, value in fields.items()):
-            return {k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}  # Retry after a lost response is harmless.
+            return {k: v for k, v in projected.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}  # Retry after a lost response is harmless.
         if row["state_revision"] != body.revision:
             raise HTTPException(
                 409, "Der Meldungszustand wurde auf einem anderen Gerät geändert. Bitte erneut wählen."
@@ -278,6 +300,7 @@ def update(identity, body, user):
             + " WHERE id=%s RETURNING *",
             (*fields.values(), identity),
         ).fetchone()
+        updated=decorate(db,[updated],user,datetime.now(timezone.utc))[0]
         return {k: v for k, v in updated.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
@@ -292,8 +315,12 @@ def context(identity, user):
         require(user, 'tasks')
     with connection(user['id']) as db:
         row = owned(db, identity, user)
-        if row["origin"].get("item_id") and not db.execute("SELECT lumen_project_task_reminder_current(%s) AS valid",(identity,)).fetchone()["valid"]:
+        if row["origin"].get("kind")=="project" and row["origin"].get("item_id") and not db.execute("SELECT lumen_project_task_reminder_current(%s) AS valid",(identity,)).fetchone()["valid"]:
             raise HTTPException(404,"Diese Aufgabe ist nicht mehr verfügbar.")
+        if row['origin'].get('kind')=='calendar_event':
+            from .calendar_reminders import active
+            if not active(db,[row],user,datetime.now(timezone.utc)):
+                raise HTTPException(404,'Diese Terminerinnerung ist nicht mehr aktuell.')
     parent = None
     conversation = None
     if row['task_id']:
@@ -332,12 +359,15 @@ def feed(view: Literal['open','attention','proactive','later','done','history']=
     values=[user['id']]
     clauses.append('archived' if view=='history' else 'NOT archived')
     if view not in ('history',):
-        clauses.append('resolved' if view=='done' else 'NOT resolved')
+        clauses.append("(resolved OR origin->>'kind'='calendar_event')" if view=='done' else 'NOT resolved')
     if view in ('open','attention','proactive'):
         clauses.append('(snoozed_until IS NULL OR snoozed_until<=now())')
-    if view=='later': clauses.append('snoozed_until>now()')
-    if view=='attention': clauses.append("(attention OR kind IN ('question','decision','problem'))")
-    if view=='proactive': clauses.append('proactive')
+    if view=='later':
+        clauses.append('snoozed_until>now()')
+    if view=='attention':
+        clauses.append("(attention OR kind IN ('question','decision','problem'))")
+    if view=='proactive':
+        clauses.append('proactive')
     if q.strip():
         clauses.append("strpos(lower(title||' '||body),lower(%s))>0")
         values.append(q.strip())
@@ -345,19 +375,34 @@ def feed(view: Literal['open','attention','proactive','later','done','history']=
         try:
             stamp, identity=json.loads(base64.urlsafe_b64decode(cursor.encode()+b'='*(-len(cursor)%4)))
             stamp=datetime.fromisoformat(stamp)
-            if not stamp.tzinfo or type(identity) is not int or not 1<=identity<=9223372036854775807:raise ValueError()
+            if not stamp.tzinfo or type(identity) is not int or not 1<=identity<=9223372036854775807:
+                raise ValueError()
         except (ValueError, TypeError, KeyError, UnicodeError):
             raise HTTPException(422, 'Ungültiger Meldungscursor.') from None
         clauses.append('(GREATEST(updated,visible_after),id)<(%s,%s)')
         values.extend([stamp,identity])
     with connection(user['id']) as db:
-        rows=db.execute('SELECT *,GREATEST(updated,visible_after) AS rank FROM notifications WHERE '+ ' AND '.join(clauses)+
-                        ' ORDER BY GREATEST(updated,visible_after) DESC,id DESC LIMIT 101',values).fetchall()
-        more=len(rows)>100;rows=rows[:100]
+        from .calendar_reminders import decorate
+        collected=[]
+        scan_clauses=list(clauses)
+        scan_values=list(values)
+        while True:
+            raw=db.execute('SELECT *,GREATEST(updated,visible_after) AS rank FROM notifications WHERE '+' AND '.join(scan_clauses)+
+                           ' ORDER BY GREATEST(updated,visible_after) DESC,id DESC LIMIT 100',scan_values).fetchall()
+            projected=decorate(db,raw,user,datetime.now(timezone.utc))
+            collected.extend(row for row in projected if view=='history' or bool(row['resolved'])==(view=='done'))
+            if len(collected)>=100 or len(raw)<100:
+                break
+            scan_clauses=[*clauses,'(GREATEST(updated,visible_after),id)<(%s,%s)']
+            scan_values=[*values,raw[-1]['rank'],raw[-1]['id']]
+        more=len(collected)>=100
+        rows=collected[:100]
         next_cursor=base64.urlsafe_b64encode(json.dumps([rows[-1]['rank'].isoformat(),rows[-1]['id']]).encode()).decode().rstrip('=') if more else None
         for row in rows:
-            row.pop('data_owner');row.pop('rank')
+            row.pop('data_owner')
+            row.pop('rank')
         return {'items':rows,'next':next_cursor}
+
 
 
 @router.get('/api/notifications/{identity}')
@@ -365,4 +410,6 @@ def single(identity: int, user=Depends(current_user)):
     authorize(user)
     with connection(user['id']) as db:
         row=owned(db,identity,user)
+        from .calendar_reminders import decorate
+        row=decorate(db,[row],user,datetime.now(timezone.utc))[0]
         return {k:v for k,v in row.items() if k!='data_owner'}

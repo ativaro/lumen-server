@@ -55,7 +55,7 @@ class EventBody(BaseModel):
     repeat: Literal["none", "daily", "weekly", "monthly", "yearly"] = "none"
     recurrence: Recurrence = Field(default_factory=Recurrence)
     timezone: str = Field(default="UTC",max_length=100)
-    reminder_minutes: Literal[0, 15, 60, 1440] = 0
+    reminder_minutes: int = Field(default=0,ge=0,le=43200)
     attendees: list[str] = Field(default_factory=list, max_length=100)
     local_time: bool = Field(default=False,exclude=True)
 

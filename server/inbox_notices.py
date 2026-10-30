@@ -157,9 +157,6 @@ def monitor(account_id, user, pref, now):
 
 
 def reminders(user, pref, now):
-    from .calendar_shared import guard, occurrences
-    from fastapi import HTTPException
-
     with connection(user["id"]) as db:
         task_lock(db, user)
         current = db.execute("SELECT revision,payload FROM inbox_preferences FOR SHARE").fetchone()
@@ -192,57 +189,8 @@ def reminders(user, pref, now):
                     {"kind": "inbox_message", "id": str(row["id"])},
                 )
         if pref.notify_calendar:
-            cursor = None
-            while True:
-                rows = db.execute(
-                    """SELECT * FROM inbox_calendar_events WHERE (payload->>'reminder_minutes')::int>0
-                     AND (ends_at>%s OR payload->>'repeat' IN ('weekly','monthly'))
-                     AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 200""",
-                    (now, cursor, cursor),
-                ).fetchall()
-                if not rows:
-                    break
-                for row in rows:
-                    try:
-                        guard(db, row["calendar_id"], user)
-                    except HTTPException as error:
-                        if error.status_code in (403, 404):
-                            continue
-                        raise
-                    first = (now - timedelta(days=1)).date()
-                    last = (now + timedelta(days=2)).date()
-                    for event in occurrences(row, user, first, last):
-                        start = (
-                            datetime.fromisoformat(event["start"])
-                            if len(event["start"]) > 10
-                            else datetime.combine(
-                                datetime.fromisoformat(event["start"]).date(),
-                                datetime.min.time(),
-                                ZoneInfo(event.get("timezone", "UTC")),
-                            )
-                        )
-                        if start <= now or start - timedelta(minutes=event["reminder_minutes"]) > now:
-                            continue
-                        notify(
-                            db,
-                            user,
-                            pref,
-                            now,
-                            "Deine Terminerinnerung",
-                            event["title"],
-                            "inbox:event:"
-                            + str(row["id"])
-                            + ":"
-                            + str(row["revision"])
-                            + ":"
-                            + event["start"],
-                            {
-                                "kind": "calendar_event",
-                                "id": str(row["calendar_id"]),
-                                "item_id": str(row["id"]),
-                            },
-                        )
-                cursor = rows[-1]["id"]
+            from .calendar_reminders import queue
+            queue(db,user,pref,now)
 
 
 def process(now=None):

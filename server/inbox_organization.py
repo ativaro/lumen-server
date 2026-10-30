@@ -290,7 +290,8 @@ def save_preferences(body: Preferences, user=Depends(current_user)):
 
 @router.get('/preferences/calendar')
 def calendar_preferences(user=Depends(current_user)):
-    return preferences(user).calendar
+    value=preferences(user)
+    return {**value.calendar.model_dump(mode='json'),'week_start':value.week_start,'notify_calendar':value.notify_calendar}
 
 
 @router.patch('/preferences/calendar')

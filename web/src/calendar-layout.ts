@@ -1,5 +1,10 @@
 export const calendarDay=(d:Date)=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
 export const shiftCalendarDay=(text:string,amount:number)=>{const date=new Date(text+"T12:00");date.setDate(date.getDate()+amount);return calendarDay(date);};
+export function calendarAllDay(start:string,end:string,allDay:boolean){
+  if(!allDay)return {start:start+'T09:00',end:end+'T09:30'};
+  const first=start.slice(0,10),last=end.slice(0,10);
+  return {start:first,end:last>first&&/^T00:00(?::00(?:\.0+)?)?$/.test(end.slice(10))?shiftCalendarDay(last,-1):last};
+}
 export const calendarInput=(text:string,zone?:string)=>{
   if(text.length===10)return text;
   if(!zone)return new Date(new Date(text).getTime()-new Date(text).getTimezoneOffset()*60000).toISOString().slice(0,16);

@@ -296,14 +296,25 @@ def notification_origin():
 
 
 async def _pending_notification(db, identity):
-    return await (await db.execute(
-        """SELECT n.id,n.user_id,n.state_revision,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
+    delivery=await (await db.execute(
+        """SELECT n.id,n.user_id,n.origin,n.state_revision,n.push_mode,n.push_after,n.push_after+interval '24 hours' AS expires FROM notifications n
         LEFT JOIN notification_preferences p ON p.user_id=n.user_id
         WHERE n.id=%s AND (NOT n.proactive OR p.proactive_push) AND n.push_pending AND NOT n.read AND NOT n.archived AND NOT n.resolved
         AND n.visible_after<=clock_timestamp() AND n.push_after<=clock_timestamp() AND n.push_after>clock_timestamp()-interval '24 hours' AND (n.kind='reminder' OR n.visible_after>clock_timestamp()-interval '24 hours')
         AND (n.snoozed_until IS NULL OR n.snoozed_until<=clock_timestamp())
-        AND (NOT n.origin ? 'item_id' OR lumen_project_task_reminder_current(n.id))""", (identity,),
+        AND (n.origin->>'kind' IS DISTINCT FROM 'project' OR NOT n.origin ? 'item_id' OR lumen_project_task_reminder_current(n.id))""", (identity,),
     )).fetchone()
+    if delivery and delivery.get('origin',{}).get('kind')=='calendar_event':
+        from .calendar_reminders import reference,current
+        from datetime import datetime,timezone
+        ref=reference(delivery['origin'])
+        pref=await (await db.execute('SELECT payload FROM inbox_preferences WHERE owner_id=%s',(delivery['user_id'],))).fetchone()
+        if not ref or not pref or not pref['payload'].get('notify_calendar'):
+            return None
+        event=await (await db.execute('SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s',(ref.item_id,ref.id))).fetchone()
+        if not await asyncio.to_thread(current,event,ref,{'id':delivery['user_id']},datetime.now(timezone.utc),push=True):
+            return None
+    return delivery
 
 
 async def notify_notification(user_id, identity):
@@ -315,7 +326,8 @@ async def notify_notification(user_id, identity):
         async with asyncio.timeout(10):
             async with _hint_connection(user_id) as db:
                 delivery=await _pending_notification(db, identity)
-                if not delivery:return
+                if not delivery:
+                    return
                 snapshots=[delivery]
                 if delivery['push_mode']=='digest':
                     snapshots=await (await db.execute("SELECT id,state_revision,push_after,push_mode FROM notifications WHERE user_id=%s AND push_pending AND push_mode='digest' AND push_after=%s ORDER BY id LIMIT 500",(user_id,delivery['push_after']))).fetchall()

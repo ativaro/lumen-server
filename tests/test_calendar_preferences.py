@@ -18,7 +18,7 @@ def test_calendar_presentation_merges_without_resetting_inbox_or_other_fields():
     assert result.json()['colors'] == {identity: 'blue', second: 'mint'}
     assert client.patch(path, json={'colors': {identity: None}}).json()['colors'] == {second: 'mint'}
     assert owner.get('/api/inbox/preferences').json()['notify_mail'] is True
-    assert foreign.get(path).json() == dict(view='month', visible=None, colors={})
+    assert foreign.get(path).json() == dict(view='month', visible=None, colors={},week_start='monday',notify_calendar=False)
     assert client.get(path).json()['visible'] == []
     assert client.patch(path, json={'visible': None}).json()['visible'] is None
     for body in ({'view': 'anything'}, {'colors': {identity: 'javascript:bad'}}, {'visible': ['not-an-id']}, {'role': 'owner'}):
