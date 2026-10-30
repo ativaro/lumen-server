@@ -172,3 +172,16 @@ def test_technical_cache_is_bounded_and_a_failure_cannot_serve_stale_data(
         ),
     )
     assert result.status_code == 502 and "Private cached" not in result.text
+
+
+def test_account_discovery_error_invalidates_even_a_recent_range(monkeypatch, tmp_path, isolated_database):
+    client, user, identity, calendar, state = source(monkeypatch, tmp_path)
+    path = "/api/calendar/view/" + calendar + "/events?start=2026-11-01&end=2026-11-03"
+    assert client.get(path).status_code == 200
+    with connection(user["id"]) as db:
+        db.execute(
+            "UPDATE calendar_accounts SET connection_error='Synthetic discovery failure' WHERE id=%s",
+            (identity,),
+        )
+    response = client.get(path)
+    assert response.status_code == 502 and "Private cached appointment" not in response.text

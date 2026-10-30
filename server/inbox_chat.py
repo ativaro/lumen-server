@@ -31,7 +31,8 @@ class Scope(BaseModel):
     @model_serializer(mode="wrap")
     def identity(self,handler):
         value=handler(self)
-        if self.occurrence is None:value.pop('occurrence',None)
+        if self.occurrence is None:
+            value.pop('occurrence',None)
         return value
 
 
@@ -266,8 +267,10 @@ def save(identity: UUID, body: Save, user=Depends(current_user)):
                  {"app": "inbox", "draft": str(scope.resource)} if scope.area == 'drafts' else {"app": "inbox", "area": scope.area})
         if scope.area=='calendar' and scope.calendar:
             query=dict(app='inbox',calendar=str(scope.calendar))
-            if scope.resource:query['event']=str(scope.resource)
-            if scope.occurrence:query['occurrence']=scope.occurrence
+            if scope.resource:
+                query['event']=str(scope.resource)
+            if scope.occurrence:
+                query['occurrence']=scope.occurrence
         source_url = origin() + "/?" + urlencode(query)
         actor_user = grant(db, user, "notes" if body.target == "note" else "projects")
         if body.target == "note":

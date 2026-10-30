@@ -344,7 +344,8 @@ def prepare_event(identity,body,user,*,target=None,operation=None,whole_series=F
             from .inbox_messages import reference
             reference(db, body.source_id, user)
         payload=dict(before=before,after=body.model_dump(mode='json',exclude={'id','revision'}))
-        if target:payload.update(target_id=str(target),expected_revision=body.revision)
+        if target:
+            payload.update(target_id=str(target),expected_revision=body.revision)
         row = db.execute(
             """INSERT INTO calendar_proposals(id,user_id,data_owner,native_calendar_id,request_hash,payload)
                           VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",

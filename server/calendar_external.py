@@ -18,13 +18,15 @@ router = APIRouter(prefix="/api/calendar")
 
 def collection(db, identity, user):
     row = db.execute(
-        """SELECT c.*,a.provider FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id
+        """SELECT c.*,a.provider,a.connection_error FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id
         WHERE c.id=%s AND c.user_id=%s AND c.active AND NOT a.revoked AND c.account_revision=a.revision""",
         (identity, user["id"]),
     ).fetchone()
     if not row:
         raise HTTPException(404, "Externer Kalender nicht verfügbar. Konto und Abgleich prüfen.")
     remote.owned(db, row["account_id"], user)
+    if row["connection_error"]:
+        raise HTTPException(502,"Kalenderabgleich fehlgeschlagen. Die Kontoverbindung erneut abgleichen.")
     return row
 
 
