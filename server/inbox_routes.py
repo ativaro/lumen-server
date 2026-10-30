@@ -104,6 +104,7 @@ ROUTES = {
         "/api/calendar/local",
         "/api/calendar/local/{identity}/events",
         "/api/calendar/local/{identity}/proposals",
+        "/api/calendar/local/{identity}/events/{event_id}/proposals",
         "/api/calendar/local/{identity}/events/{event_id}/undo",
         "/api/calendar/local/{identity}/shares",
         "/api/calendar/local/{identity}/membership",

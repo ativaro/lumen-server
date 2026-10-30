@@ -9,7 +9,7 @@ import type { InboxMessage } from "./inbox-mail";
 import type { ComposeIntent } from "./inbox-composer";
 import "./conversations.css";
 
-export type InboxScope = {area:string;resource?:string|null;calendar?:string|null;title?:string};
+export type InboxScope = {area:string;resource?:string|null;calendar?:string|null;occurrence?:string|null;title?:string};
 type Project = {id:string;title:string;revision:number};
 type Tool = {id:string;title:string;description:string;revision:number};
 type Saved = {url:string;message:string;task?:string;target?:"note"|"project";operation_id?:string;revision?:number;project_id?:string};
@@ -23,7 +23,7 @@ export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeS
   const [steps,setSteps]=useState(false),[saved,setSaved]=useState<Saved|null>(null);
   const pending=useRef(false),alive=useRef(true),intent=useRef<{signature:string;id:string}|null>(null),editIntent=useRef(crypto.randomUUID()),input=useRef<HTMLTextAreaElement>(null);
   const [analyses,setAnalyses]=useState<Analysis[]>([]);
-  const active=!terminal(task),source={area:scope.area,resource:scope.resource||null,calendar:scope.calendar||null},key=JSON.stringify(source);
+  const active=!terminal(task),source={area:scope.area,resource:scope.resource||null,calendar:scope.calendar||null,...(scope.occurrence?{occurrence:scope.occurrence}:{})},key=JSON.stringify(source);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
     const c=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;setAnalyses([]);
@@ -34,7 +34,7 @@ export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeS
   useEffect(()=>{onDirty(Boolean(prompt.trim())||panel!==null||busy);return()=>onDirty(false);},[prompt,panel,busy,onDirty]);
   useEffect(()=>{
     const c=new AbortController();setLoading(true);setTask(null);setError("");setPanel(null);setPrompt("");setSaved(null);
-    const query=new URLSearchParams({area:source.area,...(source.resource?{resource:source.resource}:{}),...(source.calendar?{calendar:source.calendar}:{})});
+    const query=new URLSearchParams({area:source.area,...(source.resource?{resource:source.resource}:{}),...(source.calendar?{calendar:source.calendar}:{}),...(source.occurrence?{occurrence:source.occurrence}:{})});
     void api<Task|null>("/inbox/chat?"+query,undefined,undefined,c.signal).then(v=>{if(!c.signal.aborted)setTask(v);})
       .catch(e=>{if(!c.signal.aborted)setError(e.message);}).finally(()=>{if(!c.signal.aborted)setLoading(false);});return()=>c.abort();
   },[key]);

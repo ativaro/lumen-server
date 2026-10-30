@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 const pages = new Set(["home", "apps", "code", "projects", "files", "reader", "translate", "inbox", "household", "calendar", "vault", "note", "memory", "notifications", "photos", "settings", "conversations", "tasks", "backups", "devices", "media", "routines", "desktop-system"]);
-export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;page?:number;offset?:number } | null };
+export type AppRoute = { page: string; jump: { id: string; kind: string; task?:string;occurrence?:string;page?:number;offset?:number } | null };
 const referenceApps: Record<string, string> = { notes: "note", projects: "projects", code: "code", audio: "media", inbox:"inbox" };
 export function desktopReferenceRoute(value: unknown, app: string | undefined): AppRoute | null {
   if (!app || !Object.hasOwn(referenceApps, app) || !value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -53,7 +53,8 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value:null;};
   const draft=inboxId("draft"),mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
-  return { page, jump: memory?{id:memory,kind:"memory"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
+  const occurrence=query.get('occurrence'),selectedOccurrence=occurrence&&occurrence.length<=100&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(occurrence)&&!Number.isNaN(Date.parse(occurrence))?occurrence:null;
+  return { page, jump: memory?{id:memory,kind:"memory"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
@@ -80,10 +81,10 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("record");
     if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
-    for(const key of ["draft","mail","calendar","event"])url.searchParams.delete(key);
+    for(const key of ["draft","mail","calendar","event","occurrence"])url.searchParams.delete(key);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_draft")url.searchParams.set("draft",route.jump.id);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_message")url.searchParams.set("mail",route.jump.id);
-    if(route.page==="inbox"&&["calendar","calendar_event"].includes(route.jump?.kind||"")&&route.jump){url.searchParams.set("calendar",route.jump.id);if(route.jump.task)url.searchParams.set("event",route.jump.task);}
+    if(route.page==="inbox"&&["calendar","calendar_event"].includes(route.jump?.kind||"")&&route.jump){url.searchParams.set("calendar",route.jump.id);if(route.jump.task)url.searchParams.set("event",route.jump.task);if(route.jump.occurrence)url.searchParams.set("occurrence",route.jump.occurrence);}
     url.searchParams.delete("project");
     url.searchParams.delete('project_task');
     if (route.page === "projects" && route.jump?.kind === "project") url.searchParams.set("project", route.jump.id);

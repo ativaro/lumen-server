@@ -310,7 +310,7 @@ function App() {
     [matches, setMatches] = useState<
       { id: string; title: string; kind: string }[]
     >([]),
-    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string } | null>(readAppRoute().jump);
+    [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
   const selectedRef=useRef(selected);selectedRef.current=selected;
@@ -1009,7 +1009,7 @@ function App() {
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
-            else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id});}
+            else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
             }

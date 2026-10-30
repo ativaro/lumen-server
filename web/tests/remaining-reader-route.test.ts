@@ -50,3 +50,11 @@ test("Note and memory source links preserve their distinct destination", () => {
   assert.deepEqual(route("app=note&note="+file), {page:"note",jump:{id:file,kind:"note"}});
   assert.deepEqual(route("app=memory&document="+file), {page:"memory",jump:{id:file,kind:"memory"}});
 });
+
+
+test("Calendar source URL preserves exact occurrence without retargeting other apps",()=>{
+ const occurrence='2026-11-09T08:00:00+00:00',query='calendar='+file+'&event='+file+'&occurrence='+encodeURIComponent(occurrence);
+ assert.deepEqual(route('app=inbox&'+query).jump,{id:file,kind:'calendar_event',task:file,occurrence});
+ assert.equal(route('app=note&'+query).jump,null);
+ assert.equal(route('app=inbox&calendar='+file+'&event='+file+'&occurrence=javascript:bad').jump?.occurrence,undefined);
+});

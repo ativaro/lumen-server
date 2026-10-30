@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 from uuid import UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from psycopg.errors import InsufficientPrivilege
 from psycopg.types.json import Jsonb
 
@@ -26,6 +26,13 @@ class Scope(BaseModel):
     area: Area
     resource: UUID | None = None
     calendar: UUID | None = None
+    occurrence: str | None = Field(default=None,max_length=100)
+
+    @model_serializer(mode="wrap")
+    def identity(self,handler):
+        value=handler(self)
+        if self.occurrence is None:value.pop('occurrence',None)
+        return value
 
 
 class Turn(Scope):
@@ -51,7 +58,7 @@ def actor(user):
 
 
 def source(db, scope, user, *, metadata=False):
-    from . import inbox, inbox_organization, inbox_rules, calendar_shared
+    from . import inbox, inbox_organization, inbox_rules
     title = LABELS[scope.area]
     value = {"area": scope.area}
     if scope.area == "mail" and scope.resource:
@@ -86,10 +93,12 @@ def source(db, scope, user, *, metadata=False):
         if scope.resource:
             if not scope.calendar:
                 raise HTTPException(422, "Kalender zum Termin auswählen.")
-            value = calendar_shared.event_detail(scope.calendar, scope.resource, user)
+            from .calendar_external import detail
+            value = detail(scope.calendar, scope.resource, user,scope.occurrence)
             title = value["title"]
         elif not metadata:
-            value = calendar_shared.calendars(False, user)
+            from .calendar_external import overview
+            value = overview(False,user)
     elif scope.area in ("contacts", "rules"):
         if scope.resource:
             table = "inbox_contacts" if scope.area == "contacts" else "inbox_rules"
@@ -156,8 +165,8 @@ def guard(db, identity, *, user=None, executing=True):
 
 
 @router.get("")
-def latest(area: Area, resource: UUID | None = None, calendar: UUID | None = None, user=Depends(current_user)):
-    scope = Scope(area=area, resource=resource, calendar=calendar)
+def latest(area: Area, resource: UUID | None = None, calendar: UUID | None = None, occurrence: str | None = None,user=Depends(current_user)):
+    scope = Scope(area=area, resource=resource, calendar=calendar,occurrence=occurrence)
     with connection(user["id"]) as db:
         reader(db, user)
         source(db, scope, user, metadata=True)
@@ -184,7 +193,7 @@ def tools(user=Depends(current_user)):
 @router.post("")
 def send(body: Turn, user=Depends(current_user)):
     from .jobs import NewTask, submit, get_task, public_task
-    scope = Scope(**body.model_dump(include={"area", "resource", "calendar"}))
+    scope = Scope(**body.model_dump(include={"area", "resource", "calendar", "occurrence"}))
     if not body.prompt.strip():
         raise HTTPException(422, "Bitte eine Nachricht eingeben.")
     with connection(user["id"]) as db:
@@ -255,6 +264,10 @@ def save(identity: UUID, body: Save, user=Depends(current_user)):
         scope = Scope(**proof["scope"])
         query = ({"app": "inbox", "mail": str(scope.resource)} if scope.area == "mail" and scope.resource else
                  {"app": "inbox", "draft": str(scope.resource)} if scope.area == 'drafts' else {"app": "inbox", "area": scope.area})
+        if scope.area=='calendar' and scope.calendar:
+            query=dict(app='inbox',calendar=str(scope.calendar))
+            if scope.resource:query['event']=str(scope.resource)
+            if scope.occurrence:query['occurrence']=scope.occurrence
         source_url = origin() + "/?" + urlencode(query)
         actor_user = grant(db, user, "notes" if body.target == "note" else "projects")
         if body.target == "note":

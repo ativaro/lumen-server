@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from psycopg.types.json import Jsonb
 
@@ -290,15 +291,34 @@ def occurrences(row, user, start, end, window_timezone="UTC"):
 
 @router.post("/{identity}/proposals")
 def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
+    return prepare_event(identity,body,user)
+
+
+class EventChange(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    request_id: UUID
+    event: EventBody
+    whole_series: bool = False
+
+
+@router.post('/{identity}/events/{event_id}/proposals')
+def propose_change(identity: UUID,event_id: UUID,body: EventChange,user=Depends(current_user)):
+    if body.event.id!=event_id:
+        raise HTTPException(422,'Die Zielkennung stimmt nicht zum Termin.')
+    return prepare_event(identity,body.event,user,target=event_id,operation=body.request_id,whole_series=body.whole_series)
+
+
+def prepare_event(identity,body,user,*,target=None,operation=None,whole_series=False):
     import hashlib
     from .calendar import public_proposal
     from .content import personal_owner
 
-    digest = hashlib.sha256((str(identity) + body.model_dump_json()).encode()).hexdigest()
+    digest = hashlib.sha256((str(identity) + (str(target)+str(whole_series) if target else "") + body.model_dump_json()).encode()).hexdigest()
+    operation=operation or body.id
     with connection(user["id"]) as db:
         guard(db, identity, user, write=True)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
-        old = db.execute("SELECT * FROM calendar_proposals WHERE id=%s", (body.id,)).fetchone()
+        old = db.execute("SELECT * FROM calendar_proposals WHERE id=%s", (operation,)).fetchone()
         if old:
             if old["request_hash"] != digest:
                 raise HTTPException(409, "Diese Vorschlagskennung wurde bereits anders verwendet.")
@@ -310,20 +330,31 @@ def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
             >= 100
         ):
             raise HTTPException(429, "Maximal 100 Terminvorschläge pro Tag.")
+        before=None
+        if target:
+            current=db.execute("SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE",(target,identity)).fetchone()
+            if not current or current['payload'].get('_trashed'):
+                raise HTTPException(404,'Termin nicht gefunden.')
+            if current['revision']!=body.revision:
+                raise HTTPException(409,'Termin inzwischen geändert. Beide Fassungen bleiben erhalten.')
+            if current['payload'].get('_closed') or current['payload'].get('repeat','none')!='none' and not whole_series:
+                raise HTTPException(422,'Änderungen einer ganzen Serie ausdrücklich auswählen; einzelne Vorkommen in Inbox bearbeiten.')
+            before=jsonable_encoder(event_record(current,user))
         if body.source_id:
             from .inbox_messages import reference
-
             reference(db, body.source_id, user)
+        payload=dict(before=before,after=body.model_dump(mode='json',exclude={'id','revision'}))
+        if target:payload.update(target_id=str(target),expected_revision=body.revision)
         row = db.execute(
             """INSERT INTO calendar_proposals(id,user_id,data_owner,native_calendar_id,request_hash,payload)
                           VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",
             (
-                body.id,
+                operation,
                 user["id"],
                 personal_owner(user),
                 identity,
                 digest,
-                Jsonb(dict(before=None, after=body.model_dump(mode="json", exclude={"id", "revision"}))),
+                Jsonb(payload),
             ),
         ).fetchone()
         return public_proposal(row)

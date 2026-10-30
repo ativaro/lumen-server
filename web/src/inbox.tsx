@@ -29,7 +29,7 @@ const mailViews = [
 ];
 
 export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, initial, onNavigate }: {
-  userId?:string;canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string}|null; onNavigate?:(jump:AppRoute["jump"])=>void;
+  userId?:string;canCreate: boolean; admin: boolean; onDirty: (dirty: boolean) => void; embedded?: boolean; initial?:{id:string;kind:string;task?:string;occurrence?:string}|null; onNavigate?:(jump:AppRoute["jump"])=>void;
 }) {
   const route=initial===undefined?readAppRoute().jump:initial;
   const resolvedRef=useRef<string|null>(null);
@@ -105,7 +105,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
       {area==="mail" && (drafting
         ? <InboxDrafts userId={userId} key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate&&!chatDirty} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={closeCompose} onCompose={compose} onSaved={setComposeDraft} controller={composerController}/>
         : <InboxMail userId={userId} key={account} mailCache={mailCache} images={imageCache} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setSectionDirty} intent={intent} accounts={accounts} closeIntent={closeCompose} onSaved={setComposeDraft} controller={composerController} onMaterial={(kind,message)=>{if(kind==='rule'){setRuleSeed(message);setArea('rules');return;}setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
-      {area==="calendar" && <CalendarView key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
+      {area==="calendar" && <CalendarView key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <InboxRules key={ruleSeed?.reference_id||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}

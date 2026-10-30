@@ -1,10 +1,11 @@
 """Private external calendar catalogue; one overview and occurrence contract."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from typing import Annotated
 from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from .auth import current_user
@@ -180,7 +181,12 @@ def events(
 
 
 @router.get("/view/{identity}/events/{event_id}")
-def detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
+def detail(
+    identity: UUID,
+    event_id: UUID,
+    user=Depends(current_user),
+    occurrence: Annotated[str | None, Query(max_length=100)] = None,
+):
     with connection(user["id"]) as db:
         selected = db.execute(
             "SELECT * FROM calendar_external_refs WHERE id=%s AND collection_id=%s", (event_id, identity)
@@ -188,18 +194,63 @@ def detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
         if not selected:
             from .calendar_shared import event_detail
 
-            return event_detail(identity, event_id, user)
+            base = event_detail(identity, event_id, user)
+            if occurrence is None:
+                return base
+            from .calendar_shared import occurrences
+            from .calendar_recurrence import occurrence_key
+
+            try:
+                target = (
+                    datetime.fromisoformat(occurrence)
+                    if len(occurrence) > 10
+                    else date.fromisoformat(occurrence)
+                )
+                if isinstance(target, datetime) and target.tzinfo is None:
+                    raise ValueError()
+                lower = target.date() if isinstance(target, datetime) else target
+            except ValueError:
+                raise HTTPException(422, "Ungültige Vorkommenskennung.") from None
+            row = db.execute(
+                "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (event_id, identity)
+            ).fetchone()
+            override = (
+                row["payload"]
+                .get("_exceptions", {})
+                .get(occurrence_key(target), {})
+                .get("event", {})
+                .get("start")
+            )
+            if override:
+                lower = date.fromisoformat(override[:10])
+            try:
+                window = (lower - timedelta(days=1), lower + timedelta(days=2))
+            except OverflowError:
+                raise HTTPException(422, "Kalenderdatum außerhalb des unterstützten Bereichs.") from None
+            match = next(
+                (
+                    item
+                    for item in occurrences(row, user, *window, base.get("timezone", "UTC"))
+                    if item.get("occurrence_key", item["start"]) == occurrence_key(target)
+                ),
+                None,
+            )
+            if match is None:
+                raise HTTPException(404, "Dieses Vorkommen ist nicht mehr verfügbar.")
+            return match
         collection(db, identity, user)
         try:
             start, end = selected["day"] - timedelta(days=1), selected["day"] + timedelta(days=2)
         except OverflowError:
             raise HTTPException(422, "Kalenderdatum außerhalb des unterstützten Bereichs.") from None
-        result = read_view(db, identity, start, end, None, user)
+        result = read_view(db, identity, start, end, None, user, fresh=True)
         row = next((item for item in result["items"] if item["id"] == event_id), None)
         if row is None:
             raise HTTPException(
                 404, "Termin beim Anbieter verschoben oder entfernt. Übersicht aktualisieren."
             )
+        if occurrence is not None and occurrence != row.get("occurrence_key", row["start"]):
+            raise HTTPException(404, "Dieses Vorkommen ist nicht mehr verfügbar.")
         return row
 
 

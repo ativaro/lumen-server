@@ -244,7 +244,7 @@ def public_proposal(row):
             for k in ("id", "account_id", "native_calendar_id", "state", "created", "expires", "detail")
         },
         **{k: row["payload"][k] for k in ("before", "after")},
-    } | {'source_id':row['payload'].get('source_id')}
+    } | {'source_id':row['payload'].get('source_id') or row['payload']['after'].get('source_id')}
 
 
 @router.post("/proposals")
@@ -329,9 +329,9 @@ def approve(identity: UUID, user=Depends(current_user)):
             save_event(
                 db,
                 item["native_calendar_id"],
-                EventBody(id=identity, **item["payload"]["after"]),
+                EventBody(id=item["payload"].get("target_id",identity),revision=item["payload"].get("expected_revision",1), **item["payload"]["after"]),
                 user,
-                False,
+                bool(item["payload"].get("target_id")),
             )
             db.execute("UPDATE calendar_proposals SET state='accepted' WHERE id=%s", (identity,))
             return {"id": identity, "state": "accepted"}

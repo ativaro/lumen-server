@@ -27,7 +27,7 @@ const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 const localEditable=(c:CalendarInfo)=>(!c.source||c.source==="native")&&writeable(c);
 
-export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId }: { userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
+export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId }: { userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string;occurrence?:string} }) {
   type Period={items:Appointment[];start:string;end:string;zone:string;as_of?:string;cached?:boolean};
   const cache=useMemo(()=>new CalendarCache<Period>(),[userId]),requests=useRef(new Set<AbortController>()),alive=useRef(true),forceSource=useRef(false);
   const [reload,setReload]=useState(0),[sourceStand,setSourceStand]=useState<string[]>([]);
@@ -54,7 +54,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   const unchangedTimes=editing&&original&&editing.timezone===original.timezone&&editing.start===inputTime(original.start,editing.timezone)&&editing.end===inputTime(original.end,editing.timezone);
   const durationMinutes=clockMinutes>0?clockMinutes:unchangedTimes?Math.max(0,(+new Date(original.end)-+new Date(original.start))/60000):0;
   const dirty = (pane === "event" && writeable(calendar || undefined) && !editing?.external?.readonly && canCreate && JSON.stringify(editing)!==baseline) || (pane === "calendar" && calendarName!==(calendar?.title||""));
-  useEffect(()=>onContext?.(editing?.revision?{area:"calendar",resource:editing.id,calendar:editing.calendar_id,title:editing.title}:{area:"calendar"}),[editing?.id,editing?.revision,onContext]);
+  useEffect(()=>onContext?.(editing?.revision?{area:"calendar",resource:editing.id,calendar:editing.calendar_id,occurrence:editing.occurrence_key,title:editing.title}:{area:"calendar"}),[editing?.id,editing?.revision,editing?.occurrence_key,onContext]);
   useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
   useEffect(() => { if (pane) editor.current?.querySelector<HTMLButtonElement>("button")?.focus(); }, [pane]);
   async function run(fn: () => Promise<void>) {
@@ -160,14 +160,14 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
     openedSource.current=source.reference_id;setBaseline("");setOriginal(null);setCalendar(target);setAllDay(false);setEditing({id:crypto.randomUUID(),calendar_id:target.id,title:source.subject.slice(0,200),start:selectedDay+"T09:00",end:selectedDay+"T09:30",description:(source.body||"").slice(0,12000),location:"",revision:0,source_id:source.reference_id,repeat:"none",timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:0,attendees:[]});setPane("event");
   }, [source?.reference_id, calendars.length]);
   useEffect(()=>{
-    if(!initial||!calendars.length||openedInitial.current===initial.calendar+":"+(initial.event||""))return;
+    if(!initial||!calendars.length||openedInitial.current===initial.calendar+":"+(initial.event||"")+":"+(initial.occurrence||""))return;
     if(!initial.event){openedInitial.current=initial.calendar+":";setVisible([initial.calendar]);setView("agenda");return;}
     const c=new AbortController();
-    void api<Appointment>("/calendar/view/"+initial.calendar+"/events/"+initial.event,undefined,undefined,c.signal).then(event=>{
-      if(!c.signal.aborted){openedInitial.current=initial.calendar+":"+initial.event;editEvent(event);}
+    void api<Appointment>("/calendar/view/"+initial.calendar+"/events/"+initial.event+(initial.occurrence?"?"+new URLSearchParams({occurrence:initial.occurrence}):""),undefined,undefined,c.signal).then(event=>{
+      if(!c.signal.aborted){openedInitial.current=initial.calendar+":"+initial.event+":"+(initial.occurrence||"");selectDate(eventDay(event));editEvent(event);}
     }).catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return()=>c.abort();
-  },[initial?.calendar,initial?.event,calendars.length]);
+  },[initial?.calendar,initial?.event,initial?.occurrence,calendars.length]);
   function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
   function refreshEvents() {cache.clear();requests.current.forEach(c=>c.abort());forceSource.current=true;setReload(old=>old+1);}
   const foreign=!!calendar?.source&&calendar.source!=="native";
