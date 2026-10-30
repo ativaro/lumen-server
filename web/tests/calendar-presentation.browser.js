@@ -6,7 +6,7 @@ async tab=>{
  assert(edges.every(row=>row.every((x,i)=>Math.abs(x-edges[0][i])<.1)),'All day columns share the same edges');
  await page.getByRole('button',{name:'Neuer Termin',exact:true}).click();await page.getByRole('textbox',{name:'Titel',exact:true}).fill('Abnahme Termin');
  await page.getByRole('combobox',{name:'Teilnehmende',exact:true}).fill('lea@example.test');await page.getByRole('button',{name:'Speichern und einladen',exact:true}).click();
- await page.getByRole('combobox',{name:'Terminfarbe',exact:true}).selectOption('blue');
+ await page.getByRole('button',{name:'Terminfarbe: Blau',exact:true}).click();
  await page.getByRole('textbox',{name:'Neues Label',exact:true}).fill('Arbeit');await page.getByRole('button',{name:'Label hinzufügen',exact:true}).click();
  await page.getByRole('button',{name:'Label entfernen: Arbeit',exact:true}).waitFor({state:'visible'});
  await page.getByRole('button',{name:'Im Schreibplatz prüfen',exact:true}).click();
