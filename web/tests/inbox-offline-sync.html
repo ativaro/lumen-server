@@ -1,7 +1,9 @@
 <!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Inbox Offline · synthetischer Abgleich</title><div id="root"></div><output id="fixture-log" hidden></output><script type="module">
 const calls=[],drafts=new Map(),params=new URLSearchParams(location.search);const json=value=>new Response(JSON.stringify(value),{headers:{'Content-Type':'application/json'}});
 window.fetch=async(url,options={})=>{const path=String(url),method=options.method||'GET',body=options.body?JSON.parse(options.body):null;calls.push({path,method,body});document.getElementById('fixture-log').textContent=JSON.stringify(calls);
- if(path==='/api/me')return json({user:{id:params.has('foreign')?'foreign':'inbox-offline-synthetic',csrf:'only-synthetic'}});
+ if(path==='/api/me')return json({user:{id:params.has('foreign')?'foreign':params.has('calendar')?'calendar-offline-synthetic':'inbox-offline-synthetic',csrf:'only-synthetic'}});
+ if(path==='/api/calendar/overview')return json([{id:'6295ca30-4a42-4721-9899-000000000001',title:'Privat',role:'owner',revision:1,owner_name:'Fixture'}]);
+ if(path.startsWith('/api/calendar/local/')&&path.endsWith('/proposals'))return json({id:body.request_id||body.id,state:'pending'});
  if(path==='/api/inbox/accounts')return json([{id:'6295ca30-4a42-4721-9899-0617db30a381'}]);
  if(path.startsWith('/api/inbox/drafts')){if(method==='GET')return json(drafts.get(path.split('/').at(-1))||{state:'pending',revision:50});
  if(params.has('conflict')&&body.revision)return new Response(JSON.stringify({detail:'Serverfassung geändert'}),{status:409});

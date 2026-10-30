@@ -1,8 +1,8 @@
 import {tr} from './i18n';
 import {shiftCalendarDay} from './calendar-layout';
 
-export type Recurrence={interval:number;weekdays:number[];count:number|null;until:string|null};
-export const emptyRecurrence=():Recurrence=>({interval:1,weekdays:[],count:null,until:null});
+import type {Recurrence} from './calendar-write';
+export {emptyRecurrence,type Recurrence} from './calendar-write';
 export function CalendarRecurrence({repeat,value,start,onChange}:{repeat:string;value:Recurrence;start:string;onChange:(value:Recurrence)=>void}){
   const end=value.count!==null?'count':value.until?'until':'never',weekdays=value.weekdays.length?value.weekdays:[(new Date(start.slice(0,10)+'T12:00').getDay()+6)%7];
   return <div className="li-recurrence">

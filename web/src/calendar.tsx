@@ -5,6 +5,8 @@ import { tr, locale } from "./i18n";
 import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
 import {CalendarInvitation,CalendarImport,CalendarAttendees} from "./calendar-invitations";
 import type {MailDraft} from "./inbox-composer";
+import {calendarEventBody as eventBody} from './calendar-write';
+import {CalendarOfflineCapture} from './calendar-offline';
 import {CalendarCache} from "./calendar-cache";
 import {CalendarFind} from "./calendar-find";
 import {CalendarTrash} from "./calendar-trash";
@@ -22,12 +24,12 @@ import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarI
 type CalendarPreferences = { view: "month" | "week" | "day" | "agenda"; visible: string[] | null; colors: Record<string,string> };
 const timeZones=[...new Set(["UTC",Intl.DateTimeFormat().resolvedOptions().timeZone,...(typeof Intl.supportedValuesOf==="function"?Intl.supportedValuesOf("timeZone"):[])])];
 const colorNames = {mint:"Mint",blue:"Blau",amber:"Bernstein",violet:"Violett",rose:"Rose"};
-const eventBody=(event:Appointment)=>({id:event.id,revision:Math.max(1,event.revision),title:event.title,start:event.start,end:event.end,description:event.description,location:event.location,source_id:event.source_id||null,repeat:event.repeat||"none",timezone:event.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:event.reminder_minutes||0,attendees:(event.attendees||[]).filter(Boolean),recurrence:event.recurrence||emptyRecurrence(),local_time:true});
+
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 const localEditable=(c:CalendarInfo)=>(!c.source||c.source==="native")&&writeable(c);
 
-export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId }: { userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string;occurrence?:string} }) {
+export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId,onOffline }: { onOffline?:()=>void;userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string;occurrence?:string} }) {
   type Period={items:Appointment[];start:string;end:string;zone:string;as_of?:string;cached?:boolean};
   const cache=useMemo(()=>new CalendarCache<Period>(),[userId]),requests=useRef(new Set<AbortController>()),alive=useRef(true),forceSource=useRef(false);
   const [reload,setReload]=useState(0),[sourceStand,setSourceStand]=useState<string[]>([]);
@@ -83,6 +85,8 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   function navigate(amount:number){if(view==="day"||view==="week")selectDate(shiftDay(selectedDay,amount*(view==="week"?7:1)));else selectDate(day(new Date(month.getFullYear(),month.getMonth()+amount,1)));}
   const color=(id:string)=>"var(--calendar-"+(colors[id]||"mint")+")";
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const monthRange=(value:Date)=>{const offset=weekStart==='monday'?(value.getDay()+6)%7:value.getDay();return {start:day(new Date(value.getFullYear(),value.getMonth(),-offset)),end:day(new Date(value.getFullYear(),value.getMonth(),44-offset))};};
+  const shownRange=view==='day'?{start:selectedDay,end:shiftDay(selectedDay,1)}:view==='week'?{start:calendarWeekStart(selectedDay,weekStart),end:shiftDay(calendarWeekStart(selectedDay,weekStart),7)}:monthRange(month);
   const periodKey=[month.getFullYear(),month.getMonth(),weekStart,zone,...(view==='day'?[selectedDay,'day']:view==='week'?[calendarWeekStart(selectedDay,weekStart),'week']:[])].join('|');
   const selectedKey=JSON.stringify(visible.map(id=>{const row=calendars.find(row=>row.id===id);return [id,row?.revision,row?.role,row?.stamp];}));
   const quietState=useRef({busy,dirty,refresh});quietState.current={busy,dirty,refresh};
@@ -93,8 +97,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   useEffect(()=>{
     const token=++generation.current;if(!ready)return;
     const fresh=forceSource.current;forceSource.current=false;
-    const range=(value:Date)=>{const offset=weekStart==='monday'?(value.getDay()+6)%7:value.getDay();return {start:day(new Date(value.getFullYear(),value.getMonth(),-offset)),end:day(new Date(value.getFullYear(),value.getMonth(),44-offset))};};
-    const current=view==='day'?{start:selectedDay,end:shiftDay(selectedDay,1)}:view==='week'?{start:calendarWeekStart(selectedDay,weekStart),end:shiftDay(calendarWeekStart(selectedDay,weekStart),7)}:range(month),chosen=visible.map(id=>calendars.find(row=>row.id===id)).filter((row):row is CalendarInfo=>!!row),groups=new Map<string,Period>();
+    const range=monthRange,current=shownRange,chosen=visible.map(id=>calendars.find(row=>row.id===id)).filter((row):row is CalendarInfo=>!!row),groups=new Map<string,Period>();
     const prefix=(row:CalendarInfo)=>JSON.stringify([row.id,row.revision,row.role,row.stamp])+'|';
     const key=(row:CalendarInfo,period:typeof current)=>prefix(row)+[period.start,period.end,zone].join('|');
     const covered=(row:CalendarInfo,period:typeof current)=>cache.find(prefix(row),value=>value.zone===zone&&value.start<=period.start&&value.end>=period.end);
@@ -226,7 +229,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
       <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
       <div className="li-toolbar"><div className="segmented">{(["day", "week", "month", "agenda"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy} onClick={() => presentation({view:v})}>{tr(v === "day"?"Tag":v === "week"?"Woche":v === "month" ? "Monat" : "Agenda")}</button>)}</div><button disabled={busy} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { refreshEvents();await refresh(); })}><RefreshCw size={16} /></button><button disabled={busy||!ready||!visible.length} onClick={()=>setPane("find")}>{tr("Suchen & planen")}</button><button disabled={busy||!canCreate||!active.some(localEditable)} onClick={()=>setPane("trash")}><Trash2 size={16}/>{tr("Papierkorb")}</button>{onAccounts&&<button disabled={busy} onClick={onAccounts}>{tr("Kalender verbinden")}</button>}{onSettings&&<button disabled={busy||!ready} onClick={onSettings}>{tr(notifyCalendar?"Erinnerungen aktiv":"Erinnerungen einrichten")}</button>}</div>
       {!!sourceStand.length&&<p className="muted">{tr("Anbieterstand")}: {new Date(sourceStand.slice().sort()[0]).toLocaleString(locale(),{dateStyle:"short",timeStyle:"short"})} · {tr("wird im Hintergrund abgeglichen")}</p>}
-      {canCreate&&active.some(localEditable)&&<CalendarImport calendars={active.filter(localEditable)} updated={refreshEvents}/>}
+      <CalendarOfflineCapture userId={userId} calendars={active.filter(c=>visible.includes(c.id))} events={events.filter(event=>overlaps(event,shownRange.start,shownRange.end))} {...shownRange} zone={zone} disabled={busy||loadingEvents||!!error} onSetup={onOffline}/>{canCreate&&active.some(localEditable)&&<CalendarImport calendars={active.filter(localEditable)} updated={refreshEvents}/>}
       {!!proposals.length&&<details className="li-form-section"><summary>{tr("Terminänderungen prüfen")} · {proposals.filter(p=>p.state==="pending").length}</summary>{proposals.map(p=><button className="li-draft-row" key={p.id} disabled={busy} onClick={()=>{setProposal(p);setPane("proposal");}}><span>{p.after.title}</span><small>{tr(calendarProposalStates[p.state]||p.state)}</small></button>)}</details>}
       <>
         {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name} · {tr(c.invited_role==="editor"?"Gemeinsam bearbeiten":"Nur ansehen")}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}

@@ -49,6 +49,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const mailCache=useMemo(()=>new InboxMessageCache(),[account]),imageCache=useMemo(()=>new PhotoThumbnailCache(),[account]);
   useEffect(()=>()=>{mailCache.clear();imageCache.clear();},[mailCache,imageCache]);
   const [area, setArea] = useState(() => {const value=new URLSearchParams(location.search).get("area");return ["calendar","tasks","contacts","rules","accounts","preferences"].includes(value||"")?value!:"mail";}), [box, setBox] = useState("inbox");
+  const [offlineTrigger,setOfflineTrigger]=useState(0);
   const [chatDirty,setChatDirty]=useState(false),[context,setContext]=useState<InboxScope|null>(null),[pane,setPane]=useState("Inhalt"),[chatOpen,setChatOpen]=useState(false);
   const [intent, setIntent] = useState<ComposeIntent | null>(null),[composeDraft,setComposeDraft]=useState<MailDraft|null>(null);
   const composerController=useRef<MailComposerHandle|null>(null);
@@ -85,7 +86,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const chatAvailable=area!=="mail"||(drafting?!!composeDraft:detail);
   function closeChat(){setChatOpen(false);chatToggle.current?.focus({preventScroll:true});}
   return <div className="inbox-app" data-view={area} data-detail={detail}>
-    <header className="li-header"><AppIcon name="inbox" size={32}/><h1>Lumen Inbox</h1><InboxOfflinePanel userId={userId} disabled={dirty||mailBusy}/><button ref={chatToggle} className="li-chat-toggle" disabled={!chatAvailable} aria-expanded={chatOpen&&chatAvailable} aria-controls="inbox-lumen-chat" onClick={()=>{setChatOpen(v=>!v);setPane("Lumen");}}><LumenHalo/>{tr(chatOpen&&chatAvailable?"Lumen ausblenden":"Mit Lumen")}</button></header>
+    <header className="li-header"><AppIcon name="inbox" size={32}/><h1>Lumen Inbox</h1><InboxOfflinePanel trigger={offlineTrigger} userId={userId} disabled={dirty||mailBusy}/><button ref={chatToggle} className="li-chat-toggle" disabled={!chatAvailable} aria-expanded={chatOpen&&chatAvailable} aria-controls="inbox-lumen-chat" onClick={()=>{setChatOpen(v=>!v);setPane("Lumen");}}><LumenHalo/>{tr(chatOpen&&chatAvailable?"Lumen ausblenden":"Mit Lumen")}</button></header>
     <div className="li-shell"><nav className="li-nav" aria-label={tr("Inbox-Bereiche")}>
       <button className="primary li-new-message" disabled={dirty || mailBusy || !canCreate} onClick={() => compose()}><Plus size={17}/>{tr("Neue Nachricht")}</button>
       <div className="li-area-links">{[
@@ -105,7 +106,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
       {area==="mail" && (drafting
         ? <InboxDrafts userId={userId} key={account + ":drafts"} accounts={accounts} account={account} view={box==="outbox"?"sent":box} intent={intent} canCreate={canCreate&&!chatDirty} onDirty={setSectionDirty} onDetail={setDetail} closeIntent={closeCompose} onCompose={compose} onSaved={setComposeDraft} controller={composerController}/>
         : <InboxMail userId={userId} key={account} mailCache={mailCache} images={imageCache} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setSectionDirty} intent={intent} accounts={accounts} closeIntent={closeCompose} onSaved={setComposeDraft} controller={composerController} onMaterial={(kind,message)=>{if(kind==='rule'){setRuleSeed(message);setArea('rules');return;}setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
-      {area==="calendar" && <CalendarView key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
+      {area==="calendar" && <CalendarView onOffline={()=>setOfflineTrigger(v=>v+1)} key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/>}
       {area==="contacts" && <InboxContacts accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <InboxRules key={ruleSeed?.reference_id||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}

@@ -282,3 +282,5 @@
 .li-calendar-find form{max-width:850px;gap:16px}.li-calendar-find fieldset{border:0;padding:0;margin:8px 0}.li-calendar-find fieldset .li-toolbar{margin:0}.li-calendar-find .li-time-window{grid-template-columns:repeat(3,minmax(0,1fr))}.li-calendar-find .li-row{flex-wrap:wrap;gap:12px}
 
 @media(max-width:600px){.li-calendar-find .li-time-window{grid-template-columns:minmax(0,1fr)}}
+
+.li-calendar-offline{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0}.li-calendar-offline>span{color:var(--muted);font-size:.9rem}.li-offline textarea{width:100%;min-width:0}.li-offline .li-event{padding:16px 0}

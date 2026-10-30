@@ -1,5 +1,6 @@
 import {offlineOwner,offlineKey,sealOffline,openOffline,type Sealed} from './inbox-offline-crypto.ts';
 import type {InboxMessage} from './inbox-mail';
+import type {OfflineCalendar,OfflineCalendarDraft} from './calendar-offline-sync';
 import type {MailDraft} from './inbox-composer';
 
 export type OfflineAccount={id:string;title:string;address:string};
@@ -45,11 +46,11 @@ export async function inboxOfflineEntries(){
  const scope=active;if(!scope)throw Error('Offlinebereich ist gesperrt.');
  const db=await database();let rows:Entry[];
  try{rows=await result(db.transaction('records').objectStore('records').index('owner').getAll(scope.owner));}finally{db.close();}
- const entries=await Promise.all(rows.map(async row=>({id:row.id,value:await openOffline<OfflineMail|OfflineDraft>(scope.key,scope.owner,row.id,row)})));
+ const entries=await Promise.all(rows.map(async row=>({id:row.id,value:await openOffline<OfflineMail|OfflineDraft|OfflineCalendar|OfflineCalendarDraft>(scope.key,scope.owner,row.id,row)})));
  if(active!==scope)throw Error('Offlinebereich ist gesperrt.');
  return {manifest:scope.manifest,entries};
 }
-async function write(user:string,id:string,value:OfflineMail|OfflineDraft){
+async function write(user:string,id:string,value:OfflineMail|OfflineDraft|OfflineCalendar|OfflineCalendarDraft){
  const scope=active;if(!scope||scope.manifest.user!==user)return false;
  const sealed=await sealOffline(scope.key,scope.owner,id,value);if(active!==scope)return false;
  const db=await database();
@@ -58,7 +59,7 @@ async function write(user:string,id:string,value:OfflineMail|OfflineDraft){
   if(!current||!(current.salt instanceof Uint8Array)||current.salt.length!==scope.salt.length||current.salt.some((byte,index)=>byte!==scope.salt[index])){tx.abort();await done.catch(()=>{});throw Error('Der Offlinebereich wurde entfernt oder neu eingerichtet. Bitte neu entsperren.');}
   const rows:Entry[]=await result(store.index('owner').getAll(scope.owner));
   let size=sealed.ciphertext.byteLength+rows.filter(row=>row.id!==id).reduce((n,row)=>n+row.ciphertext.byteLength,0);
-  const expired=rows.filter(row=>row.id!==id&&row.id.startsWith('mail:')).sort((a,b)=>a.updated-b.updated);
+  const expired=rows.filter(row=>row.id!==id&&(row.id.startsWith('mail:')||row.id.startsWith('calendar:'))).sort((a,b)=>a.updated-b.updated);
   // Evict read copies only; pending and saved drafts are never quota victims.
   while(size>QUOTA&&expired.length){const row=expired.shift()!;store.delete([scope.owner,row.id]);size-=row.ciphertext.byteLength;}
   if(size>QUOTA){tx.abort();await done.catch(()=>{});throw Error('Offline-Speicher voll. Vorhandene Entwürfe bleiben erhalten.');}
@@ -66,19 +67,20 @@ async function write(user:string,id:string,value:OfflineMail|OfflineDraft){
  }finally{db.close();}
  event();return true;
 }
+async function queuedWrite(user:string|undefined,id:string,value:OfflineMail|OfflineDraft|OfflineCalendar|OfflineCalendarDraft){
+ if(!user||!offlineActive(user))return false;
+ const scope=active;const next=writes.catch(()=>{}).then(()=>scope===active?write(user,id,value):false);writes=next;return next;
+}
 export async function saveOfflineMail(user:string|undefined,message:InboxMessage){
- if(!user||!offlineActive(user))return false;
  const {body,body_html,reference_id,account_id,subject,sender,to,sent,folder,uid,validity,reference_revision,favorite,snoozed_until,followup_at,wait_for_reply}=message;
- const value:OfflineMail={cached:Date.now(),message:{body,body_html,reference_id,account_id,subject,sender,to,sent,folder,uid,validity,reference_revision,favorite,snoozed_until,followup_at,wait_for_reply}};
- const scope=active;const next=writes.catch(()=>{}).then(()=>scope===active?write(user,'mail:'+reference_id,value):false);writes=next;return next;
+ return queuedWrite(user,'mail:'+reference_id,{cached:Date.now(),message:{body,body_html,reference_id,account_id,subject,sender,to,sent,folder,uid,validity,reference_revision,favorite,snoozed_until,followup_at,wait_for_reply}});
 }
-export async function saveOfflineDraft(user:string|undefined,value:OfflineDraft){
- if(!user||!offlineActive(user))return false;
- const scope=active;const next=writes.catch(()=>{}).then(()=>scope===active?write(user,'draft:'+value.payload.id,value):false);writes=next;return next;
-}
+export const saveOfflineDraft=(user:string|undefined,value:OfflineDraft)=>queuedWrite(user,'draft:'+value.payload.id,value);
+export const saveOfflineCalendar=(user:string,value:OfflineCalendar)=>queuedWrite(user,'calendar:'+value.start+':'+value.end+':'+value.calendars.map(c=>c.id).sort().join(','),value);
+export const saveOfflineCalendarDraft=(user:string,value:OfflineCalendarDraft)=>queuedWrite(user,'calendar-draft:'+value.id,value);
 export async function forgetInboxOffline(user:string){
  const owner=await offlineOwner(user,location.origin);lockInboxOffline();await writes.catch(()=>{});
  const db=await database();try{const tx=db.transaction(['meta','records'],'readwrite'),done=finished(tx);tx.objectStore('meta').delete(owner);const store=tx.objectStore('records');const keys=await result(store.index('owner').getAllKeys(owner));keys.forEach(key=>store.delete(key));await done;}finally{db.close();}event();
 }
-export function offlineMailAvailable(value:OfflineMail,now=Date.now()){return Number.isFinite(value.cached)&&value.cached<=now+300000&&now-value.cached<=7*24*60*60*1000;}
+export function offlineMailAvailable(value:Pick<OfflineMail,'cached'>,now=Date.now()){return Number.isFinite(value.cached)&&value.cached<=now+300000&&now-value.cached<=7*24*60*60*1000;}
 export function offlineFromDraft(draft:MailDraft):OfflineDraft{return {payload:{id:draft.id,account_id:draft.account_id,recipients:draft.recipients,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body:draft.body,body_html:draft.body_html,source_id:draft.source_id,recipient_text:draft.recipient_text||undefined},base:draft.revision,pending:false,attachments:draft.attachments?.length||0,updated:Date.now()};}

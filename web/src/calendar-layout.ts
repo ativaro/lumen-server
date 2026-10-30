@@ -13,7 +13,7 @@ export const calendarInput=(text:string,zone?:string)=>{
   return value('year')+'-'+value('month')+'-'+value('day')+'T'+value('hour')+':'+value('minute');
 };
 export type CalendarEntry={title:string;start:string;end:string;color?:string};
-export const calendarOverlaps=(event:CalendarEntry,key:string)=>event.start.length===10?event.start<=key&&event.end>key:new Date(event.start)<new Date(shiftCalendarDay(key,1)+"T00:00")&&new Date(event.end)>new Date(key+"T00:00");
+export const calendarOverlaps=(event:CalendarEntry,key:string,end=shiftCalendarDay(key,1))=>event.start.length===10?event.start<end&&event.end>key:new Date(event.start)<new Date(end+"T00:00")&&new Date(event.end)>new Date(key+"T00:00");
 
 export function calendarWeekStart(key:string,weekStart:"monday"|"sunday"){
   const weekday=new Date(key+"T12:00").getDay();return shiftCalendarDay(key,-(weekStart==="monday"?(weekday+6)%7:weekday));
