@@ -171,5 +171,7 @@ def test_preferences_context_is_structured_json_instead_of_model_repr(isolated_d
         row=db.execute('SELECT attachments FROM tasks WHERE id=%s',(UUID(task.json()['id']),)).fetchone()
     text=row['attachments'][0]['text'].split('\n',1)[1]
     snapshot=json.loads(text)
-    assert isinstance(snapshot,dict) and snapshot==saved
-    assert snapshot['auto_analyze'] is False and snapshot['poll_minutes']==5
+    assert isinstance(snapshot,dict) and snapshot['settings']==saved
+    assert snapshot['settings']['auto_analyze'] is False and snapshot['settings']['poll_minutes']==5
+    assert 'Relative Intervalle' in snapshot['field_help']['poll_minutes']
+    assert 'ausgehende' in snapshot['field_help']['default_account']

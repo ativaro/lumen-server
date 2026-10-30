@@ -98,20 +98,20 @@ class Preferences(BaseModel):
     saved_searches: list[SavedMailSearch]=Field(default_factory=list,max_length=30)
     recipient_groups: list[RecipientGroup]=Field(default_factory=list,max_length=30)
     templates: list[MailTemplate]=Field(default_factory=list,max_length=30)
-    notify_mail: bool = False
-    notify_calendar: bool = False
-    notify_followup: bool = False
+    notify_mail: bool = Field(default=False,description="Hinweise über neue Mails; steuert weder Empfang noch Abruf.")
+    notify_calendar: bool = Field(default=False,description="Terminerinnerungen in Lumen Notification.")
+    notify_followup: bool = Field(default=False,description="Hinweise zu Wiedervorlagen und eingetroffenen Antworten.")
     shortcuts: bool = False
     auto_next: bool = False
-    auto_analyze: bool = False
+    auto_analyze: bool = Field(default=False,description="Automatische inhaltliche Prüfung neu eingehender Mails auf nächste Schritte. False bedeutet ausgeschaltet. Voraussetzung ist regelmäßiger Mailabruf.")
     load_images: bool = False
     quiet_start: str = Field(default="22:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     quiet_end: str = Field(default="07:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
-    quiet_enabled: bool = True
-    timezone: str = Field(default="UTC", max_length=100)
-    poll_minutes: Literal[0, 5, 15] = 5
+    quiet_enabled: bool = Field(default=True,description="Inbox-Hinweise im Ruhefenster zurückhalten; stoppt nicht den Mailabruf.")
+    timezone: str = Field(default="UTC", max_length=100,description="Zeitzone für Uhrzeiten im Ruhefenster; verändert keinen relativen Minutenabstand.")
+    poll_minutes: Literal[0, 5, 15] = Field(default=5,description="Regelmäßiger Mailabruf: 0 ausgeschaltet/manuell, 5 oder 15 eingeschaltet im jeweiligen Minutenabstand, sobald ein Konto verbunden ist. Relative Intervalle sind unabhängig von der Zeitzone. Kein Nachweis eines erfolgreichen Abrufs.")
     week_start: Literal["monday", "sunday"] = "monday"
-    default_account: UUID | None = None
+    default_account: UUID | None = Field(default=None,description="Vorauswahl für neue ausgehende Mails. Null wählt das erste verbundene Konto; deaktiviert nicht den Empfang.")
     calendar: CalendarPreferences = Field(default_factory=CalendarPreferences)
 
     @field_validator('saved_searches')

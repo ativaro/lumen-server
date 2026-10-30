@@ -116,7 +116,9 @@ def source(db, scope, user, *, metadata=False):
         elif not metadata:
             value = inbox_organization.contacts("", None, user)
     elif scope.area == "preferences" and not metadata:
-        value = inbox_organization.preferences(user).model_dump(mode="json")
+        settings=inbox_organization.preferences(user)
+        value={"settings":settings.model_dump(mode="json"),
+               "field_help":{name:field.description for name,field in inbox_organization.Preferences.model_fields.items() if field.description}}
     elif scope.area == "accounts" and scope.resource:
         row = inbox.owned(db, scope.resource, user)
         title = row["title"]
