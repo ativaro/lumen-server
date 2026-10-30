@@ -52,7 +52,7 @@ def owned(db, identity, user):
 def public(row):
     return {
         k: row[k] for k in ("id", "title", "target_id", "path", "revision", "checked_at", "connection_error")
-    }
+    } | {'provider':row.get('provider',''),'address':row.get('address','')}
 
 
 def credentials(row):
@@ -64,6 +64,8 @@ def credentials(row):
         ) from None
     if any(str(cfg[k]) != str(row[k]) for k in ("id", "user_id", "data_owner", "target_id", "path")):
         raise HTTPException(409, "Die Zuordnung dieses Kalenderkontos ist ungültig.")
+    if row.get('provider') and (cfg.get('provider')!=row['provider'] or cfg.get('subject')!=row['oauth_subject']):
+        raise HTTPException(409,'Die Kalender-Anbieteridentität stimmt nicht überein.')
     return cfg
 
 
@@ -138,6 +140,8 @@ def revoke(identity: UUID, user=Depends(current_user)):
         )
         owned(db, identity, user)
         db.execute("UPDATE calendar_accounts SET revoked=true,config_cipher='' WHERE id=%s", (identity,))
+        db.execute('DELETE FROM calendar_oauth_tokens WHERE account_id=%s',(identity,))
+        db.execute('UPDATE calendar_external_collections SET active=false WHERE account_id=%s',(identity,))
         db.execute(
             "UPDATE calendar_proposals SET state='declined' WHERE account_id=%s AND state='pending'",
             (identity,),
@@ -145,7 +149,7 @@ def revoke(identity: UUID, user=Depends(current_user)):
     return {"ok": True}
 
 
-def read(identity, user, action):
+def read(identity, user, operation, *args):
     with connection(user["id"]) as db:
         row = owned(db, identity, user)
         cfg = credentials(row)
@@ -156,7 +160,15 @@ def read(identity, user, action):
                 ("calendar-read:" + str(user["id"]),),
             ).fetchone()["ok"]:
                 raise HTTPException(429, "Eine Kalenderanfrage läuft bereits.")
-            value = action(target(row["target_id"], "caldav"), cfg)
+            if row.get('provider'):
+                from . import calendar_provider_api as adapter
+                destination=row
+            else:
+                adapter=dav
+                destination=target(row['target_id'],'caldav')
+            if operation not in ('collections','events','prepare'):
+                raise ValueError('Unknown calendar operation')
+            value=getattr(adapter,operation)(destination,cfg,*args)
     except HTTPException:
         raise
     except Exception:
@@ -164,14 +176,17 @@ def read(identity, user, action):
             502, "Der Kalender konnte nicht gelesen werden. Prüfe Anmeldedaten, TLS und Erreichbarkeit."
         ) from None
     with connection(user["id"]) as db:
-        owned(db, identity, user)
-        target(row["target_id"], "caldav")
+        current=owned(db,identity,user)
+        if current['revision']!=row['revision']:
+            raise HTTPException(409,'Kalenderkonto inzwischen geändert. Erneut laden.')
+        if not row.get('provider'):
+            target(row['target_id'],'caldav')
     return value
 
 
 @router.get("/accounts/{identity}/calendars")
 def calendars(identity: UUID, user=Depends(current_user)):
-    return read(identity, user, dav.collections)
+    return read(identity,user,"collections")
 
 
 @router.get("/accounts/{identity}/events")
@@ -180,12 +195,13 @@ def events(
 ):
     if not 0 < (end - start).days <= 90:
         raise HTTPException(400, "Bitte einen Zeitraum von höchstens 90 Tagen wählen.")
-    return read(identity, user, lambda t, c: dav.events(t, c, calendar, start, end))
+    return read(identity,user,"events",calendar,start,end)
 
 
 class Proposal(BaseModel):
     id: UUID
     account_id: UUID
+    source_id:UUID|None=None
     calendar: str = Field(min_length=1, max_length=2000)
     path: str = Field(default="", max_length=2000)
     etag: str = Field(default="", max_length=500)
@@ -211,7 +227,7 @@ class Proposal(BaseModel):
         if self.end <= self.start:
             raise ValueError("Invalid event dates")
         if self.path and (
-            not self.etag.startswith('"')
+            not (self.etag.startswith('"') or self.etag.startswith('W/"'))
             or not self.etag.endswith('"')
             or any(ord(c) < 32 or ord(c) == 127 for c in self.etag)
         ):
@@ -228,7 +244,7 @@ def public_proposal(row):
             for k in ("id", "account_id", "native_calendar_id", "state", "created", "expires", "detail")
         },
         **{k: row["payload"][k] for k in ("before", "after")},
-    }
+    } | {'source_id':row['payload'].get('source_id')}
 
 
 @router.post("/proposals")
@@ -236,6 +252,9 @@ def propose(body: Proposal, user=Depends(current_user)):
     digest = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
     with connection(user["id"]) as db:
         account = owned(db, body.account_id, user)
+        if body.source_id:
+            from .inbox_messages import reference
+            reference(db,body.source_id,user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("calendar:" + str(user["id"]),))
         old = db.execute("SELECT * FROM calendar_proposals WHERE id=%s", (body.id,)).fetchone()
         if old:
@@ -250,7 +269,9 @@ def propose(body: Proposal, user=Depends(current_user)):
             >= 100
         ):
             raise HTTPException(429, "Maximal 100 Terminvorschläge pro Tag.")
-        payload = read(body.account_id, user, lambda t, c: dav.prepare(t, c, body.model_dump()))
+        payload = read(body.account_id,user,"prepare",body.model_dump())
+        if body.source_id:
+            payload['source_id']=str(body.source_id)
         row = db.execute(
             "INSERT INTO calendar_proposals(id,user_id,data_owner,account_id,request_hash,payload) VALUES(%s,%s,%s,%s,%s,%s) RETURNING *",
             (body.id, user["id"], account["data_owner"], body.account_id, digest, Jsonb(payload)),
@@ -299,6 +320,9 @@ def approve(identity: UUID, user=Depends(current_user)):
             raise HTTPException(409, "Dieser Vorschlag ist nicht mehr offen.")
         if user.get("task_id"):
             raise HTTPException(403, "Terminänderung persönlich in Inbox bestätigen.")
+        if item['payload'].get('source_id'):
+            from .inbox_messages import reference
+            reference(db,UUID(item['payload']['source_id']),user)
         if item["native_calendar_id"]:
             from .calendar_shared import EventBody, save_event
 
@@ -313,20 +337,28 @@ def approve(identity: UUID, user=Depends(current_user)):
             return {"id": identity, "state": "accepted"}
         row = owned(db, item["account_id"], user)
         cfg = credentials(row)
-        target(row["target_id"], "caldav")
+        if not row.get("provider"):
+            target(row["target_id"], "caldav")
         db.execute("UPDATE calendar_proposals SET state='sending',started=now() WHERE id=%s", (identity,))
     state = "uncertain"
     try:
         with connection(user["id"]) as db:
-            owned(db, item["account_id"], user)
-            destination = target(row["target_id"], "caldav")
-            payload = item["payload"]
-            headers = {"Content-Type": "text/calendar; charset=utf-8"}
-            headers.update({"If-Match": payload["etag"]} if payload["etag"] else {"If-None-Match": "*"})
-            status, _, _ = dav.request(
-                destination, cfg, "PUT", payload["path"], payload["ics"].encode(), headers
-            )
-        state = "accepted" if status in (200, 201, 204) else "conflict" if status == 412 else "uncertain"
+            current=owned(db,item['account_id'],user)
+            payload=item['payload']
+            if current['revision']!=row['revision']:
+                status=412
+            elif row.get('provider'):
+                from .calendar_provider_api import apply
+                status=apply(row,cfg,payload)
+            else:
+                destination=target(row['target_id'],'caldav')
+                headers={'Content-Type':'text/calendar; charset=utf-8'}
+                headers.update({'If-Match':payload['etag']} if payload['etag'] else {'If-None-Match':'*'})
+                status,_,_=dav.request(destination,cfg,'PUT',payload['path'],payload['ics'].encode(),headers)
+        state = "accepted" if status in (200, 201, 204) else "conflict" if status in (403,404,409,412) else "uncertain"
+    except HTTPException as error:
+        if error.status_code in (403,404,409,412):
+            state='conflict'
     except Exception:
         pass  # A timeout may follow a successful write. Never replay automatically or echo remote content.
     with connection(user["id"]) as db:

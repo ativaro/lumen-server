@@ -32,7 +32,7 @@ def test_calendar_private_conditional_approval(monkeypatch, tmp_path):
     assert owner.post("/api/calendar/accounts", json=cfg).status_code == 200
     assert owner.post("/api/calendar/accounts", json={**cfg, "password": "changed"}).status_code == 409
     assert other.get("/api/calendar/accounts").json() == []
-    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal"}])
+    monkeypatch.setattr(dav, "collections", lambda *args: [{"path": "/cal/", "name": "Personal", "writable": False}])
     assert other.get("/api/calendar/accounts/" + cfg["id"] + "/calendars").status_code == 404
     p = dict(
         id=str(uuid4()),
@@ -241,7 +241,7 @@ def test_real_tls_discovery_expansion_and_etag(monkeypatch, tmp_path):
     monkeypatch.setattr(service_access.ssl, "create_default_context", lambda: verified)
     target = {"host": "calendar.test", "port": httpd.server_port}
     try:
-        assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal"}]
+        assert dav.collections(target, cfg) == [{"path": "/cal/", "name": "Personal", "writable": False}]
         result = dav.events(target, cfg, "/cal/", date(2026, 10, 1), date(2026, 11, 1))
         assert result[0]["recurring"] and result[0]["title"] == "Expanded occurrence"
         assert dav.request(target, cfg, "PUT", "/cal/item.ics", ics.encode(), {"If-Match": '"one"'})[0] == 204

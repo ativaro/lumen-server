@@ -46,6 +46,9 @@ ROUTES = {
         "/api/inbox/messages/{identity}/images/{index}",
         "/api/inbox/message-actions/{identity}",
         "/api/calendar/accounts",
+        "/api/calendar/overview",
+        "/api/calendar/view/{identity}/events",
+        "/api/calendar/view/{identity}/events/{event_id}",
         "/api/calendar/accounts/{identity}/settings",
         "/api/calendar/accounts/{identity}/calendars",
         "/api/calendar/accounts/{identity}/events",
@@ -57,6 +60,8 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares",
     },
     "POST": {
+        "/api/calendar/accounts/{identity}/sync",
+        "/api/calendar/view/{identity}/proposals",
         "/api/calendar/search",
         "/api/calendar/availability",
         "/api/calendar/invitations/preview",

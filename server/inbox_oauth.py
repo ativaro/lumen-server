@@ -26,6 +26,14 @@ from .service_access import service_cipher
 router = APIRouter(prefix="/api/inbox/oauth")
 Provider = Literal["google", "microsoft"]
 CONTACT_SCOPE="openid email https://www.googleapis.com/auth/contacts.readonly"
+CALENDAR_SCOPES={
+    'google':'openid email https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+    'microsoft':'openid email profile offline_access https://graph.microsoft.com/Calendars.ReadWrite',
+}
+
+
+def requested_scope(provider,purpose='mail'):
+    return CONTACT_SCOPE if purpose=='contacts' else CALENDAR_SCOPES[provider] if purpose=='calendar' else PROVIDERS[provider]['scope']
 PROVIDERS = {
     "google": {
         "authorization": "https://accounts.google.com/o/oauth2/v2/auth",
@@ -113,7 +121,7 @@ class IncompleteMailConsent(ValueError):
     pass
 
 
-def token_request(provider, body, *, contacts=False):
+def token_request(provider, body, *, contacts=False,purpose='mail'):
     client, secret, tenant = registration(provider)
     value = provider_json(
         PROVIDERS[provider]["token"].format(tenant=tenant),
@@ -126,8 +134,11 @@ def token_request(provider, body, *, contacts=False):
     # OAuth permits omitted scope only when it is unchanged from the request.
     if "scope" in value:
         scope = value["scope"]
-        required = set((CONTACT_SCOPE if contacts else PROVIDERS[provider]["scope"]).split()) - {"openid", "email", "profile", "offline_access"}
-        if not isinstance(scope, str) or not required.issubset(scope.split()):
+        required = set(requested_scope(provider,'contacts' if contacts else purpose).split()) - {"openid", "email", "profile", "offline_access"}
+        granted=scope.split() if isinstance(scope,str) else []
+        if provider=='microsoft' and purpose=='calendar':
+            granted += ['https://graph.microsoft.com/'+part for part in granted if part=='Calendars.ReadWrite']
+        if not isinstance(scope, str) or not required.issubset(granted):
             raise IncompleteMailConsent()
     return value
 
@@ -206,7 +217,8 @@ def verified_identity(provider, value, nonce):
 class Begin(BaseModel):
     model_config = ConfigDict(extra="forbid")
     account_id: UUID | None = None
-    purpose: Literal["mail","contacts"]="mail"
+    purpose: Literal["mail","contacts","calendar"]="mail"
+    calendar_id:UUID|None=None
 
 
 @router.get("/providers")
@@ -231,6 +243,8 @@ def start(provider: Provider, body: Begin, user=Depends(current_user)):
 
     if body.purpose=='contacts' and (provider!='google' or not body.account_id):
         raise HTTPException(422,'Kontakte benötigen ein bereits verbundenes Google-Postfach.')
+    if body.calendar_id and body.purpose!='calendar' or body.account_id and body.purpose=='calendar':
+        raise HTTPException(422,'Mail- und Kalenderfreigaben getrennt verbinden.')
     client, _, _ = registration(provider)
     identity, state, verifier, nonce = (
         uuid4(),
@@ -245,6 +259,12 @@ def start(provider: Provider, body: Begin, user=Depends(current_user)):
         if db.execute("SELECT count(*) n FROM inbox_oauth_flows").fetchone()["n"] >= 20:
             raise HTTPException(429, "Zu viele Anmeldeversuche. Bitte später erneut versuchen.")
         row = owned(db, body.account_id, user) if body.account_id else None
+        calendar=None
+        if body.calendar_id:
+            from .calendar import owned as calendar_owned
+            calendar=calendar_owned(db,body.calendar_id,user)
+            if calendar['provider']!=provider:
+                raise HTTPException(409,'Dieser Kalenderzugang verwendet einen anderen Anbieter.')
         if row and row["auth_provider"] != provider:
             raise HTTPException(409, "Dieses Konto verwendet eine andere Anmeldemethode.")
         db.execute(
@@ -258,7 +278,7 @@ def start(provider: Provider, body: Begin, user=Depends(current_user)):
                 digest(state),
                 body.account_id,
                 row["revision"] if row else None,
-                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client,"purpose":body.purpose}),
+                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client,"purpose":body.purpose,**({'calendar_id':str(body.calendar_id) if body.calendar_id else None,'calendar_revision':calendar['revision'] if calendar else None} if body.purpose=='calendar' else {})}),
             ),
         )
     return {"id": identity, "launch_url": callback_url(provider).split("/callback/")[0] + "/launch/" + state}
@@ -284,7 +304,7 @@ def launch(ticket: str):
             "client_id": client,
             "response_type": "code",
             "redirect_uri": callback_url(row["provider"]),
-            "scope": CONTACT_SCOPE if cfg.get("purpose")=="contacts" else PROVIDERS[row["provider"]]["scope"],
+            "scope": requested_scope(row['provider'],cfg.get('purpose','mail')),
             "state": ticket,
             "nonce": cfg["nonce"],
             "code_challenge": base64.urlsafe_b64encode(hashlib.sha256(cfg["verifier"].encode()).digest())
@@ -340,6 +360,7 @@ def callback(provider: Provider, request: Request):
                             "code_verifier": cfg["verifier"],
                         },
                         **({"contacts":True} if cfg.get('purpose')=='contacts' else {}),
+                        **({'purpose':'calendar'} if cfg.get('purpose')=='calendar' else {}),
                     )
                     address, subject = verified_identity(provider, value, cfg["nonce"])
                     credentials = {
@@ -348,6 +369,7 @@ def callback(provider: Provider, request: Request):
                         "subject": subject,
                         "client_id": cfg["client_id"],
                         "purpose":cfg.get("purpose","mail"),
+                        **({key:cfg.get(key) for key in ('calendar_id','calendar_revision')} if purpose=='calendar' else {}),
                     }
                     db.execute(
                         "UPDATE inbox_oauth_flows SET state='ready',config_cipher=%s WHERE id=%s",
@@ -356,7 +378,7 @@ def callback(provider: Provider, request: Request):
                     ok = True
                 except Exception as error:
                     if isinstance(error, IncompleteMailConsent):
-                        failure = "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte." if purpose=='contacts' else "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
+                        failure = 'Kalenderzugriff fehlt. Kalenderverbindung erneut starten und die Kalenderfreigabe beim Anbieter prüfen.' if purpose=='calendar' else "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte." if purpose=='contacts' else "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
                     db.execute(
                         "UPDATE inbox_oauth_flows SET state='failed',config_cipher='' WHERE id=%s",
                         (row["id"],),
@@ -397,6 +419,7 @@ def status(identity: UUID, user=Depends(current_user)):
             "provider": row["provider"],
             "state": row["state"],
             "account_id": row["account_id"],
+            **({'purpose':decrypt(row['config_cipher']).get('purpose','mail'),'calendar_id':decrypt(row['config_cipher']).get('calendar_id')} if row['state'] in ('ready','complete') and row['config_cipher'] else {}),
             "address": decrypt(row["config_cipher"])["address"] if row["state"] == "ready" else "",
         }
 
@@ -418,6 +441,9 @@ def confirm(identity: UUID, body: Confirm, user=Depends(current_user)):
         task_lock(db, user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))
         row = own_flow(db, identity, user)
+        if row['config_cipher'] and decrypt(row['config_cipher']).get('purpose')=='calendar':
+            from .calendar_oauth import connect
+            return connect(db,row,user,body,decrypt(row['config_cipher']))
         if row["state"] == "complete":
             return public(owned(db, row["account_id"], user))
         if row["state"] != "ready":

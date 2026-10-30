@@ -88,10 +88,10 @@ def properties(target, cfg, path, names, depth="0", report=None):
 
 
 def collections(target, cfg):
-    names = "<d:current-user-principal/><c:calendar-home-set/><d:resourcetype/><d:displayname/>"
+    names = "<d:current-user-principal/><c:calendar-home-set/><d:resourcetype/><d:displayname/><d:current-user-privilege-set/>"
     rows = properties(target, cfg, cfg["path"], names)
     direct = [
-        {"path": path, "name": p.findtext(D + "displayname", "Calendar")[:200]}
+        {"path": path, "name": p.findtext(D + "displayname", "Calendar")[:200], 'writable':can_write(p)}
         for path, p in rows
         if p.find(D + "resourcetype/" + C + "calendar") is not None
     ]
@@ -127,9 +127,9 @@ def collections(target, cfg):
         )
     if not home:
         raise ValueError("No calendar home")
-    rows = properties(target, cfg, home, "<d:resourcetype/><d:displayname/>", depth="1")
+    rows = properties(target, cfg, home, "<d:resourcetype/><d:displayname/><d:current-user-privilege-set/>", depth="1")
     return [
-        {"path": path, "name": p.findtext(D + "displayname", "Calendar")[:200]}
+        {"path": path, "name": p.findtext(D + "displayname", "Calendar")[:200], 'writable':can_write(p)}
         for path, p in rows
         if p.find(D + "resourcetype/" + C + "calendar") is not None
     ][:100]
@@ -140,6 +140,11 @@ def selected(target, cfg, path):
     if not any(item["path"] == path for item in collections(target, cfg)):
         raise HTTPException(404, "Dieser Kalender ist nicht mehr verfügbar.")
     return path
+
+
+def can_write(properties):
+    privileges=properties.find(D+'current-user-privilege-set')
+    return privileges is not None and any(privileges.find('.//'+D+name) is not None for name in ('all','write'))
 
 
 def event_fields(event):
@@ -158,6 +163,8 @@ def event_fields(event):
         location=str(event.get("location", ""))[:500],
         recurring=any(key in event for key in ("rrule", "rdate", "exdate", "recurrence-id")),
         invited=bool(event.get("attendee") or event.get("organizer")),
+        busy=str(event.get('transp','OPAQUE')).upper()!='TRANSPARENT',
+        **({'occurrence_key':event.decoded('recurrence-id').isoformat()} if 'recurrence-id' in event else {}),
     )
 
 
@@ -200,7 +207,7 @@ def prepare(target, cfg, values):
     path = values.get("path")
     if path:
         path = safe_path(path, target)
-        if not path.startswith(calendar.rstrip("/") + "/") or not values.get("etag"):
+        if not path.startswith(calendar.rstrip("/") + "/") or not values.get("etag", "").startswith('"'):
             raise ValueError("Invalid event revision")
         status, headers, raw = request(target, cfg, "GET", path)
         if status != 200 or headers.get("etag") != values["etag"]:

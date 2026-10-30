@@ -30,6 +30,8 @@ class AccountEdit(BaseModel):
 def settings(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         account = owned(db, identity, user)
+        if account.get('provider'):
+            return public(account)
         return dict(public(account), username=credentials(account)["username"])
 
 
@@ -52,6 +54,8 @@ def edit(identity: UUID, body: AccountEdit, user=Depends(current_user)):
         )
         owned(db, identity, user)
         row = db.execute("SELECT * FROM calendar_accounts WHERE id=%s FOR UPDATE", (identity,)).fetchone()
+        if row.get('provider'):
+            raise HTTPException(409,'Kalender-Anbieterzugänge über Anmeldung erneuern.')
         if row["revision"] != body.revision:
             raise HTTPException(409, "Kalenderkonto inzwischen geändert. Bitte neu laden.")
         cfg = credentials(row)
@@ -94,7 +98,11 @@ def check(identity: UUID, user=Depends(current_user)):
         )
         account = owned(db, identity, user)
         try:
-            dav.collections(target(account["target_id"], "caldav"), credentials(account))
+            if account.get('provider'):
+                from .calendar import calendars
+                calendars(identity,user)
+            else:
+                dav.collections(target(account["target_id"], "caldav"), credentials(account))
             ok = True
         except Exception:
             ok = False

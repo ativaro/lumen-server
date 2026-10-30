@@ -3,7 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import { api } from "./api";
 import { tr } from "./i18n";
 
-export type CalendarInfo = { id: string; title: string; role: "owner" | "reader" | "editor" | "invited"; revision: number; owner_name: string; grant_id?: string; archived?: boolean; invited_role?: "reader" | "editor" };
+export type CalendarInfo = { source?:"native"|"caldav"|"google"|"microsoft";account_id?:string; id: string; title: string; role: "owner" | "reader" | "editor" | "invited"; revision: number; owner_name: string; grant_id?: string; archived?: boolean; invited_role?: "reader" | "editor" };
 type Share = { id: string; role: "reader" | "editor"; state: string; revision: number; person: { name: string; email: string } };
 
 export function CalendarSharing({ calendar, close }: { calendar: CalendarInfo; close: () => void }) {

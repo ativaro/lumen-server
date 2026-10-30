@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import current_user
 from .db import connection
-from .calendar_shared import read_events
+from .calendar_external import read_view
 
 router = APIRouter(prefix="/api/calendar")
 
@@ -76,7 +76,7 @@ def collect(db, body, user):
     for identity in sorted(body.calendars):
         cursor = None
         while True:
-            page = read_events(db, identity, body.start, body.end, cursor, user, body.timezone)
+            page = read_view(db, identity, body.start, body.end, cursor, user, body.timezone)
             size += len(json.dumps(page["items"], default=str).encode())
             if size > 8 * 1024**2 or len(items) + len(page["items"]) > 20000:
                 raise HTTPException(
@@ -124,7 +124,7 @@ def search(body: Search, user=Depends(current_user)):
 
 def free_windows(events, body):
     zone = ZoneInfo(body.timezone)
-    ranges = sorted(interval(event, zone) for event in events)
+    ranges = sorted(interval(event, zone) for event in events if event.get('busy') is not False)
     merged = []
     for start, end in ranges:
         if merged and start <= merged[-1][1]:

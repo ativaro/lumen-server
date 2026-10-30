@@ -5,11 +5,11 @@ import { tr } from "./i18n";
 import type { InboxAccount } from "./inbox-accounts";
 
 export type InboxProvider = { id: "google" | "microsoft"; configured: boolean; redirect_uri: string };
-type Flow = { id: string; provider: string; state: string; address: string; account_id: string | null };
+type Flow = { id: string; provider: string; state: string; address: string; account_id: string | null;calendar_id?:string|null;purpose?:string };
 const savedFlowPrefix = "lumen-inbox-oauth-flow";
 
-export function InboxOAuth({ account, onConnected, admin, provider, availableProviders,contacts=false }: { account?: InboxAccount; onConnected: () => Promise<void>; admin: boolean; provider?: "google" | "microsoft"; availableProviders?: InboxProvider[];contacts?:boolean }) {
-  const savedFlow=savedFlowPrefix+(contacts?'-contacts':'');
+export function InboxOAuth({ account, onConnected, admin, provider, availableProviders,contacts=false,calendar=false }: { account?: Pick<InboxAccount,"id"|"title"|"auth_provider">; onConnected: () => Promise<void>; admin: boolean; provider?: "google" | "microsoft"; availableProviders?: InboxProvider[];contacts?:boolean;calendar?:boolean }) {
+  const savedFlow=savedFlowPrefix+(calendar?'-calendar':contacts?'-contacts':'');
   const [providers, setProviders] = useState<InboxProvider[]>([]);
   const [identity, setIdentity] = useState<string | null>(() => sessionStorage.getItem(savedFlow));
   const [flow, setFlow] = useState<Flow | null>(null), [launch, setLaunch] = useState("");
@@ -42,7 +42,7 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     const popup=native ? null : window.open("about:blank","_blank");
     if(popup)popup.opener=null;
     try {
-      const result = await api<{ id: string; launch_url: string }>("/inbox/oauth/" + provider + "/start", { account_id: account?.id || null,...(contacts?{purpose:"contacts"}:{}) });
+      const result = await api<{ id: string; launch_url: string }>("/inbox/oauth/" + provider + "/start", calendar?{purpose:"calendar",calendar_id:account?.id||null}:{ account_id: account?.id || null,...(contacts?{purpose:"contacts"}:{}) });
       const launchURL=new URL(result.launch_url,location.origin);
       if(launchURL.origin!==location.origin||!launchURL.pathname.startsWith("/api/inbox/oauth/"))throw Error(tr("Ungültige Rücksprungadresse."));
       sessionStorage.setItem(savedFlow, result.id); setLaunch(result.launch_url); setIdentity(result.id);
@@ -50,10 +50,10 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     } catch(error){popup?.close();throw error;}
   }
   const native = ["desktop", "mobile"].includes(new URLSearchParams(location.search).get("presentation") || "");
-  const matching = flow?.account_id === (account?.id || null);
+  const matching=calendar?flow?.purpose==="calendar"&&flow?.calendar_id===(account?.id||null):flow?.purpose!=="calendar"&&flow?.account_id===(account?.id||null);
   return <div className="li-form-section">
-    <h3><KeyRound size={18} /> {tr(contacts?"Google-Kontakte verbinden":account ? "Anbieterzugang erneuern" : "Direkt beim Anbieter anmelden")}</h3>
-    <p className="muted">{tr(contacts?"Optional: Google-Kontakte nur lesen. Google fragt dich nach einer zusätzlichen Kontaktfreigabe. Deine Mailverbindung und eigene Kontakte bleiben erhalten.":"Melde dich beim Anbieter an und erlaube den Zugriff auf dein Postfach. Dein Passwort bleibt beim Anbieter. Anschließend bestätigst du das erkannte Konto hier in Inbox.")}</p>
+    <h3><KeyRound size={18} /> {tr(calendar?account?"Kalenderzugang erneuern":"Kalender verbinden":contacts?"Google-Kontakte verbinden":account ? "Anbieterzugang erneuern" : "Direkt beim Anbieter anmelden")}</h3>
+    <p className="muted">{tr(calendar?"Verbinde deinen Kalender direkt beim Anbieter. Du gibst Kalenderzugriff zum Lesen und Ändern von Terminen frei; E-Mail-Rechte gehören nicht zu dieser Anmeldung.":contacts?"Optional: Google-Kontakte nur lesen. Google fragt dich nach einer zusätzlichen Kontaktfreigabe. Deine Mailverbindung und eigene Kontakte bleiben erhalten.":"Melde dich beim Anbieter an und erlaube den Zugriff auf dein Postfach. Dein Passwort bleibt beim Anbieter. Anschließend bestätigst du das erkannte Konto hier in Inbox.")}</p>
     {error && <p className="error" role="alert">{error}</p>}
     {!identity ? <div className="inline-actions">{providers.filter(p => (!account || p.id === account.auth_provider)&&(!provider||p.id===provider)).map(p => <div key={p.id}>
       <button type="button" className="primary" disabled={busy || !p.configured} onClick={() => void run(() => begin(p.id))}>{tr(p.id === "google" ? "Mit Google anmelden" : "Mit Microsoft anmelden")}</button>
@@ -62,8 +62,8 @@ export function InboxOAuth({ account, onConnected, admin, provider, availablePro
     </div>)}</div> : <div className="li-notice">
       {(!flow || ["pending", "launched"].includes(flow.state)) && <><p role="status">{tr("Warte auf die Anmeldung beim Anbieter. Danach hier fortfahren.")}</p>{launch && flow?.state !== "launched" && <a className="button secondary" href={launch} target={native ? undefined : "_blank"} rel="noopener noreferrer"><ExternalLink size={16} />{tr("Anmeldung im Browser öffnen")}</a>}{!launch && flow?.state === "pending" && <p>{tr("Der Browser-Link ist nicht mehr verfügbar. Diese Anmeldung abbrechen und erneut beginnen.")}</p>}</>}
       {flow?.state === "ready" && !matching && <p>{tr("Diese Anmeldung gehört zu einem anderen Konto. Öffne dessen Einstellungen oder brich diese Anmeldung ab.")}</p>}
-      {flow?.state === "ready" && matching && <form onSubmit={e => { e.preventDefault(); void run(async () => { await api("/inbox/oauth/flows/" + identity + "/confirm", { title, store_credentials: true }); clear(); await onConnected(); }); }}>
-        <h4>{flow.address}</h4><p>{tr(contacts?"Dieses Google-Adressbuch nur lesend mit Lumen verbinden? Eigene Kontakte werden dabei nicht überschrieben.":account ? "Die Verbindung wird für dieses Konto erneuert. Signatur, Regeln und Nachrichtenbezüge bleiben erhalten." : "Dieses Konto mit Inbox verbinden?")}</p>
+      {flow?.state === "ready" && matching && <form onSubmit={e => { e.preventDefault(); void run(async () => { const value=await api<{id:string}>("/inbox/oauth/flows/" + identity + "/confirm", { title, store_credentials: true }); if(calendar)await api("/calendar/accounts/"+value.id+"/sync",{}); clear(); await onConnected(); }); }}>
+        <h4>{flow.address}</h4><p>{tr(calendar?"Dieses Konto ausschließlich als Kalenderverbindung einrichten? Änderungen benötigen weiterhin deine Freigabe in Lumen.":contacts?"Dieses Google-Adressbuch nur lesend mit Lumen verbinden? Eigene Kontakte werden dabei nicht überschrieben.":account ? "Die Verbindung wird für dieses Konto erneuert. Signatur, Regeln und Nachrichtenbezüge bleiben erhalten." : "Dieses Konto mit Inbox verbinden?")}</p>
         {!account&&<details><summary>{tr("Kontoname ändern")}</summary><label>{tr("Kontoname")}<input required maxLength={100} value={title} onChange={e => setTitle(e.target.value)} /></label></details>}
         <p className="muted">{tr("Mit «Konto verbinden» erlaubst du Lumen, den Anbieterzugang verschlüsselt auf diesem Server zu speichern. Der Serverbetreiber kann ihn entschlüsseln.")}</p>
         <button className="primary" disabled={busy}>{tr(contacts?"Kontakte verbinden":account ? "Verbindung erneuern" : "Konto verbinden")}</button>
