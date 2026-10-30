@@ -37,9 +37,11 @@ def prepare(draft, address):
     for key, header in (("in_reply_to", "In-Reply-To"), ("references", "References")):
         if draft.get(key):
             message[header] = draft[key]
-    message.set_content(draft["body"], cte="quoted-printable")
-    if draft.get('body_html'):
-        message.add_alternative(draft['body_html'], subtype='html', cte='quoted-printable')
+    from .mail_forward import content
+    body,html=content(draft['body'],draft.get('body_html'),draft.get('forwarded'))
+    message.set_content(body, cte="quoted-printable")
+    if html:
+        message.add_alternative(html, subtype='html', cte='quoted-printable')
     files = draft.get("_attachments", [])
     if not files:
         raw = message.as_bytes(policy=policy.SMTP)

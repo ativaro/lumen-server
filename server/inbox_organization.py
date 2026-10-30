@@ -85,8 +85,26 @@ class SavedMailSearch(BaseModel):
         return self
 
 
+class CalendarEventStyle(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    color: Literal['mint','blue','amber','violet','rose'] | None = None
+    labels: list[str] = Field(default_factory=list,max_length=10)
+
+    @field_validator('labels')
+    @classmethod
+    def labels_text(cls,values):
+        result=[]
+        for value in values:
+            value=value.strip()
+            if not value or len(value)>50 or any(ord(c)<32 for c in value):
+                raise ValueError('Labels brauchen 1 bis 50 druckbare Zeichen.')
+            if value.casefold() not in {item.casefold() for item in result}:result.append(value)
+        return result
+
+
 class CalendarPreferences(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    event_styles: dict[UUID,CalendarEventStyle | None] = Field(default_factory=dict,max_length=2000)
     view: Literal['month','week','day','agenda'] = 'month'
     visible: list[UUID] | None = Field(default=None,max_length=200)
     colors: dict[UUID,Literal['mint','blue','amber','violet','rose'] | None] = Field(default_factory=dict,max_length=200)
@@ -334,11 +352,13 @@ def patch_calendar_preferences(body:CalendarPreferences,user=Depends(current_use
         current=CalendarPreferences.model_validate(payload.get('calendar',{})).model_dump(mode='json')
         changes=body.model_dump(mode='json',exclude_unset=True)
         for key,value in changes.items():
-            if key=='colors':
-                current['colors'].update(value)
-                current['colors']={identity:color for identity,color in current['colors'].items() if color is not None}
+            if key in ('colors','event_styles'):
+                current[key].update(value)
+                current[key]={identity:item for identity,item in current[key].items() if item is not None}
             else:
                 current[key]=value
+        if len(current['event_styles'])>2000:
+            raise HTTPException(422,'Höchstens 2000 persönliche Termindarstellungen speichern.')
         if len(current['colors'])>200:
             raise HTTPException(422,'Höchstens 200 Kalenderfarben speichern.')
         payload['calendar']=current

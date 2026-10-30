@@ -38,6 +38,7 @@ document.body.style.margin='0';document.getElementById('root').style.maxWidth=wi
 document.body.classList.add('panorama');
 if(params.has('mobile'))document.body.classList.add('mobile-app');
 const message={reference_id:id,reference_revision:1,account_id:account,folder:'INBOX',uid:1,validity:'1',subject:'Freigabe für das Empfangsmöbel',sender:'Lea Muster <lea@nordlicht.example>',to:'alex@example.test',sent:'2026-10-29T09:00:00Z',body:'Hallo Alex,\n\nanbei die überarbeitete Offerte. Bitte prüfe Variante A bis Freitag. Für Rückfragen habe ich morgen um 14 Uhr Zeit.\n\nHerzliche Grüße\nLea',favorite:false,snoozed_until:null,followup_at:null,wait_for_reply:false,unread:false,attachments:[],external_images:[]};
+if(params.has('newsletter')){message.body='\n'.repeat(40)+'Dein Angebot\n\nHeute entdecken';message.body_html='<table style="width:100%;background:#fff;color:#222"><tr><td style="padding:24px"><h1>Dein Angebot</h1><p>Heute entdecken</p><a href="https://example.test/offer">Zum Angebot</a></td></tr></table>'; }
 const accounts=[{id:account,title:'Privat',address:'alex@example.test',auth_provider:params.has('google')?'google':null,preferences:{archive_folder:'Archive',trash_folder:'Trash',sent_folder:'Sent',spam_folder:params.has('no-spam')?null:'Spam',signature:params.has('templates')?'Alex\nNordlicht':''}}];
 const driveFolder='87041eae-a659-44e6-a7f4-8ff972ff5319';
 const driveFiles=[{id:'1b01bc5c-5763-4fbb-9c63-85816992c472',name:'Offerte.pdf',size:24000,revision:1,version:1,folder_id:null},{id:'b94d7f0a-dab2-49dd-b077-eae4a335d812',name:'Massplan.png',size:35000,revision:1,version:1,folder_id:driveFolder}];
@@ -96,7 +97,7 @@ window.fetch=async(url,options={})=>{
  if(params.has('deny')&&path.endsWith('/reference'))return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
  if(path.match(/^\/api\/inbox\/messages\/[^/]+(\/reference)?$/))return response(messages.find(m=>path.includes(m.reference_id))||message);
  if(path.endsWith('/thread')){timings.anchor_before_thread=document.querySelector('.li-contribution-current')?.getBoundingClientRect().top;const current=messages.find(m=>path.includes(m.reference_id));return response({items:current?.uid<=5?messages.filter(m=>m.uid<=5).map(({body,body_html,...row})=>row):[current],truncated:false,coverage:params.has('live')?'complete':'known_headers'});}
- if(path.endsWith('/compose')){const source=messages.find(m=>path.includes(m.reference_id))||message,forward=new URL(url,location.origin).searchParams.get('mode')==='forward';return response({account_id:account,recipients:forward?[]:['lea@nordlicht.example'],cc:[],bcc:[],subject:(forward?'Fwd: ':'Re: ')+source.subject,body:forward?'\n\n'+source.sender+'\n'+source.body:'',source_id:source.reference_id});}
+ if(path.endsWith('/compose')){const source=messages.find(m=>path.includes(m.reference_id))||message,forward=new URL(url,location.origin).searchParams.get('mode')==='forward';return response({account_id:account,recipients:forward?[]:['lea@nordlicht.example'],cc:[],bcc:[],subject:(forward?'Fwd: ':'Re: ')+source.subject,body:'',forward,forwarded:forward?{...source}:null,source_id:source.reference_id});}
  if(path.endsWith('/analyses'))return response([]);
  if(path.endsWith('/handoff'))return response({id,url:body.target==='note'?'?app=note&note='+id:'?app=projects&project='+body.project_id,mode:body.target==='project'?'link':'copy'});
  if(path==='/api/inbox/projects')return response([{id,revision:1,title:'Empfangsbereich'},{id:account,revision:3,title:'Jahresplanung'}]);
@@ -117,7 +118,7 @@ window.fetch=async(url,options={})=>{
  if(path==='/api/inbox/drafts'&&method==='POST'){
   if(params.has('slow'))await new Promise(resolve=>setTimeout(resolve,Math.max(1800,Math.min(8000,Number(params.get('slow'))||1800))));
   if(params.has('deny-sync')&&!sessionRecovered&&syncCalls>1)return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
-  const value=drafts.get(body.id)||{...canonical(body),revision:1,state:'pending',expires:params.has('expired')?'2000-01-01T00:00:00Z':'2099-01-01T00:00:00Z'};drafts.set(body.id,value);return response(value);
+  const value=drafts.get(body.id)||{...canonical(body),forwarded:body.forward?{...message}:null,revision:1,state:'pending',expires:params.has('expired')?'2000-01-01T00:00:00Z':'2099-01-01T00:00:00Z'};drafts.set(body.id,value);return response(value);
  }
  if(path.startsWith('/api/inbox/drafts/')){
   const key=path.split('/')[4],draft=drafts.get(key);if(method==='GET'&&path.includes('/attachments/')){const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'),c=>c.charCodeAt(0));return new Response(bytes,{headers:{'Content-Type':'image/png'}});}if(method==='GET')return response(draft);
@@ -127,7 +128,7 @@ window.fetch=async(url,options={})=>{
   if(path.endsWith('/approve')){const value={...draft,state:body.send_at?'scheduled':'queued',scheduled_at:body.send_at||new Date(Date.now()+8000).toISOString(),revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(path.endsWith('/decline')||path.endsWith('/restore')||path.endsWith('/cancel')){const value={...draft,state:path.endsWith('/decline')?'declined':'pending',revision:draft.revision+1};drafts.set(key,value);return response(value);}
   if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}
-  const value={...draft,...canonical(body),revision:draft.revision+1,state:'pending',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
+  const value={...draft,...canonical(body),forwarded:body.forward?draft.forwarded:null,revision:draft.revision+1,state:'pending',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
  }
  if(path==='/api/inbox/contacts'){
   if(method==='POST'){const row={...body,revision:1,trashed:false};contacts.push(row);return response(row);}

@@ -2,17 +2,21 @@ import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } fr
 import { ArrowLeft, Check, ChevronDown, Clock, Download, ExternalLink, Forward, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
 import { api, csrf } from "./api";
 import { tr } from "./i18n";
+import {InboxMailBody} from "./inbox-mail-body";
+import {PhotoThumbnailCache} from "./photo-thumbnail-cache";
 import { InboxRecipient } from "./inbox-recipient";
 import type { DriveMailFile } from "./inbox-file-picker";
 import type {MailTextHandle} from "./mail-text";
 import {saveOfflineDraft,offlineActive} from "./inbox-offline-store";
+import type {InboxPreferencesValue} from "./inbox-preferences";
 import type { InboxAccount } from "./inbox-accounts";
 
 const InboxFilePicker=lazy(()=>import("./inbox-file-picker").then(module=>({default:module.InboxFilePicker})));
 const MailText=lazy(()=>import("./mail-text").then(module=>({default:module.MailText})));
+export type ForwardedMail={reference_id:string;subject:string;sender:string;to:string;sent:string;body:string;body_html:string;external_images:{src:string;alt:string}[];truncated:boolean};
 export type MailDraft={id:string;revision:number;account_id:string;recipients:string[];cc:string[];bcc:string[];
   subject:string;body:string;body_html?:string|null;recipient_text?:{to:string;cc:string;bcc:string}|null;
-  source_id?:string|null;sender_name?:string;attachments?:{id:string;name:string;size:number;content_type?:string;inline?:boolean;source?:{id:string;revision:number;version:number}}[];
+  forward?:boolean;forwarded?:ForwardedMail|null;source_id?:string|null;sender_name?:string;attachments?:{id:string;name:string;size:number;content_type?:string;inline?:boolean;source?:{id:string;revision:number;version:number}}[];
   state?:string;expires?:string;scheduled_at?:string|null;detail?:string;};
 export type ComposeIntent=Partial<MailDraft>&{token:string;mode?:"reply"|"reply_all"|"forward";source_attachments?:{id:number;name:string;size:number}[]};
 export type MailComposerHandle={flush:()=>Promise<MailDraft>;apply:(body:string)=>void};
@@ -21,11 +25,11 @@ function formOf(draft:ComposeIntent,accounts:InboxAccount[]){
   const account=draft.account_id||accounts[0]?.id||"";
   return {id:draft.id||crypto.randomUUID(),account_id:account,toText:draft.recipient_text?.to??(draft.recipients?.length?draft.recipients.join(", ")+", ":""),
     ccText:draft.recipient_text?.cc??(draft.cc?.length?draft.cc.join(", ")+", ":""),bccText:draft.recipient_text?.bcc??(draft.bcc?.length?draft.bcc.join(", ")+", ":""),
-    subject:draft.subject||"",body:draft.body??accounts.find(a=>a.id===account)?.preferences.signature??"",body_html:draft.body_html||null,source_id:draft.source_id||null};
+    subject:draft.subject||"",body:draft.body??accounts.find(a=>a.id===account)?.preferences.signature??"",body_html:draft.body_html||null,source_id:draft.source_id||null,forward:!!draft.forward};
 }
 type Form=ReturnType<typeof formOf>;
 function payload(value:Form){return{id:value.id,account_id:value.account_id,recipients:[],cc:[],bcc:[],subject:value.subject,body:value.body,body_html:value.body_html,
-  source_id:value.source_id,recipient_text:{to:value.toText,cc:value.ccText,bcc:value.bccText}};}
+  source_id:value.source_id,forward:value.forward,recipient_text:{to:value.toText,cc:value.ccText,bcc:value.bccText}};}
 
 export function MailComposer({userId,initial,accounts,canCreate,inline=false,onDirty,onSaved,onClose,controller}:{
   userId?:string;initial:ComposeIntent;accounts:InboxAccount[];canCreate:boolean;inline?:boolean;onDirty:(dirty:boolean)=>void;
@@ -121,13 +125,17 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     }
   });}
   async function linkDrive(files:DriveMailFile[]){return act(async()=>{for(const file of files){const value=await api<{url:string;name:string}>('/inbox/drive/'+file.id+'/link?revision='+file.revision);textEditor.current?.link(value.url,value.name);}await flush();});}
-  const blocked=busy||!canCreate,title=inline?tr(initial.mode==="forward"?"Weiterleiten":"Antworten"):tr("Neue Nachricht");
+  const original=form.forward?(draft?.forwarded||initial.forwarded):null;
+  const [forwardImages,setForwardImages]=useState(false),[forwardCache]=useState(()=>new PhotoThumbnailCache());
+  useEffect(()=>{const c=new AbortController();if(original?.external_images.length)void api<InboxPreferencesValue>('/inbox/preferences',undefined,undefined,c.signal).then(v=>setForwardImages(v.load_images)).catch(()=>{});return()=>c.abort();},[original?.reference_id]);
+  useEffect(()=>()=>forwardCache.clear(),[forwardCache]);
+  const blocked=busy||!canCreate,title=inline?tr((form.forward?'forward':initial.mode)==="forward"?"Weiterleiten":"Antworten"):tr("Neue Nachricht");
   const sender=accounts.find(a=>a.id===form.account_id);
   const saved=!!draft&&savedHash.current===hash&&!saving;
   const saveStatus=<span className="li-compose-saved" role="status">{saved&&<Check size={14}/>} {tr(saving?"Speichert …":saved?"Entwurf gespeichert":"Noch nicht gespeichert")}</span>;
   const closeButton=<button type="button" disabled={blocked||!!queue.length} aria-label={tr("Schließen und als Entwurf behalten")} onClick={()=>void act(async()=>{await flush();callbacks.current.onClose();})}><X size={17}/></button>;
-  const sendControls=<div className="li-compose-send"><button type="button" className="primary" disabled={blocked||!ready||!form.toText.trim()||!form.subject.trim()||!form.body.trim()||!!queue.length} onClick={()=>void act(()=>send(null))}><Send size={17}/>{tr("Senden")}</button><details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}><summary aria-label={tr("Später senden")}><ChevronDown size={17}/></summary><div className="li-compose-menu"><strong>{tr("Später senden")}</strong><button type="button" disabled={blocked} onClick={()=>void act(async()=>{const date=new Date();date.setDate(date.getDate()+1);date.setHours(9,0,0,0);await send(date.toISOString());})}>{tr("Morgen, 09:00")}</button><label>{tr("Zeitpunkt wählen")}<input type="datetime-local" value={at} onChange={e=>setAt(e.target.value)}/></label><button type="button" disabled={blocked||!at} onClick={()=>void act(()=>send(new Date(at).toISOString()))}>{tr("Für diesen Zeitpunkt planen")}</button></div></details></div>;
-  return <section className={"li-compose"+(inline?" li-compose-inline":" li-compose-focus")} aria-label={tr("Nachricht schreiben")} aria-disabled={!canCreate} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault();}} onDrop={e=>{const files=Array.from(e.dataTransfer.files);if(files.length){e.preventDefault();attachLocal(files);}}}>
+  const sendControls=<div className="li-compose-send"><button type="button" className="primary" disabled={blocked||!ready||!form.toText.trim()||!form.subject.trim()||(!form.body.trim()&&!original)||!!queue.length} onClick={()=>void act(()=>send(null))}><Send size={17}/>{tr("Senden")}</button><details onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}} onKeyDown={e=>{if(e.key==="Escape"){e.preventDefault();e.currentTarget.open=false;e.currentTarget.querySelector("summary")?.focus();}}}><summary aria-label={tr("Später senden")}><ChevronDown size={17}/></summary><div className="li-compose-menu"><strong>{tr("Später senden")}</strong><button type="button" disabled={blocked} onClick={()=>void act(async()=>{const date=new Date();date.setDate(date.getDate()+1);date.setHours(9,0,0,0);await send(date.toISOString());})}>{tr("Morgen, 09:00")}</button><label>{tr("Zeitpunkt wählen")}<input type="datetime-local" value={at} onChange={e=>setAt(e.target.value)}/></label><button type="button" disabled={blocked||!at} onClick={()=>void act(()=>send(new Date(at).toISOString()))}>{tr("Für diesen Zeitpunkt planen")}</button></div></details></div>;
+  return <section className={"li-compose"+(inline?" li-compose-inline":" li-compose-focus")+(original?" li-compose-forward":"")} aria-label={tr("Nachricht schreiben")} aria-disabled={!canCreate} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault();}} onDrop={e=>{const files=Array.from(e.dataTransfer.files);if(files.length){e.preventDefault();attachLocal(files);}}}>
     {!inline&&<header className="li-pagehead"><div><h2>{title}</h2>{editing&&saveStatus}</div>{editing&&<div className="li-compose-top-actions">{sendControls}{closeButton}</div>}</header>}
     {sourcePicker&&<Suspense fallback={<p role="status">{tr("Dateiauswahl wird geöffnet …")}</p>}><InboxFilePicker busy={busy} error={error} onLocal={attachLocal} onDrive={attachDrive} onLink={linkDrive} close={()=>setSourcePicker(false)}/></Suspense>}
     {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{error}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
@@ -143,6 +151,11 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
       <Suspense fallback={<p role="status">{tr("Nachricht wird geladen …")}</p>}><MailText draft={form.id} handle={textEditor} onFiles={attachLocal} signature={sender?.preferences.signature} html={form.body_html} text={form.body} readOnly={blocked} onReady={()=>setReady(true)} onChange={update}>
         <button type="button" disabled={blocked||!!queue.length} onClick={()=>{setError("");setSourcePicker(true);}}><Paperclip size={17}/>{tr("Anhängen")}</button>
       </MailText></Suspense>
+      {original&&<section className="li-forwarded" aria-label={tr('Weitergeleitete Originalnachricht')}><header><div><strong>{tr('Weitergeleitete Nachricht')}</strong><p>{original.sender} · {original.subject}</p></div><button type="button" disabled={blocked} onClick={()=>update({forward:false})}>{tr('Original entfernen')}</button></header>
+        {!!original.external_images.length&&!forwardImages&&<button type="button" onClick={()=>setForwardImages(true)}>{tr('Bilder im Original anzeigen')}</button>}
+        <div className="li-forwarded-content"><InboxMailBody html={original.body_html} text={original.body} images={original.external_images} message={original.reference_id} showImages={forwardImages} cache={forwardCache}/></div>
+        {original.truncated&&<p className="muted">{tr('Das Original wurde vom Mailanbieter nur gekürzt geliefert.')}</p>}
+      </section>}
       {!!initial.source_attachments?.length&&<details className="li-compose-source-files"><summary>{tr("Anhänge der Originalmail")}</summary>{initial.source_attachments.map(file=><button type="button" key={file.id} disabled={busy||forwarded.has(file.id)} onClick={()=>void act(async()=>{const value=await flush();let operation=imports.current.get(file.id);if(!operation){operation=crypto.randomUUID();imports.current.set(file.id,operation);}accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/source-attachments/"+file.id,{revision:value.revision,source_id:value.source_id,operation_id:operation}));setForwarded(old=>new Set([...old,file.id]));})}>{file.name} · {tr(forwarded.has(file.id)?"Übernommen":"Anhang übernehmen")}</button>)}</details>}
       {!!draft?.attachments?.length&&<div className="li-compose-files">{draft.attachments.map(file=><span key={file.id}>{file.content_type&&<details className="li-attachment-preview"><summary>{tr("Bildvorschau")}</summary><img src={"/api/inbox/drafts/"+draft.id+"/attachments/"+file.id+"?preview=true"} alt={file.name} loading="lazy"/></details>}<a href={"/api/inbox/drafts/"+draft.id+"/attachments/"+file.id} download><Download size={14}/>{file.name}</a>{file.source&&<a href={"?app=files&file="+file.source.id} target="_blank" rel="noreferrer" aria-label={tr("Original in Drive")+": "+file.name} title={tr("Original in Drive")}><ExternalLink size={14}/></a>}<button type="button" aria-label={tr("Anhang entfernen")+": "+file.name} disabled={busy} onClick={()=>void act(async()=>{textEditor.current?.removeImage(file.id);const value=await flush();accept(await api<MailDraft>("/inbox/drafts/"+value.id+"/attachments/"+file.id+"?revision="+value.revision,undefined,"DELETE"));})}><X size={14}/></button></span>)}</div>}
       {!!queue.length&&<p className="li-notice">{tr(uploading?"Anhänge werden hochgeladen …":"Anhänge noch nicht übertragen")}{!uploading&&<button type="button" disabled={busy} onClick={()=>void act(()=>attach())}>{tr("Übertragung erneut versuchen")}</button>}</p>}

@@ -6,6 +6,7 @@ async page => {
     originalCollapsed: !document.querySelector('.li-original')?.open,
     recipients: document.querySelectorAll('.li-compose-to .li-recipient-chip').length,
     body: document.querySelector('.li-mail-rich')?.textContent,
+    forwarded: !!document.querySelector('.li-forwarded'),
     area: document.querySelector('.inbox-app')?.getAttribute('data-view'),
     requests: JSON.parse(document.getElementById('fixture-log').textContent),
   }));
@@ -13,7 +14,7 @@ async page => {
   await page.getByRole('button', {name:'Weiterleiten',exact:true}).click();
   await page.getByRole('textbox', {name:'Nachricht',exact:true}).waitFor({state:'visible'});
   let state = await inspect();
-  assert(state.inline && state.originalCollapsed && state.body.includes('Hallo Alex'), 'Forward uses the rich inline composer with its original content');
+  assert(state.inline && state.originalCollapsed && !state.body.trim() && state.forwarded, 'Forward uses the rich inline composer with a separate preserved original');
   assert(!state.recipients, 'Forward must not silently use the original sender as recipient');
   await page.getByRole('button', {name:'Schließen und als Entwurf behalten',exact:true}).click();
   await page.getByRole('button', {name:'Weiterleiten',exact:true}).waitFor({state:'visible'});

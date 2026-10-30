@@ -43,10 +43,13 @@ class Draft(BaseModel):
     recipient_text: RecipientText | None = None
     _recipients_valid: bool = PrivateAttr(default=True)
     source_id: UUID | None = None
+    forward: bool = False
     revision: int = Field(default=0, ge=0)
 
     @model_validator(mode="after")
     def valid(self):
+        if self.forward and not self.source_id:
+            raise ValueError("Zum Weiterleiten fehlt die Originalnachricht.")
         if self.recipient_text is not None:
             for key, name in (('to', 'recipients'), ('cc', 'cc'), ('bcc', 'bcc')):
                 raw = getattr(self.recipient_text, key).strip(' ,;\t\r\n')
@@ -117,6 +120,7 @@ def public(row, include_body=True):
                         for item in row["details"].get("attachments", [])],
         "sender_name": row["details"].get("sender_name", ""),
     } | ({"body_html": row["details"].get("body_html"),
+          "forward": bool(row["details"].get("forwarded")), "forwarded": row["details"].get("forwarded"),
           "recipient_text": row['details'].get('recipient_text')} if include_body else {})
 
 
@@ -149,12 +153,13 @@ def save(body, user, update=False, *, calendar=None):
         submitted = {k: getattr(body, k) for k in ("account_id", "recipients", "subject", "body")}
         if old and (not update or (old["state"] == "pending" and old["revision"] == body.revision + 1)):
             if any(old[k] != value for k, value in submitted.items()) or any(
-                old["details"].get(k, [] if k in ("cc", "bcc") else None) != value
+                (bool(old["details"].get("forwarded")) if k=="forward" else old["details"].get(k, [] if k in ("cc", "bcc") else None)) != value
                 for k, value in (
                     ("cc", body.cc),
                     ("bcc", body.bcc),
                     ("source_id", str(body.source_id) if body.source_id else None),
                     ("body_html", body.body_html),
+                    ("forward", body.forward),
                     ("recipient_text", body.recipient_text.model_dump() if body.recipient_text else None),
                 )
             ):
@@ -178,7 +183,16 @@ def save(body, user, update=False, *, calendar=None):
         attached={item['id'] for item in old['details'].get('attachments',[])} if old else set()
         if referenced-(set(allowed)&attached):
             raise HTTPException(422,"Bilder im Text müssen zuerst in diesen Entwurf hochgeladen werden.")
+        forwarded=None
+        if body.forward:
+            if old and old['details'].get('source_id')==str(body.source_id) and old['details'].get('forwarded'):
+                forwarded=old['details']['forwarded']
+            else:
+                from .inbox_messages import message
+                from .mail_forward import snapshot
+                forwarded=snapshot(message(body.source_id,user))
         details = dict(
+            forwarded=forwarded,
             attachments=old["details"].get("attachments", []) if old else [],
             attachment_sources=old["details"].get("attachment_sources", {}) if old else {},
             image_types=old["details"].get("image_types",{}) if old else {},
@@ -323,7 +337,7 @@ def dispatch(identity, user, expected):
             raise HTTPException(409, "Dieser Entwurf wurde inzwischen geändert oder bereits freigegeben.")
         if item["approved_revision"] != expected or item["scheduled_at"] > datetime.now(timezone.utc):
             raise HTTPException(409, "Der geplante Versand ist noch nicht fällig.")
-        if not item['details'].get('recipients_valid', True) or not item["recipients"] or not item["subject"].strip() or not item["body"].strip():
+        if not item['details'].get('recipients_valid', True) or not item["recipients"] or not item["subject"].strip() or not (item["body"].strip() or item["details"].get("forwarded")):
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         account = owned(db, item["account_id"], user)
         from .calendar_invitations import check_draft
@@ -420,7 +434,7 @@ def approve(identity: UUID, body: Approval, user=Depends(current_user)):
             raise HTTPException(409, "Entwurf inzwischen geändert oder bereits freigegeben.")
         if row["expires"] <= now:
             raise HTTPException(409, "Entwurf abgelaufen. Zum erneuten Prüfen bearbeiten und speichern.")
-        if not row['details'].get('recipients_valid', True) or not row["recipients"] or not row["subject"].strip() or not row["body"].strip():
+        if not row['details'].get('recipients_valid', True) or not row["recipients"] or not row["subject"].strip() or not (row["body"].strip() or row["details"].get("forwarded")):
             raise HTTPException(422, "Empfänger, Betreff und Nachricht vor dem Senden ergänzen.")
         from .inbox_attachments import selected
 
@@ -473,7 +487,8 @@ def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user
     cc = addresses(source.get("to", "") + "," + source.get("cc", "")) if mode == "reply_all" else []
     cc = [address for address in cc if address.casefold() not in {a.casefold() for a in recipients}]
     signature = account["preferences"].get("signature", "")
-    quote = "\n".join("> " + line for line in source.get("body", "").splitlines())
+    from .mail_forward import snapshot
+    forwarded=snapshot(source) if mode=="forward" else None
     return dict(
         id=str(uuid4()),
         revision=0,
@@ -484,11 +499,6 @@ def compose(identity: UUID, mode: Literal["reply", "reply_all", "forward"], user
         source_id=str(identity),
         source_attachments=source.get("attachments", []) if mode == "forward" else [],
         subject=("Fwd: " if mode == "forward" else "Re: ") + source["subject"],
-        body=("\n\n" + signature if signature else "")
-        + ("\n\n"
-        + source["sender"]
-        + " · "
-        + source.get("sent", "")
-        + "\n"
-        + quote if mode == 'forward' else ''),
+        body=("\n\n" + signature if signature else ""),
+        forward=mode=="forward",**({"forwarded":forwarded} if forwarded else {}),
     )

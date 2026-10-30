@@ -82,6 +82,8 @@ def source(db, scope, user, *, metadata=False):
         if not metadata:
             draft = public(row)
             value = {k: draft.get(k) for k in ('id', 'revision', 'subject', 'body', 'recipients', 'cc', 'source_id')}
+            if draft.get('forwarded'):
+                value['forwarded']={k:draft['forwarded'].get(k) for k in ('subject','sender','to','sent','body')}
     elif scope.area == "tasks":
         if scope.resource:
             value = inbox.inbox_task(scope.resource, user)

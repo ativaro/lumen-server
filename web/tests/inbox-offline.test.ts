@@ -11,6 +11,9 @@ for(const [user,id] of [['other','draft:one'],[owner,'draft:two']])await assert.
 const bad={...sealed,ciphertext:sealed.ciphertext.slice(0)};new Uint8Array(bad.ciphertext)[0]^=1;await assert.rejects(openOffline(key,owner,'draft:one',bad));
 await assert.rejects(openOffline(await offlineKey('A wrong synthetic phrase',salt),owner,'draft:one',sealed));
 await assert.rejects(offlineKey('short',salt));await assert.rejects(offlineKey('x'.repeat(1025),salt));await assert.rejects(offlineKey('Only synthetic passphrase',new Uint8Array(15)));await assert.rejects(sealOffline(key,owner,'large','x'.repeat(OFFLINE_LIMIT)));
+const forwarded={reference_id:'source',subject:'Offer',sender:'sender@example.test',to:'own@example.test',sent:'2026-10-30',body:'Original',body_html:'<table><tr><td>Original</td></tr></table>',external_images:[],truncated:false};
+const forwardedDraft={payload:{id:'forward',account_id:'account',source_id:'source',forward:true,recipients:[],cc:[],bcc:[],subject:'Offer',body:'Comment'},forwarded,base:1,pending:true,attachments:0,updated:1};
+assert.deepEqual(await openOffline(key,owner,'draft:forward',await sealOffline(key,owner,'draft:forward',forwardedDraft)),forwardedDraft);
 const manifest={user:'user',accounts:[{id:'account',title:'Synthetic',address:'own@example.test'}],created:1};
 const draft:OfflineDraft={payload:{id:'draft',account_id:'account',recipients:[],cc:[],bcc:[],subject:'Test',body:'Unsent'},base:0,pending:true,attachments:0,updated:1};
 let calls:{path:string;method?:string;body?:any}[]=[],user='user',accounts=['account'],revision=3,state='pending';

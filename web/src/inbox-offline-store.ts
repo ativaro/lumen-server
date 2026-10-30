@@ -1,11 +1,11 @@
 import {offlineOwner,offlineKey,sealOffline,openOffline,type Sealed} from './inbox-offline-crypto.ts';
 import type {InboxMessage} from './inbox-mail';
 import type {OfflineCalendar,OfflineCalendarDraft} from './calendar-offline-sync';
-import type {MailDraft} from './inbox-composer';
+import type {ForwardedMail,MailDraft} from './inbox-composer';
 
 export type OfflineAccount={id:string;title:string;address:string};
 export type OfflineManifest={user:string;accounts:OfflineAccount[];created:number};
-export type OfflineDraft={payload:{id:string;account_id:string;recipients:string[];cc:string[];bcc:string[];subject:string;body:string;body_html?:string|null;source_id?:string|null;recipient_text?:{to:string;cc:string;bcc:string}};fork?:string;base:number;pending:boolean;attachments:number;updated:number};
+export type OfflineDraft={forwarded?:ForwardedMail|null;payload:{id:string;account_id:string;recipients:string[];cc:string[];bcc:string[];subject:string;body:string;body_html?:string|null;source_id?:string|null;forward?:boolean;recipient_text?:{to:string;cc:string;bcc:string}};fork?:string;base:number;pending:boolean;attachments:number;updated:number};
 export type OfflineMail={message:InboxMessage;cached:number};
 type Entry=Sealed&{owner:string;id:string;updated:number};
 type Meta=Sealed&{owner:string;salt:Uint8Array};
@@ -83,4 +83,4 @@ export async function forgetInboxOffline(user:string){
  const db=await database();try{const tx=db.transaction(['meta','records'],'readwrite'),done=finished(tx);tx.objectStore('meta').delete(owner);const store=tx.objectStore('records');const keys=await result(store.index('owner').getAllKeys(owner));keys.forEach(key=>store.delete(key));await done;}finally{db.close();}event();
 }
 export function offlineMailAvailable(value:Pick<OfflineMail,'cached'>,now=Date.now()){return Number.isFinite(value.cached)&&value.cached<=now+300000&&now-value.cached<=7*24*60*60*1000;}
-export function offlineFromDraft(draft:MailDraft):OfflineDraft{return {payload:{id:draft.id,account_id:draft.account_id,recipients:draft.recipients,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body:draft.body,body_html:draft.body_html,source_id:draft.source_id,recipient_text:draft.recipient_text||undefined},base:draft.revision,pending:false,attachments:draft.attachments?.length||0,updated:Date.now()};}
+export function offlineFromDraft(draft:MailDraft):OfflineDraft{return {forwarded:draft.forwarded,payload:{id:draft.id,account_id:draft.account_id,recipients:draft.recipients,cc:draft.cc,bcc:draft.bcc,subject:draft.subject,body:draft.body,body_html:draft.body_html,source_id:draft.source_id,forward:draft.forward,recipient_text:draft.recipient_text||undefined},base:draft.revision,pending:false,attachments:draft.attachments?.length||0,updated:Date.now()};}
