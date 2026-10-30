@@ -92,6 +92,7 @@ ROUTES = {
         "/api/calendar/local",
         "/api/calendar/local/{identity}/events",
         "/api/calendar/local/{identity}/proposals",
+        "/api/calendar/local/{identity}/events/{event_id}/undo",
         "/api/calendar/local/{identity}/shares",
         "/api/calendar/local/{identity}/membership",
     },
@@ -106,6 +107,7 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares/{grant_id}",
     },
     "PATCH": {
+        "/api/calendar/local/{identity}/events/{event_id}/occurrence",
         "/api/inbox/preferences/calendar",
         "/api/calendar/accounts/{identity}/settings",
         "/api/inbox/tasks/{identity}",

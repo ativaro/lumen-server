@@ -70,3 +70,11 @@ Terminbearbeitung verwendet Compare-and-swap. Eine exakte identische PUT-Wiederh
 Das explizite Eingabemerkmal `local_time:true` erlaubt dem gemeinsamen Editor Ortszeiten ohne Offset in der angegebenen IANA-Zeitzone; es wird nicht gespeichert. Ungültige Ortszeiten werden abgewiesen. Ohne das Merkmal gilt weiterhin Offsetpflicht. `timezone` im Terminabruf bestimmt die Anzeigegrenzen. Antworten paginieren an vollständigen Serieneinträgen, maximal1000 Vorkommen und4MiB pro Seite; passt eine einzelne Serie nicht hinein, muss der Zeitraum kleiner werden.
 
 Regelquelle: [dateutil RRULE](https://dateutil.readthedocs.io/en/stable/rrule.html), [RFC5545](https://www.rfc-editor.org/rfc/rfc5545).
+
+## Serienausnahmen und Rücknahme
+
+`PATCH /api/calendar/local/{calendar}/events/{event}/occurrence`: operation_id, revision, ursprüngliches occurrence (UTC-Zeitpunkt oder Ganztagsdatum), scope one/following, action save/cancel/reset und bei save vollständiges EventBody. Einzelne Vorkommen erhalten keine eigene Wiederholung. Folgeserien brauchen eine neue Event-ID; der gemeinsame Editor übernimmt series_remaining. Regeländerungen der gesamten Serie nutzen weiterhin PUT.
+
+Ausnahmen liegen begrenzt im vorhandenen Event-Payload; Bibliotheksregeln bleiben maßgeblich. Beim Aufteilen/Regeländern werden sie nach ihrer ursprünglichen Serienposition zugeordnet und behalten ihren ausdrücklich geänderten Inhalt/Zeitpunkt. Kann die neue Regel eine Ausnahme nicht vollständig aufnehmen,409 ohne Änderungen. Abgesagte einzelne Ausnahmen behalten gespeicherten Inhalt; abgesagte Folgeserien werden als eigene trashed-Datensätze erhalten. Die ursprüngliche Serie und deren private Quelle bleiben bestehen; ein anderer Ersteller übernimmt keine private Mail-ID. series_parent verweist auf die gemeinsame Ursprungsserie.
+
+`POST .../events/{event}/undo` mit operation_id/revision nimmt nur die eigene letzte Änderung zurück, prüft bei Aufteilungen beide Revisionen und verändert beide Teile in derselben Transaktion. Exakte Wiederholung derselben Änderung/Rücknahme ist idempotent. Folgeserien werden bei Rücknahme wiederherstellbar ausgeblendet. Interne, auf die letzte Rücknahme begrenzte Quittungen werden nie ausgegeben und nicht rekursiv ineinander kopiert. Browser, native Inbox-Sitzungen, Mobile und Kalenderlesewerkzeuge behalten denselben Vertrag.

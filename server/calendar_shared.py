@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
-from .calendar_recurrence import Recurrence, expanded
+from .calendar_recurrence import Recurrence, expanded, remap_exceptions
 from .db import connection
 from .inbox import task_lock, email_address
 
@@ -112,9 +112,10 @@ class EventBody(BaseModel):
             raise ValueError("Wochentage gehören zu einer wöchentlichen Wiederholung.")
         if self.repeat=="none" and self.recurrence!=Recurrence():
             raise ValueError("Wiederholungsregeln benötigen eine Wiederholung.")
-        if self.repeat!="none" and isinstance(self.start,datetime) and (self.start.microsecond or self.end.microsecond):
-            raise ValueError("Serientermine benötigen ganze Sekunden.")
-        beginning=self.start.astimezone(ZoneInfo(self.timezone)).date() if isinstance(self.start,datetime) else self.start
+        try:
+            beginning=self.start.astimezone(ZoneInfo(self.timezone)).date() if isinstance(self.start,datetime) else self.start
+        except OverflowError:
+            raise ValueError('Zeitpunkt außerhalb des unterstützten Kalenderbereichs.') from None
         if self.recurrence.until and self.recurrence.until<beginning:
             raise ValueError("Das Serienende liegt vor dem ersten Termin.")
         return self
@@ -167,10 +168,20 @@ def calendar_record(row):
 
 
 def event_record(row, user):
-    payload = dict(row["payload"])
+    payload = event_values(row['payload'])
+    if row['payload'].get('_series_parent'):
+        payload['series_parent']=row['payload']['_series_parent']
+    if row['payload'].get('_trashed'):
+        payload['trashed']=True
+    if row['payload'].get('_closed'):
+        payload['series_closed']=True
     if row["creator_id"] != user["id"]:
         payload.pop("source_id", None)
     return dict(payload, **{k: row[k] for k in ("id", "calendar_id", "revision", "created", "updated")})
+
+
+def event_values(payload):
+    return {key:value for key,value in payload.items() if not key.startswith('_')}
 
 
 def timestamp(value):
@@ -242,10 +253,34 @@ def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
 
 
 def occurrences(row, user, start, end, window_timezone="UTC"):
+    if row['payload'].get('_closed') or row['payload'].get('_trashed'):
+        return []
     event=event_record(row,user)
-    spec=EventBody.model_validate(dict(row["payload"],id=row["id"],revision=row["revision"]))
-    return [dict(event,**instance,**(dict(series_start=event["start"],series_end=event["end"]) if spec.repeat!="none" else {}))
-            for instance in expanded(spec,start,end,window_timezone)]
+    spec=EventBody.model_validate(dict(event_values(row['payload']),id=row["id"],revision=row["revision"]))
+    exceptions=row['payload'].get('_exceptions',{})
+    seen=set()
+    result=[]
+    series=dict(series_start=event['start'],series_end=event['end']) if spec.repeat!='none' else {}
+    def exceptional(key,change):
+        if change.get('cancelled'):
+            return
+        replacement=EventBody.model_validate(dict(change['event'],id=row['id'],revision=row['revision']))
+        public=event_record(dict(row,payload=change['event']),user)
+        for instance in expanded(replacement,start,end,window_timezone):
+            result.append(dict(public,**{**instance,'occurrence_key':key,'series_sequence':change['sequence'],
+                'series_remaining':spec.recurrence.count-change['sequence']+1 if spec.recurrence.count else None},
+                **series,repeat=spec.repeat,recurrence=spec.recurrence.model_dump(mode='json'),is_exception=True))
+    for instance in expanded(spec,start,end,window_timezone):
+        key=instance['occurrence_key']
+        seen.add(key)
+        if key in exceptions:
+            exceptional(key,exceptions[key])
+        else:
+            result.append(dict(event,**instance,**series,is_exception=False))
+    for key,change in exceptions.items():
+        if key not in seen:
+            exceptional(key,change)
+    return sorted(result,key=lambda event:event['start'])
 
 
 @router.post("/{identity}/proposals")
@@ -290,7 +325,7 @@ def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
 
 
 @router.get("/{identity}/events")
-def events(identity: UUID, start: date, end: date, after: UUID | None = None, window_timezone: str = Query(default="UTC",alias="timezone",max_length=100), user=Depends(current_user)):
+def events(identity: UUID, start: date, end: date, after: UUID | None = None, user=Depends(current_user), window_timezone: Annotated[str,Query(alias="timezone",max_length=100)]="UTC"):
     with connection(user["id"]) as db:
         return read_events(db, identity, start, end, after, user, window_timezone)
 
@@ -304,7 +339,7 @@ def read_events(db, identity, start, end, after, user, window_timezone="UTC"):
         raise HTTPException(422,"Ungültige Anzeigezeitzone.") from None
     guard(db, identity, user)
     rows = db.execute(
-        """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('daily','weekly','monthly','yearly'))
+        """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND ((starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('daily','weekly','monthly','yearly'))) OR COALESCE(payload->'_exceptions','{}'::jsonb)<>'{}'::jsonb)
            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
         (identity, datetime.combine(end,time(),zone), datetime.combine(start,time(),zone), after, after),
     ).fetchall()
@@ -336,10 +371,17 @@ def save_event(db, identity, body, user, update):
         previous = db.execute(
             "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE", (body.id, identity)
         ).fetchone()
+        if previous and previous['payload'].get('_trashed'):
+            raise HTTPException(404,'Termin nicht gefunden.')
         if previous and previous["creator_id"] != user["id"]:
             if body.source_id is not None:
                 raise HTTPException(403, "Die private Originalquelle bleibt beim Ersteller des Termins.")
             values["source_id"] = previous["payload"].get("source_id")
+        if previous:
+            old=EventBody.model_validate(dict(event_values(previous['payload']),id=body.id,revision=previous['revision'])).model_dump(mode='json',exclude={'id','revision'})
+            values.update({key:value for key,value in previous['payload'].items() if key.startswith('_')})
+            if previous['payload'].get('_exceptions') and any(values[field]!=old[field] for field in ('start','end','repeat','recurrence','timezone')):
+                values['_exceptions']=remap_exceptions(body,previous['payload']['_exceptions'])
         if previous and previous['revision']==body.revision+1 and previous['payload']==values:
             return event_record(previous,user)
         row = db.execute(
@@ -371,7 +413,7 @@ def event_detail(identity: UUID, event_id: UUID, user=Depends(current_user)):
         row = db.execute(
             "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (event_id, identity)
         ).fetchone()
-        if not row:
+        if not row or row['payload'].get('_trashed'):
             raise HTTPException(404, "Termin nicht gefunden.")
         return event_record(row, user)
 

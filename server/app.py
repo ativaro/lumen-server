@@ -113,6 +113,7 @@ from .memory_sources import router as memory_sources_router
 from .installation import router as installation_router
 from .calendar_accounts import router as calendar_accounts_router
 from .calendar_shared import router as shared_calendar_router
+from .calendar_series import router as calendar_series_router
 from .inbox_organization import router as inbox_organization_router
 from .inbox_messages import router as inbox_messages_router
 from .inbox_actions import router as inbox_actions_router
@@ -323,6 +324,7 @@ app.include_router(calendar_router)
 app.include_router(calendar_accounts_router)
 
 app.include_router(shared_calendar_router)
+app.include_router(calendar_series_router)
 app.include_router(inbox_organization_router)
 app.include_router(inbox_messages_router)
 app.include_router(inbox_actions_router)
