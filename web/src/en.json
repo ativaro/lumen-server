@@ -5512,5 +5512,10 @@
   "Öffnet die nächste noch angezeigte Mail; am Ende die vorherige.": "Opens the next displayed message, or the previous one at the end.",
   "J/K wechseln die Mail, R antwortet, E archiviert. In Eingabefeldern bleiben Mailaktionen aus.": "J/K switch messages, R replies and E archives. Mail actions are disabled in input fields.",
   "Mailaktionen bleiben beim Schreiben und in Dialogen aus. Gedrückthalten wiederholt keine Aktion.": "Mail actions are disabled while typing and in dialogs. Holding a key never repeats an action.",
-  "Ordner unter Konten zuordnen.": "Assign the folder in Accounts."
+  "Ordner unter Konten zuordnen.": "Assign the folder in Accounts.",
+  "Spam einrichten": "Set up spam folder",
+  "Kein Spam": "Not spam",
+  "Spamordner unter Konten zuordnen": "Assign the spam folder under Accounts",
+  "In den Posteingang verschieben": "Move to inbox",
+  "In Spam verschieben": "Move to spam"
 }

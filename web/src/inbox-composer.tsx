@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type MutableRefObject } from "react";
-import { ArrowLeft, Check, ChevronDown, Clock, Download, ExternalLink, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Clock, Download, ExternalLink, Forward, Paperclip, Reply, Send, Trash2, X } from "lucide-react";
 import { api, csrf } from "./api";
 import { tr } from "./i18n";
 import { InboxRecipient } from "./inbox-recipient";
@@ -132,7 +132,7 @@ export function MailComposer({userId,initial,accounts,canCreate,inline=false,onD
     {sourcePicker&&<Suspense fallback={<p role="status">{tr("Dateiauswahl wird geöffnet …")}</p>}><InboxFilePicker busy={busy} error={error} onLocal={attachLocal} onDrive={attachDrive} onLink={linkDrive} close={()=>setSourcePicker(false)}/></Suspense>}
     {error&&!sourcePicker&&canCreate&&<div className="li-compose-error" role="alert"><p>{error}</p>{editing&&<button disabled={busy} onClick={()=>void act(async()=>{await flush();})}>{tr("Erneut speichern")}</button>}</div>}
     {offlineError&&<p role="status" className="li-notice">{offlineError}</p>}
-    {editing?<>{inline&&<header className="li-compose-head"><div><Reply size={17}/><span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
+    {editing?<>{inline&&<header className="li-compose-head"><div>{initial.mode==="forward"?<Forward size={17}/>:<Reply size={17}/>}<span>{title}</span><button type="button" disabled={blocked} aria-label={tr("Absender und Betreff bearbeiten")} aria-expanded={details} onClick={()=>setDetails(v=>!v)}><ChevronDown size={16}/></button></div>{saveStatus}{closeButton}</header>}
       <fieldset disabled={blocked}><div className="li-compose-fields">
         {details&&(accounts.length>1?<label><span>{tr("Von")}</span><select value={form.account_id} onChange={e=>update({account_id:e.target.value})}>{accounts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>:<p className="li-compose-from">{tr("Von")} <span>{sender?.address}</span></p>)}
         <div className="li-compose-to"><div className="li-compose-address"><span>{tr("An")}</span><InboxRecipient label={tr("Empfänger")} value={form.toText} disabled={blocked} change={toText=>update({toText})}/></div><button type="button" aria-expanded={cc} onClick={()=>setCc(v=>!v)}>Cc</button><button type="button" aria-expanded={bcc} onClick={()=>setBcc(v=>!v)}>Bcc</button></div>
