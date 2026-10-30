@@ -306,3 +306,40 @@ def test_device_permission_and_uncertain_not_replayed(monkeypatch, tmp_path):
 
 
 pytestmark = pytest.mark.usefixtures("isolated_database")
+
+
+@pytest.mark.parametrize(
+    "start_line", ["DTSTART:20261102T100000", "DTSTART;TZID=Europe/Zurich:20261102T100000"]
+)
+def test_title_edit_preserves_original_dav_time_properties(monkeypatch, start_line):
+    from datetime import datetime
+    from icalendar import Calendar
+
+    raw = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:preserved\r\n"
+        + start_line
+        + "\r\nDURATION:PT1H\r\nSUMMARY:Original\r\nX-VENDOR-COLOR:keep\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode()
+    monkeypatch.setattr(dav, "selected", lambda *args: "/cal/")
+    monkeypatch.setattr(dav, "safe_path", lambda path, target: path)
+    monkeypatch.setattr(dav, "request", lambda *args: (200, {"etag": '"original"'}, raw))
+    result = dav.prepare(
+        {},
+        {},
+        dict(
+            calendar="/cal/",
+            path="/cal/event.ics",
+            etag='"original"',
+            start=datetime.fromisoformat("2026-11-02T10:00:00+01:00"),
+            end=datetime.fromisoformat("2026-11-02T11:00:00+01:00"),
+            title="Only title changes",
+            description="",
+            location="",
+        ),
+    )
+    before = Calendar.from_ical(raw).walk("VEVENT")[0]
+    after = Calendar.from_ical(result["ics"]).walk("VEVENT")[0]
+    assert after["DTSTART"].to_ical() == before["DTSTART"].to_ical()
+    assert after["DTSTART"].params == before["DTSTART"].params
+    assert after["DURATION"].to_ical() == before["DURATION"].to_ical() and "DTEND" not in after
+    assert str(after["X-VENDOR-COLOR"]) == "keep" and str(after["UID"]) == "preserved"

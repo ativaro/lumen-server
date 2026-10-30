@@ -229,11 +229,26 @@ def prepare(target, cfg, values):
         body.add_component(event)
         path = calendar.rstrip("/") + "/" + str(uuid4()) + ".ics"
         before = None
-    for key in ("dtstamp", "dtstart", "dtend", "duration", "summary", "description", "location"):
+    def same_time(original,requested):
+        if isinstance(original,datetime) and isinstance(requested,datetime):
+            if original.tzinfo is None:
+                return original==requested.replace(tzinfo=None)
+            return requested.tzinfo is not None and original.astimezone(timezone.utc)==requested.astimezone(timezone.utc)
+        return type(original) is type(requested) and original==requested
+
+    original_start=event.decoded('dtstart',None)
+    original_end=event.decoded('dtend',None)
+    if original_end is None and original_start is not None:
+        original_end=original_start+event.decoded('duration',timedelta(days=1) if type(original_start) is date else timedelta())
+    keep_times=same_time(original_start,values['start']) and same_time(original_end,values['end'])
+    for key in ("dtstamp", "summary", "description", "location"):
         event.pop(key, None)
     event.add("dtstamp", datetime.now(timezone.utc))
-    event.add("dtstart", values["start"])
-    event.add("dtend", values["end"])
+    if not keep_times:
+        for key in ('dtstart','dtend','duration'):
+            event.pop(key,None)
+        event.add("dtstart", values["start"])
+        event.add("dtend", values["end"])
     for key, field in (("summary", "title"), ("description", "description"), ("location", "location")):
         event.add(key, values[field])
     event["sequence"] = int(event.get("sequence", 0)) + 1

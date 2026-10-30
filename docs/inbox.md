@@ -192,8 +192,9 @@ Gerätefreigabe.
 
 ## Lumen, Regeln und Hinweise
 
-Zusammenfassen, Antwort vorbereiten und Nächste Schritte starten normale
-Textverarbeitungsaufträge ohne Werkzeuge. Der Auftrag enthält einen ausdrücklich
+Frühere Kurzanalysen (Zusammenfassen, Antwort vorbereiten und Nächste Schritte)
+bleiben normale Textverarbeitungsaufträge ohne Werkzeuge. Das aktuelle „Mit Lumen“-
+Gespräch nutzt dagegen die regulären Tools/Skills. Der Auftrag enthält einen ausdrücklich
 markierten Mailauszug, keine Zugangsdaten oder automatisch geladenen Anhänge.
 Konto-, Geräte- und Opt-in-Widerruf werden vor der Ausführung und Veröffentlichung
 erneut geprüft. Ergebnisse werden als Vorschläge angezeigt; kein automatischer
@@ -315,9 +316,10 @@ Lesen (G12): Vor-/Zurück-Knöpfe wechseln innerhalb der sichtbaren Ergebnislist
 
 ## Optionaler Offlinebetrieb (G13)
 
-„Offline“ im Inbox-Kopf bereitet die öffentliche Oberfläche vor und aktiviert erst nach ausdrücklicher Zustimmung eine verschlüsselte lokale Kopie dieses Nutzer-/Browserprofils. Eigene Offline-Passphrase (mindestens12 Zeichen), PBKDF2-SHA256600000, AES256-GCM mit frischem Nonce und Owner/Record-AAD; Schlüssel nicht exportierbar und nur im Speicher. Anmeldedaten und API-Antworten werden nie im Service-Worker-Cache gespeichert. Dieser enthält nur den geschlossenen öffentlichen Assetgraph des Offline-Einstiegs (aktuell24 Dateien/1,35MB).
+„Offline“ im Inbox-Kopf bereitet die öffentliche Oberfläche vor und aktiviert erst nach ausdrücklicher Zustimmung eine verschlüsselte lokale Kopie dieses Nutzer-/Browserprofils. Eigene Offline-Passphrase (mindestens12 Zeichen), PBKDF2-SHA256600000, AES256-GCM mit frischem Nonce und Owner/Record-AAD; Schlüssel nicht exportierbar und nur im Speicher. Anmeldedaten und API-Antworten werden nie im Service-Worker-Cache gespeichert. Dieser enthält nur den geschlossenen öffentlichen Assetgraph des Offline-Einstiegs (Umfang im jeweiligen Auslieferungsbeleg).
 
-Geöffnete Mailtexte gelten sieben Tage; eigene Entwürfe bleiben bis zur ausdrücklichen Entfernung erhalten.32MiB pro Nutzer verdrängen nur Lesekopien, niemals Entwürfe. Anhänge und externe Bildbytes bleiben online. Sperren und Abmelden entfernen den Schlüssel; Abmelden sperrt auch andere offene Tabs. Browser können lokale Daten verwerfen; eine Offlinekopie ersetzt keine Sicherung. Ohne Passphrase gibt es keinen Wiederherstellungs- oder Klartextfallback.
+Kalenderzeiten werden getrennt über „Zeitraum offline speichern“ ausgewählt.
+Geöffnete Mailtexte und ausgewählte Kalenderkopien gelten sieben Tage; eigene Entwürfe bleiben bis zur ausdrücklichen Entfernung erhalten.32MiB pro Nutzer verdrängen nur Lesekopien, niemals Entwürfe. Anhänge und externe Bildbytes bleiben online. Sperren und Abmelden entfernen den Schlüssel; Abmelden sperrt auch andere offene Tabs. Browser können lokale Daten verwerfen; eine Offlinekopie ersetzt keine Sicherung. Ohne Passphrase gibt es keinen Wiederherstellungs- oder Klartextfallback.
 
 `/inbox-offline.html` verwendet denselben Texteditor, Empfängerbaustein und sicheren Mailreader. Abgleich prüft jedes Mal die aktuelle Anmeldung, Konto-Freigabe und exakte Serverrevision. Er speichert ausschließlich einen Entwurf, niemals eine Versandfreigabe. Konflikte erhalten lokale und Serverfassung; eine ausdrücklich angelegte reine Textkopie erhält vor dem ersten Request eine feste, wiederverwendbare ID. Formatierung, Antwortverknüpfung und Anhänge verbleiben beim Original. Unterstützter frischer Browserstart ohne Netzwerk ist geprüft; native eingebettete Profilpersistenz benötigt eine eigene Laufzeitabnahme und wird nicht aus Browserunterstützung abgeleitet.
 

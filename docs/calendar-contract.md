@@ -9,20 +9,50 @@ Annahme macht Termine sichtbar. Nur der Eigentümer verwaltet Freigaben;
 Widerruf, Verlassen und Ausblenden werden bei neuen Zugriffen unmittelbar geprüft.
 Andere Projekt- oder Gerätefreigaben werden dadurch nicht erteilt.
 
-Monat und Agenda verwenden dieselben Panorama-Bausteine wie externe Kalender.
-Termine unterstützen Zeitzonen, ganztägige und mehrtägige Einträge, wöchentliche
-und monatliche Serien sowie Erinnerungen. Serien werden insgesamt bearbeitet;
-Einzelausnahmen sind nicht implementiert. Teilnehmende sind Informationen im
-Termin: Es werden keine Einladungsmails automatisch versendet. Für native
-Erinnerungen werden die vorhandenen Lumen-Mitteilungen und Ruhezeiten verwendet.
+Tag, Woche, Monat und Agenda verwenden dieselben Panorama-Bausteine. Kalenderwahl,
+Farben und Ansicht werden persönlich gespeichert. Termine unterstützen IANA-
+Zeitzonen, ganztägige/mehrtägige Einträge sowie tägliche, wöchentliche, monatliche
+und jährliche Serien. Einzelnes Vorkommen, folgende Termine und gesamte Serie
+haben ausdrückliche Bearbeitungswege und revisionierte Rücknahme. Native
+Löschungen gehen in einen wiederherstellbaren Papierkorb.
+
+Erinnerungen erlauben1–43200 Minuten Vorlauf,0 bedeutet aus. Vorhandene Lumen-
+Mitteilungen, Ruhezeiten und das persönliche Push-Opt-in bleiben maßgeblich.
+Geänderte/gelöschte Termine und entzogene Rechte lösen keine alten Hinweise aus.
+Historische Meldungen werden dafür nicht umgeschrieben.
+
+Teilnehmende allein versenden nichts. ICS-Vorschau und Einladungsentwürfe nutzen
+vorhandene Kontakte/Inbox und erhalten Original-UID, Organisator und Sequenz.
+Gesendet wird ausschließlich nach eigener Freigabe der konkreten Nachricht;
+Terminrevision und Rechte werden unmittelbar vor Versand erneut geprüft.
+Einfacher Einzel-/Serienimport unterstützt1900–2099; komplexe ICS-Ausnahmen
+bleiben Original und werden nicht verlustreich konvertiert.
 
 Ein übernommener Mailtext ist eine Kopie und in einem geteilten Kalender sichtbar.
-Der private Originalmail-Verweis bleibt beim Ersteller. Modelle und MCP können
-freigegebene Kalender lesen und neue Termine vorschlagen. Erst persönliche
-Freigabe der unveränderlichen Vorschau erstellt den Termin; Berechtigungen werden
-dabei erneut geprüft. Kein Modellwerkzeug verwaltet Kalenderfreigaben.
+Der private Originalmail-Verweis bleibt beim Ersteller. Ein Notes-/Projektlink
+zum Kalender verleiht anderen keine Kalenderrechte. Gespräche und Rückverweise
+unterscheiden die gesamte Serie vom ursprünglichen occurrence_key eines Vorkommens.
+Kalender-Suche und freie Zeiten lesen die vollständig ausgewählten, aktuell
+berechtigten Kalender; unzugängliche/fehlende Daten sind keine freie Zeit.
 
-## CalDAV-Konten
+## Verbundene Kalender
+
+Google und Microsoft verwenden den vorhandenen OAuth-Ablauf mit eigener
+Kalenderfreigabe und getrennten verschlüsselten Tokens. Eine Mailfreigabe genügt
+nicht. Einrichtung unter Konten → Kalender verbinden; eine passende serverseitige
+OAuth-Registrierung und freigeschaltete Provider-API sind Voraussetzung.
+Zusätzliche Freigaben bestätigt der Nutzer selbst. Native, Google-, Microsoft-
+und CalDAV-Kalender erscheinen anschließend in derselben Übersicht.
+
+Anbieterrollen, aktueller Kontostand und beobachtete ETags begrenzen Änderungen.
+Nichtserie/nichteingeladener Termin: unveränderlicher Vorher-/Nachher-Vorschlag,
+persönliche Prüfung, anschließende bedingte Speicherung. Unveränderte Inhalte und
+unbekannte Originalfelder bleiben beim Anbieter erhalten. Konflikte und unklare
+Antworten werden nicht blind wiederholt. Anbieter-Serien, Einladungen und nicht
+wiederherstellbare Löschungen bleiben im ursprünglichen Kalender; die Oberfläche
+bietet dafür keine falsche Schreibaktion.
+
+### CalDAV-Verbindung
 
 Umfang: privates Konto, vorhandene Kalender finden, begrenzte Zeitspanne anzeigen,
 neue Termine und ausdrücklich geprüfte Änderungen einzelner Termine. Derselbe
@@ -78,3 +108,52 @@ Regelquelle: [dateutil RRULE](https://dateutil.readthedocs.io/en/stable/rrule.ht
 Ausnahmen liegen begrenzt im vorhandenen Event-Payload; Bibliotheksregeln bleiben maßgeblich. Beim Aufteilen/Regeländern werden sie nach ihrer ursprünglichen Serienposition zugeordnet und behalten ihren ausdrücklich geänderten Inhalt/Zeitpunkt. Kann die neue Regel eine Ausnahme nicht vollständig aufnehmen,409 ohne Änderungen. Abgesagte einzelne Ausnahmen behalten gespeicherten Inhalt; abgesagte Folgeserien werden als eigene trashed-Datensätze erhalten. Die ursprüngliche Serie und deren private Quelle bleiben bestehen; ein anderer Ersteller übernimmt keine private Mail-ID. series_parent verweist auf die gemeinsame Ursprungsserie.
 
 `POST .../events/{event}/undo` mit operation_id/revision nimmt nur die eigene letzte Änderung zurück, prüft bei Aufteilungen beide Revisionen und verändert beide Teile in derselben Transaktion. Exakte Wiederholung derselben Änderung/Rücknahme ist idempotent. Folgeserien werden bei Rücknahme wiederherstellbar ausgeblendet. Interne, auf die letzte Rücknahme begrenzte Quittungen werden nie ausgegeben und nicht rekursiv ineinander kopiert. Browser, native Inbox-Sitzungen, Mobile und Kalenderlesewerkzeuge behalten denselben Vertrag.
+
+## Cache und Hintergrundabgleich
+
+Metadaten/aktive Zeiträume werden über vorhandene Worker abgeglichen, auch ohne
+offenen Browser. Private externe Kopien sind verschlüsselt und an Nutzer, Konto,
+Revision, Zeitraum und Zeitzone gebunden, begrenzt auf12 Zeiträume/32MiB pro Nutzer.
+Bekannte Konto-/Abruffehler verhindern Ausgabe als aktueller Stand. Die Oberfläche
+kennzeichnet den Anbieterstand. Frische Freizeitenprüfung liest die Quelle erneut.
+
+Der flüchtige UI-Cache gilt nur für den angemeldeten Nutzer, maximal12 Bereiche/
+16MiB,30Sekunden ohne unveränderten autoritativen nativen Stempel. Benachbarte
+Zeiträume werden begrenzt vorbereitet; vorhandene Monatsdaten decken Tag/Woche ab.
+Entzug/Abmeldung invalidieren Kopien; keine ungefragte persistente Browserablage.
+
+## Reguläre Lumen-Werkzeuge
+
+Server und MCP entdecken Kalender über lumen_inbox_calendars und lesen tatsächliche
+Vorkommen mit lumen_inbox_calendar_events. lumen_inbox_calendar_search und
+lumen_inbox_calendar_availability verwenden dieselben Such-/Freizeitenverträge.
+Private Kalenderwerkzeuge benötigen auch auf Mobile den bestehenden Inbox-Scope.
+Skill lumen-inbox dokumentiert Parameter, aktuelle Rechte und Originalverweise.
+
+lumen_inbox_calendar_propose bereitet neue native Termine vor;
+lumen_inbox_calendar_edit prüft aktuelle ID/Revision und erhält die vollständige
+gewünschte Fassung. Ganze Serien nur ausdrücklich, Einzel-/Folgeserien derzeit im
+gemeinsamen Editor. lumen_calendar_propose verwendet für verbundene Änderungen
+Originalpfad/ETag und dieselbe unveränderliche Vorschau. Kein Modellwerkzeug
+bestätigt seine eigene Änderung oder verwaltet Kalenderfreigaben.
+
+## Optional offline
+
+„Zeitraum offline speichern“ wählt bewusst die gerade sichtbaren Kalender und
+Zeiten. Vorhandene Inbox-Verschlüsselung, Quote und flüchtige Schlüssel-Lebensdauer
+werden wiederverwendet. Lesekopien gelten sieben Tage, eigene Entwürfe bleiben
+erhalten; nur Lesekopien werden bei Quotenbedarf verdrängt. Eine Kopie ist kein
+aktueller Rechte-/Verfügbarkeitsnachweis und keine Sicherung.
+
+Die Offline-Inbox zeigt gespeicherte Agenda und eigene Terminentwürfe. Übertragen
+prüft Anmeldung, heutige Schreibrechte und Originalrevision/Provider-ETag und
+erzeugt nur einen persönlichen Vorschlag. Unklare Antworten behalten dieselbe
+Kennung, eigene Texte und Leerzeilen bleiben erhalten. Kein automatisches Speichern
+im Kalender, kein Einladungsversand, keine Konfliktüberschreibung oder Klartext-
+Ausweichmöglichkeit. Serienänderungen bleiben online mit ausdrücklichem Umfang.
+
+Browserfunktion und gespeicherte öffentliche Oberfläche sind von einem tatsächlichen
+frischen Offline-Neustart einer nativen App zu unterscheiden. Neue reale Google-/
+Microsoft-Einwilligungen und physischer Push sind eigenständige Abnahmeschritte;
+Quelltests ersetzen diese nicht. Der jeweilige Installationsstand steht im
+zugehörigen Auslieferungsbeleg, die Schritte in tasks/calendar-gap.md.

@@ -123,7 +123,7 @@ Für PDF-Dokumente ist zusätzlich ein eigener Verarbeitungsweg mit Vorschau und
 
 Post, Kalender, Aufgaben, Kontakte, Regeln, Konten und Einstellungen verwenden eine gemeinsame Panorama-Oberfläche. Nachrichten lesen, beantworten, weiterleiten, mit Anhängen prüfen und bewusst sofort oder später versenden. **Gesendet wird erst nach deiner ausdrücklichen Freigabe der konkreten Version.** Mailregeln und optionale Hinweise arbeiten im Hintergrund; Lumen-Analysen bleiben Vorschläge.
 
-Native Lumen-Kalender können mit angemeldeten Lumen-Nutzern zum Ansehen oder Bearbeiten geteilt werden. Termine werden erst nach Annahme der Einladung sichtbar. Monat, Agenda, Serien und Erinnerungen sind vorhanden. CalDAV-Konten bleiben separat anschließbar; externe Serien und Einladungen bearbeitest du im ursprünglichen Kalender. Quellenübergaben zu Reader, Drive, Notes, Projekten und Gesprächen erklären Kopie und Link und behalten die jeweiligen Rechte. [Inbox und Grenzen](docs/inbox.md) · [Kalender](docs/calendar-contract.md).
+Native Lumen-Kalender können mit angemeldeten Lumen-Nutzern zum Ansehen oder Bearbeiten geteilt werden. Termine werden erst nach Annahme der Einladung sichtbar. Tag/Woche/Monat/Agenda, Einzel-/Folgeserien, Erinnerungen, Suche, freie Zeiten und ein wiederherstellbarer Papierkorb sind vorhanden. Google/Microsoft mit eigener Kalenderfreigabe und generisches CalDAV verwenden dieselbe Übersicht; externe Serien und Einladungen bearbeitest du im ursprünglichen Kalender. Quellenübergaben zu Reader, Drive, Notes, Projekten und Gesprächen erklären Kopie und Link und behalten die jeweiligen Rechte. [Inbox und Grenzen](docs/inbox.md) · [Kalender](docs/calendar-contract.md).
 
 ### Lumen Code & Automation – eigene Helfer und Abläufe
 
