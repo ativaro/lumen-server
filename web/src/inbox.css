@@ -248,3 +248,13 @@
 .li-offline{height:100dvh;min-height:0;width:100%;border:0;border-radius:0;display:flex;flex-direction:column;overflow:hidden}.li-offline .li-header{flex-shrink:0;flex-wrap:wrap;padding:20px 28px}.li-offline .li-header h1{flex:1;font-size:24px}.li-offline-unlock{width:min(560px,calc(100% - 32px));margin:40px auto}.li-offline-unlock label{display:block;margin:24px 0}.li-offline-unlock input{display:block;width:100%;margin-top:8px}
 .li-offline-layout{display:grid;grid-template-columns:280px minmax(0,1fr);flex:1;min-height:0}.li-offline-layout>nav{min-height:0;overflow:auto;padding:20px;border-right:1px solid var(--line);display:flex;gap:8px;flex-direction:column}.li-offline-layout>nav h2{font-size:16px!important;margin:20px 0 4px!important}.li-offline-layout>nav button{display:block;max-width:100%;text-align:left;overflow-wrap:anywhere;white-space:normal}.li-offline-layout>nav small{display:block;color:var(--muted);margin-top:4px}.li-offline-layout>section{min-width:0;min-height:0;overflow:auto;padding:28px;overflow-wrap:anywhere}.li-offline .li-compose>fieldset{border:0;padding:0;min-width:0}.li-offline .li-compose label{display:block;margin:16px 0}.li-offline .li-compose label>input,.li-offline .li-compose label>select{display:block;width:100%;margin-top:8px}.li-offline .li-mail-rich{min-height:280px;padding:16px}.li-offline .li-compose-address{padding:12px 0;border-bottom:1px solid var(--line)}
 @media(max-width:700px){.li-offline .li-header{padding:16px}.li-offline-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(120px,28%) minmax(0,1fr)}.li-offline-layout>nav{border-right:0;border-bottom:1px solid var(--line);max-height:280px;overflow:auto}.li-offline-layout>section{padding:16px}}
+
+/* Calendar identity remains distinct from selection and write permissions. */
+.lcalendar{--calendar-mint:var(--success);--calendar-blue:var(--info);--calendar-amber:var(--warning);--calendar-violet:var(--highlight);--calendar-rose:var(--danger)}
+.li-calendar-dot{width:9px;height:9px;flex:none;border-radius:50%}
+.lcalendar .li-calendar-color{width:104px;padding:5px 8px;font-size:12px}
+.li-month-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
+.li-month-heading h3{flex:1;min-width:130px}
+.lcalendar .li-date-jump{display:flex;flex-direction:row;align-items:center;gap:8px;margin:0}
+.lcalendar .li-date-jump input{width:160px}
+@media(max-width:600px){.lcalendar .li-date-jump{width:100%;justify-content:space-between}.li-month-heading h3{text-align:center}.li-calendar-list .li-calendar-color{width:96px}}

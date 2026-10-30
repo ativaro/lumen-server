@@ -83,6 +83,13 @@ class SavedMailSearch(BaseModel):
         return self
 
 
+class CalendarPreferences(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    view: Literal['month','week','day','agenda'] = 'month'
+    visible: list[UUID] | None = Field(default=None,max_length=200)
+    colors: dict[UUID,Literal['mint','blue','amber','violet','rose'] | None] = Field(default_factory=dict,max_length=200)
+
+
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     revision: int = Field(default=0, ge=0)
@@ -103,6 +110,7 @@ class Preferences(BaseModel):
     poll_minutes: Literal[0, 5, 15] = 5
     week_start: Literal["monday", "sunday"] = "monday"
     default_account: UUID | None = None
+    calendar: CalendarPreferences = Field(default_factory=CalendarPreferences)
 
     @field_validator('saved_searches')
     @classmethod
@@ -278,3 +286,32 @@ def save_preferences(body: Preferences, user=Depends(current_user)):
             (user["id"], Jsonb(payload)),
         ).fetchone()
         return Preferences(**row["payload"], revision=row["revision"])
+
+
+@router.get('/preferences/calendar')
+def calendar_preferences(user=Depends(current_user)):
+    return preferences(user).calendar
+
+
+@router.patch('/preferences/calendar')
+def patch_calendar_preferences(body:CalendarPreferences,user=Depends(current_user)):
+    """Presentation only: exact fields merge without dropping other Inbox settings or granting access."""
+    with connection(user['id']) as db:
+        private_lock(db,user)
+        old=db.execute('SELECT payload FROM inbox_preferences WHERE owner_id=%s',(user['id'],)).fetchone()
+        payload=dict(old['payload']) if old else {}
+        current=CalendarPreferences.model_validate(payload.get('calendar',{})).model_dump(mode='json')
+        changes=body.model_dump(mode='json',exclude_unset=True)
+        for key,value in changes.items():
+            if key=='colors':
+                current['colors'].update(value)
+                current['colors']={identity:color for identity,color in current['colors'].items() if color is not None}
+            else:
+                current[key]=value
+        if len(current['colors'])>200:
+            raise HTTPException(422,'Höchstens 200 Kalenderfarben speichern.')
+        payload['calendar']=current
+        db.execute('''INSERT INTO inbox_preferences(owner_id,payload) VALUES(%s,%s)
+          ON CONFLICT(owner_id) DO UPDATE SET payload=excluded.payload,revision=inbox_preferences.revision+1,updated=now()''',
+          (user['id'],Jsonb(payload)))
+        return CalendarPreferences.model_validate(current)

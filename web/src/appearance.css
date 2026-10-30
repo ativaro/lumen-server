@@ -3,7 +3,7 @@
   --window: #222529; --surface: #1a1c1f; --soft: #2a2e33;
   --text: #eff1f3; --button: #2a2e33; --line: #393e45;
   --muted: #aab1ba; --accent: #d7dce2; --on-accent: #1a1c1f;
-  --radius: 10px; --danger: #ffb4ad; --success: #aed6b2; --warning: #e7c594;
+  --radius: 10px; --danger: #ffb4ad; --info: #73ade1; --highlight: #b4a0db; --success: #aed6b2; --warning: #e7c594;
   --icon-ring: #94d8c9; --icon-edge: #62b8a7; --icon-shine: #d1fff0; --icon-ink: #d3f6ec;
   --key-face: #292d32; --key-inset: #1d2024; --key-highlight: #ffffff12; --key-shadow: #00000065;
   --key-depth: 1.5px;
@@ -20,7 +20,7 @@
   --window: #f2efe8; --surface: #fcfaf5; --soft: #e5e1d6;
   --text: #302e29; --button: #ebe7dd; --line: #c4bfb2;
   --muted: #645e54; --accent: #52634f; --on-accent: #ffffff;
-  --radius: 8px; --danger: #9f2929; --success: #316037; --warning: #745109;
+  --radius: 8px; --danger: #9f2929; --info: #356e9f; --highlight: #765099; --success: #316037; --warning: #745109;
   --icon-ring: #2f6653; --icon-edge: #365a48; --icon-shine: #426650; --icon-ink: #253f35;
   --key-face: #f6f3ec; --key-inset: #e8e4dc; --key-highlight: #ffffffdd; --key-shadow: #52493925;
   color-scheme: light;

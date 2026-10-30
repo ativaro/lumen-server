@@ -54,3 +54,7 @@ Parallelfreigabe/Abbruch, DE/EN und mobile Browserbedienung.
 Referenzen: [CalDAV RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html),
 [Principal discovery RFC 5397](https://www.rfc-editor.org/rfc/rfc5397.html),
 [icalendar BSD-2-Clause](https://github.com/collective/icalendar/blob/v7.3.0/LICENSE.rst).
+
+## Persönliche Darstellung
+
+`GET/PATCH /api/inbox/preferences/calendar` speichert Ansicht, sichtbare Kalender-IDs und semantische Farbauswahl privat im bestehenden Inbox-Einstellungsdatensatz. `visible:null` bedeutet automatische Erstauswahl, `[]` bewusst keine Kalender. PATCH verändert nur übergebene Felder; Farben werden einzeln zusammengeführt, `null` entfernt einen Farbwunsch. Gespeicherte IDs verleihen keine Rechte; Lesen/Ändern prüft weiterhin aktuelle Kalenderfreigaben. Die Route gehört zum gemeinsamen Inbox-Vertrag für Browser, Desktop und Mobile.

@@ -34,6 +34,7 @@ ROUTES = {
         "/api/inbox/drive",
         "/api/inbox/drive/{file_id}/link",
         "/api/inbox/preferences",
+        "/api/inbox/preferences/calendar",
         "/api/inbox/rules",
         "/api/inbox/organized",
         "/api/inbox/labels",
@@ -105,6 +106,7 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares/{grant_id}",
     },
     "PATCH": {
+        "/api/inbox/preferences/calendar",
         "/api/calendar/accounts/{identity}/settings",
         "/api/inbox/tasks/{identity}",
         "/api/inbox/accounts/{identity}/settings",

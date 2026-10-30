@@ -10,6 +10,8 @@ import "./inbox.css";
 
 type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; repeat?: "none" | "weekly" | "monthly"; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string };
 import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarInput as inputTime,calendarOverlaps as overlaps,calendarTime as displayTime } from "./calendar-month";
+type CalendarPreferences = { view: "month" | "week" | "day" | "agenda"; visible: string[] | null; colors: Record<string,string> };
+const colorNames = {mint:"Mint",blue:"Blau",amber:"Bernstein",violet:"Violett",rose:"Rose"};
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
@@ -27,6 +29,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [weekStart, setWeekStart] = useState<"monday" | "sunday">("monday");
   const [davDirty, setDavDirty] = useState(false);
+  const [ready,setReady]=useState(false),[loadingEvents,setLoadingEvents]=useState(false),[colors,setColors]=useState<Record<string,string>>({});
   const generation = useRef(0), initialized = useRef(false), editor = useRef<HTMLDivElement>(null);
   const dirty = (pane === "event" && writeable(calendar || undefined) && canCreate) || pane === "calendar";
   useEffect(()=>onContext?.(editing?.revision?{area:"calendar",resource:editing.id,calendar:editing.calendar_id,title:editing.title}:{area:"calendar"}),[editing?.id,editing?.revision,onContext]);
@@ -37,19 +40,26 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
     try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
   async function refresh() {
-    const [rows,changes]=await Promise.all([api<CalendarInfo[]>("/calendar/local?include_archived=true"),api<CalendarProposal[]>("/calendar/proposals")]);
+    const first = !initialized.current;
+    const [rows,changes,prefs]=await Promise.all([api<CalendarInfo[]>("/calendar/local?include_archived=true"),api<CalendarProposal[]>("/calendar/proposals"),first?api("/inbox/preferences"):Promise.resolve(null)]);
     setProposals(changes.filter(p=>p.native_calendar_id));setProposal(old=>old?changes.find(p=>p.id===old.id)||null:null);
     setCalendars(rows);
-    const first = !initialized.current; initialized.current = true;
-    setVisible(old => first ? rows.filter(c => c.role !== "invited" && !c.archived).map(c => c.id) : old.filter(id => rows.some(c => c.id === id && c.role !== "invited" && !c.archived)));
+    const allowed=rows.filter(c=>c.role!=="invited"&&!c.archived).map(c=>c.id);
+    if(first&&prefs){setWeekStart(prefs.week_start);setColors(prefs.calendar?.colors||{});if(prefs.calendar?.view==="agenda")setView("agenda");}
+    setVisible(old=>(first?prefs?.calendar?.visible??allowed:old).filter((id:string)=>allowed.includes(id)));
+    initialized.current=true;setReady(true);
   }
-  useEffect(() => { void run(refresh); void api("/inbox/preferences").then(p=>setWeekStart(p.week_start)).catch(e=>setError(e.message)); }, []);
+  useEffect(() => { void run(refresh); }, []);
+  function presentation(patch:Partial<CalendarPreferences>){void run(async()=>{const saved=await api<CalendarPreferences>("/inbox/preferences/calendar",patch,"PATCH");setColors(saved.colors);if(patch.visible!==undefined)setVisible(saved.visible||[]);if(patch.view)setView(patch.view as "month"|"agenda");});}
+  function selectDate(key:string){if(!key)return;setSelectedDay(key);setMonth(new Date(key.slice(0,7)+"-01T12:00"));}
+  function navigate(amount:number){selectDate(day(new Date(month.getFullYear(),month.getMonth()+amount,1)));}
+  const color=(id:string)=>"var(--calendar-"+(colors[id]||"mint")+")";
   useEffect(() => {
     const token = ++generation.current;
-    if (view === "dav") return;
+    if (view === "dav" || !ready) return;
     const offset = weekStart==="monday"?(month.getDay()+6)%7:month.getDay();
     const start = day(new Date(month.getFullYear(),month.getMonth(),-offset)), end = day(new Date(month.getFullYear(),month.getMonth(),44-offset));
-    setEvents([]);
+    setEvents([]);setLoadingEvents(true);
     void Promise.all(visible.map(async id => {
       const rows: Appointment[] = []; let cursor: string | null = null;
       do {
@@ -59,9 +69,9 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
       } while (cursor);
       return rows;
     })).then(groups => { if (token === generation.current) setEvents(groups.flat().sort((a, b) => a.start.localeCompare(b.start))); })
-      .catch(e => { if (token === generation.current) setError((e as Error).message); });
+      .catch(e => { if (token === generation.current) setError((e as Error).message); }).finally(()=>{if(token===generation.current)setLoadingEvents(false);});
     return () => { generation.current++; };
-  }, [visible, month, view, weekStart]);
+  }, [visible, month, view, weekStart, ready]);
   function close() { setPane(null); setEditing(null); setConfirmDelete(false); }
   function editEvent(event?: Appointment) {
     const target = event ? calendars.find(c => c.id === event.calendar_id) : calendars.find(writeable);
@@ -93,7 +103,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
   const back = <button type="button" onClick={close} disabled={busy}><ArrowLeft size={16} />{tr("Zur Kalenderübersicht")}</button>;
   function eventRow(event: Appointment) {
     const cal = calendars.find(c => c.id === event.calendar_id);
-    return <div className="li-event" key={event.id+event.start}><time>{new Date(eventDay(event) + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })} · {displayTime(event.start)}{event.start.length > 10 ? "–" + displayTime(event.end) : ""}</time><button onClick={() => editEvent(event)}>{event.title}</button><p>{cal?.title}{event.location ? " · " + event.location : ""}</p></div>;
+    return <div className="li-event" style={{borderColor:color(event.calendar_id)}} key={event.id+event.start}><time>{new Date(eventDay(event) + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })} · {displayTime(event.start)}{event.start.length > 10 ? "–" + displayTime(event.end) : ""}</time><button onClick={() => editEvent(event)}>{event.title}</button><p>{cal?.title}{event.location ? " · " + event.location : ""}</p></div>;
   }
   return <div className="lcalendar" ref={editor}>
     {error && <p className="error" role="alert">{error}</p>}{notice && <p className="li-notice" role="status">{notice}</p>}
@@ -132,17 +142,19 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
       </form></section>
     : <>
       <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
-      <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy || davDirty} onClick={() => setView(v)}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy || davDirty} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
+      <div className="li-toolbar"><div className="segmented">{(["month", "agenda", "dav"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy || davDirty} onClick={() => v==="dav"?setView(v):presentation({view:v})}>{tr(v === "month" ? "Monat" : v === "agenda" ? "Agenda" : "Externe Kalender")}</button>)}</div><button disabled={busy || davDirty} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button></div>
       {view!=="dav"&&!!proposals.length&&<details className="li-form-section"><summary>{tr("Terminänderungen prüfen")} · {proposals.filter(p=>p.state==="pending").length}</summary>{proposals.map(p=><button className="li-draft-row" key={p.id} disabled={busy} onClick={()=>{setProposal(p);setPane("proposal");}}><span>{p.after.title}</span><small>{tr(calendarProposalStates[p.state]||p.state)}</small></button>)}</details>}
       {view === "dav" ? <CalDAVCalendar canCreate={canCreate} onDirty={setDavDirty} /> : <>
         {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name} · {tr(c.invited_role==="editor"?"Gemeinsam bearbeiten":"Nur ansehen")}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}
-        <div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => setVisible(old => e.target.checked ? [...old, c.id] : old.filter(id => id !== c.id))} />{c.title}<small>{tr(c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
+        <div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => presentation({visible:e.target.checked?[...visible,c.id]:visible.filter(id=>id!==c.id)})} disabled={busy} /><span className="li-calendar-dot" style={{background:color(c.id)}}/>{c.title}<small>{tr(c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
+          <select className="li-calendar-color" aria-label={tr("Farbe")+" · "+c.title} value={colors[c.id]||"mint"} disabled={busy} onChange={e=>presentation({colors:{[c.id]:e.target.value}})}>{Object.entries(colorNames).map(([value,label])=><option key={value} value={value}>{tr(label)}</option>)}</select>
           {c.role === "owner" ? <><button aria-label={tr("Kalender teilen") + " · " + c.title} onClick={() => { setCalendar(c); setPane("shares"); }}><Share2 size={16} /></button><button onClick={() => editCalendar(c)}>{tr("Verwalten")}</button></> : <button onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action: "leave" }); await refresh(); })}>{tr("Verlassen")}</button>}</div>)}
           <button disabled={busy || !canCreate} onClick={() => editCalendar()}><Plus size={16} />{tr("Kalender hinzufügen")}</button></div>
         {!!archived.length && <details className="li-notice"><summary>{tr("Ausgeblendete Kalender")}</summary>{archived.map(c=><div className="li-row" key={c.id}><strong>{c.title}</strong><button disabled={busy} onClick={()=>void run(async()=>{await api("/calendar/local/"+c.id,{title:c.title,revision:c.revision,archived:false},"PUT");await refresh();setVisible(old=>[...old,c.id]);})}>{tr("Wiederherstellen")}</button></div>)}</details>}
-        {!active.length ? <div className="li-empty"><CalendarDays size={28} /><h3>{tr("Dein erster Kalender")}</h3><p>{tr("Privat beginnen und bei Bedarf einzelne Menschen einladen.")}</p><button className="primary" disabled={!canCreate || busy} onClick={() => editCalendar()}>{tr("Kalender anlegen")}</button></div>
-        : <><div className="li-month-heading"><button aria-label={tr("Vorheriger Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={18} /></button><h3>{month.toLocaleDateString(locale(), { month: "long", year: "numeric" })}</h3><button aria-label={tr("Nächster Monat")} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={18} /></button></div>
-          {view === "agenda" ? events.length ? events.map(eventRow) : <p className="li-empty">{tr("Keine Termine in diesem Monat.")}</p> : <div className="li-calendar-layout"><CalendarMonth events={events} month={month} selected={selectedDay} onSelect={setSelectedDay} weekStart={weekStart}/><aside className="li-agenda"><h3>{new Date(selectedDay + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })}</h3>{events.filter(e => overlaps(e,selectedDay)).map(eventRow)}{!events.some(e => overlaps(e,selectedDay)) && <p className="muted">{tr("Keine Termine an diesem Tag.")}</p>}<button disabled={!canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Termin hinzufügen")}</button><h3 className="li-next">{tr("Als Nächstes")}</h3>{events.filter(e => eventDay(e) > selectedDay).slice(0, 3).map(eventRow)}</aside></div>}</>}
+        {!ready ? <p role="status" className="li-empty">{tr("Kalender werden geladen …")}</p> : !active.length ? <div className="li-empty"><CalendarDays size={28} /><h3>{tr("Dein erster Kalender")}</h3><p>{tr("Privat beginnen und bei Bedarf einzelne Menschen einladen.")}</p><button className="primary" disabled={!canCreate || busy} onClick={() => editCalendar()}>{tr("Kalender anlegen")}</button></div>
+        : <><div className="li-month-heading"><button onClick={()=>selectDate(day(new Date()))}>{tr("Heute")}</button><button aria-label={tr("Vorheriger Monat")} onClick={()=>navigate(-1)}><ChevronLeft size={18}/></button><h3>{month.toLocaleDateString(locale(),{month:"long",year:"numeric"})}</h3><button aria-label={tr("Nächster Monat")} onClick={()=>navigate(1)}><ChevronRight size={18}/></button><label className="li-date-jump">{tr("Datum")}<input type="date" value={selectedDay} onChange={e=>selectDate(e.target.value)}/></label></div>
+          {loadingEvents&&<p className="muted" role="status">{tr("Termine werden geladen …")}</p>}
+          {view === "agenda" ? events.length ? events.map(eventRow) : !loadingEvents&&<p className="li-empty">{tr("Keine Termine in diesem Monat.")}</p> : <div className="li-calendar-layout"><CalendarMonth events={events.map(e=>({...e,color:color(e.calendar_id)}))} month={month} selected={selectedDay} onSelect={setSelectedDay} weekStart={weekStart}/><aside className="li-agenda"><h3>{new Date(selectedDay + "T12:00").toLocaleDateString(locale(), { day: "numeric", month: "long" })}</h3>{events.filter(e => overlaps(e,selectedDay)).map(eventRow)}{!loadingEvents && !events.some(e => overlaps(e,selectedDay)) && <p className="muted">{tr("Keine Termine an diesem Tag.")}</p>}<button disabled={!canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Termin hinzufügen")}</button><h3 className="li-next">{tr("Als Nächstes")}</h3>{events.filter(e => eventDay(e) > selectedDay).slice(0, 3).map(eventRow)}</aside></div>}</>}
       </>}
     </>}
   </div>;
