@@ -1,41 +1,91 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Bell, BookOpen, Check, FileText, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { api } from "./api";
 import { tr } from "./i18n";
 
 export type SavedMailSearch={name:string;account_id:string;filters:Record<string,string|boolean|null>};
 export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
-export function InboxPreferences({ accounts, onDirty }: { accounts: { id: string; title: string; address: string }[]; onDirty: (dirty: boolean) => void }) {
-  const [value, setValue] = useState<InboxPreferencesValue | null>(null), [saved, setSaved] = useState("");
-  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
-  const dirty = !!value && JSON.stringify(value) !== saved;
-  useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
-  useEffect(() => { void api<InboxPreferencesValue>("/inbox/preferences").then(v => { const initial = { ...v, timezone: v.revision ? v.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone }; setValue(initial); setSaved(JSON.stringify(initial)); }).catch(e => setError(e.message)); }, []);
-  function toggle(key: "notify_mail" | "notify_calendar" | "notify_followup" | "auto_analyze" | "load_images" | "quiet_enabled"|"shortcuts"|"auto_next", title: string, description: string) {
-    return <div className="li-setting"><label className="check"><input type="checkbox" checked={value![key]} onChange={e => setValue({ ...value!, [key]: e.target.checked })} />{tr(title)}</label><p>{tr(description)}</p></div>;
-  }
-  return <section><div className="li-pagehead"><div><h2>{tr("Einstellungen")}</h2><p>{tr("Deine Post soll sich nach dir richten.")}</p></div></div>
-    {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status" className="li-notice">{notice}</p>}
-    {!value ? <p role="status">{tr("Einstellungen werden geladen …")}</p> : <form className="li-settings" onSubmit={e => { e.preventDefault(); if (busy) return; setBusy(true); setError(""); void api<InboxPreferencesValue>("/inbox/preferences", value, "PUT").then(v => { setValue(v); setSaved(JSON.stringify(v)); setNotice(tr("Einstellungen gespeichert.")); }).catch(e => setError(e.message)).finally(() => setBusy(false)); }}><fieldset disabled={busy}>
-      <h3>{tr("Benachrichtigungen")}</h3>
-      {toggle("notify_mail", "Neue Nachrichten", "Hinweise zu eingehender Post.")}
-      {toggle("notify_calendar", "Terminerinnerungen", "Erinnerungen aus deinen Lumen-Kalendern.")}
-      {toggle("notify_followup", "Wiedervorlagen und ausstehende Antworten", "Ein Hinweis, wenn du wieder an der Reihe bist.")}
-      {toggle("quiet_enabled", "Ruhezeit verwenden", "Nicht dringende Hinweise gesammelt nach der Ruhezeit anzeigen.")}
-      <div className="li-fields"><label>{tr("Ruhezeit von")}<input type="time" required value={value.quiet_start} onChange={e => setValue({ ...value, quiet_start: e.target.value })} /></label><label>{tr("Ruhezeit bis")}<input type="time" required value={value.quiet_end} onChange={e => setValue({ ...value, quiet_end: e.target.value })} /></label></div>
-      <label>{tr("Zeitzone")}<input required maxLength={100} value={value.timezone} onChange={e => setValue({ ...value, timezone: e.target.value })} /></label>
-      <div className="li-form-section"><h3>{tr("Lumen in deiner Post")}</h3>
-        {toggle("auto_analyze", "Neue Nachrichten automatisch auf nächste Schritte prüfen", "Optional: Lumen bereitet Vorschläge vor. Versand und Übernahmen bestätigst du.")}
-        {toggle("load_images", "Externe Bilder laden", "Absender können das Laden von Bildern erkennen. Ausgeschaltet bleiben externe Bilder verborgen.")}
-      </div><div className="li-form-section"><h3>{tr("Lesen und Synchronisieren")}</h3>
-        {toggle('shortcuts','Tastenkürzel verwenden','J/K wechseln die Mail, R antwortet, E archiviert. In Eingabefeldern bleiben Mailaktionen aus.')}
-        {toggle('auto_next','Nach Archivieren oder Papierkorb weiterblättern','Öffnet die nächste noch angezeigte Mail; am Ende die vorherige.')}
-        <label>{tr("Neue Post abrufen")}<select value={value.poll_minutes} onChange={e => setValue({ ...value, poll_minutes: Number(e.target.value) })}><option value="0">{tr("Manuell")}</option><option value="5">{tr("Alle 5 Minuten")}</option><option value="15">{tr("Alle 15 Minuten")}</option></select></label>
-        <label>{tr("Wochenbeginn")}<select value={value.week_start} onChange={e => setValue({ ...value, week_start: e.target.value as typeof value.week_start })}><option value="monday">{tr("Montag")}</option><option value="sunday">{tr("Sonntag")}</option></select></label>
-        <label>{tr("Standardkonto für neue Post")}<select value={value.default_account || ""} onChange={e => setValue({ ...value, default_account: e.target.value || null })}><option value="">{tr("Erstes verbundenes Konto")}</option>{accounts.map(a => <option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select></label>
-      </div><div className="li-form-section"><h3>{tr('Gespeicherte Suchen')}</h3>{(value.saved_searches||[]).map((search,index)=><div className="li-row" key={index}><div><strong>{search.name}</strong><p>{accounts.find(row=>row.id===search.account_id)?.title||tr('Nicht mehr verbundenes Konto')} · {String(search.filters.query||'')}</p></div><button type="button" onClick={()=>setValue({...value,saved_searches:value.saved_searches!.filter((_,i)=>i!==index)})}>{tr('Suche entfernen')}</button></div>)}</div><div className="li-form-section"><h3>{tr('Textvorlagen')}</h3><p className="muted">{tr('Beim Schreiben an der Einfügestelle verwenden. Signaturen verwaltest du je Mailkonto.')}</p>
-        {(value.templates||[]).map((item,index)=><div className="li-template" key={index}><label>{tr('Name')}<input required maxLength={100} value={item.name} onChange={e=>setValue({...value,templates:value.templates!.map((v,i)=>i===index?{...v,name:e.target.value}:v)})}/></label><label>{tr('Text')}<textarea required maxLength={6000} rows={4} value={item.body} onChange={e=>setValue({...value,templates:value.templates!.map((v,i)=>i===index?{...v,body:e.target.value}:v)})}/></label><button type="button" onClick={()=>setValue({...value,templates:value.templates!.filter((_,i)=>i!==index)})}>{tr('Vorlage entfernen')}</button></div>)}
-        <button type="button" disabled={(value.templates||[]).length>=30} onClick={()=>setValue({...value,templates:[...(value.templates||[]),{name:'',body:''}]})}>{tr('Vorlage hinzufügen')}</button>
-      </div><div className="inline-actions"><button type="submit" className="primary" disabled={!dirty}>{tr("Einstellungen speichern")}</button><button type="button" disabled={!dirty} onClick={() => { setValue(JSON.parse(saved)); setNotice(""); }}>{tr("Änderungen verwerfen")}</button></div>
-    </fieldset></form>}
-  </section>;
+type Section='reading'|'notices'|'lumen'|'library';
+const sections:[Section,string,typeof Bell][]=[['reading','Lesen & Schreiben',BookOpen],['notices','Hinweise & Ruhezeiten',Bell],['lumen','Lumen',Sparkles],['library','Vorlagen & Suchen',FileText]];
+const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',quiet_start:'Beginn der Ruhezeit',quiet_end:'Ende der Ruhezeit',quiet_enabled:'Ruhezeit',timezone:'Zeitzone',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto'};
+
+export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;title:string;address:string}[];onDirty:(dirty:boolean)=>void;assist?:(prompt:string)=>void}) {
+ const [value,setValue]=useState<InboxPreferencesValue|null>(null),[saved,setSaved]=useState(''),[section,setSection]=useState<Section>('reading');
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const alive=useRef(true),pending=useRef(false),controller=useRef<AbortController|null>(null),panel=useRef<HTMLFieldSetElement>(null);
+ const changes=value&&saved?Object.keys(value).filter(k=>k!=='revision'&&JSON.stringify(value[k as keyof InboxPreferencesValue])!==JSON.stringify(JSON.parse(saved)[k])):[];
+ const dirty=changes.length>0;
+ const [timezones]=useState(()=>Array.from(new Set(['UTC',Intl.DateTimeFormat().resolvedOptions().timeZone,...Intl.supportedValuesOf('timeZone')])));
+ async function load(){
+  if(pending.current||dirty&&!confirm(tr('Ungespeicherte Änderungen verwerfen und die aktuellen Einstellungen laden?')))return;
+  controller.current?.abort();const c=new AbortController();controller.current=c;setBusy(true);setError('');
+  try{const v=await api<InboxPreferencesValue>('/inbox/preferences',undefined,undefined,c.signal);if(c.signal.aborted)return;const initial={...v,timezone:v.revision?v.timezone:Intl.DateTimeFormat().resolvedOptions().timeZone};setValue(initial);setSaved(JSON.stringify(initial));setNotice('');}
+  catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted&&alive.current)setBusy(false);}
+ }
+ useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;controller.current?.abort();};},[]);
+ useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
+ function change(values:Partial<InboxPreferencesValue>){setValue(v=>v?{...v,...values}:v);setNotice('');}
+ function problem(tab:Section,message:string){setSection(tab);setError(tr(message));requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>(':invalid')?.focus());}
+ async function save(){
+  if(!value||pending.current||!dirty)return;
+  if(!value.timezone.trim()||value.quiet_enabled&&(!value.quiet_start||!value.quiet_end)){problem('notices','Bitte Zeitzone und Ruhezeiten prüfen.');return;}
+  if(value.templates?.some(v=>!v.name.trim()||!v.body.trim())){problem('library','Jede Textvorlage braucht einen Namen und einen Text.');return;}
+  pending.current=true;setBusy(true);setError('');setNotice('');
+  try{const fresh=await api<InboxPreferencesValue>('/inbox/preferences',value,'PUT');if(alive.current){setValue(fresh);setSaved(JSON.stringify(fresh));setNotice(tr('Einstellungen gespeichert.'));}}
+  catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}
+ }
+ function toggle(key:'notify_mail'|'notify_calendar'|'notify_followup'|'auto_analyze'|'load_images'|'quiet_enabled'|'shortcuts'|'auto_next',title:string,description:string){
+  return <label className="li-preference-row"><span><strong>{tr(title)}</strong><small id={'inbox-setting-'+key}>{tr(description)}</small></span><input type="checkbox" role="switch" aria-label={tr(title)} aria-describedby={'inbox-setting-'+key} checked={!!value![key]} onChange={e=>change({[key]:e.target.checked})}/></label>;
+ }
+ function help(prompt:string){assist?.(prompt+' Erkläre die passenden vorhandenen Inbox-Einstellungen kurz und verständlich. Beziehe dich auf meine gespeicherten Einstellungen. Mache nur Vorschläge; ändere keine Einstellungen und lies keine Mails.');}
+ return <section className="li-preferences" aria-label={tr('Inbox-Einstellungen')}>
+  <div className="li-pagehead"><div><h2>{tr('Einstellungen')}</h2><p>{tr('Deine Post, dein Rhythmus.')}</p></div><div className="inline-actions"><button disabled={busy} onClick={()=>void load()}><RefreshCw size={16}/>{tr('Neu laden')}</button>{assist&&<button disabled={busy||dirty||!value} onClick={()=>help('Hilf mir, meine Inbox passend einzustellen.')}><Sparkles size={16}/>{tr('Mit Lumen abstimmen')}</button>}</div></div>
+  <nav className="li-preference-tabs" aria-label={tr('Einstellungsbereiche')}>{sections.map(([id,title,Icon])=><button type="button" key={id} aria-pressed={section===id} disabled={busy} onClick={()=>setSection(id)}><Icon size={16}/>{tr(title)}</button>)}</nav>
+  {error&&<div className="error" role="alert"><p>{error}</p><button disabled={busy} onClick={()=>void load()}>{tr('Aktuelle Einstellungen laden')}</button></div>}
+  {!value?<p role="status">{tr(busy?'Einstellungen werden geladen …':'Einstellungen konnten nicht geladen werden.')}</p>:<form className="li-settings" onSubmit={e=>{e.preventDefault();void save();}}>
+   <fieldset disabled={busy} ref={panel}>
+    {section==='reading'&&<>
+     <div className="li-preference-heading"><h3>{tr('Lesen & Schreiben')}</h3><p>{tr('So arbeitet Inbox, wenn du deine Post öffnest.')}</p></div>
+     {toggle('load_images','Bilder automatisch laden','Externe Bilder werden beim Öffnen geladen. Der Absender kann dadurch erkennen, dass du die Mail geöffnet hast.')}
+     {toggle('shortcuts','Mit Tastenkürzeln arbeiten','J / K: nächste oder vorherige Mail. R: antworten. E: archivieren. Während du schreibst, bleiben diese Mailaktionen aus.')}
+     {toggle('auto_next','Nach dem Aufräumen weiterblättern','Nach Archivieren oder Verschieben in den Papierkorb öffnet sich die nächste Mail.')}
+     <div className="li-preference-fields"><label>{tr('Standardkonto für neue Mails')}<select aria-label={tr('Standardkonto für neue Mails')} value={value.default_account||''} onChange={e=>change({default_account:e.target.value||null})}><option value="">{tr('Erstes verbundenes Konto')}</option>{value.default_account&&!accounts.some(a=>a.id===value.default_account)&&<option value={value.default_account}>{tr('Nicht mehr verbundenes Konto')}</option>}{accounts.map(a=><option key={a.id} value={a.id}>{a.title} · {a.address}</option>)}</select><small>{tr('Beim Schreiben kannst du weiterhin ein anderes Konto wählen.')}</small></label>
+      <label>{tr('Neue Post abrufen')}<select aria-label={tr('Neue Post abrufen')} value={value.poll_minutes} onChange={e=>change({poll_minutes:Number(e.target.value)})}><option value="0">{tr('Nur manuell')}</option><option value="5">{tr('Alle 5 Minuten')}</option><option value="15">{tr('Alle 15 Minuten')}</option></select><small>{tr('Gilt auch für die Prüfung neuer Mails auf Hinweise und nächste Schritte.')}</small></label>
+      <label>{tr('Wochenbeginn im Kalender')}<select value={value.week_start} onChange={e=>change({week_start:e.target.value as 'monday'|'sunday'})}><option value="monday">{tr('Montag')}</option><option value="sunday">{tr('Sonntag')}</option></select></label>
+     </div>
+    </>}
+    {section==='notices'&&<>
+     <div className="li-preference-heading"><h3>{tr('Hinweise & Ruhezeiten')}</h3><p>{tr('Wähle, wofür Lumen dich aufmerksam machen soll.')}</p></div>
+     {toggle('notify_mail','Neue Nachrichten','Ein Hinweis in Lumen Notification, wenn neue Post eintrifft.')}
+     {toggle('notify_calendar','An Termine erinnern','Erinnerungen aus deinen Lumen-Kalendern.')}
+     {toggle('notify_followup','Wiedervorlagen und Antworten','Hinweise zu fälligen Wiedervorlagen und eingetroffenen Antworten.')}
+     <p className="muted">{tr('Ob Hinweise zusätzlich als Push auf deinem Handy erscheinen, stellst du unter Lumen Notification ein.')}</p>
+     <div className="li-form-section">{toggle('quiet_enabled','Ruhezeit verwenden','Inbox-Hinweise werden während dieser Zeit zurückgehalten und danach angezeigt.')}
+      <div className="li-preference-fields"><label>{tr('Von')}<input type="time" required={value.quiet_enabled} disabled={!value.quiet_enabled} value={value.quiet_start} onChange={e=>change({quiet_start:e.target.value})}/></label><label>{tr('Bis')}<input type="time" required={value.quiet_enabled} disabled={!value.quiet_enabled} value={value.quiet_end} onChange={e=>change({quiet_end:e.target.value})}/></label>
+       <label>{tr('Zeitzone')}<input list="inbox-timezones" required maxLength={100} autoComplete="off" value={value.timezone} onChange={e=>change({timezone:e.target.value})}/><datalist id="inbox-timezones">{timezones.map(zone=><option key={zone} value={zone}/>)}</datalist></label>
+      </div><p className="muted">{tr('Über Mitternacht möglich, zum Beispiel 22:00 bis 07:00. Gleiche Uhrzeiten bedeuten keine Ruhezeit.')}</p>
+     </div>
+    </>}
+    {section==='lumen'&&<>
+     <div className="li-preference-heading"><h3>{tr('Lumen in deiner Inbox')}</h3><p>{tr('Du entscheidest, wann Lumen mitliest.')}</p></div>
+     {toggle('auto_analyze','Neue Mails auf nächste Schritte prüfen','Lumen liest neu eintreffende Mails mit deiner eingerichteten KI-Anbindung und bereitet Vorschläge vor. Eine Cloud-Anbindung überträgt dafür Mailtext an den gewählten Anbieter. Lumen sendet dabei nichts und führt keine Werkzeuge aus.')}
+     {value.auto_analyze&&value.poll_minutes===0&&<p className="li-notice" role="status">{tr('Der automatische Abruf ist aus. Wähle unter Lesen & Schreiben ein Abrufintervall, damit Lumen neue Mails selbstständig prüfen kann.')}</p>}
+     <p>{tr('Auch ohne automatische Prüfung kannst du jede Mail mit „Mit Lumen“ besprechen. Versand und Übernahmen bleiben deine Entscheidung.')}</p>
+     {assist&&<div className="inline-actions"><button type="button" disabled={dirty} onClick={()=>help('Welche meiner Einstellungen helfen mir, weniger unterbrochen zu werden?')}>{tr('Weniger Unterbrechungen')}</button><button type="button" disabled={dirty} onClick={()=>help('Welche Daten gehen bei der automatischen Mailprüfung an meine KI-Anbindung?')}>{tr('Datenschutz erklären')}</button></div>}
+     {dirty&&<p className="muted">{tr('Speichere deine Änderungen, bevor du die Einstellungen mit Lumen besprichst.')}</p>}
+    </>}
+    {section==='library'&&<>
+     <div className="li-preference-heading"><h3>{tr('Textvorlagen')}</h3><p>{tr('Wiederkehrende Texte beim Schreiben einfügen. Signaturen findest du beim jeweiligen Mailkonto.')}</p></div>
+     {!value.templates?.length&&<p className="li-empty">{tr('Noch keine Textvorlagen. Lege zum Beispiel eine kurze Rückfrage oder eine Grußformel an.')}</p>}
+     {(value.templates||[]).map((item,index)=><div className="li-preference-template" key={index}><label>{tr('Name')}<input required maxLength={100} value={item.name} onChange={e=>change({templates:value.templates!.map((v,i)=>i===index?{...v,name:e.target.value}:v)})}/></label><label>{tr('Text')}<textarea required maxLength={6000} rows={4} value={item.body} onChange={e=>change({templates:value.templates!.map((v,i)=>i===index?{...v,body:e.target.value}:v)})}/></label><button type="button" onClick={()=>change({templates:value.templates!.filter((_,i)=>i!==index)})}><Trash2 size={16}/>{tr('Vorlage entfernen')}</button></div>)}
+     <button type="button" disabled={(value.templates||[]).length>=30} onClick={()=>change({templates:[...(value.templates||[]),{name:'',body:''}]})}><Plus size={16}/>{tr('Vorlage hinzufügen')}</button>
+     <div className="li-form-section"><h3>{tr('Gespeicherte Suchen')}</h3><p>{tr('Suchen legst du direkt in der Postansicht an. Hier kannst du sie entfernen.')}</p>
+      {!value.saved_searches?.length&&<p className="muted">{tr('Noch keine gespeicherten Suchen.')}</p>}
+      {(value.saved_searches||[]).map((search,index)=><div className="li-row" key={index}><div><strong>{search.name}</strong><p>{accounts.find(a=>a.id===search.account_id)?.title||tr('Nicht mehr verbundenes Konto')}{search.filters.query?' · '+search.filters.query:''}</p></div><button type="button" onClick={()=>change({saved_searches:value.saved_searches!.filter((_,i)=>i!==index)})}><Trash2 size={16}/>{tr('Suche entfernen')}</button></div>)}
+     </div>
+    </>}
+   </fieldset>
+   <footer className="li-preference-save"><div aria-live="polite">{notice||tr(dirty?'Ungespeicherte Änderungen':value.revision?'Alles gespeichert':'Standardeinstellungen')}{dirty&&<details><summary>{changes.length} {tr(changes.length===1?'Änderung ansehen':'Änderungen ansehen')}</summary><ul>{changes.map(k=><li key={k}>{tr(names[k]||k)}</li>)}</ul></details>}</div><div className="inline-actions"><button type="button" disabled={busy||!dirty} onClick={()=>{setValue(JSON.parse(saved));setNotice('');setError('');}}>{tr('Verwerfen')}</button><button type="submit" className="primary" disabled={busy||!dirty}><Check size={16}/>{tr(busy?'Speichert …':'Speichern')}</button></div></footer>
+  </form>}
+ </section>;
 }

@@ -216,3 +216,18 @@ def test_reading_preferences_are_opt_in_and_revision_protected():
     assert response.status_code==200 and response.json()['shortcuts']
     assert other.get('/api/inbox/preferences').json()['auto_next'] is False
     assert owner.put('/api/inbox/preferences',json=original).status_code==409
+
+
+def test_settings_edit_keeps_groups_templates_and_calendar_preferences():
+    owner,_=account()
+    original=owner.get('/api/inbox/preferences').json()
+    payload={**original,'templates':[{'name':'Danke','body':'Vielen Dank.\n\nViele Grüße'}],
+             'recipient_groups':[{'name':'Team','emails':['team@example.test']}],
+             'calendar':{'view':'week','visible':None,'colors':{}}}
+    baseline=owner.put('/api/inbox/preferences',json=payload).json()
+    edited=owner.put('/api/inbox/preferences',json={**baseline,'quiet_enabled':False,'poll_minutes':0,'auto_next':True})
+    assert edited.status_code==200,edited.text
+    for field in ('templates','recipient_groups','calendar'):
+        assert edited.json()[field]==baseline[field]
+    assert not edited.json()['auto_analyze'] and not edited.json()['notify_mail']
+    assert owner.put('/api/inbox/preferences',json=baseline).status_code==409

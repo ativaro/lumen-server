@@ -59,11 +59,11 @@ if(params.has('live')){let arrival=null;const button=document.createElement('but
 let sessionRecovered=false;
 if(params.has('deny-sync')){const reconnect=document.createElement('button');reconnect.textContent='Testsitzung erneuern';reconnect.style.cssText='position:fixed;bottom:8px;right:8px;z-index:10000';reconnect.onclick=()=>{sessionRecovered=true;reconnect.disabled=true;};document.body.append(reconnect);}
 const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'+41 31 555 01 02',note:'Rückfrage zum Angebot.\n\nDen Termin gemeinsam abstimmen.',favorite:false,trashed:false}];
-const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0;
+const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
 let contactSource={connected:params.has('contacts-connected'),revision:1,pending:false,scanned:0,synced:null,error:''};
-let preferences={revision:1,recipient_groups:params.has('groups')?[{name:'Projektteam',emails:['lea@nordlicht.example','bob@example.test']}]:[],templates:params.has('templates')?[{name:'Rückfrage',body:'Bitte sende mir die Unterlagen.'}]:[],default_account:account,poll_minutes:0,load_images:true,week_start:'monday',quiet_start:'22:00',quiet_end:'08:00',quiet_enabled:true,timezone:'Europe/Zurich',notify_mail:false,notify_calendar:false,notify_followup:false,auto_analyze:false};
+let preferences={revision:1,calendar:{view:'week',visible:null,colors:{}},saved_searches:params.has('saved-searches')?[{name:'Offene Angebote',account_id:account,filters:{query:'Angebot'}}]:[],recipient_groups:params.has('groups')?[{name:'Projektteam',emails:['lea@nordlicht.example','bob@example.test']}]:[],templates:params.has('templates')?[{name:'Rückfrage',body:'Bitte sende mir die Unterlagen.'}]:[],default_account:account,poll_minutes:0,load_images:true,week_start:'monday',quiet_start:'22:00',quiet_end:'08:00',quiet_enabled:true,timezone:'Europe/Zurich',notify_mail:false,notify_calendar:false,notify_followup:false,auto_analyze:false};
 window.fetch=async(url,options={})=>{
  if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
  const path=new URL(url,location.origin).pathname,method=options.method||'GET',body=typeof options.body==='string'?JSON.parse(options.body):null;
@@ -78,7 +78,14 @@ window.fetch=async(url,options={})=>{
  if(params.has('deny-sync')&&!sessionRecovered&&path.endsWith('/sync')&&method==='GET'&&++syncCalls>1)return new Response(JSON.stringify({detail:'Inbox-Freigabe entzogen'}),{status:403});
  if(path.endsWith('/sync'))return response({revision:liveRevision,folders_total:2,folders_done:2,complete:true,limited:false,error:'',messages:params.has('live')?messages.filter(m=>m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).map(({body,body_html,...row})=>row):[],gone:[],validity:'1'});
  if(path==='/api/inbox/accounts')return response(accounts);
- if(path==='/api/inbox/preferences'){if(method==='PUT')preferences={...body,revision:preferences.revision+1};return response(preferences);}
+ if(path==='/api/inbox/preferences'){
+  if(method==='GET'&&++preferenceReads===1&&params.has('pref-failure'))return new Response(JSON.stringify({detail:'Einstellungen vorübergehend nicht erreichbar.'}),{status:503});
+  if(method==='PUT'){
+   if(!preferenceConflict&&params.has('pref-conflict')){preferenceConflict=true;preferences={...preferences,week_start:'sunday',revision:preferences.revision+1};}
+   if(body.revision!==preferences.revision)return new Response(JSON.stringify({detail:'Einstellungen inzwischen geändert. Bitte neu laden.'}),{status:409});
+   preferences={...body,revision:preferences.revision+1};
+  }return response(preferences);
+ }
  if(path.endsWith('/folders'))return response({folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'},{id:'Spam',name:'Spam'}]});
  if(path===`/api/inbox/accounts/${account}/search`){const q=new URL(url,location.origin).searchParams;const list=messages.filter(m=>(!q.get('folder')||m.folder===q.get('folder'))&&(!q.get('query')||(m.subject+' '+m.body).toLowerCase().includes(q.get('query').toLowerCase()))&&(!q.get('sender')||m.sender.includes(q.get('sender')))&&(!q.get('recipient')||m.to.includes(q.get('recipient')))&&(!q.get('status')||q.get('status')==='any'||m.unread===(q.get('status')==='unread'))&&(!q.get('flagged')||m.favorite));return response({messages:list.map(({body,body_html,...row})=>row),next:null,folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'},{id:'Spam',name:'Spam'}]});}
  if(path===`/api/inbox/accounts/${account}/messages`){const before=Number(new URL(url,location.origin).searchParams.get('before'))||1001;const list=messages.filter(m=>m.uid<before&&m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).sort((a,b)=>b.uid-a.uid);return response({...((new URL(url,location.origin).searchParams.has('include_folders'))?{folders:[{id:'INBOX',name:'Posteingang'},{id:'Sent',name:'Gesendet'},{id:'Spam',name:'Spam'}]}:{}),messages:list.slice(0,30).map(({body,body_html,...row})=>row),before:list.length>30?list[29].uid:null});}
