@@ -52,9 +52,9 @@ export function readAppRoute(url = new URL(location.href)): AppRoute {
   const memory = page === "memory" ? query.get("document") : null;
   const project = page === "projects" ? query.get("project") : null;
   const inboxId=(key:string)=>{const value=query.get(key);return page==="inbox"&&value&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)?value.toLowerCase():null;};
-  const draft=inboxId("draft"),mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
+  const contact=inboxId("contact"),draft=inboxId("draft"),mail=inboxId("mail"),calendar=inboxId("calendar"),event=inboxId("event");
   const occurrence=query.get('occurrence'),selectedOccurrence=occurrence&&occurrence.length<=100&&/^\d{4}-\d\d-\d\d(?:T.*)?$/.test(occurrence)&&!Number.isNaN(Date.parse(occurrence))?occurrence:null;
-  return { page, jump: memory?{id:memory,kind:"memory"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
+  return { page, jump: memory?{id:memory,kind:"memory"}:contact?{id:contact,kind:"inbox_contact"}:draft?{id:draft,kind:"inbox_draft"}:mail?{id:mail,kind:"inbox_message"}:calendar?{id:calendar,kind:event?"calendar_event":"calendar",...(event?{task:event,...(selectedOccurrence?{occurrence:selectedOccurrence}:{})}:{})}:folder ? {id:folder,kind:"folder"} : page === "media" && validRecord ? {id:validRecord,kind:"record"} : page === "code" && query.get("entry") ? {id:query.get("entry")!,kind:"code"} : note ? {id:note,kind:"note"} : project ? { id:project, kind:"project",...(query.get('project_task')?{task:query.get('project_task')!}:{}) } : id && ["reader", "files"].includes(page) ? { id, kind: page === "reader" ? "reader" : "file", ...position } : null };}
 
 // Browser history holds navigation only, never conversation text or credentials.
 export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route: AppRoute) => void, canLeave: (route: AppRoute) => boolean, sourceLinks = true) {
@@ -81,8 +81,9 @@ export function useAppHistory(route: AppRoute, enabled: boolean, restore: (route
     if (route.page === "code" && route.jump?.kind === "code") url.searchParams.set("entry", route.jump.id);
     url.searchParams.delete("record");
     if (route.page === "media" && route.jump?.kind === "record") url.searchParams.set("record", route.jump.id);
-    for(const key of ["draft","mail","calendar","event","occurrence"])url.searchParams.delete(key);
+    for(const key of ["draft","mail","contact","calendar","event","occurrence"])url.searchParams.delete(key);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_draft")url.searchParams.set("draft",route.jump.id);
+    if(route.page==="inbox"&&route.jump?.kind==="inbox_contact")url.searchParams.set("contact",route.jump.id);
     if(route.page==="inbox"&&route.jump?.kind==="inbox_message")url.searchParams.set("mail",route.jump.id);
     if(route.page==="inbox"&&["calendar","calendar_event"].includes(route.jump?.kind||"")&&route.jump){url.searchParams.set("calendar",route.jump.id);if(route.jump.task)url.searchParams.set("event",route.jump.task);if(route.jump.occurrence)url.searchParams.set("occurrence",route.jump.occurrence);}
     url.searchParams.delete("project");

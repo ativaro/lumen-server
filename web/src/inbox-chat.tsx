@@ -16,7 +16,7 @@ type Saved = {url:string;message:string;task?:string;target?:"note"|"project";op
 type Analysis = {id:string;purpose:string;state:string;result:string|null};
 const terminal = (task:Task|null) => !task || ["completed","failed","cancelled","interrupted"].includes(task.state);
 
-export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeSend,onCompose,applyToMail}:{beforeSend?:()=>Promise<unknown>;onCompose?:(intent:ComposeIntent)=>void;applyToMail?:(body:string)=>void;scope:InboxScope;canCreate:boolean;message?:InboxMessage;onDirty:(dirty:boolean)=>void;visible:boolean;close:()=>void}) {
+export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeSend,onCompose,applyToMail,draftPrompt,onComplete,onPromptConsumed}:{draftPrompt?:{id:string;prompt:string;resource?:string}|null;onComplete?:()=>void;onPromptConsumed?:()=>void;beforeSend?:()=>Promise<unknown>;onCompose?:(intent:ComposeIntent)=>void;applyToMail?:(body:string)=>void;scope:InboxScope;canCreate:boolean;message?:InboxMessage;onDirty:(dirty:boolean)=>void;visible:boolean;close:()=>void}) {
   const [task,setTask]=useState<Task|null>(null),[prompt,setPrompt]=useState(""),[busy,setBusy]=useState(false),[loading,setLoading]=useState(true),[error,setError]=useState("");
   const [panel,setPanel]=useState<"note"|"project"|"tool"|null>(null),[title,setTitle]=useState(""),[body,setBody]=useState("");
   const [projects,setProjects]=useState<Project[]>([]),[project,setProject]=useState(""),[tools,setTools]=useState<Tool[]>([]),[tool,setTool]=useState("");
@@ -43,6 +43,9 @@ export function InboxChat({scope,canCreate,message,onDirty,visible,close,beforeS
     async function load(){if(fetching||document.hidden)return;fetching=true;try{const value=await api<Task>("/tasks/"+task!.id,undefined,undefined,c.signal);if(!c.signal.aborted)setTask(old=>old?.id===value.id&&old.revision<=value.revision?value:old);}catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{fetching=false;}}
     const timer=setInterval(()=>void load(),1500);void load();return()=>{c.abort();clearInterval(timer);};
   },[task?.id,active]);
+  const promptSeed=useRef(''),completion=useRef(''),notifyComplete=useRef(onComplete);notifyComplete.current=onComplete;
+  useEffect(()=>{if(task?.state==='completed'&&completion.current!==task.id){completion.current=task.id;notifyComplete.current?.();}},[task?.id,task?.state]);
+  useEffect(()=>{if(draftPrompt&&promptSeed.current!==draftPrompt.id&&(draftPrompt.resource||null)===(scope.resource||null)){promptSeed.current=draftPrompt.id;setPrompt(draftPrompt.prompt);onPromptConsumed?.();input.current?.focus();}},[draftPrompt?.id,key]);
   async function action(fn:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError("");try{await fn();}catch(e){if(alive.current)setError((e as Error).message);}finally{pending.current=false;if(alive.current)setBusy(false);}}
   async function send(text=prompt,selectedTool?:Tool){
     if(!text.trim()||active||!canCreate||loading)return;

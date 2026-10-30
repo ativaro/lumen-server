@@ -639,6 +639,30 @@ def lumen_inbox_thread(message_id: str) -> dict:
 
 
 @server.tool()
+def lumen_inbox_contacts(search:str="",after:str|None=None,favorite:bool=False,trash:bool=False)->dict:
+    """Read the private address book with current IDs/revisions; follows next via after. No provider writes."""
+    from .inbox_organization import contacts
+    if len(search)>300:raise HTTPException(422,'Suchtext zu lang.')
+    return jsonable_encoder(contacts(search,UUID(after) if after else None,caller.get(),favorite,trash))
+
+
+@server.tool()
+def lumen_inbox_contact_save(contact:dict)->dict:
+    """Save a contact explicitly requested by the user. New ID/revision 0 or actual existing ID/revision; preserve unchanged details. Never writes provider contacts or sends mail."""
+    from .assistant_tools import lumen_inbox_contact_save as save
+    from .inbox_organization import Contact
+    return jsonable_encoder(save(None,caller.get(),None,Contact.model_validate(contact)))
+
+
+@server.tool()
+def lumen_inbox_contact_archive(contact_id:str,revision:int,trash:bool=True)->dict:
+    """Move an explicitly selected private contact to recoverable trash or restore it. Requires current revision."""
+    from .inbox_organization import archive_contact,ContactRevision
+    value=ContactRevision(revision=revision)
+    return jsonable_encoder(archive_contact(UUID(contact_id),value.revision,caller.get(),trash))
+
+
+@server.tool()
 def lumen_inbox_recipients(query: str = "") -> list:
     """Discover actual private recipient addresses/groups, including consented cached contacts. No OAuth consent, credential or send operation."""
     from .assistant_tools import lumen_inbox_recipients as recipients

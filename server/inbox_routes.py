@@ -28,6 +28,7 @@ ROUTES = {
         "/api/inbox/tasks/{identity}",
         "/api/inbox/tasks/{identity}/content",
         "/api/inbox/contacts",
+        "/api/inbox/contacts/{identity:uuid}",
         "/api/inbox/contacts/discovered",
         "/api/inbox/accounts/{identity}/contacts",
         "/api/inbox/recipients",
@@ -61,6 +62,7 @@ ROUTES = {
         "/api/calendar/local/{identity}/shares",
     },
     "POST": {
+        "/api/inbox/contacts/{identity}/restore",
         "/api/calendar/accounts/{identity}/sync",
         "/api/calendar/view/{identity}/proposals",
         "/api/calendar/search",

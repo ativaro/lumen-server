@@ -266,6 +266,7 @@ def save(identity: UUID, body: Save, user=Depends(current_user)):
         scope = Scope(**proof["scope"])
         query = ({"app": "inbox", "mail": str(scope.resource)} if scope.area == "mail" and scope.resource else
                  {"app": "inbox", "draft": str(scope.resource)} if scope.area == 'drafts' else {"app": "inbox", "area": scope.area})
+        if scope.area=='contacts' and scope.resource:query={'app':'inbox','contact':str(scope.resource)}
         if scope.area=='calendar' and scope.calendar:
             query=dict(app='inbox',calendar=str(scope.calendar))
             if scope.resource:

@@ -34,6 +34,8 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const route=initial===undefined?readAppRoute().jump:initial;
   const resolvedRef=useRef<string|null>(null);
   const chatToggle=useRef<HTMLButtonElement>(null);
+  const contactRef=route?.kind==="inbox_contact"?route.id:null;
+  useEffect(()=>{if(contactRef)setArea("contacts");},[contactRef]);
   const calendarRef=["calendar","calendar_event"].includes(route?.kind||"")?route?.id:null,eventRef=route?.kind==="calendar_event"?route.task:null;
   useEffect(()=>{if(calendarRef)setArea("calendar");},[calendarRef,eventRef]);
   const [messageRef,setMessageRef]=useState<string|null>(null);
@@ -51,6 +53,7 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
   const [area, setArea] = useState(() => {const value=new URLSearchParams(location.search).get("area");return ["calendar","tasks","contacts","rules","accounts","preferences"].includes(value||"")?value!:"mail";}), [box, setBox] = useState("inbox");
   const [offlineTrigger,setOfflineTrigger]=useState(0);
   const [chatDirty,setChatDirty]=useState(false),[context,setContext]=useState<InboxScope|null>(null),[pane,setPane]=useState("Inhalt"),[chatOpen,setChatOpen]=useState(false);
+  const [contactPrompt,setContactPrompt]=useState<{id:string;prompt:string;resource?:string}|null>(null),[contactRefresh,setContactRefresh]=useState(0);
   const [intent, setIntent] = useState<ComposeIntent | null>(null),[composeDraft,setComposeDraft]=useState<MailDraft|null>(null);
   const composerController=useRef<MailComposerHandle|null>(null);
   const [ruleSeed,setRuleSeed]=useState<InboxMessage|null>(null);
@@ -108,11 +111,11 @@ export function Inbox({ userId,canCreate, admin, onDirty, embedded = false, init
         : <InboxMail userId={userId} key={account} mailCache={mailCache} images={imageCache} account={accounts.find(a=>a.id===account)} initialReference={messageRef} box={box} embedded={embedded} canCreate={canCreate} chatOpen={chatOpen} closeChat={closeChat} onCompose={compose} onDetail={setDetail} onBusy={setMailBusy} onSelected={selectedMessage} onDirty={setSectionDirty} intent={intent} accounts={accounts} closeIntent={closeCompose} onSaved={setComposeDraft} controller={composerController} onAccounts={()=>setArea("accounts")} onMaterial={(kind,message)=>{if(kind==='rule'){setRuleSeed(message);setArea('rules');return;}setMaterial({kind,message});setArea(kind==="task"?"tasks":"calendar");}}/>)}
       {area==="calendar" && <CalendarView onOffline={()=>setOfflineTrigger(v=>v+1)} key={userId||"active-inbox"} userId={userId} onAccounts={()=>setArea("accounts")} onCompose={compose} onSettings={()=>setArea("preferences")} initial={calendarRef?{calendar:calendarRef,...(eventRef?{event:eventRef,occurrence:route?.occurrence}:{})}:undefined} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="event"?material.message:undefined}/>}
       {area==="tasks" && <InboxTasks canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} source={material?.kind==="task"?material.message:undefined}/>}
-      {area==="contacts" && <InboxContacts accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
+      {area==="contacts" && <InboxContacts initialId={contactRef} refreshKey={contactRefresh} onSelect={id=>onNavigate?.(id?{id,kind:"inbox_contact"}:null)} assist={(prompt,resource)=>{setContactPrompt({id:crypto.randomUUID(),prompt,resource});setChatOpen(true);setPane("Lumen");}} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext} compose={email=>compose({recipients:[email]})}/>}
       {area==="rules" && <Suspense fallback={<p role="status">{tr("Regeln werden geladen …")}</p>}><InboxRules key={ruleSeed?.reference_id||'list'} initial={ruleSeed} accounts={accounts} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/></Suspense>}
       {area==="accounts" && <InboxAccounts accounts={accounts} refresh={refresh} admin={admin} canCreate={canCreate} onDirty={setSectionDirty} onContext={setContext}/>}
       {area==="preferences" && <InboxPreferences accounts={accounts} onDirty={setSectionDirty}/>}
-      </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>
+      </fieldset>{ownChat&&(!drafting||composeDraft)&&<InboxChat key={drafting?composeDraft!.id:area+":"+(context?.area===area?context.resource||"":"")} draftPrompt={area==="contacts"?contactPrompt:undefined} onPromptConsumed={()=>setContactPrompt(null)} onComplete={area==="contacts"?()=>setContactRefresh(v=>v+1):undefined} scope={drafting?{area:"drafts",resource:composeDraft!.id,title:composeDraft!.subject}:context?.area===area?context:{area}} canCreate={canCreate} visible={chatOpen} close={closeChat} onDirty={setChatDirty} beforeSend={drafting?()=>composerController.current!.flush():undefined} applyToMail={drafting&&composeDraft?.state==="pending"?body=>composerController.current?.apply(body):undefined}/>}</div>
     </section></div>
   </div>;
 }

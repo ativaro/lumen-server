@@ -60,3 +60,10 @@ test("Calendar source URL preserves exact occurrence without retargeting other a
 });
 
 test('Calendar UUID source routes normalize case for native client links',()=>{assert.equal(route('app=inbox&calendar='+file.toUpperCase()).jump?.id,file);});
+
+
+test('Contact source links select the exact contact only in Inbox',()=>{
+ assert.deepEqual(route('app=inbox&contact='+file.toUpperCase()),{page:'inbox',jump:{id:file,kind:'inbox_contact'}});
+ assert.equal(route('app=note&contact='+file).jump,null);
+ assert.equal(route('app=inbox&contact=javascript:bad').jump,null);
+});

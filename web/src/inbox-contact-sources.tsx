@@ -4,7 +4,7 @@ import {tr} from './i18n';
 import {InboxOAuth} from './inbox-oauth';
 import type {InboxAccount} from './inbox-accounts';
 type State={connected:boolean;revision:number;pending:boolean;scanned:number;synced:string|null};
-export function InboxContactSources({accounts,canCreate,changed}:{accounts:InboxAccount[];canCreate:boolean;changed:()=>void}){
+export function InboxContactSources({accounts,canCreate,changed,expanded=false}:{accounts:InboxAccount[];canCreate:boolean;changed:()=>void;expanded?:boolean}){
  const google=accounts.filter(account=>account.auth_provider==='google');
  const [identity,setIdentity]=useState(google[0]?.id||''),[state,setState]=useState<State|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[connecting,setConnecting]=useState(false),[disconnecting,setDisconnecting]=useState(false);
  const current=useRef({changed});current.current={changed};
@@ -14,7 +14,7 @@ export function InboxContactSources({accounts,canCreate,changed}:{accounts:Inbox
  const account=google.find(row=>row.id===identity),endpoint='/inbox/accounts/'+identity+'/contacts';
  useEffect(()=>{if(!account){setState(null);return;}const c=new AbortController();request.current?.abort();request.current=c;setState(null);setError('');void api<State>(endpoint,undefined,undefined,c.signal).then(value=>{if(!c.signal.aborted)setState(value);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[identity]);
  async function scan(initial=state){if(!initial||busy||!canCreate)return;const c=new AbortController();request.current?.abort();request.current=c;setBusy(true);setError('');try{let value=initial;do{value=await api<State>(endpoint+'/sync',{revision:value.revision},undefined,c.signal);if(c.signal.aborted)return;setState(value);}while(value.pending);current.current.changed();}catch(e){if(!c.signal.aborted){setError((e as Error).message);if((e as {status:number}).status===409){const fresh=await api<State>(endpoint).catch(()=>null);if(fresh)setState(fresh);}}}finally{if(!c.signal.aborted)setBusy(false);}}
- return <details className="li-form-section"><summary>{tr('Anbieter-Kontakte')}</summary><p className="muted">{tr('Optional verbinden. Anbieter-Kontakte bleiben getrennt von deinen eigenen Kontakten und werden nur gelesen.')}</p>
+ return <details open={expanded||undefined} className="li-form-section"><summary>{tr('Anbieter-Kontakte')}</summary><p className="muted">{tr('Optional verbinden. Anbieter-Kontakte bleiben getrennt von deinen eigenen Kontakten und werden nur gelesen.')}</p>
  {!google.length?<p>{tr('Google-Kontakte lassen sich nach einer Google-Postfachverbindung einrichten.')}</p>:<>
  {google.length>1&&<label>{tr('Google-Konto')}<select disabled={busy} value={identity} onChange={e=>{setIdentity(e.target.value);setConnecting(false);setDisconnecting(false);}}>{google.map(row=><option value={row.id} key={row.id}>{row.title} · {row.address}</option>)}</select></label>}
  {error&&<p role="alert" className="error">{error}</p>}

@@ -21,11 +21,12 @@ class Contact(BaseModel):
     id: UUID
     revision: int = Field(default=0, ge=0)
     name: str = Field(min_length=1, max_length=200)
-    email: str = Field(min_length=3, max_length=254)
+    email: str = Field(default="", max_length=254)
     organization: str = Field(default="", max_length=300)
     phone: str = Field(default="", max_length=100)
     note: str = Field(default="", max_length=12000)
     favorite: bool = False
+    trashed: bool = False
 
     @field_validator("name", "organization", "phone", "note")
     @classmethod
@@ -37,8 +38,9 @@ class Contact(BaseModel):
     @field_validator("email")
     @classmethod
     def address(cls, value):
-        email_address(value)
-        return value.strip()
+        value=value.strip()
+        if value:email_address(value)
+        return value
 
 
 class MailTemplate(BaseModel):
@@ -135,23 +137,34 @@ def private_lock(db, user):
 
 
 def contact_record(row):
-    return dict(row["payload"], id=row["id"], revision=row["revision"])
+    return {**{"trashed":False}, **row["payload"], "id":row["id"], "revision":row["revision"]}
 
 
 @router.get("/contacts")
-def contacts(
-    search: str = Query(default="", max_length=300), after: UUID | None = None, user=Depends(current_user)
-):
+def contacts(search: str = Query(default="", max_length=300), after: UUID | None = None,
+             user=Depends(current_user), favorite: bool = False, trash: bool = False):
     with connection(user["id"]) as db:
-        task_lock(db, user)
-        rows = db.execute(
-            """SELECT * FROM inbox_contacts WHERE (%s::uuid IS NULL OR id>%s)
-               AND strpos(lower(concat_ws(' ',payload->>'name',payload->>'email',payload->>'organization',payload->>'phone')),lower(%s))>0 ORDER BY id LIMIT 201""",
-            (after, after, search),
-        ).fetchall()
-        return dict(
-            items=[contact_record(r) for r in rows[:200]], next=rows[199]["id"] if len(rows) > 200 else None
-        )
+        task_lock(db,user)
+        anchor=None
+        if after:
+            anchor=db.execute("SELECT lower(payload->>'name') name FROM inbox_contacts WHERE id=%s",(after,)).fetchone()
+            if not anchor:raise HTTPException(409,"Kontaktliste geändert. Bitte neu laden.")
+        rows=db.execute("""SELECT * FROM inbox_contacts WHERE coalesce((payload->>'trashed')::boolean,false)=%s
+          AND (NOT %s OR (payload->>'favorite')::boolean)
+          AND (%s::uuid IS NULL OR (lower(payload->>'name'),id)>(%s,%s))
+          AND strpos(lower(concat_ws(' ',payload->>'name',payload->>'email',payload->>'organization',payload->>'phone')),lower(%s))>0
+          ORDER BY lower(payload->>'name'),id LIMIT 201""",
+          (trash,favorite,after,anchor['name'] if anchor else None,after,search)).fetchall()
+        return dict(items=[contact_record(r) for r in rows[:200]],next=rows[199]['id'] if len(rows)>200 else None)
+
+
+@router.get("/contacts/{identity:uuid}")
+def contact(identity: UUID,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        row=db.execute('SELECT * FROM inbox_contacts WHERE id=%s',(identity,)).fetchone()
+        if not row:raise HTTPException(404,'Kontakt nicht gefunden.')
+        return contact_record(row)
 
 
 @router.get("/recipients")
@@ -162,7 +175,7 @@ def recipients(query: str = Query(default="", max_length=200), user=Depends(curr
     from collections import Counter
     with connection(user['id']) as db:
         task_lock(db, user)
-        contacts=db.execute("SELECT payload FROM inbox_contacts WHERE concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30",(pattern,)).fetchall()
+        contacts=db.execute("SELECT payload FROM inbox_contacts WHERE NOT coalesce((payload->>'trashed')::boolean,false) AND concat_ws(' ',payload->>'name',payload->>'email') ILIKE %s ORDER BY (payload->>'favorite')::boolean DESC,updated DESC,id LIMIT 30",(pattern,)).fetchall()
         contacts+=db.execute("""SELECT c.payload FROM inbox_provider_contacts c JOIN inbox_contact_sources s
            ON s.account_id=c.account_id AND s.complete_id=c.scan_id JOIN mail_accounts a ON a.id=c.account_id AND NOT a.revoked
            WHERE concat_ws(' ',c.payload->>'name',c.payload->>'email') ILIKE %s ORDER BY c.payload->>'name',c.id LIMIT 30""",(pattern,)).fetchall()
@@ -213,13 +226,13 @@ def recipients(query: str = Query(default="", max_length=200), user=Depends(curr
 @router.post("/contacts")
 def create_contact(body: Contact, user=Depends(current_user)):
     payload = body.model_dump(mode="json", exclude={"id", "revision"})
-    if not body.name:
-        raise HTTPException(422, "Kontaktname erforderlich.")
+    if not body.name or body.trashed:
+        raise HTTPException(422, "Kontaktname erforderlich; neue Kontakte gehören ins Adressbuch.")
     with connection(user["id"]) as db:
         private_lock(db, user)
         old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (body.id,)).fetchone()
         if old:
-            if old["payload"] != payload:
+            if {"trashed":False,**old["payload"]} != payload:
                 raise HTTPException(409, "Diese Kontaktkennung wurde bereits verwendet.")
             return contact_record(old)
         row = db.execute(
@@ -240,6 +253,8 @@ def edit_contact(identity: UUID, body: Contact, user=Depends(current_user)):
         old = db.execute("SELECT * FROM inbox_contacts WHERE id=%s", (identity,)).fetchone()
         if not old:
             raise HTTPException(404, "Kontakt nicht gefunden.")
+        if old["payload"].get("trashed") or body.trashed:
+            raise HTTPException(409,"Diesen Kontakt zuerst wiederherstellen.")
         row = db.execute(
             "UPDATE inbox_contacts SET payload=%s,revision=revision+1,updated=now() WHERE id=%s AND revision=%s RETURNING *",
             (Jsonb(body.model_dump(mode="json", exclude={"id", "revision"})), identity, body.revision),
@@ -249,15 +264,30 @@ def edit_contact(identity: UUID, body: Contact, user=Depends(current_user)):
         return contact_record(row)
 
 
+class ContactRevision(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision:int=Field(ge=1)
+
+
+def archive_contact(identity,revision,user,trashed):
+    with connection(user['id']) as db:
+        private_lock(db,user)
+        old=db.execute('SELECT * FROM inbox_contacts WHERE id=%s FOR UPDATE',(identity,)).fetchone()
+        if not old:raise HTTPException(404,'Kontakt nicht gefunden.')
+        if old['revision']!=revision:raise HTTPException(409,'Kontakt inzwischen geändert. Bitte neu laden.')
+        if bool(old['payload'].get('trashed'))==trashed:return contact_record(old)
+        row=db.execute("UPDATE inbox_contacts SET payload=jsonb_set(payload,'{trashed}',%s),revision=revision+1,updated=now() WHERE id=%s RETURNING *",(Jsonb(trashed),identity)).fetchone()
+        return contact_record(row)
+
+
 @router.delete("/contacts/{identity}")
-def delete_contact(identity: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
-    with connection(user["id"]) as db:
-        private_lock(db, user)
-        if not db.execute(
-            "DELETE FROM inbox_contacts WHERE id=%s AND revision=%s RETURNING id", (identity, revision)
-        ).fetchone():
-            raise HTTPException(409, "Kontakt inzwischen geändert. Bitte neu laden.")
-    return {"ok": True}
+def delete_contact(identity:UUID,revision:int=Query(ge=1),user=Depends(current_user)):
+    return archive_contact(identity,revision,user,True)
+
+
+@router.post("/contacts/{identity}/restore")
+def restore_contact(identity:UUID,body:ContactRevision,user=Depends(current_user)):
+    return archive_contact(identity,body.revision,user,False)
 
 
 @router.get("/preferences")

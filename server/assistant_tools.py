@@ -17,6 +17,7 @@ from .vault_http import STEP_SCHEMA
 from .document_export import ExportPlan
 from .mail_search import MailSearch
 from .inbox_messages import OrganizationEdit
+from .inbox_organization import Contact
 from .calendar_search import Search as CalendarSearch, Availability as CalendarAvailability
 from .calendar_recurrence import Recurrence as CalendarRecurrence
 from .calendar_shared import EventChange as CalendarChange
@@ -1008,6 +1009,28 @@ def lumen_inbox_thread(task, user, call_id, message_id: UUID):
     """Read the bounded RFC5322-linked conversation directory for a discovered private mail reference, including sent replies. Use lumen_inbox_read for each actual body. Respect coverage/truncated; never join unrelated mail by subject."""
     from .inbox_messages import thread
     return thread(message_id, user)
+
+
+@tool("inbox", private=True)
+def lumen_inbox_contacts(task,user,call_id,search: Query="",after:UUID|None=None,favorite:bool=False,trash:bool=False):
+    """Search the user's private address book. Follow next with after. Trash is only for explicitly finding/restoring removed contacts. Returns exact IDs/revisions. Provider contacts and correspondence can be found with lumen_inbox_recipients. Never invent contact details."""
+    from .inbox_organization import contacts
+    return contacts(search,after,user,favorite,trash)
+
+
+@tool("inbox",private=True,writes=True)
+def lumen_inbox_contact_save(task,user,call_id,contact:Contact):
+    """Create or update a personal Lumen contact when the user asks. For a new contact use a fresh UUID and revision 0; retry with the same ID. Read the exact existing record/revision first for edits and preserve unchanged fields. Never infer consent from contact notes or write to Google. This does not send a message."""
+    from .inbox_organization import create_contact,edit_contact
+    row=edit_contact(contact.id,contact,user) if contact.revision else create_contact(contact,user)
+    return {**row,'url':'/?app=inbox&contact='+str(row['id'])}
+
+
+@tool("inbox",private=True,writes=True)
+def lumen_inbox_contact_archive(task,user,call_id,contact_id:UUID,revision:Annotated[int,Field(ge=1)],trash:bool=True):
+    """Move an explicitly selected contact to the recoverable Lumen trash, or restore it with trash=false, only when requested. Read its current revision first. Never permanently deletes a contact or changes provider contacts."""
+    from .inbox_organization import archive_contact
+    return archive_contact(contact_id,revision,user,trash)
 
 
 @tool("inbox", private=True)

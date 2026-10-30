@@ -58,6 +58,7 @@ let liveRevision=1;
 if(params.has('live')){let arrival=null;const button=document.createElement('button');button.textContent='Neue Testmail empfangen';button.style.cssText='position:fixed;bottom:8px;right:8px;z-index:10000';button.onclick=()=>{if(arrival){arrival.unread=false;arrival.reference_revision++;button.textContent='Testmail ist gelesen';button.disabled=true;return;}const uid=Math.max(...messages.map(m=>m.uid))+1;arrival={...message,reference_id:crypto.randomUUID(),uid,subject:'Neue Testnachricht G05',body:'Diese Nachricht traf während des Schreibens ein.',message_id:'<arrival-'+uid+'@example.test>',references:'',in_reply_to:'',unread:true,sent:new Date().toISOString()};messages.push(arrival);liveRevision++;button.textContent='Testmail als gelesen markieren';};document.body.append(button);}
 let sessionRecovered=false;
 if(params.has('deny-sync')){const reconnect=document.createElement('button');reconnect.textContent='Testsitzung erneuern';reconnect.style.cssText='position:fixed;bottom:8px;right:8px;z-index:10000';reconnect.onclick=()=>{sessionRecovered=true;reconnect.disabled=true;};document.body.append(reconnect);}
+const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'+41 31 555 01 02',note:'Rückfrage zum Angebot.\n\nDen Termin gemeinsam abstimmen.',favorite:false,trashed:false}];
 const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
@@ -121,7 +122,17 @@ window.fetch=async(url,options={})=>{
   if(body.revision!==draft.revision){if(body.revision+1===draft.revision&&body.body===draft.body&&body.subject===draft.subject)return response(draft);return new Response(JSON.stringify({detail:'Entwurf inzwischen geändert.'}),{status:409});}
   const value={...draft,...canonical(body),revision:draft.revision+1,state:'pending',expires:'2099-01-01T00:00:00Z'};drafts.set(key,value);if(params.has('lost')&&!lost){lost=true;throw Error('Simulierte verlorene Speicherantwort');}return response(value);
  }
- if(path==='/api/inbox/contacts')return response({items:[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'',note:'',favorite:false}],next:null});
+ if(path==='/api/inbox/contacts'){
+  if(method==='POST'){const row={...body,revision:1,trashed:false};contacts.push(row);return response(row);}
+  const q=new URL(url,location.origin).searchParams;return response({items:contacts.filter(c=>c.trashed===(q.get('trash')==='true')&&(!(q.get('favorite')==='true')||c.favorite)&&(c.name+' '+c.email+' '+c.organization).toLowerCase().includes((q.get('search')||'').toLowerCase())).sort((a,b)=>a.name.localeCompare(b.name)),next:null});
+ }
+ if(path.startsWith('/api/inbox/contacts/')){
+  const row=contacts.find(c=>path.split('/')[4]===c.id);if(!row)throw Error('Unknown contact');
+  if(method==='GET')return response(row);
+  const revision=method==='DELETE'?Number(new URL(url,location.origin).searchParams.get('revision')):body.revision;
+  if(revision!==row.revision)return new Response(JSON.stringify({detail:'Kontakt inzwischen geändert.'}),{status:409});
+  if(method==='DELETE'||path.endsWith('/restore'))Object.assign(row,{trashed:method==='DELETE',revision:row.revision+1});else Object.assign(row,body,{revision:row.revision+1});return response(row);
+ }
  if(path==='/api/inbox/rules')return response({items:[],next:null});
  if(path==='/api/inbox/tasks')return response({items:[],next:null});
  if(path==='/api/calendar/local'||path==='/api/calendar/proposals'||path==='/api/calendar/accounts'||path==='/api/inbox/targets')return response([]);
