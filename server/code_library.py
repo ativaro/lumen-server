@@ -161,13 +161,16 @@ def check_task_entry(db, identity):
 def listing(query: str = Query(default='', max_length=200), kind: str = '', project_id: str | None = None,
             favorite: bool = False, archived: bool = False, attention: bool = False,
             sort: Literal['recent', 'name', 'kind'] = 'recent', offset: int = Query(default=0, ge=0),
-            editor: Literal['', 'routine', 'automation'] = '', trigger: Literal['', 'message'] = '',
+            editor: Literal['', 'routine', 'automation'] = '', trigger: str = '',
             user=Depends(current_user)):
     if kind and kind not in ('app', 'tool', 'automation', 'code'): raise HTTPException(422, 'Unbekannte Eintragsart.')
     conditions = ['e.archived=%s']; args = [archived]
     if kind: conditions.append('e.kind=%s'); args.append(kind)
     if trigger:
-        conditions.append("e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind'=%s ELSE false END"); args.append(trigger)
+        if len(trigger)>150:raise HTTPException(422,'Zu viele Auslöserfilter.')
+        chosen=trigger.split(',')
+        if len(set(chosen))!=len(chosen) or any(k not in ('message','calendar','note','file','folder','project','clock','service') for k in chosen):raise HTTPException(422,'Unbekannter Auslöser.')
+        conditions.append("e.kind='automation' AND CASE WHEN (nullif(e.definition->>'flow','')::jsonb)->>'version'='3' THEN (((e.definition->>'flow')::jsonb->'nodes'->0->>'config')::jsonb)->'trigger'->>'kind'=ANY(%s) ELSE false END"); args.append(chosen)
     if editor:
         if kind not in ('', 'automation'):raise HTTPException(422, 'Dieser Editor gehört zu Abläufen.')
         conditions.append('('+ROUTINE+')' if editor=='routine' else "(e.kind='automation' AND NOT ("+ROUTINE+'))')

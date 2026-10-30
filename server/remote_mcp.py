@@ -258,6 +258,8 @@ def context_allowed(cfg, user):
 
 
 def authority(db, task):
+    from .code_block_agents import policy
+    if policy(db,task):raise HTTPException(403,'Dieser Ablauf hat nur Zugriff auf die ausgewählten Lumen-Inhalte, nicht auf externe Dienstwerkzeuge.')
     from .service_tasks import guard
     if not eligible(task) or not task.get("id") or task.get("generation") is None:
         raise HTTPException(403, "Remote-MCP-Verbindungen sind für diesen Auftrag nicht freigegeben.")

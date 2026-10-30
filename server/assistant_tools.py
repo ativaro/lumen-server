@@ -120,6 +120,10 @@ def principal(task):
 
 
 def permitted(task, spec, user):
+    from .code_block_agents import policy,permit
+    if '_automation_policy' not in user:
+        with connection(task['actor_id']) as db:user['_automation_policy']=policy(db,task)
+    permit(user['_automation_policy'],spec['fn'].__name__,spec)
     if task.get('routine_id') and not task.get('tools_enabled') and spec['fn'].__name__ != 'lumen_wait':
         raise HTTPException(403, 'Diese Routine erhält nur ausdrücklich delegierte Dienstwerkzeuge.')
     from .code_native_tools import NAMES as CODE_TOOLS, scope as code_scope
@@ -1055,10 +1059,10 @@ def lumen_inbox_organize(task, user, call_id, message_id: UUID, changes: Organiz
 
 
 @tool("inbox", private=True, writes=True)
-def lumen_inbox_rule_prepare(task, user, call_id, name: Title, plan: dict):
-    """Create a PAUSED mail-triggered Code automation, visible as the same rule in Inbox. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
+def lumen_inbox_rule_prepare(task, user, call_id, name: Title, plan: dict, policy:Literal['','read','inbox_tasks']=''):
+    """Create a PAUSED mail- or calendar-triggered Code automation, visible as the same rule in Inbox. policy read limits model tools to reading Lumen content; inbox_tasks additionally permits personal Inbox task creation. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
     from .inbox_rules import create, Rule
-    return create(Rule(id=call_id,name=name,plan=plan),user)
+    return create(Rule(id=call_id,name=name,plan=plan,policy=policy),user)
 
 
 @tool("inbox", private=True)
@@ -1656,3 +1660,28 @@ def lumen_code_result(task, user, call_id, kind: Literal['note','task','app'], t
     if kind != 'app' or path != '.':
         relative(path)
     return dict(status='review_required', kind=kind, title=title, path=path, result_id=str(call_id))
+
+
+@tool('inbox',private=True,writes=True)
+def lumen_inbox_task_create(task,user,call_id,title:Annotated[str,Field(min_length=1,max_length=300)],
+                            body:Annotated[str,Field(max_length=12000)]='',due:str|None=None,source_id:UUID|None=None):
+    """Create a requested personal Inbox to-do, not an execution job. In a delegated automation only its saved permission applies. Preserve actual source_id when a mail reference is known. Discover existing tasks first to avoid duplicates; infer no unsupported deadline. Does not run code, send messages or mark the task done. Retries of this tool call keep the same operation identity."""
+    from .inbox import InboxTaskCreate,create_inbox_task
+    row=create_inbox_task(InboxTaskCreate(operation_id=call_id,title=title,body=body,due=due,source_id=source_id),user)
+    return {**row,'url':'/?app=inbox&area=tasks'}
+
+
+@tool('inbox',private=True)
+def lumen_inbox_rule_templates(task,user,call_id,identity:str='',mode:Literal['suggest','tasks']='suggest'):
+    """Discover editable Mail-to-task and meeting-preparation plans with explicit read/tasks policies. An optional identity returns a v3 plan without personal bindings; select actual sources with Code event tools before saving. Does not create, activate or execute anything."""
+    from .inbox_rules import templates
+    return templates(identity,mode,user)
+
+
+@tool('inbox',private=True)
+def lumen_inbox_rule_sources(task,user,call_id,category:Literal['message','calendar'],account_id:UUID|None=None,
+                             calendar_id:UUID|None=None,mailbox:Query='',calendar:Query=''):
+    """Discover real sources for Inbox automations. For message: no account gives connections, account gives folders, account+mailbox gives actual samples. For calendar: no calendar_id gives native and connected calendars, a chosen calendar_id gives actual occurrence samples and complete source configs. Keep IDs opaque; never invent them. Does not activate or modify anything."""
+    from .code_event_api import event_sources
+    return event_sources(category,account_id=account_id,folder_id=None,project_id=None,calendar_id=calendar_id,
+        unified=category=='calendar',mailbox=mailbox,calendar=calendar,user=user)

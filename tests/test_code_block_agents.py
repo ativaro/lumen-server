@@ -48,3 +48,21 @@ def test_saved_tool_is_bound_to_exact_revision():
     assert edited.status_code==200
     response=owner.post('/api/code-library/'+item['id']+'/block-runs',json=dict(revision=1,testing=True,idempotency_key='stale-tool'))
     assert response.status_code==409
+
+
+def test_agent_policy_limits_catalog_and_direct_calls(monkeypatch):
+    owner,user=account()
+    for policy in ('read','inbox_tasks'):
+        value=plan({'kind':'text','text':'Only this scope'},node('agent','Prepare my day.'))
+        response=owner.post('/api/code-library',json=dict(kind='automation',title='Scoped agent',definition={'flow':json.dumps(value),'assistant_policy':policy}))
+        assert response.status_code==200,response.text
+        item=response.json();url,run,_=start(owner,item);run=advance(owner,url,run);run=advance(owner,url,run)
+        with connection(user['id']) as db:task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(run['value']['steps'][1]['task_id']),)).fetchone()
+        names={v['name'] for v in assistant_tools.catalogue(task)}
+        assert 'lumen_inbox_contacts' in names
+        assert 'lumen_web_read' not in names and 'lumen_notes_propose_edit' not in names
+        assert ('lumen_inbox_task_create' in names)==(policy=='inbox_tasks')
+        with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_web_read',{'url':'https://example.com'},UUID(int=6))
+        with pytest.raises(HTTPException):assistant_tools.invoke(task,'lumen_inbox_contact_save',{},UUID(int=7))
+        from server.remote_mcp import authority
+        with connection(user['id']) as db,pytest.raises(HTTPException):authority(db,task)

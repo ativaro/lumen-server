@@ -3,6 +3,8 @@ import hashlib
 import json
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
+from zoneinfo import ZoneInfo,ZoneInfoNotFoundError
+from .db import connection
 
 from fastapi import HTTPException
 
@@ -25,13 +27,13 @@ def validate(trigger, source_kind):
     kind = trigger['kind']
     allowed = {
         'message': {'kind', 'account_id', 'mailbox', 'sender', 'sample'},
-        'calendar': {'kind', 'account_id', 'calendar', 'event', 'minutes', 'sample'},
+        'calendar': {'kind', 'account_id', 'calendar', 'calendar_id', 'timezone', 'event', 'minutes', 'sample'},
         'note': {'kind', 'event', 'project_id'},
         'service': {'kind', 'service_id', 'revision', 'event', 'sample_id'},
     }[kind]
     if set(trigger) - allowed or source_kind != {'note': 'file', 'service': 'text'}.get(kind, kind):
         raise ValueError('Auslöser und gewählte Quelle passen nicht zusammen.')
-    for key in ('account_id', 'service_id', 'project_id', 'sample_id'):
+    for key in ('account_id', 'calendar_id', 'service_id', 'project_id', 'sample_id'):
         if trigger.get(key):
             if not isinstance(trigger[key], str):raise ValueError('Ungültige Ereignisquelle.')
             UUID(trigger[key])
@@ -41,6 +43,11 @@ def validate(trigger, source_kind):
     if kind == 'note' and trigger.get('event', 'changed') not in ('created', 'changed'):
         raise ValueError('Notiz erstellt oder geändert wählen.')
     if kind == 'calendar':
+        if trigger.get('calendar_id') and (trigger.get('account_id') or trigger.get('calendar')):
+            raise ValueError('Nur eine Kalenderquelle auswählen.')
+        if 'timezone' in trigger:
+            try:ZoneInfo(trigger['timezone'])
+            except (TypeError,ValueError,ZoneInfoNotFoundError):raise ValueError('Ungültige Kalenderzeitzone.') from None
         if trigger.get('event', 'upcoming') not in ('created', 'changed', 'upcoming'):
             raise ValueError('Terminereignis auswählen.')
         if type(trigger.get('minutes', 30)) is not int or not 0 <= trigger.get('minutes', 30) <= 10080:
@@ -68,6 +75,9 @@ def checked(db, source, user):
             raise HTTPException(422, 'Mailverbindung, Postfach und tatsächliches Beispiel auswählen.')
         row = owned(db, UUID(chosen['account_id']), user)
         target(row['imap_target'], 'imap')
+    elif kind == 'calendar' and chosen.get('calendar_id'):
+        if not chosen.get('sample'):raise HTTPException(422,'Kalender und tatsächliches Beispiel auswählen.')
+        calendar_rows(chosen,user,datetime.now(timezone.utc))
     elif kind == 'calendar':
         from .calendar import owned
         from .inbox import target
@@ -136,12 +146,27 @@ def mail_data(row):
     return dict(message_id=str(row.get('reference_id','')), text=row.get('body', ''), sender=row['sender'], subject=row['subject'], recipient=row.get('to',''), attachment_names='\n'.join(a['name'] for a in row.get('attachments',[])), has_attachment=bool(row.get('attachments')))
 
 
+def calendar_rows(trigger,user,now):
+    from .calendar_external import read_view
+    start=now.date()-timedelta(days=1);end=start+timedelta(days=90)
+    rows=[];after=None
+    with connection(user['id']) as db:
+        while True:
+            page=read_view(db,UUID(trigger['calendar_id']),start,end,after,user,trigger.get('timezone','UTC'),fresh=True)
+            for value in page['items']:
+                external=value.get('external') or {}
+                rows.append(dict(value,uid=str(value['id']),path=external.get('path') or str(value['id']),etag=external.get('etag') or str(value['revision'])))
+            if len(rows)>1000:raise HTTPException(413,'Mehr als 1000 Termine im Beobachtungszeitraum. Kalender eingrenzen.')
+            if not page.get('next'):return rows
+            after=UUID(str(page['next']))
+
+
 def calendar(trigger, user, sample=False, previous=None, now=None):
     from .calendar import events
     now = now or datetime.now(timezone.utc)
     start = now.date() - timedelta(days=1)
     end = start + timedelta(days=90)
-    rows = events(UUID(trigger['account_id']), start, end, trigger['calendar'], user)
+    rows = calendar_rows(trigger,user,now) if trigger.get('calendar_id') else events(UUID(trigger['account_id']), start, end, trigger['calendar'], user)
     known = (previous or {}).get('known', {})
     mode = trigger.get('event', 'upcoming')
     def identity(row):
@@ -162,7 +187,7 @@ def calendar(trigger, user, sample=False, previous=None, now=None):
     for row in rows:
         key = identity(row); observed_fingerprint = current[key]
         if mode == 'upcoming':
-            when = datetime.fromisoformat(row['start']) if len(row['start']) > 10 else datetime.combine(date.fromisoformat(row['start']), datetime.min.time(), timezone.utc)
+            when = datetime.fromisoformat(row['start']) if len(row['start']) > 10 else datetime.combine(date.fromisoformat(row['start']), datetime.min.time(), ZoneInfo(trigger.get('timezone','UTC')))
             if when.tzinfo is None:raise HTTPException(422, 'Der Termin braucht eine Zeitzone.')
             due=when-timedelta(minutes=trigger.get('minutes',30))
             last=datetime.fromisoformat(previous.get('checked_at',now.isoformat()))
@@ -178,7 +203,7 @@ def calendar(trigger, user, sample=False, previous=None, now=None):
 
 
 def calendar_data(row):
-    return dict(text=row['title'] + '\n' + row.get('description', ''), subject=row['title'])
+    return dict(text=row['title'] + '\n' + row.get('description', ''), subject=row['title'],start=row['start'],end=row['end'],location=row.get('location',''),attendees=row.get('attendees',[]),calendar_id=str(row.get('calendar_id','')),event_id=str(row.get('id','')))
 
 
 def snapshot(db, source, user):

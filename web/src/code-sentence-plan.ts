@@ -28,7 +28,7 @@ export function sourceWithKind(value:Record<string,any>,kind:string):Record<stri
  return next;
 }
 export function sourceWithTrigger(value:Record<string,any>,trigger:Record<string,any>|null):Record<string,any>{
- const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project','message'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
+ const next=trigger?.kind==='folder'?{kind:'file',ref:null}:trigger&&['file','project','message','calendar'].includes(trigger.kind)?sourceWithKind(value,trigger.kind):value.blocks?{kind:'text',text:''}:{...value};
  if(value.blocks)next.blocks=structuredClone(value.blocks);
  if(trigger)next.trigger=structuredClone(trigger);else delete next.trigger;
  return next;
@@ -69,6 +69,9 @@ function source(v:any){
    if('timezone' in t){if(typeof t.timezone!=='string'||!t.timezone||t.timezone.length>80||/[\x00-\x1f\x7f-\x9f]/.test(t.timezone)||/^[+-]/.test(t.timezone))throw Error('Ungültige Zeitzone.');try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
   }else if(t.kind==='message'){
    if(v.kind!=='message'||Object.keys(t).some(k=>!['kind','account_id','mailbox','sender','sample'].includes(k))||t.account_id&&!uuid(t.account_id)||['mailbox','sender'].some(k=>k in t&&(typeof t[k]!=='string'||t[k].length>2000||/[\x00-\x1f]/.test(t[k])))||t.sample&&(!exact(t.sample,['uid','validity'])||!Number.isInteger(t.sample.uid)||t.sample.uid<1||!/^[0-9]+$/.test(t.sample.validity)))throw Error('Eine gültige Mailquelle auswählen.');
+  }else if(t.kind==='calendar'){
+   if(v.kind!=='calendar'||Object.keys(t).some(k=>!['kind','calendar_id','account_id','calendar','timezone','event','minutes','sample'].includes(k))||t.calendar_id&&!uuid(t.calendar_id)||t.account_id&&!uuid(t.account_id)||t.calendar_id&&(t.account_id||t.calendar)||!['upcoming','created','changed'].includes(t.event||'upcoming')||!Number.isInteger(t.minutes??30)||(t.minutes??30)<0||(t.minutes??30)>10080||t.sample&&(!exact(t.sample,['uid','start'])||typeof t.sample.uid!=='string'||typeof t.sample.start!=='string'))throw Error('Eine gültige Kalenderquelle auswählen.');
+   if(t.timezone){try{new Intl.DateTimeFormat('en',{timeZone:t.timezone});}catch{throw Error('Ungültige Zeitzone.');}}
   }else if(t.kind==='folder'){
    if(!exact(t,['kind','folder_id','revision'])||v.kind!=='file'||typeof t.folder_id!=='string'||!Number.isInteger(t.revision)||t.revision<0||(t.folder_id?!uuid(t.folder_id)||t.revision<1:t.revision!==0)||v.ref&&v.ref.kind!=='file')throw Error('Einen Drive-Ordner mit seiner Fassung auswählen.');
   }else if(!['file','project'].includes(t.kind)||!exact(t,['kind'])||v.kind!==t.kind||t.kind==='file'&&v.ref&&v.ref.kind!=='file')throw Error('Auslöser und Eingabequelle passen nicht zusammen.');

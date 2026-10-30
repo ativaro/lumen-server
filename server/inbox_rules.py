@@ -1,6 +1,7 @@
 """Inbox is a view of the same mail-triggered Code automations."""
 import json
 from uuid import UUID
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .db import connection
@@ -56,13 +57,14 @@ class Rule(BaseModel):
     id: UUID
     name: str = Field(min_length=1,max_length=160)
     plan: dict
+    policy: Literal['','read','inbox_tasks']=''
 
     @model_validator(mode='after')
     def checked(self):
         self.plan = parse(self.plan)
         source = json.loads(self.plan['nodes'][0]['config'])
-        if self.plan['version'] != 3 or source.get('kind') != 'message' or source.get('trigger',{}).get('kind') != 'message':
-            raise ValueError('Eine Inbox-Regel beginnt mit einer neuen Mail.')
+        if self.plan['version'] != 3 or source.get('kind') not in ('message','calendar') or source.get('trigger',{}).get('kind') != source.get('kind'):
+            raise ValueError('Eine Inbox-Regel beginnt mit einer Mail oder einem Termin.')
         return self
 
 
@@ -72,7 +74,7 @@ def rules(offset: int = Query(0,ge=0), archived: bool = False, user=Depends(curr
     with connection(user['id']) as db:
         principal=code_actor(db,user)
         return listing(query='',kind='automation',project_id=None,favorite=False,archived=archived,
-                   attention=False,sort='recent',offset=offset,editor='',trigger='message',user=principal)
+                   attention=False,sort='recent',offset=offset,editor='',trigger='message,calendar',user=principal)
 
 
 @router.get('/rules/{identity}')
@@ -83,7 +85,7 @@ def rule(identity: UUID, user=Depends(current_user)):
         item = details(identity,principal)
     try:
         source = json.loads(parse(item['definition']['flow'])['nodes'][0]['config'])
-        assert item['kind']=='automation' and source.get('trigger',{}).get('kind')=='message'
+        assert item['kind']=='automation' and source.get('trigger',{}).get('kind') in ('message','calendar')
     except (KeyError,ValueError,AssertionError):
         raise HTTPException(404,'Diese Automation ist keine Inbox-Regel.') from None
     return item
@@ -94,7 +96,7 @@ def create(body: Rule, user=Depends(current_user)):
     from .db import connection
     with connection(user['id']) as db:
         principal=code_actor(db,user)
-        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan)}),principal,body.id)
+        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}),principal,body.id)
 
 
 class TaskAutomation(BaseModel):
@@ -129,3 +131,10 @@ def task_automation(identity: UUID, body: TaskAutomation, user=Depends(current_u
         return create_entry(Entry(kind='automation', title=body.name,
             description=f"Erstellt aus Inbox-Aufgabe „{task['title']}“ (Fassung {task['revision']}).",
             definition={'flow': json.dumps(body.plan)}), principal, body.id)
+
+
+@router.get('/rule-templates')
+def templates(identity:str='',mode:Literal['suggest','tasks']='suggest',user=Depends(current_user)):
+    from .inbox_automation_templates import CATALOG,template
+    with connection(user['id']) as db:code_actor(db,user)
+    return template(identity,mode) if identity else CATALOG

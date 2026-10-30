@@ -6,7 +6,7 @@ from uuid import UUID
 KINDS = ('app', 'tool', 'automation', 'code')
 LIMITS = {'prompt': 20000, 'workflow_id': 80,
           'routine_id': 80, 'source_task': 80, 'draft_prompt':20000, 'flow':30000, 'tool_spec':20000, 'editor':20,
-          'code_entry':36, 'code_revision':10, 'code_sha256':64, 'runtime':6}
+          'assistant_policy':20, 'code_entry':36, 'code_revision':10, 'code_sha256':64, 'runtime':6}
 TEMPLATE_FORMAT = 'lumen-tool/1'
 
 
@@ -39,6 +39,8 @@ def definition(kind, title, description='', value=None):
         prompt=instructions(spec(value['tool_spec']))
         if len(prompt)>20000:raise ValueError('Werkzeugregeln sind zu lang.')
         value={**value,'prompt':prompt}
+    if 'assistant_policy' in value and (kind!='automation' or value['assistant_policy'] not in ('read','inbox_tasks') or not value.get('flow')):
+        raise ValueError('Ungültige Berechtigung für den Lumen-Schritt.')
     if value.get('flow'):
         if __package__:
             from .code_flow import parse
@@ -46,6 +48,8 @@ def definition(kind, title, description='', value=None):
             from code_flow import parse
         if kind!='automation':raise ValueError('Abläufe gehören zu einer Automation.')
         plan=parse(value['flow'])
+        if value.get('assistant_policy') and any(n['kind'] in ('save_file','save_note','create_task','project_note','mail_action') for n in plan.get('nodes',[])):
+            raise ValueError('Diese Berechtigung erlaubt nur Lumen-Vorschläge oder persönliche Inbox-Aufgaben; andere Schreibaktionen entfernen.')
         if value.get('editor')=='routine' and (plan.get('version')!=3 or any(n['kind'] in ('choose','condition','for_each') for n in plan['nodes'])):
             raise ValueError('Eine Routine verwendet feste Schritte. Für Bedingungen und Verzweigungen Automation wählen.')
     if 'editor' in value and (value['editor']!='routine' or kind!='automation' or not value.get('flow')):

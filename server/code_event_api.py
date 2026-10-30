@@ -60,6 +60,9 @@ def catalog(user=Depends(current_user)):
         rows=[]
         for category,title,kinds,area in CATEGORIES:
             sources=selections(db,category,principal)
+            if category=='calendar' and permitted(principal,'inbox'):
+                from .calendar_external import overview
+                sources=[row for row in overview(user=principal) if not row['archived'] and row['role']!='invited']
             if category=='service':
                 for source in sources:
                     ready=db.execute('''SELECT 1 FROM code_service_inputs i JOIN code_service_events e
@@ -75,12 +78,21 @@ def catalog(user=Depends(current_user)):
 @router.get('/event-sources')
 def event_sources(category:Literal['file','note','project','message','calendar','service'],
                   account_id:UUID|None=None,folder_id:UUID|None=None,project_id:UUID|None=None,
+                  calendar_id:UUID|None=None,unified:bool=False,
                   mailbox:str=Query('',max_length=2000),calendar:str=Query('',max_length=2000),
                   user=Depends(current_user)):
     with connection(user['id']) as db, request(db,user) as principal:
         allowed=selections(db,category,principal)
         if not permitted(principal,next(v[3] for v in CATEGORIES if v[0]==category)):
             raise HTTPException(403,'Dieser Ereignisbereich ist für das Gerät nicht freigegeben.')
+        if category=='calendar' and (unified or calendar_id):
+            from .calendar_external import overview
+            from .code_event_sources import calendar_rows
+            choices=[row for row in overview(user=principal) if not row['archived'] and row['role']!='invited']
+            if not calendar_id:return dict(step='calendar',items=[dict(id=row['id'],title=row['title']) for row in choices])
+            if not any(row['id']==calendar_id for row in choices):raise HTTPException(404,'Kalender nicht verfügbar.')
+            values=calendar_rows({'calendar_id':str(calendar_id)},principal,datetime.now(timezone.utc))
+            return dict(step='sample',items=[dict(id=v['uid']+':'+v['start'],title=v['title'],config=dict(kind='calendar',text='',trigger=dict(kind='calendar',calendar_id=str(calendar_id),timezone='UTC',event='upcoming',minutes=30,sample=dict(uid=v['uid'],start=v['start'])))) for v in values])
         if category in ('file','note','project'):
             items=[];folders=[]
             if category=='file':
