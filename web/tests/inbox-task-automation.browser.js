@@ -7,6 +7,14 @@ async tab=>{
  await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();
  await button('Automatisieren').click();
  await page.getByRole('heading',{name:'Aufgabe automatisieren',exact:true}).waitFor({state:'visible'});
+ assert(!(await page.getByRole('button',{name:'Auf Knopfdruck',exact:true}).count()),'No manual default');
+ await button('Automatischen Auslöser wählen').click();
+ const triggers=await page.getByRole('combobox',{name:'Auslöser',exact:true}).innerText();
+ assert(!triggers.includes('Auf Knopfdruck'),'Only automatic triggers offered');
+ await page.getByRole('combobox',{name:'Auslöser',exact:true}).selectOption('clock');
+ assert(!(await page.getByRole('combobox',{name:'Wiederholung',exact:true}).innerText()).includes('Manuell'),'No manual clock escape');
+ await page.getByRole('combobox',{name:'Wiederholung',exact:true}).selectOption('daily');
+ await button('Übernehmen').click();
  await button('Aktion ergänzen').click();
  await button('Mich informieren Ergebnis in den Lumen-Benachrichtigungen zeigen.').click();
  await button('Übernehmen').click();
@@ -22,6 +30,7 @@ async tab=>{
  assert(await page.getByRole('link',{name:'In Code & Automation öffnen',exact:true}).getAttribute('href')===link,'Existing automation retains identity');
  const log=await page.evaluate(()=>JSON.parse(document.getElementById('fixture-log').textContent));
  const saved=log.find(row=>row.path.endsWith('/automation')&&row.method==='POST');
+ assert(JSON.parse(saved.body.plan.nodes[0].config).trigger.clock.kind==='daily','Daily automatic trigger saved');
  assert(saved.body.plan.nodes[0].config.includes('Prüfe die offenen Punkte.'),'Task text included in saved source');
  assert(!log.some(row=>row.path.includes('/block-runs')&&row.method==='POST'),'Save does not execute');
  assert(!log.some(row=>row.path.includes('/inbox/tasks/')&&row.method==='PATCH'),'Task untouched');
@@ -29,5 +38,5 @@ async tab=>{
  await button('Aufgaben').click();await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();await button('Automatisieren').click();
  await page.getByRole('alert').filter({hasText:'Deine Aufgabe bleibt vollständig erhalten.'}).waitFor({state:'visible'});
  assert((await page.getByRole('alert').innerText()).includes('Kürze den Text'),'Long source is explicit, never silently truncated');
- return {long_source_guard:true,creation:true,review:true,same_code_entry:true,task_unchanged:true,link};
+ return {automatic_trigger_required:true,long_source_guard:true,creation:true,review:true,same_code_entry:true,task_unchanged:true,link};
 }

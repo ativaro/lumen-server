@@ -148,6 +148,7 @@ window.fetch=async(url,options={})=>{
  if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/content$/))return response({body:todos.find(t=>path.includes(t.id)).body});
  if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/automation$/)){const entry={id:body.id,revision:1,title:body.name,description:'Aus der Aufgabe',kind:'automation',definition:{flow:JSON.stringify(body.plan)},manual_blocks:true,archived:false,favorite:false,project_id:null};automations.set(entry.id,entry);return response(entry);}
  if(path==='/api/code-library/content/preview')return response({groups:body.blocks.map(block=>({kind:block.kind,project_id:block.project_id||null,items:[]})),projects:{},since:null,until:new Date().toISOString(),writes:false});
+ if(path==='/api/code-library/clock-preview')return response({next_runs:['2030-11-06T08:00:00Z','2030-11-07T08:00:00Z']});
  if(path==='/api/code-library/capabilities')return nativeFetch('/tests/task-automation-catalog.json');
  if(path==='/api/code-library')return response({items:[...automations.values()],next:null});
  if(path.match(/^\/api\/code-library\/[^/]+\/block-runs$/))return response([]);

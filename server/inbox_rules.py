@@ -112,6 +112,8 @@ class TaskAutomation(BaseModel):
         self.plan = parse(self.plan)
         if self.plan['version'] != 3:
             raise ValueError('Bitte die aktuellen Automationsbausteine verwenden.')
+        if not json.loads(self.plan['nodes'][0]['config']).get('trigger'):
+            raise ValueError('Wähle einen automatischen Auslöser, damit Lumen selbstständig tätig werden kann.')
         return self
 
 
