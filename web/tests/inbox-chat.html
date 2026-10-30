@@ -60,6 +60,8 @@ if(params.has('live')){let arrival=null;const button=document.createElement('but
 let sessionRecovered=false;
 if(params.has('deny-sync')){const reconnect=document.createElement('button');reconnect.textContent='Testsitzung erneuern';reconnect.style.cssText='position:fixed;bottom:8px;right:8px;z-index:10000';reconnect.onclick=()=>{sessionRecovered=true;reconnect.disabled=true;};document.body.append(reconnect);}
 const contacts=[{id,revision:1,name:'Lea Muster',email:'lea@nordlicht.example',organization:'Nordlicht',phone:'+41 31 555 01 02',note:'Rückfrage zum Angebot.\n\nDen Termin gemeinsam abstimmen.',favorite:false,trashed:false}];
+const nativeFetch=window.fetch.bind(window),automations=new Map();
+const todos=params.has('task-automation')?[{id:'b8dd0c5c-407b-4d7a-af38-43cf3169d127',operation_id:'b8dd0c5c-407b-4d7a-af38-43cf3169d128',title:'Unterlagen für Freitag vorbereiten',due:'2026-11-06',body:params.has('long-task')?'Lang 📝\n\n'.repeat(1200):'Prüfe die offenen Punkte.\n\nStelle die nächsten Schritte zusammen.',done:false,trashed:false,state:'ready',revision:1,source_id:null}]:[];
 const requests=[],tasks=[],drafts=new Map();let reads=0,lost=false,syncCalls=0,preferenceReads=0,preferenceConflict=false;
 const canonical=body=>({...body,recipients:body.recipient_text?.to.split(/[,;]/).filter(Boolean)||body.recipients||[],cc:body.recipient_text?.cc.split(/[,;]/).filter(Boolean)||body.cc||[],bcc:body.recipient_text?.bcc.split(/[,;]/).filter(Boolean)||body.bcc||[]});
 const response=value=>new Response(JSON.stringify(value),{status:200,headers:{'Content-Type':'application/json'}});
@@ -142,7 +144,16 @@ window.fetch=async(url,options={})=>{
   if(method==='DELETE'||path.endsWith('/restore'))Object.assign(row,{trashed:method==='DELETE',revision:row.revision+1});else Object.assign(row,body,{revision:row.revision+1});return response(row);
  }
  if(path==='/api/inbox/rules')return response({items:[],next:null});
- if(path==='/api/inbox/tasks')return response({items:[],next:null});
+ if(path==='/api/inbox/tasks')return response({items:todos.map(({body,...row})=>row),next:null});
+ if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/content$/))return response({body:todos.find(t=>path.includes(t.id)).body});
+ if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/automation$/)){const entry={id:body.id,revision:1,title:body.name,description:'Aus der Aufgabe',kind:'automation',definition:{flow:JSON.stringify(body.plan)},manual_blocks:true,archived:false,favorite:false,project_id:null};automations.set(entry.id,entry);return response(entry);}
+ if(path==='/api/code-library/content/preview')return response({groups:body.blocks.map(block=>({kind:block.kind,project_id:block.project_id||null,items:[]})),projects:{},since:null,until:new Date().toISOString(),writes:false});
+ if(path==='/api/code-library/capabilities')return nativeFetch('/tests/task-automation-catalog.json');
+ if(path==='/api/code-library')return response({items:[...automations.values()],next:null});
+ if(path.match(/^\/api\/code-library\/[^/]+\/block-runs$/))return response([]);
+ if(path.match(/^\/api\/code-library\/[^/]+\/block-trigger$/))return response({entry_revision:1,revision:1,enabled:false,test_run_id:null,next_run:null,daily_budget:24,max_parallel:1});
+ if(path.match(/^\/api\/code-library\/[^/]+$/))return response(automations.get(path.split('/').at(-1)));
+
  if(path==='/api/calendar/local'||path==='/api/calendar/proposals'||path==='/api/calendar/accounts'||path==='/api/inbox/targets')return response([]);
  if(path.startsWith('/api/inbox/oauth/'))return response([]);
  throw Error('Nicht vorbereiteter Testaufruf: '+method+' '+path);

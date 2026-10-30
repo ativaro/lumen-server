@@ -89,6 +89,7 @@ ROUTES = {
         "/api/inbox/accounts/{identity}/check",
         "/api/inbox/drafts",
         "/api/inbox/tasks",
+        "/api/inbox/tasks/{identity}/automation",
         "/api/inbox/drafts/{identity}/approve",
         "/api/inbox/drafts/{identity}/decline",
         "/api/inbox/drafts/{identity}/cancel",

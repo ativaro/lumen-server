@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
-import { Archive, AtSign, CalendarDays, Clock, ContactRound, Hourglass, ListFilter, ListTodo, Mail, Plus, RefreshCw, Send, Settings2, ShieldCheck, Star, Trash2 } from "lucide-react";
+import { Archive, AtSign, CalendarDays, Clock, ContactRound, Hourglass, ListFilter, ListTodo, Mail, Plus, RefreshCw, Send, Settings2, ShieldCheck, Star, Trash2, Workflow } from "lucide-react";
 import { CalendarView } from "./calendar";
 import { readAppRoute, type AppRoute } from "./app-routes";
 import { api } from "./api";
@@ -8,6 +8,7 @@ import { Empty } from "./ui";
 import { AppIcon } from "./app-icon";
 import { LumenHalo } from "./lumen-halo";
 import { InboxContacts } from "./inbox-contacts";
+const InboxTaskAutomation=lazy(()=>import("./inbox-task-automation").then(m=>({default:m.InboxTaskAutomation})));
 const InboxRules=lazy(()=>import("./inbox-rules").then(m=>({default:m.InboxRules})));
 import { InboxPreferences } from "./inbox-preferences";
 import { InboxAccounts, type InboxAccount } from "./inbox-accounts";
@@ -129,7 +130,8 @@ function InboxTasks({canCreate,onDirty,onContext,source}:{canCreate:boolean;onDi
   const [editingId,setEditingId]=useState<string|null>(null),[editingRevision,setEditingRevision]=useState(0);
   const [creating,setCreating]=useState(false),[draft,setDraft]=useState(emptyTask),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),pending=useRef(false);
-  const dirty=creating&&!!(draft.title||draft.body||draft.due);
+  const [automating,setAutomating]=useState(false),[automationDirty,setAutomationDirty]=useState(false);
+  const dirty=automationDirty||creating&&!!(draft.title||draft.body||draft.due);
   useEffect(()=>onContext({area:"tasks",resource:selected?.id,title:selected?.title}),[selected?.id,selected?.title,onContext]);
   useEffect(()=>{if(source){setDraft({...emptyTask(),title:source.subject.slice(0,300),body:(source.body||'').slice(0,12000),source_id:source.reference_id});setCreating(true);}},[source?.reference_id]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
@@ -159,8 +161,9 @@ function InboxTasks({canCreate,onDirty,onContext,source}:{canCreate:boolean;onDi
     if(!alive.current)return;
     setSelected(value);setRows(old=>value.trashed===trash?old.map(t=>t.id===value.id?value:t):old.filter(t=>t.id!==value.id));
   }
+  if(automating&&selected)return <Suspense fallback={<p role="status">{tr('Automation wird geladen …')}</p>}><InboxTaskAutomation task={selected} body={body} canCreate={canCreate} onDirty={setAutomationDirty} close={()=>{setAutomating(false);setAutomationDirty(false);}}/></Suspense>;
   return <section aria-label={tr('Persönliche Inbox-Aufgaben')}>
-    <p className="muted">{tr('Deine persönlichen Aufgaben auf diesem Lumen-Server. Du brauchst dafür kein Mailkonto. Lokale Desktop-Aufgaben bleiben auf deinem Gerät.')}</p>
+    <p className="muted">{tr('Deine persönlichen Aufgaben. Bei Bedarf hilft Lumen oder ein Ablauf aus Code & Automation.')}</p>
     <div className="inbox-toolbar">
       <div className="segmented" aria-label={tr('Aufgabenansichten')}>
         <button disabled={busy||creating} aria-pressed={!trash} onClick={()=>void act(()=>load(false))}>{tr('Aufgaben')}</button>
@@ -196,6 +199,7 @@ function InboxTasks({canCreate,onDirty,onContext,source}:{canCreate:boolean;onDi
           {selected.due&&<p>{tr('Fällig am')}: {selected.due}</p>}
           {selected.state==='pending'&&<p>{tr('Die Anlage wurde noch nicht abgeschlossen. Wiederhole den ursprünglichen Speichervorgang mit unveränderten Eingaben. Die Kennung bleibt reserviert.')}</p>}
           {reading?<p role="status">{tr('Aufgabeninhalt wird geladen …')}</p>:bodyError?<p className="error" role="alert">{tr(bodyError)} <button onClick={()=>setReload(v=>v+1)}>{tr('Erneut laden')}</button></p>:selected.state==='ready'&&<div className="inbox-body">{body||tr('Ohne weiteren Inhalt.')}</div>}
+          {selected.state==='ready'&&!selected.trashed&&<section className="li-task-automation-start"><div><h3><Workflow size={17}/>{tr('Mit einer Automation erledigen')}</h3><p className="muted">{tr('Auslöser, Bedingungen und Aktionen mit den Bausteinen aus Lumen Code verbinden.')}</p></div><button disabled={!canCreate||busy||reading||!!bodyError} onClick={()=>setAutomating(true)}>{tr('Automatisieren')}</button></section>}
           <div className="lc-actions">{selected.state==='ready'&&!selected.trashed&&<button disabled={busy||reading||!!bodyError} onClick={()=>{setEditingId(selected.id);setEditingRevision(selected.revision);setDraft({operation_id:crypto.randomUUID(),title:selected.title,body,due:selected.due||'',source_id:selected.source_id});setCreating(true);}}>{tr('Bearbeiten')}</button>}{selected.state==='ready'&&!selected.trashed&&<button disabled={busy} onClick={()=>void act(()=>change({done:!selected.done}))}>{tr(selected.done?'Als offen markieren':'Als erledigt markieren')}</button>}
             <button disabled={busy} onClick={()=>{if(selected.trashed||confirm(tr('Diese Aufgabe in den Papierkorb verschieben? Inhalt und Fälligkeit bleiben erhalten.')))void act(()=>change({trashed:!selected.trashed}));}}>{tr(selected.trashed?'Wiederherstellen':'In den Papierkorb')}</button></div>
           <p className="muted">{tr('Aufgaben im Papierkorb bleiben erhalten und lassen sich wiederherstellen. Wiederherstellen führt nichts aus.')}</p>

@@ -1,0 +1,33 @@
+async tab=>{
+ const page=tab.playwright;
+ await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=tasks&task-automation=1');
+ const assert=(v,m)=>{if(!v)throw Error(m);};
+ const button=name=>page.getByRole('button',{name,exact:true});
+ await button('Aufgaben').click();
+ await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();
+ await button('Automatisieren').click();
+ await page.getByRole('heading',{name:'Aufgabe automatisieren',exact:true}).waitFor({state:'visible'});
+ await button('Aktion ergänzen').click();
+ await button('Mich informieren Ergebnis in den Lumen-Benachrichtigungen zeigen.').click();
+ await button('Übernehmen').click();
+ await button('Weiter zur Prüfung').click();
+ assert((await page.getByRole('list').innerText()).includes('Mich informieren'),'Review includes selected action');
+ await button('Pausiert speichern').click();
+ await page.getByRole('link',{name:'In Code & Automation öffnen',exact:true}).waitFor({state:'visible'});
+ const link=await page.getByRole('link',{name:'In Code & Automation öffnen',exact:true}).getAttribute('href');
+ await button('Zur Aufgabe').click();
+ assert(await button('Als erledigt markieren').isVisible(),'Original task remains open');
+ await button('Automatisieren').click();await button('Vorhandene Automation öffnen').click();
+ await page.getByRole('button').filter({hasText:'Unterlagen für Freitag vorbereiten'}).click();
+ assert(await page.getByRole('link',{name:'In Code & Automation öffnen',exact:true}).getAttribute('href')===link,'Existing automation retains identity');
+ const log=await page.evaluate(()=>JSON.parse(document.getElementById('fixture-log').textContent));
+ const saved=log.find(row=>row.path.endsWith('/automation')&&row.method==='POST');
+ assert(saved.body.plan.nodes[0].config.includes('Prüfe die offenen Punkte.'),'Task text included in saved source');
+ assert(!log.some(row=>row.path.includes('/block-runs')&&row.method==='POST'),'Save does not execute');
+ assert(!log.some(row=>row.path.includes('/inbox/tasks/')&&row.method==='PATCH'),'Task untouched');
+ await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=tasks&task-automation=1&long-task=1');
+ await button('Aufgaben').click();await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();await button('Automatisieren').click();
+ await page.getByRole('alert').filter({hasText:'Deine Aufgabe bleibt vollständig erhalten.'}).waitFor({state:'visible'});
+ assert((await page.getByRole('alert').innerText()).includes('Kürze den Text'),'Long source is explicit, never silently truncated');
+ return {long_source_guard:true,creation:true,review:true,same_code_entry:true,task_unchanged:true,link};
+}

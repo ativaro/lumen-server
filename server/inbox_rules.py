@@ -3,6 +3,7 @@ import json
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from .db import connection
 from .auth import current_user
 from .code_library import Entry, create as create_entry, listing, details
 from .code_blocks import parse
@@ -94,3 +95,35 @@ def create(body: Rule, user=Depends(current_user)):
     with connection(user['id']) as db:
         principal=code_actor(db,user)
         return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan)}),principal,body.id)
+
+
+class TaskAutomation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: UUID
+    revision: int = Field(ge=1)
+    name: str = Field(min_length=1, max_length=160)
+    plan: dict
+
+    @model_validator(mode='after')
+    def checked(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError('Bitte einen Namen für die Automation eingeben.')
+        self.plan = parse(self.plan)
+        if self.plan['version'] != 3:
+            raise ValueError('Bitte die aktuellen Automationsbausteine verwenden.')
+        return self
+
+
+@router.post('/tasks/{identity}/automation')
+def task_automation(identity: UUID, body: TaskAutomation, user=Depends(current_user)):
+    from .inbox import task_lock, task_record
+    with connection(user['id']) as db:
+        task_lock(db, user)
+        task = task_record(db, identity)
+        if task['revision'] != body.revision or task['trashed'] or task['state'] != 'ready':
+            raise HTTPException(409, 'Aufgabe inzwischen geändert oder nicht mehr verfügbar. Bitte neu laden.')
+        principal = code_actor(db, user)
+        return create_entry(Entry(kind='automation', title=body.name,
+            description=f"Erstellt aus Inbox-Aufgabe „{task['title']}“ (Fassung {task['revision']}).",
+            definition={'flow': json.dumps(body.plan)}), principal, body.id)
