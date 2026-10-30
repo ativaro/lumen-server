@@ -11,12 +11,12 @@ router = APIRouter(prefix='/api/inbox')
 
 
 CODE_ROUTES = {
-    'GET': {'/api/code-library','/api/code-library/capabilities','/api/code-library/{identity}',
+    'GET': {'/api/context/sources','/api/code-library','/api/code-library/capabilities','/api/code-library/{identity}',
             '/api/code-library/{identity}/block-runs','/api/code-library/{identity}/block-trigger',
             '/api/code-library/event-catalog','/api/code-library/event-sources',
             '/api/code-library/content/catalog','/api/code-library/block-proposal/{task_id}',
             '/api/code-library/{identity}/block-proposal/{task_id}'},
-    'POST': {'/api/code-library/block-proposal','/api/code-library/{identity}/block-proposal',
+    'POST': {'/api/context/capability','/api/code-library/block-proposal','/api/code-library/{identity}/block-proposal',
              '/api/code-library/{identity}/block-preview','/api/code-library/{identity}/block-runs',
              '/api/code-library/{identity}/block-runs/{run_id}','/api/code-library/content/preview',
              '/api/code-library/clock-preview','/api/code-library/{identity}/event-test'},

@@ -81,6 +81,7 @@ def test_rule_mobile_and_desktop_keep_original_code_grants(monkeypatch,tmp_path)
     assert client.get('/api/inbox/rules/'+identity).status_code==200
     assert client.get('/api/code-library/'+identity).status_code==200
     assert client.get('/api/code-library/capabilities').status_code==200
+    assert client.get('/api/context/sources').status_code==200
     assert client.post('/api/code-library/'+identity+'/runs',json={}).status_code==403
     with connection() as db:db.execute('UPDATE devices SET permissions_revision=permissions_revision+1 WHERE id=%s',(device['id'],))
     assert client.get('/api/code-library/'+identity).status_code==403
