@@ -315,12 +315,14 @@ def save_event(db, identity, body, user, update):
     values = body.model_dump(mode="json", exclude={"id", "revision"})
     if update:
         previous = db.execute(
-            "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s", (body.id, identity)
+            "SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE", (body.id, identity)
         ).fetchone()
         if previous and previous["creator_id"] != user["id"]:
             if body.source_id is not None:
                 raise HTTPException(403, "Die private Originalquelle bleibt beim Ersteller des Termins.")
             values["source_id"] = previous["payload"].get("source_id")
+        if previous and previous['revision']==body.revision+1 and previous['payload']==values:
+            return event_record(previous,user)
         row = db.execute(
             """UPDATE inbox_calendar_events SET payload=%s,starts_at=%s,ends_at=%s,revision=revision+1,updated=now()
                WHERE calendar_id=%s AND id=%s AND revision=%s RETURNING *""",
