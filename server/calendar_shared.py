@@ -345,6 +345,7 @@ def read_events(db, identity, start, end, after, user, window_timezone="UTC"):
     guard(db, identity, user)
     rows = db.execute(
         """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND ((starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('daily','weekly','monthly','yearly'))) OR COALESCE(payload->'_exceptions','{}'::jsonb)<>'{}'::jsonb)
+           AND NOT coalesce((payload->>'_trashed')::boolean,false) AND NOT coalesce((payload->>'_closed')::boolean,false)
            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
         (identity, datetime.combine(end,time(),zone), datetime.combine(start,time(),zone), after, after),
     ).fetchall()
@@ -441,12 +442,50 @@ def edit_event(identity: UUID, event_id: UUID, body: EventBody, user=Depends(cur
 def remove_event(identity: UUID, event_id: UUID, revision: int = Query(ge=1), user=Depends(current_user)):
     with connection(user["id"]) as db:
         guard(db, identity, user, write=True)
-        if not db.execute(
-            "DELETE FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s AND revision=%s RETURNING id",
-            (event_id, identity, revision),
-        ).fetchone():
+        row=db.execute('SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE',(event_id,identity)).fetchone()
+        if row and row['payload'].get('_trashed') and row['payload'].get('_trashed_from')==revision and row['revision']==revision+1:
+            return event_record(row,user)
+        if not row or row['revision']!=revision or row['payload'].get('_trashed'):
             raise HTTPException(409, "Termin inzwischen geändert. Bitte neu laden.")
-    return {"ok": True}
+        row=db.execute('UPDATE inbox_calendar_events SET payload=payload||%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *',(Jsonb({'_trashed':True,'_trashed_from':revision}),event_id)).fetchone()
+        return event_record(row,user)
+
+
+class EventRevision(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    revision:int=Field(ge=1)
+
+
+@router.get('/{identity}/trash')
+def trash(identity:UUID,after:UUID|None=None,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        guard(db,identity,user,write=True)
+        rows=db.execute("""SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND
+            (payload->>'_trashed'='true' OR EXISTS(SELECT 1 FROM jsonb_each(coalesce(payload->'_exceptions','{}'::jsonb)) e WHERE e.value->>'cancelled'='true'))
+            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 21""",(identity,after,after)).fetchall()
+        items=[]
+        for row in rows[:20]:
+            if row['payload'].get('_trashed'):
+                items.append(event_record(row,user))
+            else:
+                for key,value in row['payload'].get('_exceptions',{}).items():
+                    if value.get('cancelled'):
+                        event=value.get('event',{})
+                        items.append(dict(id=row['id'],calendar_id=identity,revision=row['revision'],occurrence_key=key,title=event.get('title',row['payload']['title']),start=event.get('start',key),end=event.get('end'),repeat='none'))
+        return dict(items=items,next=rows[19]['id'] if len(rows)>20 else None)
+
+
+@router.post('/{identity}/events/{event_id}/restore')
+def restore_event(identity:UUID,event_id:UUID,body:EventRevision,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        guard(db,identity,user,write=True)
+        row=db.execute('SELECT * FROM inbox_calendar_events WHERE id=%s AND calendar_id=%s FOR UPDATE',(event_id,identity)).fetchone()
+        if row and not row['payload'].get('_trashed') and row['payload'].get('_restored_from')==body.revision and row['revision']==body.revision+1:
+            return event_record(row,user)
+        if not row or row['revision']!=body.revision or not row['payload'].get('_trashed'):
+            raise HTTPException(409,'Papierkorb inzwischen geändert. Bitte neu laden.')
+        row=db.execute("UPDATE inbox_calendar_events SET payload=(payload-'_trashed'-'_trashed_from')||%s,revision=revision+1,updated=now() WHERE id=%s RETURNING *",(Jsonb({'_restored_from':body.revision}),event_id)).fetchone()
+        return event_record(row,user)
 
 
 def share_record(row):

@@ -3,6 +3,7 @@ import { tr,locale } from "./i18n";
 import {calendarDay,shiftCalendarDay,calendarOverlaps,type CalendarEntry} from "./calendar-layout";
 export {calendarDay,shiftCalendarDay,calendarInput,calendarOverlaps,type CalendarEntry} from "./calendar-layout";
 export const calendarTime=(text:string)=>text.length===10?tr("Ganztägig"):new Date(text).toLocaleTimeString(locale(),{hour:"2-digit",minute:"2-digit"});
+export const calendarDateTime=(text:string)=>new Date(text.length===10?text+'T12:00':text).toLocaleString(locale(),{dateStyle:'medium',...(text.length>10?{timeStyle:'short'}:{})});
 export function CalendarMonth({events,month,selected,onSelect,onCreate,weekStart="monday"}:{events:CalendarEntry[];month:Date;selected:string;onSelect:(key:string,keyboard?:boolean)=>void;onCreate?:(key:string)=>void;weekStart?:"monday"|"sunday"}){
   const grid=useRef<HTMLDivElement>(null),focusPending=useRef(false);
   useLayoutEffect(()=>{if(focusPending.current){grid.current?.querySelector<HTMLButtonElement>('[data-day="'+selected+'"]')?.focus();focusPending.current=false;}},[selected,month]);

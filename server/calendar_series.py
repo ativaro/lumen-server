@@ -26,7 +26,7 @@ class SeriesEdit(BaseModel):
     revision: int = Field(ge=1)
     scope: Literal["one", "following"]
     occurrence: datetime | date
-    action: Literal["save", "cancel", "reset"] = "save"
+    action: Literal["save", "cancel", "reset", "restore"] = "save"
     event: EventBody | None = None
 
     @field_validator("occurrence", mode="before")
@@ -39,7 +39,7 @@ class SeriesEdit(BaseModel):
         if isinstance(self.occurrence, datetime) and self.occurrence.tzinfo is None:
             raise ValueError("Der ursprüngliche Termin braucht eine Zeitzone.")
         if (self.action == "save") != (self.event is not None) or (
-            self.scope == "following" and self.action == "reset"
+            self.scope == "following" and self.action in ('reset','restore')
         ):
             raise ValueError("Termin und Änderungsumfang passen nicht zusammen.")
         if self.scope == "one" and self.event and self.event.repeat != "none":
@@ -148,6 +148,13 @@ def edit_occurrence(identity: UUID, event_id: UUID, body: SeriesEdit, user=Depen
         if body.scope == "one":
             if body.action == "reset":
                 exceptions.pop(key, None)
+            elif body.action=='restore':
+                if not exceptions.get(key,{}).get('cancelled'):
+                    raise HTTPException(409,'Dieses Vorkommen liegt nicht mehr im Papierkorb.')
+                if exceptions[key].get('event'):
+                    exceptions[key].pop('cancelled')
+                else:
+                    exceptions.pop(key)
             else:
                 if body.action == "cancel":
                     exceptions[key] = {**exceptions.get(key, {}), "sequence": sequence, "cancelled": True}

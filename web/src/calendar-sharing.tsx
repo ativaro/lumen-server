@@ -20,7 +20,7 @@ export function CalendarSharing({ calendar, close }: { calendar: CalendarInfo; c
   return <section className="li-editor">
     <button onClick={close} disabled={busy}><ArrowLeft size={16} />{tr("Zur Kalenderübersicht")}</button>
     <h2>{calendar.title} · {tr("Gemeinsam nutzen")}</h2>
-    <p className="muted">{tr("Nur eingeladene Lumen-Nutzer erhalten Zugriff. Termine werden erst nach Annahme sichtbar.")}</p>
+    <p className="muted">{tr("Nur eingeladene Lumen-Nutzer erhalten Zugriff. Ansehen erlaubt das Lesen, Bearbeiten zusätzlich Terminänderungen und Papierkorb. Nur der Eigentümer verwaltet Freigaben. Private Originalmail-Verweise bleiben beim Ersteller.")}</p>
     {error && <p role="alert" className="error">{error}</p>}{notice && <p role="status" className="li-notice">{notice}</p>}
     {shares.map(s => <div className="li-row" key={s.id}><div><strong>{s.person.name}</strong><p>{s.person.email}</p><small>{tr(s.state === "pending" ? "Einladung offen" : "Angenommen")}</small></div>
       <label>{tr("Berechtigung")}<select aria-label={tr("Berechtigung") + " " + s.person.name} disabled={busy} value={s.role} onChange={e => { const next = e.target.value; void run(async () => { await api(path + "/" + s.id, { role: next, revision: s.revision }, "PUT"); await refresh(); }); }}><option value="reader">{tr("Ansehen")}</option><option value="editor">{tr("Bearbeiten")}</option></select></label>
