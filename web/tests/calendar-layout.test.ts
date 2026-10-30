@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {calendarDay,calendarWeekStart,shiftCalendarDay,calendarOverlaps,calendarIdentity,calendarLanes} from '../src/calendar-layout.ts';
+
+process.env.TZ='Europe/Zurich';
+assert.equal(calendarWeekStart('2026-11-01','monday'),'2026-10-26');
+assert.equal(calendarWeekStart('2026-11-01','sunday'),'2026-11-01');
+assert.equal(shiftCalendarDay('2026-03-29',1),'2026-03-30');
+assert.equal(shiftCalendarDay('2026-10-25',1),'2026-10-26');
+const all={title:'All day',start:'2026-10-30',end:'2026-11-02'};
+assert(calendarOverlaps(all,'2026-11-01'));
+assert(!calendarOverlaps(all,'2026-11-02'));
+const event=(id:string,start:string,end:string)=>({id,title:id,start:'2026-10-30T'+start+':00+01:00',end:'2026-10-30T'+end+':00+01:00'});
+const input=[event('A','09:00','11:00'),event('B','10:00','12:00'),event('C','11:00','13:00'),event('D','13:00','14:00')];
+const rows=calendarLanes([...input,all],'2026-10-30');
+assert.equal(rows.length,4);
+assert.deepEqual(rows.map(e=>[e.lane,e.lanes]),[[0,2],[1,2],[0,2],[0,1]]);
+assert.equal(rows[0].start,540);
+assert.equal(rows[0].end,660);
+assert.notEqual(calendarIdentity(input[0]),calendarIdentity({...input[0],start:'2026-11-06T09:00:00+01:00'}));
+const cross={id:'cross',title:'Across midnight',start:'2026-10-29T22:00:00+01:00',end:'2026-10-30T02:00:00+01:00'};
+assert.deepEqual(calendarLanes([cross],'2026-10-30').map(e=>[e.start,e.end]),[[0,120]]);
+const folded=[{id:'before',title:'DST',start:'2026-10-25T02:00:00+02:00',end:'2026-10-25T02:30:00+02:00'},{id:'after',title:'DST after',start:'2026-10-25T02:00:00+01:00',end:'2026-10-25T02:30:00+01:00'}];
+assert.equal(calendarDay(new Date(folded[0].start)),'2026-10-25');
+assert.deepEqual(calendarLanes(folded,'2026-10-25').map(e=>e.lanes),[2,2]);
+const foldedSpan={title:'Fold crossing',start:'2026-10-25T02:30:00+02:00',end:'2026-10-25T02:15:00+01:00'};
+assert.deepEqual(calendarLanes([foldedSpan],'2026-10-25').map(e=>[e.start,e.end]),[[150,195]]);
+assert.deepEqual(calendarLanes([all],'2026-10-30'),[]);
+console.log('Calendar period, exclusive all-day ends, cross-midnight, overlap lanes, stable instances and DST passed.');

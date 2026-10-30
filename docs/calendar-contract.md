@@ -58,3 +58,5 @@ Referenzen: [CalDAV RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html),
 ## Persönliche Darstellung
 
 `GET/PATCH /api/inbox/preferences/calendar` speichert Ansicht, sichtbare Kalender-IDs und semantische Farbauswahl privat im bestehenden Inbox-Einstellungsdatensatz. `visible:null` bedeutet automatische Erstauswahl, `[]` bewusst keine Kalender. PATCH verändert nur übergebene Felder; Farben werden einzeln zusammengeführt, `null` entfernt einen Farbwunsch. Gespeicherte IDs verleihen keine Rechte; Lesen/Ändern prüft weiterhin aktuelle Kalenderfreigaben. Die Route gehört zum gemeinsamen Inbox-Vertrag für Browser, Desktop und Mobile.
+
+Tag/Woche/Monat/Agenda nutzen dieselben Termine und Datumshelfer. Ganztägige Enddaten bleiben exklusiv; Vorkommen erhalten auf der Oberfläche Identität aus Kalender, Termin-ID und Start. Zeitraster verwenden lokale Anzeige mit sichtbarer Zeitzone, lösen Überschneidungen über Spalten und zeigen dichte Gruppen vollständig aufklappbar. Auf kleinen Breiten bleibt die Wochenauswahl erhalten, das Raster zeigt einen Tag.
