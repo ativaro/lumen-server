@@ -3,6 +3,7 @@ import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Sh
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
+import {CalendarRecurrence,emptyRecurrence,type Recurrence} from "./calendar-recurrence";
 import {CalendarWeek} from "./calendar-week";
 import {calendarWeekStart,calendarIdentity} from "./calendar-layout";
 import { CalDAVCalendar } from "./calendar-dav";
@@ -10,11 +11,12 @@ import type { InboxScope } from "./inbox-chat";
 import { CalendarSharing, type CalendarInfo } from "./calendar-sharing";
 import "./inbox.css";
 
-type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; repeat?: "none" | "weekly" | "monthly"; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string };
+type Appointment = { id: string; calendar_id: string; title: string; start: string; end: string; description: string; location: string; revision: number; source_id?: string | null; repeat?: "none" | "daily" | "weekly" | "monthly" | "yearly"; recurrence?:Recurrence; occurrence_key?:string; series_remaining?:number|null; timezone?: string; reminder_minutes?: number; attendees?: string[]; series_start?: string; series_end?: string };
 import { CalendarMonth,calendarDay as day,shiftCalendarDay as shiftDay,calendarInput as inputTime,calendarOverlaps as overlaps,calendarTime as displayTime } from "./calendar-month";
 type CalendarPreferences = { view: "month" | "week" | "day" | "agenda"; visible: string[] | null; colors: Record<string,string> };
+const timeZones=[...new Set(["UTC",Intl.DateTimeFormat().resolvedOptions().timeZone,...(typeof Intl.supportedValuesOf==="function"?Intl.supportedValuesOf("timeZone"):[])])];
 const colorNames = {mint:"Mint",blue:"Blau",amber:"Bernstein",violet:"Violett",rose:"Rose"};
-const eventBody=(event:Appointment)=>({id:event.id,revision:Math.max(1,event.revision),title:event.title,start:event.start,end:event.end,description:event.description,location:event.location,source_id:event.source_id||null,repeat:event.repeat||"none",timezone:event.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:event.reminder_minutes||0,attendees:(event.attendees||[]).filter(Boolean)});
+const eventBody=(event:Appointment)=>({id:event.id,revision:Math.max(1,event.revision),title:event.title,start:event.start,end:event.end,description:event.description,location:event.location,source_id:event.source_id||null,repeat:event.repeat||"none",timezone:event.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:event.reminder_minutes||0,attendees:(event.attendees||[]).filter(Boolean),recurrence:event.recurrence||emptyRecurrence(),local_time:true});
 const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start));
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 
@@ -67,7 +69,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
     void Promise.all(visible.map(async id => {
       const rows: Appointment[] = []; let cursor: string | null = null;
       do {
-        const result: { items: Appointment[]; next: string | null } = await api("/calendar/local/" + id + "/events?start=" + start + "&end=" + end + (cursor ? "&after=" + cursor : ""));
+        const result: { items: Appointment[]; next: string | null } = await api("/calendar/local/" + id + "/events?start=" + start + "&end=" + end + "&timezone="+encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)+(cursor ? "&after=" + cursor : ""));
         rows.push(...result.items); cursor = result.next;
         if (token !== generation.current) return [];
       } while (cursor);
@@ -95,7 +97,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
     setCalendar(target); setAllDay(event?.start.length === 10); setConfirmDelete(false);
     const beginning = event?.series_start || event?.start, ending = event?.series_end || event?.end;
     const slot=new Date(key+"T00:00");slot.setMinutes(minutes);
-    const draft:Appointment=event ? { ...event, start: inputTime(beginning!), end: ending!.length===10 ? shiftDay(ending!,-1) : inputTime(ending!) } : {
+    const draft:Appointment=event ? { ...event, start: inputTime(beginning!,event?.timezone), end: ending!.length===10 ? shiftDay(ending!,-1) : inputTime(ending!,event?.timezone) } : {
       id: crypto.randomUUID(), calendar_id: target.id, title: "", start: inputTime(slot.toISOString()), end: inputTime(new Date(+slot+30*60000).toISOString()), description: "", location: "", revision: 0, repeat:"none",timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,reminder_minutes:0,attendees:[],
     };setOriginal(event?{...event,start:beginning!,end:ending!}:null);setEditing(draft);setBaseline(JSON.stringify(draft));setPane("event");
   }
@@ -139,20 +141,23 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial }:
       </form></section>
     : pane === "event" && editing && calendar ? <section className="li-editor">{back}<h2>{tr(!writeable(calendar) ? "Termin ansehen" : editing.revision ? "Termin bearbeiten" : "Neuer Termin")}</h2>{!writeable(calendar) && <p className="li-notice">{tr("Dieser Kalender ist nur zum Ansehen freigegeben.")}</p>}
       <form onSubmit={e => { e.preventDefault(); void run(async () => {
-        const body={...editing,start:allDay?editing.start:new Date(editing.start).toISOString(),end:allDay?shiftDay(editing.end,1):new Date(editing.end).toISOString()};
+        const preserve=(value:string,old?:string)=>old&&original?.timezone===editing.timezone&&inputTime(old,editing.timezone)===value?old:value;
+        const body={...editing,start:allDay?editing.start:preserve(editing.start,original?.start),end:allDay?shiftDay(editing.end,1):preserve(editing.end,original?.end)};
         await save({...body,calendar_id:calendar.id},original);
         setSelectedDay(editing.start.slice(0, 10)); setMonth(new Date(editing.start.slice(0, 7) + "-01T12:00")); close(true); refreshEvents(); setNotice(tr("Termin gespeichert."));
       }); }}>
         {editing.repeat && editing.repeat!=="none" && <p className="li-notice">{tr("Serientermin: Änderungen gelten für die gesamte Serie.")}</p>}
         {editing.source_id && <p className="li-notice">{tr("Inhalt aus der Mail kopiert. In einem geteilten Kalender können andere diesen Text sehen.")} <a href={"/?app=inbox&mail="+editing.source_id}>{tr("Originalmail öffnen")}</a></p>}
         <fieldset disabled={busy || !writeable(calendar) || !canCreate}>
-          <div className="li-fields"><label>{tr("Wiederholung")}<select value={editing.repeat||"none"} onChange={e=>setEditing({...editing,repeat:e.target.value as Appointment["repeat"]})}><option value="none">{tr("Nicht wiederholen")}</option><option value="weekly">{tr("Wöchentlich")}</option><option value="monthly">{tr("Monatlich")}</option></select></label><label>{tr("Erinnerung")}<select value={editing.reminder_minutes||0} onChange={e=>setEditing({...editing,reminder_minutes:Number(e.target.value)})}><option value="0">{tr("Keine")}</option><option value="15">{tr("15 Minuten vorher")}</option><option value="60">{tr("1 Stunde vorher")}</option><option value="1440">{tr("1 Tag vorher")}</option></select></label></div>
+          <div className="li-fields"><label>{tr("Wiederholung")}<select value={editing.repeat||"none"} onChange={e=>setEditing({...editing,repeat:e.target.value as Appointment["repeat"],recurrence:e.target.value==="none"?emptyRecurrence():{...(editing.recurrence||emptyRecurrence()),weekdays:e.target.value==="weekly"?editing.recurrence?.weekdays||[]:[]}})}><option value="none">{tr("Nicht wiederholen")}</option><option value="daily">{tr("Täglich")}</option><option value="weekly">{tr("Wöchentlich")}</option><option value="monthly">{tr("Monatlich")}</option><option value="yearly">{tr("Jährlich")}</option></select></label><label>{tr("Erinnerung")}<select value={editing.reminder_minutes||0} onChange={e=>setEditing({...editing,reminder_minutes:Number(e.target.value)})}><option value="0">{tr("Keine")}</option><option value="15">{tr("15 Minuten vorher")}</option><option value="60">{tr("1 Stunde vorher")}</option><option value="1440">{tr("1 Tag vorher")}</option></select></label></div>
+          {editing.repeat&&editing.repeat!=="none"&&<CalendarRecurrence repeat={editing.repeat} value={editing.recurrence||emptyRecurrence()} start={editing.start} onChange={recurrence=>setEditing({...editing,recurrence})}/>}
+          <label>{tr("Zeitzone")}<input required list="calendar-timezones" maxLength={100} value={editing.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone} onChange={e=>setEditing({...editing,timezone:e.target.value})}/><datalist id="calendar-timezones">{timeZones.map(zone=><option key={zone} value={zone}/>)}</datalist></label>
           <label>{tr("Teilnehmende (E-Mail-Adressen)")}<input value={(editing.attendees||[]).join(", ")} onChange={e=>setEditing({...editing,attendees:e.target.value.split(",").map(v=>v.trim())})}/></label><p className="muted">{tr("Teilnehmende werden im Termin vermerkt. Es werden keine Einladungsmails automatisch versendet.")}</p>
           <label>{tr("Titel")}<input required maxLength={200} value={editing.title} onChange={e => setEditing({ ...editing, title: e.target.value })} /></label>
           {!editing.revision && <label>{tr("Kalender")}<select value={calendar.id} onChange={e => {setCalendar(calendars.find(c => c.id === e.target.value)!);setEditing({...editing,calendar_id:e.target.value});}}>{active.filter(writeable).map(c => <option key={c.id} value={c.id}>{c.title}</option>)}</select></label>}
           <label className="check"><input type="checkbox" checked={allDay} onChange={e => { setAllDay(e.target.checked); setEditing({ ...editing, start: e.target.checked ? editing.start.slice(0, 10) : editing.start + "T09:00", end: e.target.checked ? editing.start.slice(0,10) : editing.end + "T09:30" }); }} />{tr("Ganztägig")}</label>
           <div className="li-fields"><label>{tr("Beginn")}<input required type={allDay ? "date" : "datetime-local"} value={editing.start} onChange={e => setEditing({ ...editing, start: e.target.value })} /></label><label>{tr(allDay ? "Letzter Tag" : "Ende")}<input required type={allDay ? "date" : "datetime-local"} value={editing.end} onChange={e => setEditing({ ...editing, end: e.target.value })} /></label></div>
-          {!allDay&&<label>{tr("Dauer in Minuten")}<input type="number" min={1} max={527040} value={Math.max(0,(+new Date(editing.end)-+new Date(editing.start))/60000)} onChange={e=>{const duration=Number(e.target.value);if(duration>0)setEditing({...editing,end:inputTime(new Date(+new Date(editing.start)+duration*60000).toISOString())});}}/></label>}
+          {!allDay&&<label>{tr("Dauer in Minuten")}<input type="number" min={1} max={527040} value={Math.max(0,(+new Date(editing.end+"Z")-+new Date(editing.start+"Z"))/60000)||0} onChange={e=>{const duration=Number(e.target.value);if(duration>0)setEditing({...editing,end:new Date(+new Date(editing.start+"Z")+duration*60000).toISOString().slice(0,16)});}}/></label>}
           <label>{tr("Ort oder Besprechungslink")}<input maxLength={500} value={editing.location} onChange={e => setEditing({ ...editing, location: e.target.value })} /></label><label>{tr("Notiz")}<textarea rows={5} maxLength={12000} value={editing.description} onChange={e => setEditing({ ...editing, description: e.target.value })} /></label>
           {writeable(calendar) && <div className="inline-actions"><button className="primary">{tr("Termin speichern")}</button>{editing.revision > 0 && <button type="button" onClick={() => setConfirmDelete(true)}><Trash2 size={16} />{tr("Termin löschen")}</button>}</div>}
           {confirmDelete && <div className="li-notice"><p>{tr("Diesen Termin aus dem Kalender löschen?")}</p><button type="button" onClick={() => void run(async () => { await api("/calendar/local/" + calendar.id + "/events/" + editing.id + "?revision=" + editing.revision, undefined, "DELETE"); close(true);setUndo(null);refreshEvents();setNotice(tr("Termin gelöscht.")); })}>{tr("Löschen bestätigen")}</button></div>}

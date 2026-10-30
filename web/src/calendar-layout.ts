@@ -1,6 +1,12 @@
 export const calendarDay=(d:Date)=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,"0"),String(d.getDate()).padStart(2,"0")].join("-");
 export const shiftCalendarDay=(text:string,amount:number)=>{const date=new Date(text+"T12:00");date.setDate(date.getDate()+amount);return calendarDay(date);};
-export const calendarInput=(text:string)=>text.length===10?text:new Date(new Date(text).getTime()-new Date(text).getTimezoneOffset()*60000).toISOString().slice(0,16);
+export const calendarInput=(text:string,zone?:string)=>{
+  if(text.length===10)return text;
+  if(!zone)return new Date(new Date(text).getTime()-new Date(text).getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(text));
+  const value=(key:string)=>parts.find(part=>part.type===key)!.value;
+  return value('year')+'-'+value('month')+'-'+value('day')+'T'+value('hour')+':'+value('minute');
+};
 export type CalendarEntry={title:string;start:string;end:string;color?:string};
 export const calendarOverlaps=(event:CalendarEntry,key:string)=>event.start.length===10?event.start<=key&&event.end>key:new Date(event.start)<new Date(shiftCalendarDay(key,1)+"T00:00")&&new Date(event.end)>new Date(key+"T00:00");
 

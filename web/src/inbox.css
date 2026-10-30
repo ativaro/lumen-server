@@ -270,3 +270,5 @@
 
 .li-calendar-selection{border-bottom:1px solid var(--line);padding:0 0 16px;margin-bottom:24px}.li-calendar-selection>summary{cursor:pointer;font-size:13px;min-height:32px;padding:4px 0}.li-calendar-selection>summary>span{margin-left:16px;color:var(--muted)}.li-calendar-selection .li-calendar-list{margin:20px 0 0;padding:0;border:0}.panorama .lcalendar .segmented{max-width:100%;background:transparent}.li-time-event time{white-space:normal}
 @media(max-width:600px){.li-calendar-selection>summary>span{display:block;margin:4px 0 0 16px}.li-time-head{padding-top:4px}.li-time-head>button{font-size:11px;padding:8px 2px}}
+
+.li-recurrence{border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:20px 0;margin-bottom:20px}.lcalendar .li-weekdays{display:flex;flex-wrap:wrap;gap:12px;border:0;padding:8px 0 16px}.li-weekdays legend{font-size:12px;color:var(--muted);margin-bottom:8px}

@@ -2,7 +2,6 @@
 
 from datetime import date, datetime, time, timezone, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from dateutil.rrule import rrule, WEEKLY, MONTHLY
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
+from .calendar_recurrence import Recurrence, expanded
 from .db import connection
 from .inbox import task_lock, email_address
 
@@ -52,10 +52,35 @@ class EventBody(BaseModel):
     description: str = Field(default="", max_length=12000)
     location: str = Field(default="", max_length=500)
     source_id: UUID | None = None
-    repeat: Literal["none", "weekly", "monthly"] = "none"
-    timezone: str = "UTC"
+    repeat: Literal["none", "daily", "weekly", "monthly", "yearly"] = "none"
+    recurrence: Recurrence = Field(default_factory=Recurrence)
+    timezone: str = Field(default="UTC",max_length=100)
     reminder_minutes: Literal[0, 15, 60, 1440] = 0
     attendees: list[str] = Field(default_factory=list, max_length=100)
+    local_time: bool = Field(default=False,exclude=True)
+
+    @model_validator(mode='before')
+    @classmethod
+    def resolve_wall_time(cls,values):
+        if isinstance(values,dict) and values.get('local_time') is True:
+            from dateutil.tz import datetime_exists
+            values=dict(values)
+            try:
+                if not isinstance(values.get('timezone','UTC'),str):
+                    raise ValueError('Ungültige Zeitzone.')
+                zone=ZoneInfo(values.get('timezone','UTC'))
+            except (ZoneInfoNotFoundError,ValueError):
+                raise ValueError('Ungültige Zeitzone.') from None
+            for key in ('start','end'):
+                value=values.get(key)
+                if isinstance(value,str) and len(value)>10:
+                    value=datetime.fromisoformat(value)
+                if isinstance(value,datetime) and value.tzinfo is None:
+                    value=value.replace(tzinfo=zone,fold=0)
+                    if not datetime_exists(value):
+                        raise ValueError('Diese lokale Uhrzeit existiert wegen der Zeitumstellung nicht.')
+                    values[key]=value
+        return values
 
     @field_validator("start", "end", mode="before")
     @classmethod
@@ -83,6 +108,15 @@ class EventBody(BaseModel):
             email_address(address)
         if self.repeat != "none" and (self.start.year < 1900 or self.end - self.start > timedelta(days=366)):
             raise ValueError("Serientermine beginnen ab 1900 und dauern höchstens ein Jahr.")
+        if self.recurrence.weekdays and self.repeat!="weekly":
+            raise ValueError("Wochentage gehören zu einer wöchentlichen Wiederholung.")
+        if self.repeat=="none" and self.recurrence!=Recurrence():
+            raise ValueError("Wiederholungsregeln benötigen eine Wiederholung.")
+        if self.repeat!="none" and isinstance(self.start,datetime) and (self.start.microsecond or self.end.microsecond):
+            raise ValueError("Serientermine benötigen ganze Sekunden.")
+        beginning=self.start.astimezone(ZoneInfo(self.timezone)).date() if isinstance(self.start,datetime) else self.start
+        if self.recurrence.until and self.recurrence.until<beginning:
+            raise ValueError("Das Serienende liegt vor dem ersten Termin.")
         return self
 
 
@@ -207,41 +241,11 @@ def edit(identity: UUID, body: CalendarEdit, user=Depends(current_user)):
         return calendar_record(result)
 
 
-def occurrences(row, user, start, end):
-    event = event_record(row, user)
-    if event.get("repeat", "none") == "none":
-        return [event]
-    spec = EventBody.model_validate(dict(row["payload"], id=row["id"], revision=row["revision"]))
-    zone = ZoneInfo(spec.timezone)
-    base = (
-        spec.start.astimezone(zone)
-        if isinstance(spec.start, datetime)
-        else datetime.combine(spec.start, time(), zone)
-    )
-    finish = (
-        spec.end.astimezone(zone)
-        if isinstance(spec.end, datetime)
-        else datetime.combine(spec.end, time(), zone)
-    )
-    duration = finish - base
-    lower, upper = datetime.combine(start, time(), zone), datetime.combine(end, time(), zone)
-    result = []
-    for item in rrule(WEEKLY if spec.repeat == "weekly" else MONTHLY, dtstart=base).between(
-        lower - duration, upper, inc=True
-    ):
-        if item >= upper or item + duration <= lower:
-            continue
-        all_day = not isinstance(spec.start, datetime)
-        result.append(
-            dict(
-                event,
-                series_start=event["start"],
-                series_end=event["end"],
-                start=(item.date() if all_day else item).isoformat(),
-                end=((item + duration).date() if all_day else item + duration).isoformat(),
-            )
-        )
-    return result
+def occurrences(row, user, start, end, window_timezone="UTC"):
+    event=event_record(row,user)
+    spec=EventBody.model_validate(dict(row["payload"],id=row["id"],revision=row["revision"]))
+    return [dict(event,**instance,**(dict(series_start=event["start"],series_end=event["end"]) if spec.repeat!="none" else {}))
+            for instance in expanded(spec,start,end,window_timezone)]
 
 
 @router.post("/{identity}/proposals")
@@ -286,24 +290,39 @@ def propose_event(identity: UUID, body: EventBody, user=Depends(current_user)):
 
 
 @router.get("/{identity}/events")
-def events(identity: UUID, start: date, end: date, after: UUID | None = None, user=Depends(current_user)):
+def events(identity: UUID, start: date, end: date, after: UUID | None = None, window_timezone: str = Query(default="UTC",alias="timezone",max_length=100), user=Depends(current_user)):
     with connection(user["id"]) as db:
-        return read_events(db, identity, start, end, after, user)
+        return read_events(db, identity, start, end, after, user, window_timezone)
 
 
-def read_events(db, identity, start, end, after, user):
+def read_events(db, identity, start, end, after, user, window_timezone="UTC"):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(400, "Bitte einen Zeitraum von höchstens einem Jahr wählen.")
+    try:
+        zone=ZoneInfo(window_timezone)
+    except (ZoneInfoNotFoundError,ValueError):
+        raise HTTPException(422,"Ungültige Anzeigezeitzone.") from None
     guard(db, identity, user)
     rows = db.execute(
-        """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('weekly','monthly'))
+        """SELECT * FROM inbox_calendar_events WHERE calendar_id=%s AND starts_at<%s AND (ends_at>%s OR payload->>'repeat' IN ('daily','weekly','monthly','yearly'))
            AND (%s::uuid IS NULL OR id>%s) ORDER BY id LIMIT 201""",
-        (identity, timestamp(end), timestamp(start), after, after),
+        (identity, datetime.combine(end,time(),zone), datetime.combine(start,time(),zone), after, after),
     ).fetchall()
-    return dict(
-        items=[event for r in rows[:200] for event in occurrences(r, user, start, end)],
-        next=rows[199]["id"] if len(rows) > 200 else None,
-    )
+    import json
+    items=[]
+    size=0
+    last=None
+    for row in rows[:200]:
+        instances=occurrences(row,user,start,end,window_timezone)
+        added=len(json.dumps(instances,default=str).encode())
+        if len(items)+len(instances)>1000 or size+added>4*1024*1024:
+            if last is None:
+                raise HTTPException(413,'Diese Serie enthält zu viel Inhalt. Bitte einen kürzeren Zeitraum wählen.')
+            return dict(items=items,next=last)
+        items.extend(instances)
+        size+=added
+        last=row['id']
+    return dict(items=items,next=last if len(rows)>200 else None)
 
 
 def save_event(db, identity, body, user, update):

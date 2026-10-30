@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import {calendarDay,calendarWeekStart,shiftCalendarDay,calendarOverlaps,calendarIdentity,calendarLanes} from '../src/calendar-layout.ts';
+import {calendarDay,calendarInput,calendarWeekStart,shiftCalendarDay,calendarOverlaps,calendarIdentity,calendarLanes} from '../src/calendar-layout.ts';
 
 process.env.TZ='Europe/Zurich';
+assert.equal(calendarInput('2026-10-30T08:00:00Z','Asia/Tokyo'),'2026-10-30T17:00');
+assert.equal(calendarInput('2026-10-25T01:30:00Z','Europe/Zurich'),'2026-10-25T02:30');
 assert.equal(calendarWeekStart('2026-11-01','monday'),'2026-10-26');
 assert.equal(calendarWeekStart('2026-11-01','sunday'),'2026-11-01');
 assert.equal(shiftCalendarDay('2026-03-29',1),'2026-03-30');

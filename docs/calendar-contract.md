@@ -62,3 +62,11 @@ Referenzen: [CalDAV RFC 4791](https://www.rfc-editor.org/rfc/rfc4791.html),
 Tag/Woche/Monat/Agenda nutzen dieselben Termine und Datumshelfer. Ganztägige Enddaten bleiben exklusiv; Vorkommen erhalten auf der Oberfläche Identität aus Kalender, Termin-ID und Start. Zeitraster verwenden lokale Anzeige mit sichtbarer Zeitzone, lösen Überschneidungen über Spalten und zeigen dichte Gruppen vollständig aufklappbar. Auf kleinen Breiten bleibt die Wochenauswahl erhalten, das Raster zeigt einen Tag.
 
 Terminbearbeitung verwendet Compare-and-swap. Eine exakte identische PUT-Wiederholung wird ausschließlich bei genau der unmittelbar folgenden Revision bestätigt; weitere oder abweichende Änderungen ergeben409. Rücknahme ist ebenfalls revisioniert und überschreibt keine zwischenzeitliche Änderung. Raster und Formular nutzen denselben Speicherweg; eigene ungespeicherte Texte bleiben bei Fehlern im Editor. Serientermine werden bis zur ausdrücklichen Wahl des Serienumfangs nicht per Drag-and-drop geändert.
+
+## Strukturierte Serien
+
+`repeat` unterstützt none/daily/weekly/monthly/yearly. `recurrence` enthält interval1–366, wöchentliche weekdays0–6 (Montag0), count1–10000 oder ein inklusives until-Datum. Installiertes dateutil erzeugt die Regeln; nicht vorhandene lokale Uhrzeiten werden vor der COUNT-Zählung ausgeschlossen. Monatsenden/Schalttage bleiben Kalenderregeln. Die Ausgabe trägt occurrence_key (ursprünglicher Zeitpunkt in UTC oder Ganztagsdatum), series_sequence und ggf. series_remaining. Mehrfache Ortszeiten verwenden das erste Vorkommen, unverändert gelesene Zeitpunkte behalten ihren tatsächlichen Offset.
+
+Das explizite Eingabemerkmal `local_time:true` erlaubt dem gemeinsamen Editor Ortszeiten ohne Offset in der angegebenen IANA-Zeitzone; es wird nicht gespeichert. Ungültige Ortszeiten werden abgewiesen. Ohne das Merkmal gilt weiterhin Offsetpflicht. `timezone` im Terminabruf bestimmt die Anzeigegrenzen. Antworten paginieren an vollständigen Serieneinträgen, maximal1000 Vorkommen und4MiB pro Seite; passt eine einzelne Serie nicht hinein, muss der Zeitraum kleiner werden.
+
+Regelquelle: [dateutil RRULE](https://dateutil.readthedocs.io/en/stable/rrule.html), [RFC5545](https://www.rfc-editor.org/rfc/rfc5545).
