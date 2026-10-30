@@ -144,7 +144,7 @@ def selected(target, cfg, path):
 
 def can_write(properties):
     privileges=properties.find(D+'current-user-privilege-set')
-    return privileges is not None and any(privileges.find('.//'+D+name) is not None for name in ('all','write'))
+    return None if privileges is None else any(privileges.find('.//'+D+name) is not None for name in ('all','write'))
 
 
 def event_fields(event):

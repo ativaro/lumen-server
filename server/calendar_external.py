@@ -34,8 +34,15 @@ def overview(include_archived: bool = False, user=Depends(current_user)):
         from .inbox import scoped
 
         scoped(user, db)
-        rows = db.execute("""SELECT c.*,a.provider,a.title account_title FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id
+        stamps = {
+            row["calendar_id"]: row
+            for row in db.execute(
+                "SELECT calendar_id,count(*) n,coalesce(sum(revision),0) total,max(updated) latest FROM inbox_calendar_events GROUP BY calendar_id"
+            ).fetchall()
+        }
+        rows = db.execute("""SELECT c.*,a.provider,a.title account_title,a.connection_error FROM calendar_external_collections c JOIN calendar_accounts a ON a.id=c.account_id
             WHERE c.active AND NOT a.revoked AND c.account_revision=a.revision ORDER BY a.created,c.title,c.id""").fetchall()
+    own = [dict(row, stamp=str((row["revision"], row["role"], stamps.get(row["id"])))) for row in own]
     return own + [
         dict(
             id=row["id"],
@@ -46,6 +53,16 @@ def overview(include_archived: bool = False, user=Depends(current_user)):
             source=row["provider"] or "caldav",
             owner_name=row["account_title"],
             account_id=row["account_id"],
+            rights_known=row["rights_known"],
+            stamp=str(
+                (
+                    row["account_revision"],
+                    row["content_revision"],
+                    row["writable"],
+                    row["rights_known"],
+                    row["connection_error"],
+                )
+            ),
         )
         for row in rows
     ]
@@ -70,16 +87,17 @@ def sync(identity: UUID, user=Depends(current_user)):
             if not isinstance(path, str) or not 0 < len(path) <= 2000:
                 raise HTTPException(502, "Ungültige Kalenderkennung beim Anbieter.")
             db.execute(
-                """INSERT INTO calendar_external_collections(id,account_id,user_id,path,title,writable,account_revision)
-                VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,path) DO UPDATE SET title=excluded.title,writable=excluded.writable,active=true,account_revision=excluded.account_revision,updated=now()""",
+                """INSERT INTO calendar_external_collections(id,account_id,user_id,path,title,writable,account_revision,rights_known)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(account_id,path) DO UPDATE SET title=excluded.title,writable=excluded.writable,rights_known=excluded.rights_known,active=true,account_revision=excluded.account_revision,updated=now()""",
                 (
                     uuid5(identity, path),
                     identity,
                     user["id"],
                     path,
                     str(entry.get("name", "Kalender"))[:200],
-                    entry.get("writable") is True,
+                    entry.get("writable") is not False,
                     current["revision"],
+                    isinstance(entry.get("writable"), bool),
                 ),
             )
         db.execute(
@@ -88,7 +106,7 @@ def sync(identity: UUID, user=Depends(current_user)):
     return dict(calendars=len(entries), complete=True)
 
 
-def read_view(db, identity, start, end, after, user, window_timezone="UTC"):
+def read_view(db, identity, start, end, after, user, window_timezone="UTC", *, fresh=False):
     if not 0 < (end - start).days <= 366:
         raise HTTPException(422, "Einen Zeitraum bis zu einem Jahr wählen.")
     try:
@@ -101,7 +119,9 @@ def read_view(db, identity, start, end, after, user, window_timezone="UTC"):
     selected = collection(db, identity, user)
     if after is not None:
         raise HTTPException(400, "Externe Termine werden als vollständiger begrenzter Zeitraum gelesen.")
-    rows = remote.events(selected["account_id"], start, end, selected["path"], user)
+    from .calendar_cache import get_rows
+
+    rows, as_of, cached = get_rows(db, selected, start, end, window_timezone, user, fresh=fresh)
     collection(db, identity, user)
     items = []
     refs = []
@@ -112,14 +132,14 @@ def read_view(db, identity, start, end, after, user, window_timezone="UTC"):
         refs.append((item_id, identity, user["id"], path, key, date.fromisoformat(row["start"][:10])))
         items.append(
             dict(
-                {key:value for key,value in row.items() if key!="attendees"},
+                {key: value for key, value in row.items() if key != "attendees"},
                 id=item_id,
                 calendar_id=identity,
                 revision=1,
                 repeat="none",
                 timezone=window_timezone,
                 reminder_minutes=0,
-                attendees=row.get("attendees",[]),
+                attendees=row.get("attendees", []),
                 can_invite=False,
                 external=dict(
                     account_id=selected["account_id"],
@@ -142,7 +162,7 @@ def read_view(db, identity, start, end, after, user, window_timezone="UTC"):
                 ON CONFLICT(id) DO UPDATE SET day=excluded.day WHERE calendar_external_refs.day IS DISTINCT FROM excluded.day""",
                 refs,
             )
-    return dict(items=items, next=None)
+    return dict(items=items, next=None, as_of=as_of, cached=cached)
 
 
 @router.get("/view/{identity}/events")
@@ -153,9 +173,10 @@ def events(
     after: UUID | None = None,
     timezone: str = "UTC",
     user=Depends(current_user),
+    fresh: bool = False,
 ):
     with connection(user["id"]) as db:
-        return read_view(db, identity, start, end, after, user, timezone)
+        return read_view(db, identity, start, end, after, user, timezone, fresh=fresh)
 
 
 @router.get("/view/{identity}/events/{event_id}")

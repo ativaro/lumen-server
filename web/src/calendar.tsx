@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, Plus, RefreshCw, Share2, Trash2 } from "lucide-react";
 import { api } from "./api";
 import { tr, locale } from "./i18n";
 import { CalendarProposalReview,calendarProposalStates,type CalendarProposal } from "./calendar-proposal";
 import {CalendarInvitation,CalendarImport,CalendarAttendees} from "./calendar-invitations";
 import type {MailDraft} from "./inbox-composer";
+import {CalendarCache} from "./calendar-cache";
 import {CalendarFind} from "./calendar-find";
 import {CalendarTrash} from "./calendar-trash";
 import {CalendarReminder} from "./calendar-reminder";
@@ -26,7 +27,12 @@ const eventDay=(e:Appointment)=>e.start.length===10?e.start:day(new Date(e.start
 const writeable = (c?: CalendarInfo) => c?.role === "owner" || c?.role === "editor";
 const localEditable=(c:CalendarInfo)=>(!c.source||c.source==="native")&&writeable(c);
 
-export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts }: { onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
+export function CalendarView({ canCreate, onDirty, onContext, source, initial,onSettings,onCompose,onAccounts,userId }: { userId?:string;onAccounts?:()=>void;onCompose?:(draft:MailDraft)=>void;onSettings?:()=>void; canCreate: boolean; onDirty: (dirty: boolean) => void; onContext?:(scope:InboxScope)=>void; source?: import("./inbox-mail").InboxMessage; initial?:{calendar:string;event?:string} }) {
+  type Period={items:Appointment[];start:string;end:string;zone:string;as_of?:string;cached?:boolean};
+  const cache=useMemo(()=>new CalendarCache<Period>(),[userId]),requests=useRef(new Set<AbortController>()),alive=useRef(true),forceSource=useRef(false);
+  const [reload,setReload]=useState(0),[sourceStand,setSourceStand]=useState<string[]>([]);
+  const catalog=useRef<CalendarInfo[]>([]);
+  useEffect(()=>{alive.current=true;return()=>{alive.current=false;cache.clear();requests.current.forEach(c=>c.abort());requests.current.clear();};},[cache]);
   const [calendars, setCalendars] = useState<CalendarInfo[]>([]), [visible, setVisible] = useState<string[]>([]);
   const [proposals,setProposals]=useState<CalendarProposal[]>([]),[proposal,setProposal]=useState<CalendarProposal|null>(null);
   const [events, setEvents] = useState<Appointment[]>([]);
@@ -58,6 +64,12 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
   async function refresh() {
     const first = !initialized.current;
     const [rows,changes,prefs]=await Promise.all([api<CalendarInfo[]>("/calendar/overview?include_archived=true"),api<CalendarProposal[]>("/calendar/proposals"),api("/inbox/preferences/calendar")]);
+    if(!alive.current)return;
+    const changedAccess=catalog.current.some(old=>old.role!=="invited"&&!old.archived&&!rows.some(row=>row.id===old.id&&row.role!=="invited"&&!row.archived));
+    if(changedAccess){cache.clear();requests.current.forEach(c=>c.abort());}
+    for(const row of rows)if((!row.source||row.source==='native')&&row.stamp&&catalog.current.some(old=>old.id===row.id&&old.stamp===row.stamp&&old.role===row.role))cache.validate(JSON.stringify([row.id,row.revision,row.role,row.stamp])+'|');
+    catalog.current=rows;
+    setEvents(old=>old.filter(event=>rows.some(row=>row.id===event.calendar_id&&row.role!=="invited"&&!row.archived)));
     setProposals(changes);setProposal(old=>old?changes.find(p=>p.id===old.id)||null:null);
     setCalendars(rows);
     const allowed=rows.filter(c=>c.role!=="invited"&&!c.archived).map(c=>c.id);
@@ -66,30 +78,40 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
     initialized.current=true;setReady(true);
   }
   useEffect(() => { void run(refresh); }, []);
-  function presentation(patch:Partial<CalendarPreferences>){void run(async()=>{const saved=await api<CalendarPreferences>("/inbox/preferences/calendar",patch,"PATCH");setColors(saved.colors);if(patch.visible!==undefined)setVisible(saved.visible||[]);if(patch.view)setView(patch.view);});}
+  function presentation(patch:Partial<CalendarPreferences>){if(patch.view)setView(patch.view);void run(async()=>{const saved=await api<CalendarPreferences>("/inbox/preferences/calendar",patch,"PATCH");setColors(saved.colors);if(patch.visible!==undefined)setVisible(saved.visible||[]);if(patch.view)setView(patch.view);});}
   function selectDate(key:string){if(!key)return;setSelectedDay(key);setMonth(new Date(key.slice(0,7)+"-01T12:00"));}
   function navigate(amount:number){if(view==="day"||view==="week")selectDate(shiftDay(selectedDay,amount*(view==="week"?7:1)));else selectDate(day(new Date(month.getFullYear(),month.getMonth()+amount,1)));}
   const color=(id:string)=>"var(--calendar-"+(colors[id]||"mint")+")";
-  useEffect(() => {
-    const token = ++generation.current;
-    if (!ready) return;
-    const offset = weekStart==="monday"?(month.getDay()+6)%7:month.getDay();
-    const start = day(new Date(month.getFullYear(),month.getMonth(),-offset)), end = day(new Date(month.getFullYear(),month.getMonth(),44-offset));
-    setEvents([]);setLoadingEvents(true);
-    let remoteQueue=Promise.resolve<Appointment[]>([]);
-    const read=async(id:string)=>{
-      const rows: Appointment[] = []; let cursor: string | null = null;
-      do {
-        const result: { items: Appointment[]; next: string | null } = await api("/calendar/view/" + id + "/events?start=" + start + "&end=" + end + "&timezone="+encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)+(cursor ? "&after=" + cursor : ""));
-        rows.push(...result.items); cursor = result.next;
-        if (token !== generation.current) return [];
-      } while (cursor);
-      return rows;
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const periodKey=[month.getFullYear(),month.getMonth(),weekStart,zone,...(view==='day'?[selectedDay,'day']:view==='week'?[calendarWeekStart(selectedDay,weekStart),'week']:[])].join('|');
+  const selectedKey=JSON.stringify(visible.map(id=>{const row=calendars.find(row=>row.id===id);return [id,row?.revision,row?.role,row?.stamp];}));
+  const quietState=useRef({busy,dirty,refresh});quietState.current={busy,dirty,refresh};
+  useEffect(()=>{
+    const check=()=>{if(document.hidden||quietState.current.busy||quietState.current.dirty)return;void quietState.current.refresh().catch(e=>{if(alive.current)setError(e.message);});};
+    const timer=setInterval(check,30000);window.addEventListener('focus',check);return()=>{clearInterval(timer);window.removeEventListener('focus',check);};
+  },[cache]);
+  useEffect(()=>{
+    const token=++generation.current;if(!ready)return;
+    const fresh=forceSource.current;forceSource.current=false;
+    const range=(value:Date)=>{const offset=weekStart==='monday'?(value.getDay()+6)%7:value.getDay();return {start:day(new Date(value.getFullYear(),value.getMonth(),-offset)),end:day(new Date(value.getFullYear(),value.getMonth(),44-offset))};};
+    const current=view==='day'?{start:selectedDay,end:shiftDay(selectedDay,1)}:view==='week'?{start:calendarWeekStart(selectedDay,weekStart),end:shiftDay(calendarWeekStart(selectedDay,weekStart),7)}:range(month),chosen=visible.map(id=>calendars.find(row=>row.id===id)).filter((row):row is CalendarInfo=>!!row),groups=new Map<string,Period>();
+    const prefix=(row:CalendarInfo)=>JSON.stringify([row.id,row.revision,row.role,row.stamp])+'|';
+    const key=(row:CalendarInfo,period:typeof current)=>prefix(row)+[period.start,period.end,zone].join('|');
+    const covered=(row:CalendarInfo,period:typeof current)=>cache.find(prefix(row),value=>value.zone===zone&&value.start<=period.start&&value.end>=period.end);
+    const read=async(row:CalendarInfo,period:typeof current,refresh=false):Promise<Period>=>{
+      const c=new AbortController();requests.current.add(c);let cursor:string|null=null;const items:Appointment[]=[];let bytes=0;let as_of:string|undefined,cached:boolean|undefined;
+      try{do{if(!alive.current)throw new DOMException('Calendar closed','AbortError');const page:{items:Appointment[];next:string|null;as_of?:string;cached?:boolean}=await api('/calendar/view/'+row.id+'/events?'+new URLSearchParams({start:period.start,end:period.end,timezone:zone,...(refresh?{fresh:'true'}:{}),...(cursor?{after:cursor}:{})}),undefined,undefined,c.signal);bytes+=JSON.stringify(page.items).length*2;if(bytes>8*1024**2||items.length+page.items.length>20000)throw new Error(tr('Zu viele Termine. Eine kleinere Ansicht oder Kalenderauswahl wählen.'));items.push(...page.items);cursor=page.next;as_of=page.as_of;cached=page.cached;}while(cursor);return {items,as_of,cached,...period,zone};}finally{requests.current.delete(c);}
     };
-    void Promise.all(visible.map(id=>{if(!calendars.find(row=>row.id===id)?.source||calendars.find(row=>row.id===id)?.source==='native')return read(id);remoteQueue=remoteQueue.then(()=>read(id));return remoteQueue;})).then(groups => { if (token === generation.current) setEvents(groups.flat().sort((a, b) => a.start.localeCompare(b.start))); })
-      .catch(e => { if (token === generation.current) setError((e as Error).message); }).finally(()=>{if(token===generation.current)setLoadingEvents(false);});
-    return () => { generation.current++; };
-  }, [visible, month, view, weekStart, ready]);
+    const publish=()=>{if(token!==generation.current)return;setEvents([...groups.values()].flatMap(value=>value.items).sort((a,b)=>+new Date(a.start)-+new Date(b.start)||a.title.localeCompare(b.title)));setSourceStand([...groups.values()].flatMap(value=>value.as_of?[value.as_of]:[]));};
+    for(const row of chosen){const saved=covered(row,current);if(saved)groups.set(row.id,saved);}
+    publish();setLoadingEvents(groups.size<chosen.length);
+    let prefetch:ReturnType<typeof setTimeout>|undefined;
+    void Promise.all(chosen.map(async row=>{try{const value=covered(row,current)||await cache.load(key(row,current),()=>read(row,current,fresh),!!row.source&&row.source!=='native');groups.set(row.id,value);publish();}catch(e){if(token!==generation.current||(e as Error).name==='AbortError')return;groups.delete(row.id);publish();setError(row.title+': '+(e as Error).message);}})).then(()=>{
+      if(token!==generation.current)return;setLoadingEvents(false);
+      if(chosen.length<=4)prefetch=setTimeout(()=>{if(token!==generation.current)return;for(const amount of [1,-1]){const neighbor=view==='day'?{start:shiftDay(current.start,amount),end:shiftDay(current.end,amount)}:view==='week'?{start:shiftDay(current.start,amount*7),end:shiftDay(current.end,amount*7)}:range(new Date(month.getFullYear(),month.getMonth()+amount,1));for(const row of chosen)if(!covered(row,neighbor))cache.prefetch(key(row,neighbor),()=>read(row,neighbor),!!row.source&&row.source!=='native');}},250);
+    });
+    return()=>{generation.current++;if(prefetch)clearTimeout(prefetch);};
+  },[cache,selectedKey,periodKey,ready,reload]);
   function close(force=false) {if(!force&&dirty&&!confirm(tr("Ungespeicherte Eingaben verwerfen?")))return;setPane(null);setEditing(null);setConfirmDelete(false);setOriginal(null);setSeriesBase(null);setInstance(null);}
   async function save(event:Appointment,before:Appointment|null){
     const saved=await api<Appointment>("/calendar/local/"+event.calendar_id+"/events"+(event.revision?"/"+event.id:""),eventBody(event),event.revision?"PUT":"POST");
@@ -147,7 +169,7 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
     return()=>c.abort();
   },[initial?.calendar,initial?.event,calendars.length]);
   function editCalendar(c?: CalendarInfo) { setCalendar(c || null); setCalendarName(c?.title || ""); setConfirmDelete(false); setPane("calendar"); }
-  function refreshEvents() { setVisible(old => [...old]); }
+  function refreshEvents() {cache.clear();requests.current.forEach(c=>c.abort());forceSource.current=true;setReload(old=>old+1);}
   const foreign=!!calendar?.source&&calendar.source!=="native";
   const archived = calendars.filter(c => c.archived), active = calendars.filter(c => c.role !== "invited" && !c.archived), invitations = calendars.filter(c => c.role === "invited");
   const back = <button type="button" onClick={()=>close()} disabled={busy}><ArrowLeft size={16} />{tr("Zur Kalenderübersicht")}</button>;
@@ -202,12 +224,13 @@ export function CalendarView({ canCreate, onDirty, onContext, source, initial,on
       </form>{editing.revision>0&&editing.can_invite&&writeable(calendar)&&<><CalendarImport disabled={busy||!canCreate||JSON.stringify(editing)!==baseline} calendars={active.filter(localEditable)} event={editing} updated={()=>{close(true);refreshEvents();}}/>{onCompose&&(!instance||editScope==="all")&&<CalendarInvitation calendar={calendar.id} event={editing.id} revision={editing.revision} invited={!!editing.invitation?.organizer} onCompose={onCompose} disabled={busy||!canCreate||JSON.stringify(editing)!==baseline}/>}</>}</section>
     : <>
       <div className="li-pagehead"><div><h2>{tr("Kalender")}</h2><p>{tr("Deine Zeit. Gemeinsam geplant.")}</p></div><button className="primary" disabled={busy || !canCreate || !active.some(writeable)} onClick={() => editEvent()}><Plus size={16} />{tr("Neuer Termin")}</button></div>
-      <div className="li-toolbar"><div className="segmented">{(["day", "week", "month", "agenda"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy} onClick={() => presentation({view:v})}>{tr(v === "day"?"Tag":v === "week"?"Woche":v === "month" ? "Monat" : "Agenda")}</button>)}</div><button disabled={busy} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { await refresh(); refreshEvents(); })}><RefreshCw size={16} /></button><button disabled={busy||!ready||!visible.length} onClick={()=>setPane("find")}>{tr("Suchen & planen")}</button><button disabled={busy||!canCreate||!active.some(localEditable)} onClick={()=>setPane("trash")}><Trash2 size={16}/>{tr("Papierkorb")}</button>{onAccounts&&<button disabled={busy} onClick={onAccounts}>{tr("Kalender verbinden")}</button>}{onSettings&&<button disabled={busy||!ready} onClick={onSettings}>{tr(notifyCalendar?"Erinnerungen aktiv":"Erinnerungen einrichten")}</button>}</div>
+      <div className="li-toolbar"><div className="segmented">{(["day", "week", "month", "agenda"] as const).map(v => <button key={v} aria-pressed={view === v} disabled={busy} onClick={() => presentation({view:v})}>{tr(v === "day"?"Tag":v === "week"?"Woche":v === "month" ? "Monat" : "Agenda")}</button>)}</div><button disabled={busy} aria-label={tr("Kalender aktualisieren")} onClick={() => void run(async () => { refreshEvents();await refresh(); })}><RefreshCw size={16} /></button><button disabled={busy||!ready||!visible.length} onClick={()=>setPane("find")}>{tr("Suchen & planen")}</button><button disabled={busy||!canCreate||!active.some(localEditable)} onClick={()=>setPane("trash")}><Trash2 size={16}/>{tr("Papierkorb")}</button>{onAccounts&&<button disabled={busy} onClick={onAccounts}>{tr("Kalender verbinden")}</button>}{onSettings&&<button disabled={busy||!ready} onClick={onSettings}>{tr(notifyCalendar?"Erinnerungen aktiv":"Erinnerungen einrichten")}</button>}</div>
+      {!!sourceStand.length&&<p className="muted">{tr("Anbieterstand")}: {new Date(sourceStand.slice().sort()[0]).toLocaleString(locale(),{dateStyle:"short",timeStyle:"short"})} · {tr("wird im Hintergrund abgeglichen")}</p>}
       {canCreate&&active.some(localEditable)&&<CalendarImport calendars={active.filter(localEditable)} updated={refreshEvents}/>}
       {!!proposals.length&&<details className="li-form-section"><summary>{tr("Terminänderungen prüfen")} · {proposals.filter(p=>p.state==="pending").length}</summary>{proposals.map(p=><button className="li-draft-row" key={p.id} disabled={busy} onClick={()=>{setProposal(p);setPane("proposal");}}><span>{p.after.title}</span><small>{tr(calendarProposalStates[p.state]||p.state)}</small></button>)}</details>}
       <>
         {!!invitations.length && <section className="li-invitations" aria-label={tr("Kalendereinladungen")}>{invitations.map(c => <div className="li-row" key={c.id}><div><strong>{c.title}</strong><p>{tr("Einladung von")} {c.owner_name} · {tr(c.invited_role==="editor"?"Gemeinsam bearbeiten":"Nur ansehen")}</p></div>{(["accept", "decline"] as const).map(action => <button key={action} disabled={busy} onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action }); await refresh(); if (action === "accept") setVisible(old => [...new Set([...old, c.id])]); })}>{tr(action === "accept" ? "Annehmen" : "Ablehnen")}</button>)}</div>)}</section>}
-        <details className="li-calendar-selection"><summary>{tr("Kalender")}{ready?<> · {visible.length} {tr("ausgewählt")}</>:" …"}<span>{active.filter(c=>visible.includes(c.id)).map(c=>c.title).join(", ")}</span></summary><div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => presentation({visible:e.target.checked?[...visible,c.id]:visible.filter(id=>id!==c.id)})} disabled={busy} /><span className="li-calendar-dot" style={{background:color(c.id)}}/>{c.title}<small>{tr(c.source&&c.source!=="native"?c.role==="editor"?"Termine ändern":"Nur ansehen":c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
+        <details className="li-calendar-selection"><summary>{tr("Kalender")}{ready?<> · {visible.length} {tr("ausgewählt")}</>:" …"}<span>{active.filter(c=>visible.includes(c.id)).map(c=>c.title).join(", ")}</span></summary><div className="li-calendar-list">{active.map(c => <div className="li-inline" key={c.id}><label className="check"><input type="checkbox" checked={visible.includes(c.id)} onChange={e => presentation({visible:e.target.checked?[...visible,c.id]:visible.filter(id=>id!==c.id)})} disabled={busy} /><span className="li-calendar-dot" style={{background:color(c.id)}}/>{c.title}<small>{tr(c.source&&c.source!=="native"?c.rights_known===false?"Rechte beim Anbieter prüfen":c.role==="editor"?"Termine ändern":"Nur ansehen":c.role === "owner" ? "Dein Kalender" : c.role === "editor" ? "Gemeinsam bearbeiten" : "Nur ansehen")}</small></label>
           <select className="li-calendar-color" aria-label={tr("Farbe")+" · "+c.title} value={colors[c.id]||"mint"} disabled={busy} onChange={e=>presentation({colors:{[c.id]:e.target.value}})}>{Object.entries(colorNames).map(([value,label])=><option key={value} value={value}>{tr(label)}</option>)}</select>
           {c.source&&c.source!=="native"?<small>{c.source}</small>:c.role === "owner" ? <><button aria-label={tr("Kalender teilen") + " · " + c.title} onClick={() => { setCalendar(c); setPane("shares"); }}><Share2 size={16} /></button><button onClick={() => editCalendar(c)}>{tr("Verwalten")}</button></> : <button onClick={() => void run(async () => { await api("/calendar/local/" + c.id + "/membership", { grant_id: c.grant_id, action: "leave" }); await refresh(); })}>{tr("Verlassen")}</button>}</div>)}
           <button disabled={busy || !canCreate} onClick={() => editCalendar()}><Plus size={16} />{tr("Kalender hinzufügen")}</button></div></details>

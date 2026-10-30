@@ -38,6 +38,12 @@ def sync_inbox():
     process()
 
 
+@queue.task(name='lumen.calendar.sync')
+def sync_calendar():
+    from .calendar_cache import process
+    process()
+
+
 @queue.task(name="lumen.document.prepare")
 def prepare_document(file_id, offset=0):
     from .document_index import prepare
@@ -644,6 +650,8 @@ def _dispatch_pending():
         enqueue_inbox(db, _dispatch_queue)
         from .inbox_sync import enqueue as enqueue_mail_sync
         enqueue_mail_sync(db,_dispatch_queue)
+        from .calendar_cache import enqueue as enqueue_calendar_sync
+        enqueue_calendar_sync(db,_dispatch_queue)
         if os.getenv("LUMEN_DOCUMENT_PREPARATION", "true") == "true":
             from .document_index import enqueue
 

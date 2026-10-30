@@ -170,7 +170,10 @@ def fields(account, row):
         parser.feed(description)
         parser.close()
         description = "".join(parser.parts).strip()
-    attendees=[str(value.get('email','') if google else value.get('emailAddress',{}).get('address',''))[:320] for value in row.get('attendees',[])[:100]]
+    attendees = [
+        str(value.get("email", "") if google else value.get("emailAddress", {}).get("address", ""))[:320]
+        for value in row.get("attendees", [])[:100]
+    ]
     return dict(
         path=identity,
         etag=str(row.get("etag" if google else "@odata.etag", ""))[:500],
@@ -195,8 +198,16 @@ def fields(account, row):
 def events(account, cfg, calendar, start, end):
     if selected(account, cfg, calendar) is None:
         raise HTTPException(404, "Kalender beim Anbieter nicht verfügbar.")
-    first = datetime.combine(start, time(), timezone.utc).isoformat()
-    last = datetime.combine(end, time(), timezone.utc).isoformat()
+    first = (
+        start.astimezone(timezone.utc)
+        if isinstance(start, datetime)
+        else datetime.combine(start, time(), timezone.utc)
+    ).isoformat()
+    last = (
+        end.astimezone(timezone.utc)
+        if isinstance(end, datetime)
+        else datetime.combine(end, time(), timezone.utc)
+    ).isoformat()
     google = account["provider"] == "google"
     path = (
         endpoint(account, calendar)

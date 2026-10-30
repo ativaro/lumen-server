@@ -76,7 +76,7 @@ def collect(db, body, user):
     for identity in sorted(body.calendars):
         cursor = None
         while True:
-            page = read_view(db, identity, body.start, body.end, cursor, user, body.timezone)
+            page = read_view(db, identity, body.start, body.end, cursor, user, body.timezone,fresh=True)
             size += len(json.dumps(page["items"], default=str).encode())
             if size > 8 * 1024**2 or len(items) + len(page["items"]) > 20000:
                 raise HTTPException(
