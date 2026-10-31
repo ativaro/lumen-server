@@ -30,7 +30,9 @@
 .observations>.section-title{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
 .observation-row{display:flex;justify-content:space-between;align-items:flex-start;gap:24px;border-bottom:1px solid var(--line);padding:24px 0}
 .observation-row h3{font-size:18px;font-weight:500;margin:0 0 8px}
-.observation-row p{max-width:75ch;white-space:pre-wrap}
+.observation-row>div{min-width:0;flex:1}
+.observation-row p{max-width:75ch;white-space:pre-wrap;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3;overflow:hidden}
+.observation-row button{flex-shrink:0}
 .observation-editor{border:0;padding:0;max-width:900px;min-width:0;margin-top:24px}
 .observation-editor>label{display:grid;gap:8px;margin:16px 0}
 .observation-editor>label :is(input,textarea){width:100%;min-width:0}
