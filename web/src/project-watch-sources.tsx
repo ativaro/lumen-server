@@ -10,28 +10,30 @@ export function WatchExternalSources({projectId,value,change}:{projectId?:string
   const [accounts,setAccounts]=useState<{id:string;title:string}[]>([]),[calendars,setCalendars]=useState<{id:string;title:string}[]>([]);
   const [account,setAccount]=useState(''),[folders,setFolders]=useState<{id:string;name:string}[]>([]),[folder,setFolder]=useState('');
   const [calendar,setCalendar]=useState(''),[start,setStart]=useState(()=>new Date().toISOString().slice(0,10)),[end,setEnd]=useState(()=>new Date(Date.now()+30*86400000).toISOString().slice(0,10));
-  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [error,setError]=useState(''),[busy,setBusy]=useState(false),[opened,setOpened]=useState(false);
+  const route=(kind:string,fallback:string,query='')=>projectId?`/projects/${projectId}/watch/source-options?kind=${kind}${query}`:fallback;
   const [tasksOpen,setTasksOpen]=useState(false),[tasks,setTasks]=useState<{id:string;title:string;done:boolean}[]>([]),[tasksNext,setTasksNext]=useState<number|null>(null);
   const [tasksBusy,setTasksBusy]=useState(false);
-  async function loadTasks(offset=0){setTasksBusy(true);try{const page=await api<{items:typeof tasks;next:number|null}>('/inbox/tasks?offset='+offset);setTasks(old=>offset?[...old,...page.items]:page.items);setTasksNext(page.next);}catch(e){setError((e as Error).message);}finally{setTasksBusy(false)}}
+  async function loadTasks(offset=0){setTasksBusy(true);try{const page=await api<{items:typeof tasks;next:number|null}>(route('tasks','/inbox/tasks?offset='+offset,'&offset='+offset));setTasks(old=>offset?[...old,...page.items]:page.items);setTasksNext(page.next);}catch(e){setError((e as Error).message);}finally{setTasksBusy(false)}}
   useEffect(()=>{if(tasksOpen)void loadTasks();},[tasksOpen]);
   useEffect(()=>{
+    if(!opened)return;
     const c=new AbortController();
-    void Promise.all([api<typeof accounts>('/inbox/accounts',undefined,undefined,c.signal),api<({id:string;title:string;role:string;archived:boolean})[]>('/calendar/local',undefined,undefined,c.signal)])
+    void Promise.all([api<typeof accounts>(route('accounts','/inbox/accounts'),undefined,undefined,c.signal),api<({id:string;title:string;role:string;archived:boolean})[]>(route('calendars','/calendar/local'),undefined,undefined,c.signal)])
       .then(([a,b])=>{if(!c.signal.aborted){setAccounts(a);setCalendars(b.filter(x=>x.role!=='invited'&&!x.archived));}})
       .catch(e=>{if(!c.signal.aborted)setError(e.message);});
     return()=>c.abort();
-  },[]);
+  },[opened,projectId]);
   useEffect(()=>{
     setFolders([]);setFolder('');if(!account){setBusy(false);return;}
     const c=new AbortController();setBusy(true);setError('');
-    void api<{folders:typeof folders}>('/inbox/accounts/'+account+'/folders',undefined,undefined,c.signal)
+    void api<{folders:typeof folders}>(route('folders','/inbox/accounts/'+account+'/folders','&account_id='+account),undefined,undefined,c.signal)
       .then(v=>{if(!c.signal.aborted)setFolders(v.folders);}).catch(e=>{if(!c.signal.aborted)setError(e.message);})
       .finally(()=>{if(!c.signal.aborted)setBusy(false);});return()=>c.abort();
   },[account]);
   function add(source:ExternalSource){if(source.kind==='calendar')change([...value.filter(v=>v.kind!=='calendar'||v.calendar_id!==source.calendar_id),source]);else if(!value.some(v=>sourceKey(v)===sourceKey(source)))change([...value,source]);}
   const validRange=!!start&&!!end&&Date.parse(end)>Date.parse(start)&&Date.parse(end)-Date.parse(start)<=90*86400000;
-  return <><details className="watch-external"><summary>{tr('Inbox und Kalender einbeziehen')}</summary>
+  return <><details className="watch-external" onToggle={event=>setOpened(event.currentTarget.open)}><summary>{tr('Inbox und Kalender einbeziehen')}</summary>
     <p>{tr('Nur die gewählten Inhalte werden im Beobachtungsauftrag an dein eingerichtetes Modell übergeben. Lumen sendet keine Mail und ändert keine Termine.')}</p>
     {value.filter((source):source is Exclude<ExternalSource,MCPSource>=>source.kind!=='mcp').map(source=><div className="watch-actions" key={sourceKey(source)}><span>{source.kind==='inbox'?`${accounts.find(a=>a.id===source.account_id)?.title||tr('Konto nicht verfügbar')} · ${source.folder} · ${tr('5 aktuelle Nachrichten')}`:source.kind==='inbox_task'?`${tr('Aufgabe')} · ${tasks.find(t=>t.id===source.task_id)?.title||tr('Ausgewählte Aufgabe')}`:`${calendars.find(c=>c.id===source.calendar_id)?.title||tr('Kalender nicht verfügbar')} · ${source.start} – ${source.end}`}</span><button type="button" onClick={()=>change(value.filter(v=>v!==source))}>{tr('Entfernen')}</button></div>)}
     <div className="watch-clock">

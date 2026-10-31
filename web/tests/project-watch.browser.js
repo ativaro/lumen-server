@@ -2,15 +2,12 @@ async page=>{
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
  const note='22222222-2222-4222-8222-222222222222',task='33333333-3333-4333-8333-333333333333';
- let saved, savedGoal, taskBody;
+ let saved, savedGoal, taskBody, optionReads=0;
  await page.route("**/suggestions/*/task",async route=>{taskBody=route.request().postDataJSON();await route.fulfill({json:{id:task,created:true}});});
  const service='99999999-9999-4999-8999-999999999999';
- await page.route('**/api/services/mcp',route=>route.fulfill({json:[{id:service,title:'Statusdienst',enabled:true,allow_tools:true,project_ids:['11111111-1111-4111-8111-111111111111']}]}));
  await page.route('**/watch/mcp/*/tools',route=>route.fulfill({json:[{name:'read_status',description:'Status lesen',inputSchema:{type:'object',properties:{}}}]}));
  const account='77777777-7777-4777-8777-777777777777',calendar='88888888-8888-4888-8888-888888888888';
- await page.route('**/api/inbox/accounts',route=>route.fulfill({json:[{id:account,title:'Testmail'}]}));
- await page.route('**/api/inbox/accounts/*/folders',route=>route.fulfill({json:{folders:[{id:'INBOX',name:'Posteingang'}]}}));
- await page.route('**/api/calendar/local',route=>route.fulfill({json:[{id:calendar,title:'Testkalender',role:'owner',archived:false}]}));
+ await page.route('**/watch/source-options?*',route=>{optionReads++;const kind=new URL(route.request().url()).searchParams.get('kind');return route.fulfill({json:kind==='accounts'?[{id:account,title:'Testmail'}]:kind==='calendars'?[{id:calendar,title:'Testkalender',role:'owner',archived:false}]:kind==='folders'?{folders:[{id:'INBOX',name:'Posteingang'}]}:kind==='services'?[{id:service,title:'Statusdienst',enabled:true,allow_tools:true,project_ids:['11111111-1111-4111-8111-111111111111']}]:{items:[],next:null}});});
  const file="55555555-5555-4555-8555-555555555555",fileVersion="66666666-6666-4666-8666-666666666666";
  const project={id:"11111111-1111-4111-8111-111111111111",title:"Prüfprojekt",notes:"",goal:"Material vor Beginn bereitstellen",revision:2,attachments:[],depends:[],done:false,archived:false};
  await page.route(/\/api\/projects\/[^/]+$/,route=>route.fulfill({json:{project,files:[{id:fileVersion,anchor_id:file,name:"Konditionen.txt"}],items:[{id:task,title:"Freigabe einholen",kind:"manual",archived:false}],notes:[{id:note,title:"Lieferzusage",ai_allowed:true}]}}));
@@ -23,6 +20,7 @@ async page=>{
  await page.route('**/api/projects/*/suggestions',route=>route.fulfill({json:[{routine_id:routine.id,key:task+':approval',title:'Freigabe fehlt',detail:'Vor Beginn benötigt.',next_step:'Freigabe prüfen.',revision:1,feedback:'open',snoozed_until:null,evidence:[{id:task,kind:'project_task',revision:2,quote:'Die Freigabe fehlt.'},{id:note,kind:'note',revision:1,quote:'Lieferung zugesagt.'},{id:fileVersion,kind:'file',revision:2,quote:'Fee: 25 CHF.'},{id:account,kind:'inbox',revision:5,quote:'Eine neue Frist.'},{id:calendar,kind:'calendar',revision:6,quote:'Termin verschoben.'}]}]}));
  await page.goto(origin+'/tests/project-watch.html');
  await page.getByRole('button',{name:'Mitdenken',exact:true}).click();
+ if(optionReads)throw Error('Closed source pickers must not load external catalogues');
  await page.getByRole('button',{name:'Projektziel ändern',exact:true}).click();
  await page.getByRole('textbox',{name:'Projektziel',exact:true}).fill('Material und Freigabe vor Beginn bereitstellen');
  await page.getByRole('button',{name:'Projektziel speichern',exact:true}).click();

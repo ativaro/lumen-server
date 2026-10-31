@@ -8,9 +8,9 @@ type Tool={name:string;description?:string;inputSchema:{properties?:Record<strin
 
 export function WatchMCPSources({projectId,value,change}:{projectId:string;value:MCPSource[];change:(value:MCPSource[])=>void}){
   const [services,setServices]=useState<Service[]>([]),[service,setService]=useState(''),[tools,setTools]=useState<Tool[]>([]),[tool,setTool]=useState('');
-  const [parameters,setParameters]=useState('{}'),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  useEffect(()=>{const c=new AbortController();void api<Service[]>('/services/mcp',undefined,undefined,c.signal)
-    .then(rows=>{if(!c.signal.aborted)setServices(rows);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[]);
+  const [parameters,setParameters]=useState('{}'),[error,setError]=useState(''),[busy,setBusy]=useState(false),[opened,setOpened]=useState(false);
+  useEffect(()=>{if(!opened)return;const c=new AbortController();void api<Service[]>(`/projects/${projectId}/watch/source-options?kind=services`,undefined,undefined,c.signal)
+    .then(rows=>{if(!c.signal.aborted)setServices(rows);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[opened,projectId]);
   useEffect(()=>{
     setTools([]);setTool('');setParameters('{}');if(!service){setBusy(false);return;}
     const c=new AbortController();setBusy(true);setError('');
@@ -22,7 +22,7 @@ export function WatchMCPSources({projectId,value,change}:{projectId:string;value
   let args:Record<string,unknown>|null=null;
   try{const parsed=JSON.parse(parameters);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))args=parsed;}catch{}
   const eligible=services.filter(s=>s.enabled&&s.allow_tools&&s.project_ids.includes(projectId));
-  return <details className="watch-external"><summary>{tr('Einen Dienst beobachten')}</summary>
+  return <details className="watch-external" onToggle={event=>setOpened(event.currentTarget.open)}><summary>{tr('Einen Dienst beobachten')}</summary>
     <p>{tr('Wähle eine bestehende Projektfreigabe und ein lesendes MCP-Werkzeug. Die Beobachtung führt keine anderen Dienstwerkzeuge aus. Eine abgelaufene Vault-Freigabe stoppt den Zugriff.')}</p>
     <a href="?app=settings&section=connections">{tr('Dienstverbindungen einrichten')}</a>
     {error&&<p className="error" role="alert">{error}</p>}

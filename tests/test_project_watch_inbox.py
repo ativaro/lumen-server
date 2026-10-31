@@ -8,6 +8,39 @@ from test_projects import collection, save
 from test_project_watch import due
 
 
+def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolated_database,monkeypatch,tmp_path):
+    import hashlib,secrets
+    from fastapi.testclient import TestClient
+    from server.app import app
+    from server.db import connection
+    from test_auth import account as new_account
+    client,user,account=setup(monkeypatch,tmp_path)
+    project=collection(client)['id']
+    device=client.post('/api/devices',json={'name':'Project picker test','capabilities':['projects','tasks','inbox','services']}).json()
+    native=TestClient(app,headers={'Authorization':'Bearer '+device['token']})
+    proof=secrets.token_urlsafe(32)
+    ticket=native.post('/bridge/apps/session-ticket',json={'app':'projects','challenge':hashlib.sha256(proof.encode()).hexdigest()}).json()
+    web=TestClient(app,headers={'Origin':'http://testserver'})
+    login=web.post('/api/auth/desktop/exchange',json={'app':'projects','ticket':ticket['ticket'],'verifier':proof,'user_id':str(user['id']),'device_id':device['id']})
+    assert login.status_code==200,login.text
+    web.headers['X-Lumen-CSRF']=login.json()['csrf']
+    path='/api/projects/'+project+'/watch/source-options'
+    result=web.get(path+'?kind=accounts');assert result.status_code==200,result.text
+    assert result.json()[0]['id']==account['id']
+    assert web.get(path+'?kind=calendars').status_code==200
+    assert web.get(path+'?kind=tasks').status_code==200
+    assert web.get(path+'?kind=services').status_code==200
+    assert web.get('/api/inbox/accounts').status_code==403
+    other,_=new_account();foreign=collection(other)['id']
+    assert web.get('/api/projects/'+foreign+'/watch/source-options?kind=accounts').status_code==404
+    with connection() as db:db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'inbox') WHERE id=%s",(device['id'],))
+    assert web.get(path+'?kind=accounts').status_code==403
+    assert web.get(path+'?kind=calendars').status_code==403
+    assert web.get(path+'?kind=tasks').status_code==403
+    with connection() as db:db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'services') WHERE id=%s",(device['id'],))
+    assert web.get(path+'?kind=services').status_code==403
+
+
 def fixture(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,account=setup(monkeypatch,tmp_path)

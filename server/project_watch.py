@@ -55,6 +55,25 @@ class PersonalObservation(Observation):
     prompt: str = Field(min_length=1, max_length=4000)
 
 
+@router.get('/api/projects/{project_id}/watch/source-options')
+def source_options(project_id: UUID, kind: Literal['accounts','folders','calendars','tasks','services'],
+                   account_id: UUID | None = None, offset: int = Query(0, ge=0, le=500), user=Depends(current_user)):
+    from . import inbox, calendar_shared, remote_mcp, project_app_access
+    from .desktop_app_session import lock
+    with connection(user['id']) as db, project_app_access.request(db,user) as reader:
+        project=collection(db,project_id)
+        if project['archived'] or project['role'] not in ('manager','editor'):
+            raise HTTPException(403,'Die Beobachtung benötigt ein bearbeitbares Projekt.')
+        if project_app_access.REVISION in reader:
+            lock(db,reader,'services' if kind=='services' else 'inbox')
+        if kind=='accounts':return inbox.accounts(reader)
+        if kind=='calendars':return calendar_shared.calendars(False,reader)
+        if kind=='tasks':return inbox.inbox_tasks(False,offset,reader)
+        if kind=='services':return [row for row in remote_mcp.connections(reader) if str(project_id) in row.get('project_ids',[])]
+        if account_id is None:raise HTTPException(422,'Bitte ein Mailkonto wählen.')
+        return inbox.folders(account_id,reader)
+
+
 @router.get('/api/observations')
 def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)):
     if user.get('device_id'):
