@@ -246,12 +246,24 @@ def execute(task_id, generation=1):
                 context, watch_sources = validate_watch(db, task, content=True)
             observed = json.loads(context)
             with connection(task['actor_id']) as db:
-                observed['previous_feedback'] = db.execute('SELECT key,feedback,active,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY updated DESC LIMIT 100', (task['routine_id'],)).fetchall()
+                history = db.execute('SELECT key,feedback,active,snoozed_until,title,detail,next_step,evidence FROM routine_findings WHERE routine_id=%s ORDER BY updated DESC LIMIT 100', (task['routine_id'],)).fetchall()
+                available = {(source['kind'], str(source['id'])) for source in watch_sources}
+                observed['previous_feedback'] = []
+                for item in history:
+                    previous = {key:item[key] for key in ('key','feedback','active','snoozed_until')}
+                    if item['evidence'] and all((ref['kind'],str(ref['id'])) in available for ref in item['evidence']):
+                        previous.update({key:item[key] for key in ('title','detail','next_step','evidence')})
+                    observed['previous_feedback'].append(previous)
                 task['_watch_feedback'] = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key', (task['routine_id'],)).fetchall()
-                prior = db.execute("SELECT id FROM tasks WHERE routine_id=%s AND routine_revision=%s AND state='completed' AND watch_snapshot=%s ORDER BY created DESC LIMIT 1", (task['routine_id'],task['routine_revision'],Jsonb(task['watch_snapshot']))).fetchone()
+                prior = db.execute("""SELECT t.id,t.watch_snapshot FROM tasks t WHERE t.routine_id=%s
+                    AND t.routine_revision=%s AND t.state='completed' AND EXISTS(
+                        SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed'
+                        AND c.name IN ('lumen_notes_create','lumen_inbox_draft')) ORDER BY t.created DESC LIMIT 1""",
+                    (task['routine_id'],task['routine_revision'])).fetchone()
                 if prior:
                     from .observation_tools import results
                     observed['existing_preparations'] = results(db,prior['id'])
+                    observed['existing_preparations_current'] = prior['watch_snapshot'] == task['watch_snapshot']
             observed['observation_time'] = datetime.now(timezone.utc).isoformat()
             observed['scheduled_review_at'] = task['watch_review_at'].isoformat() if task.get('watch_review_at') else None
             context = json.dumps(observed, ensure_ascii=False, default=str)

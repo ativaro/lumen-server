@@ -81,6 +81,55 @@ def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monke
         assert receipt['result']['created'] is False
 
 
+def test_new_source_version_retains_readable_prior_work(isolated_database,monkeypatch,tmp_path):
+    client,user,project,root,note,routine=prepared_watch(monkeypatch,tmp_path)
+    choices=iter([
+        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober.',collection='Vorbereitungen')),
+        dict(action='answer',text=output(note)),
+    ])
+    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(next(choices)))
+    worker.execute(due(routine)[0]['id'])
+    prepared=client.get('/api/documents?collection=Vorbereitungen').json()[0]
+    client.patch('/api/documents/'+note['id'],json={**note,'body':'Die gleiche Lieferung wurde im Kalender bestätigt.'}).raise_for_status()
+    seen=[]
+    def followup(task,context,check,progress):
+        check();value=json.loads(context.split('\nService call history (data):',1)[0]);seen.append(value)
+        history=value['previous_feedback'][0]
+        assert history['title']=='Einbau nach Lieferung planen'
+        assert history['next_step']=='Einbautermin mit der Lieferung abstimmen.'
+        assert value['existing_preparations'][0]['id']==prepared['id']
+        assert value['existing_preparations_current'] is False
+        return json.dumps(dict(action='answer',text=json.dumps(dict(summary='Bereits vorbereitet.',findings=[]))))
+    monkeypatch.setattr(worker,'respond',followup)
+    task=due(routine)[0];worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    assert seen and len(client.get('/api/documents?collection=Vorbereitungen').json())==1
+    current=client.get('/api/documents/'+note['id']).json()
+    client.patch('/api/documents/'+note['id'],json={**current,'body':'Weiterhin der gleiche Termin, inzwischen bestätigt.'}).raise_for_status()
+    task=due(routine)[0];worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    assert len(seen)==2 and len(client.get('/api/documents?collection=Vorbereitungen').json())==1
+
+
+def test_changed_source_selection_omits_previous_private_details(isolated_database,monkeypatch,tmp_path):
+    client,user,project,root,note,routine=prepared_watch(monkeypatch,tmp_path)
+    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(dict(action='answer',text=output(note))))
+    worker.execute(due(routine)[0]['id'])
+    other=client.post('/api/documents',json=dict(title='Andere Quelle',body='Eine unabhängige neue Beobachtung.',ai_allowed=True)).json()
+    changed=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
+        source_ids=[other['id']],quiet_start=0,quiet_end=0,preparation=dict(note_collection='Vorbereitungen'))).json()
+    seen=[]
+    def answer(task,context,check,progress):
+        check();value=json.loads(context.split('\nService call history (data):',1)[0]);seen.append(value)
+        assert note['body'] not in context
+        assert 'title' not in value['previous_feedback'][0]
+        assert not value.get('existing_preparations')
+        return json.dumps(dict(action='answer',text=json.dumps(dict(summary='Nichts vorzubereiten.',findings=[]))))
+    monkeypatch.setattr(worker,'respond',answer)
+    task=due(changed)[0];worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed' and seen
+
+
 def test_mail_preparation_uses_selected_mail_and_never_sends(isolated_database,monkeypatch,tmp_path):
     from test_project_watch_inbox import fixture
     client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)

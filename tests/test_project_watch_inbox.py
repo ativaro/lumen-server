@@ -68,3 +68,53 @@ def test_inbox_revoked_while_model_runs_cannot_publish(isolated_database,monkeyp
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='failed'
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
+
+
+def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isolated_database,monkeypatch,tmp_path):
+    from uuid import uuid4
+    from test_calendar_sharing import event_body
+    from server.db import connection
+    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+    calendar=client.post('/api/calendar/local',json=dict(id=str(uuid4()),title='Gemeinsamer Vorgang')).json()
+    url='/api/calendar/local/'+calendar['id']
+    event=client.post(url+'/events',json={**event_body(),'title':'Abstimmung bestätigt'}).json()
+    root=client.get('/api/projects/'+project).json()['project']
+    routine=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
+        source_ids=routine['source_ids']+[dict(kind='calendar',calendar_id=calendar['id'],start='2026-10-01',end='2026-11-01')],quiet_start=0,quiet_end=0)).json()
+    keys=[]
+    def answer(task,context,check,progress):
+        check();value=json.loads(context)
+        mail=next(s for s in value['sources'] if s['kind']=='inbox' and '20. November' in s['body'])
+        calendar_source=next(s for s in value['sources'] if s['kind']=='calendar')
+        if keys:
+            previous=value['previous_feedback'][0]
+            assert previous['key']==keys[0] and previous['title']=='Eine Abstimmung vorbereiten'
+        else:keys.append(mail['anchor_id']+':coordination')
+        return json.dumps(dict(summary='Ein gemeinsamer Vorgang.',findings=[dict(key=keys[0],title='Eine Abstimmung vorbereiten',
+            detail='Mail und Kalender betreffen dieselbe Abstimmung.',next_step='Die Abstimmung vorbereiten.',evidence=[
+                dict(kind='inbox',id=mail['id'],revision=mail['revision'],quote='20. November'),
+                dict(kind='calendar',id=calendar_source['id'],revision=calendar_source['revision'],quote='Abstimmung bestätigt')])]))
+    monkeypatch.setattr('server.worker.respond',answer)
+    execute(due(routine)[0]['id'])
+    finding=client.get('/api/projects/'+project+'/suggestions').json()[0]
+    path='/api/projects/'+project+'/suggestions/'+str(routine['id'])+'/task'
+    def transfer(row):
+        response=client.post(path,json=dict(key=row['key'],revision=row['revision'],title=row['title'],notes=row['next_step']))
+        response.raise_for_status();return response.json()
+    first=transfer(finding);assert first['created']
+    payload=event_body();payload.update({k:event[k] for k in payload});payload['description']='Am Folgetag erneut bestätigt.'
+    event=client.put(url+'/events/'+event['id'],json=payload).json()
+    execute(due(routine)[0]['id'])
+    current=client.get('/api/projects/'+project+'/suggestions').json()
+    assert len(current)==1 and current[0]['key']==finding['key']
+    repeated=transfer(current[0]);assert repeated==dict(id=first['id'],created=False)
+    # An old mail arriving later does not justify a second project task.
+    messages.append(dict(messages[0],uid=2,message_id='<late@example.test>',body='Alte Bestätigung vom Vortag.'))
+    execute(due(routine)[0]['id'])
+    with connection(user['id']) as db:
+        assert db.execute("SELECT count(*) n FROM events WHERE project_id=%s AND kind='project.suggestion-task'",(project,)).fetchone()['n']==1
+    client.delete(url+'/events/'+event['id']+'?revision='+str(event['revision'])).raise_for_status()
+    messages.append(dict(messages[0],uid=3,message_id='<cancelled@example.test>',body='Die Abstimmung wurde abgesagt.'))
+    monkeypatch.setattr('server.worker.respond',lambda *args:json.dumps(dict(summary='Abgesagt, keine Vorbereitung nötig.',findings=[])))
+    execute(due(routine)[0]['id'])
+    assert client.get('/api/projects/'+project+'/suggestions').json()==[]
