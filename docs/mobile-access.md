@@ -1,5 +1,28 @@
 # Lumen Mobile: zusätzliche Serverbereiche
 
+## Dauerhafte Geräteverbindung
+
+Die Zugangssitzung bleibt auf sieben Tage begrenzt. Ein authentifiziertes Mobilgerät
+kann mit `PUT /api/auth/mobile/renewal` einen Erneuerungsschlüssel registrieren und
+mit `POST /api/auth/mobile/renew` die Sitzung erneuern. Der Server speichert dessen
+Hash; der zufällige Schlüssel bleibt im gerätegebundenen iOS-Schlüsselbund.
+Die App speichert nächsten Schlüssel und Vorgangs-ID vor dem Versand. Eine
+wiederholte Anfrage mit demselben alten Schlüssel, Folgeschlüssel und Vorgang erhält
+dieselbe verschlüsselt zwischengespeicherte Antwort. Andere Wiederholungen werden abgewiesen.
+
+Die Erneuerung hängt am bestehenden Benutzer, Mobilgerät und Sitzungsdatensatz.
+Kontowiederherstellung, Abmelden oder Gerätewiderruf entfernen diese Berechtigung.
+Aktuelle Gerätefreigaben gelten weiterhin. Die Erneuerung entsperrt keinen Tresor.
+Push bleibt bei einer gültigen dauerhaften Kopplung auch nach Ablauf des Zugangstokens
+möglich; Opt-in, Benutzerzustand und Berechtigungsrevision werden weiterhin geprüft.
+Bei schon abgelaufenen Sitzungen ohne registrierten Schlüssel ist einmalig eine
+reguläre Anmeldung erforderlich; Bestandsdaten werden nicht umgeschrieben.
+
+Prüfungen: `tests/test_mobile_renewal.py`, Mobile `MobileRenewalTests`,
+`MobileRenewalTransportTests` und `MobileRenewalRecoveryUITests`.
+
+## App-Freigaben
+
 Der mobile App-Katalog liegt unter `GET /api/mobile/catalog`. `supported_apps` nennt die vom Server unterstützten Bereiche; `apps` enthält
 die für das aktuelle Gerät erlaubte Teilmenge. Aktuelle mobile Oberflächen können
 unterstützte, aber nicht freigegebene Apps deshalb mit Schloss anzeigen. Persönliche Inhalte bleiben

@@ -61,6 +61,11 @@ def admin_user(user=Depends(current_user)):
 
 def session_response(db, user_id, response):
     token, csrf = new_session(db, user_id)
+    session_cookie(response, token)
+    return {"csrf": csrf}
+
+
+def session_cookie(response, token):
     response.set_cookie(
         "lumen_session",
         token,
@@ -70,7 +75,6 @@ def session_response(db, user_id, response):
         max_age=604800,
         path="/",
     )
-    return {"csrf": csrf}
 
 
 def limit(request, email):

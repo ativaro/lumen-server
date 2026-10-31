@@ -18,6 +18,7 @@ from .vault_storage import router as vault_storage_router
 from .code_targets_api import router as code_targets_router
 from .auth import router as auth_router
 from .mobile_login import router as mobile_login_router
+from .mobile_renewal import router as mobile_renewal_router
 from .mobile_push import router as mobile_push_router, use_request_hints
 from .desktop_app_session import router as desktop_app_session_router, bridge as desktop_app_session_bridge
 from .content import router as content_router
@@ -231,6 +232,7 @@ async def boundaries(request: Request, call_next):
 app.include_router(skill_catalog_router)
 app.include_router(installation_router)
 app.include_router(auth_router)
+app.include_router(mobile_renewal_router)
 app.include_router(mobile_login_router)
 app.include_router(mobile_push_router)
 
