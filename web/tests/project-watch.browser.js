@@ -87,5 +87,9 @@ async page=>{
  await page.getByRole('button',{name:'Mitdenken aktivieren',exact:true}).click();
  await page.waitForFunction(()=>!new URL(location.href).searchParams.has('watch_proposal'));
  if(saved?.prompt!=='Prüfe die aktualisierte Lieferzusage.'||saved?.interval_minutes!==30||new URL(page.url()).searchParams.has('watch_proposal'))throw Error('Reviewed proposal not saved or URL not consumed');
- return {passed:true,modelPlanning:true,proposalReview:true,selectedNoteAndTask:true,selectedFile:true,fileVersionOpened:true,promptSaved:true,evidenceNavigation:true,paused:true,widths:layouts};
+ await page.goto(origin+'/tests/project-watch.html?presentation=desktop');
+ await page.getByRole('button',{name:'Mitdenken',exact:true}).click();
+ await page.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).waitFor();
+ if(await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).isDisabled())throw Error('Desktop cannot review its selected observation');
+ return {passed:true,modelPlanning:true,proposalReview:true,selectedNoteAndTask:true,selectedFile:true,fileVersionOpened:true,promptSaved:true,evidenceNavigation:true,paused:true,desktop:true,widths:layouts};
 }

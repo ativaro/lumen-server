@@ -47,8 +47,8 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
   return <>
     <header className="lpc-heading"><div><small className="lpj-eyebrow">{tr("LUMEN PROJEKTE")}</small><h1>{project.title}</h1></div>{project.role!=="reader"&&<div className="lpj-project-actions">{project.role==='manager'&&<button disabled={busy} onClick={members}>{tr('Projektmitglieder')}</button>}<button disabled={busy||project.archived} onClick={edit}>{tr("Bearbeiten")}</button><button disabled={busy||!!question.trim()} onClick={archive}>{tr(project.archived?"Wiederherstellen":"In den Papierkorb")}</button></div>}</header>
     {project.archived&&<p className="muted">{tr("Im Papierkorb – Originalinhalte bleiben erhalten.")}</p>}
-    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.filter(([key])=>key!=='watch'||!embedded).map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
-    {view==='watch'&&!embedded?<ProjectAttention plan={text=>ask(text)} projectId={project.id} disabled={!editable} onDirty={onTasksDirty}
+    <nav className="lpj-tabs" aria-label={tr("Projektansichten")}>{tabs.map(([key,title])=><button key={key} aria-current={view===key?"page":undefined} onClick={()=>setView(key)}>{tr(title)}</button>)}</nav>
+    {view==='watch'?<ProjectAttention plan={text=>ask(text)} projectId={project.id} disabled={!editable} onDirty={onTasksDirty}
       createdTask={createdTask} openExternal={openExternal} openFile={id=>open({kind:'file',resource_id:id,available:true,resource:{id,title:''}})}
       openNote={id=>open({kind:'note',resource_id:id,available:true,resource:{id,title:''}})}
       openProjectTask={id=>open({kind:'project_task',resource_id:id,available:true,resource:{id,title:'',kind:'manual'}})}/>:view==='tasks'?<ProjectTasks project={project} initialTask={initialTask} onDirty={onTasksDirty} changed={tasksChanged}/>:<div className="lpj-layout">
