@@ -218,3 +218,38 @@ akzeptiert. Ein Hostwechsel erfordert eine neue Registrierung.
 Widerruf entfernt die Konfiguration und beendet zugehörige laufende Projekte.
 Der Betreiber entfernt danach auch den öffentlichen Zugangsschlüssel auf dem
 Buildrechner; die lokale Freigabe ist keine Fernlöschung von `authorized_keys`.
+
+## Interaktive Browsersteuerung
+
+Gespräche und Lumen Code können einen eigenen Playwright-MCP-Browser auf einem
+freigegebenen SSH-Rechner öffnen. Der Browser läuft außerhalb von API/Worker;
+Lumen erstellt keine zusätzlichen Projekt-Container. In Code ist die Bedienung
+nur im Modus **Bauen** verfügbar.
+
+1. Ein eigenes unprivilegiertes Betriebssystemkonto verwenden. Dessen Datei- und
+   Netzwerkrechte sind die Grenze für Browser und MCP; ein Profil ist keine
+   Betriebssystem-Sandbox. Keine persönlichen Browserprofile bereitstellen.
+2. Auf diesem Rechner Node >= 18, npm sowie die Betriebssystemabhängigkeiten von
+   Playwright Chromium bereitstellen. `deploy/browser/install.sh` zusammen mit
+   `start.sh`, `package.json` und `package-lock.json` kopieren und ausführen:
+   `./install.sh /home/lumen/lumen-browser`. Die Sperrdatei bindet Playwright MCP
+   0.0.84 und seine Abhängigkeiten. Installationen erfolgen einmalig, nicht bei
+   jedem Modellaufruf. Der Starter aktiviert die Chromium-Sandbox ausdrücklich.
+3. In Einstellungen → Build & Test den vorhandenen, geprüften SSH-Rechner wählen.
+   Unter **Browsersteuerung** den absoluten Starterpfad eintragen und freigeben.
+   Der Zugang gilt ausschließlich für das diesem Rechner zugeordnete Lumen-Konto.
+4. In Gespräch oder Code **Browser** öffnen. Start, aktuelle Ansicht, Übernahme
+   und Beenden verwenden denselben Serverzugang wie die Werkzeuge des Modells.
+   Zum Anmelden zuerst übernehmen. Eingaben erfolgen unmittelbar in dieser
+   Sitzung und werden nicht in den Chat-/Werkzeugverlauf geschrieben. Vault kann
+   separat geöffnet werden; automatische Passwortweitergabe ist nicht enthalten.
+
+Jede Sitzung hat ein isoliertes, kurzlebiges Profil und ein privates temporäres
+Ausgabeverzeichnis (16 MiB). Reguläres Beenden entfernt dieses Verzeichnis.
+Nach hartem Rechnerabsturz können `session.*`-Verzeichnisse verbleiben; nur nach
+Prüfung, dass keine zugehörige Sitzung läuft, löschen. Profile werden weder
+exportiert noch zwischen Lumen-Konten geteilt. 20 Minuten Inaktivität beenden
+Sitzungen; bloßes Anzeigen verlängert sie nicht. Es gelten höchstens drei
+Sitzungen pro Konto und zwölf insgesamt. Ein geänderter/widerrufener SSH-Zugang
+beendet zugehörige Sitzungen. Eine unbekannt ausgegangene Aktion wird unter
+identischer Aufrufkennung nicht wiederholt.

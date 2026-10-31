@@ -4,10 +4,14 @@ from .code_runtime_client import request
 
 NAMES = {'lumen_code_material_read', 'lumen_code_ports', 'lumen_code_process_start', 'lumen_code_process_status',
          'lumen_code_process_stop', 'lumen_code_result', 'lumen_code_git'}
+BROWSER_TOOLS={'lumen_browser_sessions','lumen_browser_start','lumen_browser_tools','lumen_browser_call','lumen_browser_close'}
 
 
 def scope(task, name):
     native = task.get('_code_project') is True
+    if name in BROWSER_TOOLS:
+        if native and task.get('_code_mode')=='plan':raise HTTPException(403,'Zum Bedienen externer Browser bitte Bauen wählen.')
+        return
     if name != 'lumen_wait' and (name in NAMES) != native:
         raise HTTPException(403, 'Dieses Werkzeug gehört nicht zum aktuellen Code-Projekt.')
     if native and task.get('_code_mode') == 'plan' and name not in ('lumen_code_material_read', 'lumen_code_process_status'):

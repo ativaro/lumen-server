@@ -27,6 +27,14 @@ except ImportError:
     from code_transfer import MAX_BYTES, snapshot, unpack, receive, delta_manifest
 
 
+def validate_program(command):
+    if (not isinstance(command,dict) or set(command) != {'title','command'}
+            or not isinstance(command['title'],str) or not 1 <= len(command['title']) <= 100
+            or not isinstance(command['command'],list) or not 1 <= len(command['command']) <= 32
+            or any(not isinstance(arg,str) or not arg or '\0' in arg or len(arg)>4096 for arg in command['command'])):
+        raise ValueError('Invalid SSH MCP command')
+
+
 def targets(owner):
     try:
         from .code_ssh_registry import targets as managed
@@ -53,12 +61,9 @@ def targets(owner):
         ):
             raise ValueError("Invalid SSH target configuration")
         for name, command in value.get('mcp', {}).items():
-            if (not re.fullmatch('[a-z][a-z0-9-]{0,39}', name)
-                    or set(command) != {'title', 'command'} or not isinstance(command['title'], str)
-                    or not 1 <= len(command['title']) <= 100 or not isinstance(command['command'], list)
-                    or not 1 <= len(command['command']) <= 32
-                    or any(not isinstance(arg, str) or not arg or '\0' in arg or len(arg)>4096 for arg in command['command'])):
-                raise ValueError('Invalid SSH MCP command')
+            if not re.fullmatch('[a-z][a-z0-9-]{0,39}', name):raise ValueError('Invalid SSH MCP name')
+            validate_program(command)
+        if value.get('browser'):validate_program(value['browser'])
         result[identity] = value
     return result
 

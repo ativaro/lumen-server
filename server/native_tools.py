@@ -22,6 +22,12 @@ from . import assistant_tools
 
 
 def source_content(name, result):
+    if name == 'lumen_browser_call' and isinstance(result,dict):
+        visible={key:value for key,value in result.items() if key!='content'}
+        return [types.TextContent(type='text',text=json.dumps(visible,ensure_ascii=False)),
+                *[types.ImageContent.model_validate(item) if item.get('type')=='image'
+                  else types.TextContent(type='text',text=item.get('text',''))
+                  for item in result.get('content',[]) if item.get('type') in ('text','image')]]
     image = result.get('_image') if isinstance(result, dict) and name in ('lumen_files_read', 'lumen_project_source_read', 'lumen_code_material_read') else None
     visible = {key: value for key, value in result.items() if key != '_image'} if image else result
     content = [types.TextContent(type='text', text=json.dumps(visible, ensure_ascii=False))]
@@ -90,12 +96,13 @@ def binding(task, check, *, learning=None, provider=None):
                 return row["result"]
             if (
                 assistant_tools.TOOLS[name]["writes"] and task.get('_code_project') is not True
+                and not assistant_tools.TOOLS[name].get('external')
                 and row["name"] == name
                 and row["arguments"] == arguments
             ):
                 raise RuntimeError("Eine schreibende Werkzeugausführung wird nicht automatisch wiederholt.")
-        if task.get('_code_project') is not True and assistant_tools.TOOLS[name]['writes'] and sum(
-            bool(assistant_tools.TOOLS.get(row['name'], {}).get('writes')) for row in rows
+        if task.get('_code_project') is not True and assistant_tools.TOOLS[name]['writes'] and not assistant_tools.TOOLS[name].get('external') and sum(
+            bool(assistant_tools.TOOLS.get(row['name'], {}).get('writes')) and not assistant_tools.TOOLS.get(row['name'],{}).get('external') for row in rows
         ) >= 12:
             raise RuntimeError("Maximal zwölf schreibende Werkzeugaufrufe pro Auftrag.")
         result = assistant_tools.execute(task, name, arguments, call_id, validate)
@@ -125,7 +132,7 @@ def binding(task, check, *, learning=None, provider=None):
                 )
                 return types.CallToolResult(
                     content=source_content(params.name, result),
-                    isError=isinstance(result, dict) and "error" in result,
+                    isError=isinstance(result, dict) and ("error" in result or result.get("isError") is True),
                 )
             except ValueError as error:
                 if learning is not None and learning.calls <= 6:

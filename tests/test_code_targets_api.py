@@ -57,3 +57,16 @@ def test_inactive_owner_cannot_receive_a_new_grant(operator,monkeypatch):
     monkeypatch.setattr(api,'runtime',runtime)
     response=admin.post('/api/code-build-targets/'+identity+'/activate',json={'revision':1})
     assert response.status_code==422 and calls==['GET']
+
+
+def test_browser_program_is_operator_only_validated_and_revisioned(operator,monkeypatch):
+    admin,user=operator;ordinary,_=account();calls=[]
+    monkeypatch.setattr(api,'runtime',lambda *args:calls.append(args) or {})
+    path='/api/code-build-targets/build-'+'1'*24+'/browser'
+    program={'title':'Browser','command':['/home/test/browser']}
+    assert ordinary.post(path,json={'revision':1,'program':program}).status_code==403
+    assert admin.post(path,json={'revision':True,'program':program}).status_code==422
+    assert admin.post(path,json={'revision':1,'program':{'command':['bad']}}).status_code==422
+    assert admin.post(path,json={'revision':1,'program':program}).status_code==200
+    assert admin.post(path,json={'revision':2,'program':None}).status_code==200
+    assert len(calls)==2

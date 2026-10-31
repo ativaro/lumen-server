@@ -28,7 +28,7 @@ _lock = threading.Lock()
 _processes = {}
 # one setup probe at a time; use per-user slots when concurrent onboarding matters.
 _setup_lock = threading.Lock()
-NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox")
+NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox", "lumen-browser")
 
 
 def cipher():
