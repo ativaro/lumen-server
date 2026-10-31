@@ -5,6 +5,38 @@ from cryptography.exceptions import InvalidTag
 from server.storage_crypto import ObjectStream, header, CHUNK
 
 
+@pytest.mark.parametrize('encrypted',[False,True])
+def test_bounded_s3_read_uses_one_get_and_checks_length_and_encryption(monkeypatch,tmp_path,isolated_database,encrypted):
+    from fastapi import HTTPException
+    from server import storage
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    row=storage.target('local-data');plain=b'bounded image bytes'
+    local=storage.Objects(row);local.put('small',io.BytesIO(plain),encrypt=encrypted)
+    raw=(tmp_path/'files/small').read_bytes()
+    bodies=[];calls=[];closed=[]
+    payload=raw;length=len(raw)
+    class Client:
+        def get_object(self,**kwargs):
+            calls.append(kwargs);body=io.BytesIO(payload);bodies.append(body)
+            return {'ContentLength':length,'Body':body}
+        def head_object(self,**kwargs):pytest.fail('Small objects need no separate HEAD')
+        def close(self):closed.append(True)
+    store=storage.Objects(dict(row,kind='s3',config={'bucket':'test'}))
+    monkeypatch.setattr(store,'s3',lambda:Client())
+    with store.open('small',max_bytes=len(plain)) as stream:assert stream.read()==plain
+    assert len(calls)==len(closed)==1 and bodies[-1].closed
+    with pytest.raises(HTTPException) as error:store.open('small',max_bytes=len(plain)-1)
+    assert error.value.status_code==413 and bodies[-1].closed
+    payload=raw[:-1]
+    with pytest.raises(HTTPException) as error:store.open('small',max_bytes=len(plain))
+    assert error.value.status_code==409 and bodies[-1].closed
+    if encrypted:
+        payload=raw[:-1]+bytes([raw[-1]^1])
+        with pytest.raises(HTTPException) as error:store.open('small',max_bytes=len(plain))
+        assert error.value.status_code==503
+    assert len(calls)==len(closed) and all(body.closed for body in bodies)
+
+
 def test_prefetched_headers_keep_encryption_and_are_consumed_once(monkeypatch, tmp_path, isolated_database):
     from contextlib import contextmanager
     from fastapi import HTTPException
