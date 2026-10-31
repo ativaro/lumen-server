@@ -16,6 +16,32 @@ from server.engine import cipher
 from test_auth import account
 
 
+@pytest.mark.parametrize('active', [True, False])
+def test_task_guard_reuses_transaction_and_still_checks_account(isolated_database, monkeypatch, active):
+    from contextlib import contextmanager
+    from server import inbox
+    _, user = account()
+    if not active:
+        with connection() as db:
+            db.execute('UPDATE users SET active=false WHERE id=%s', (user['id'],))
+    calls = []
+    original = inbox.connection
+    @contextmanager
+    def opened(*args, **kwargs):
+        calls.append(True)
+        with original(*args, **kwargs) as db:
+            yield db
+    monkeypatch.setattr(inbox, 'connection', opened)
+    with connection(user['id']) as db:
+        if active:
+            inbox.task_lock(db, user)
+        else:
+            with pytest.raises(HTTPException) as error:
+                inbox.task_lock(db, user)
+            assert error.value.status_code == 403
+    assert calls == []
+
+
 @pytest.fixture
 def inbox_target(monkeypatch, isolated_database):
     root=Path(tempfile.mkdtemp(prefix='lumen-inbox-test-',dir='/dev/shm'))

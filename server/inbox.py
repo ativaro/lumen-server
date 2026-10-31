@@ -52,7 +52,7 @@ class InboxTaskEdit(BaseModel):
 
 
 def task_lock(db,user):
-    scoped(user,db)
+    _device_scope(user,db)
     try:db.execute('SELECT lumen_lock_inbox_task(%s)',(user.get('device_id'),))
     except InsufficientPrivilege:
         raise HTTPException(403,'Die Inbox-Freigabe wurde entzogen.') from None
@@ -392,7 +392,7 @@ class Account(BaseModel):
         return self
 
 
-def scoped(user, db=None):
+def _device_scope(user, db=None):
     if "device_id" in user:
         from .devices import require
 
@@ -404,6 +404,10 @@ def scoped(user, db=None):
                     lock(guard, user, 'inbox')
             else:
                 lock(db, user, 'inbox')
+
+
+def scoped(user, db=None):
+    _device_scope(user, db)
     with connection() as db:
         if not db.execute("SELECT 1 FROM users WHERE id=%s AND active", (user["id"],)).fetchone():
             raise HTTPException(403, "Dieses Konto ist nicht aktiv.")
