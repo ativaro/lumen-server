@@ -196,7 +196,7 @@ def authorize(request, user):
         if not row:
             raise HTTPException(404, 'Datei nicht gefunden.')
         required = file_area(row)
-    elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/{identity}/{kind}') and method == 'GET':
+    elif path in ('/api/photos','/api/photos/settings','/api/photos/albums','/api/photos/thumbnails','/api/photos/{identity}/{kind}') and method == 'GET':
         required = 'photos'
     elif path in {
         '/api/vault/unlock-requests', '/api/vault/unlock-requests/{identity}/approve',

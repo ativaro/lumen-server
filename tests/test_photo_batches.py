@@ -1,0 +1,116 @@
+"""Batched thumbnails retain original, variant, task and live-session authority."""
+import asyncio
+import base64
+import json
+from types import SimpleNamespace
+from uuid import UUID
+
+import pytest
+from starlette.requests import Request
+
+from server import photo_batches
+from server.auth import current_user
+from server.db import connection
+from test_auth import account
+from test_photo_cache import prepared
+
+pytestmark = pytest.mark.usefixtures('isolated_database')
+
+
+def request(client):
+    async def receive():
+        return {'type':'http.request','body':b'','more_body':False}
+    return Request({'type':'http','method':'GET','path':'/api/photos/thumbnails','query_string':b'',
+                    'headers':[(b'cookie',('lumen_session='+client.cookies.get('lumen_session')).encode())],
+                    'route':SimpleNamespace(path='/api/photos/thumbnails')},receive)
+
+
+def two(owner, user):
+    first, payload, _ = prepared(owner, user)
+    row = owner.get('/api/files/'+first['id']).json()
+    changed = owner.patch('/api/files/'+first['id'],json={'name':'batch-first.jpg','folder_id':row['folder_id'],'revision':row['revision']})
+    assert changed.status_code==200,changed.text
+    second,_,_=prepared(owner,user)
+    return first,second,payload
+
+
+def test_batch_uses_real_bytes_and_keeps_foreign_files_private(monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    a,user=account(); b,other=account()
+    first,second,payload=two(a,user); foreign,_,_=prepared(b,other)
+    url='/api/photos/thumbnails?ids='+first['id']+'&ids='+second['id']
+    response=a.get(url);assert response.status_code==200,response.text
+    assert response.headers['cache-control']=='private, no-store'
+    rows=[json.loads(row) for row in response.content.splitlines()]
+    assert {row['id'] for row in rows}=={first['id'],second['id']}
+    assert all(base64.b64decode(row['data'])==payload and row['mime']=='image/jpeg' for row in rows)
+    assert a.get(url+'&ids='+foreign['id']).status_code==404
+    assert a.get('/api/photos/thumbnails?ids='+first['id']+'&ids='+first['id']).status_code==422
+    assert a.get('/api/photos/thumbnails?'+'&'.join('ids='+first['id'] for _ in range(33))).status_code==422
+
+
+@pytest.mark.parametrize('change',['library','original','variant','session'])
+def test_stream_revalidates_before_more_bytes(monkeypatch,tmp_path,change):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account(); first,second,_=two(owner,user)
+    async def read():
+        req=request(owner)
+        response=photo_batches.response([UUID(first['id']),UUID(second['id'])],req,current_user(req))
+        iterator=response.body_iterator
+        try:
+            first_frame=json.loads(await anext(iterator))
+            assert 'data' in first_frame
+            pending=second['id'] if first_frame['id']==first['id'] else first['id']
+            if change=='session':owner.post('/api/auth/logout')
+            else:
+                with connection() as db:
+                    if change=='library':db.execute('UPDATE photo_libraries SET enabled=false WHERE (data_owner).user_id=%s',(user['id'],))
+                    elif change=='original':db.execute('UPDATE files SET trashed=true WHERE id=%s',(pending,))
+                    else:db.execute("UPDATE files SET purpose='user' WHERE id=(SELECT thumbnail_id FROM photos WHERE file_id=%s)",(pending,))
+            frames=[json.loads(frame) async for frame in iterator]
+            assert frames and 'data' not in frames[-1] and frames[-1]['status'] in (401,403,404,409)
+        finally:await iterator.aclose()
+        assert photo_batches._slots.acquire(blocking=False)
+        photo_batches._slots.release()
+    asyncio.run(read())
+
+
+def test_mobile_area_and_hidden_task_binding_are_not_bypassed(monkeypatch,tmp_path):
+    from uuid import uuid4
+    from test_mobile_scopes import paired_mobile
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user,mobile,device=paired_mobile()
+    first,_,_=prepared(owner,user)
+    url='/api/photos/thumbnails?ids='+first['id']
+    assert mobile.get(url).status_code==200
+    grants='/api/devices/'+device+'/data-access'
+    revision=owner.get(grants).json()['revision']
+    assert owner.put(grants,json={'areas':['notes'],'revision':revision}).status_code==200
+    assert mobile.get(url).status_code==403
+    other,_=account()
+    task=other.post('/api/tasks',json={'kind':'assistant','prompt':'Synthetic binding','idempotency_key':str(uuid4())})
+    assert task.status_code==200
+    with connection() as db:
+        db.execute('UPDATE tasks SET artifact_id=(SELECT thumbnail_id FROM photos WHERE file_id=%s) WHERE id=%s',
+                   (first['id'],task.json()['id']))
+    assert owner.get(url).status_code==403
+
+
+def test_revoke_during_large_frame_stops_before_its_remaining_bytes(monkeypatch,tmp_path):
+    from uuid import uuid4
+    from server import photo_jobs
+    from photo_fixtures import private_owner
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account();first,_,_=prepared(owner,user)
+    with connection() as db:
+        photo_jobs.publish(db,dict(id=uuid4(),generation=1,media_file=first['id'],data_owner=private_owner(user),actor_id=user['id']),
+                           {'metadata':{'width':16,'height':12},'images':{'thumbnail':b'x'*(300*1024),'preview':b'x'*(300*1024)}})
+    async def read():
+        req=request(owner);response=photo_batches.response([UUID(first['id'])],req,current_user(req));iterator=response.body_iterator
+        try:
+            frame=json.loads(await anext(iterator));assert frame['done'] is False
+            assert len(base64.b64decode(frame['data']))==photo_batches.CHUNK_BYTES
+            owner.post('/api/auth/logout')
+            error=json.loads(await anext(iterator));assert error['status']==401 and 'data' not in error
+        finally:await iterator.aclose()
+    asyncio.run(read())

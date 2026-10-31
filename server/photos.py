@@ -322,6 +322,14 @@ def places(after: str | None = Query(default=None, max_length=20), user=Depends(
     return {"items": [{**row, "locality": nearby(row["latitude"], row["longitude"])} for row in rows[:100]], "next_cursor": rows[99]["id"] if len(rows)>100 else None}
 
 
+@router.get('/thumbnails')
+def thumbnails(request: Request, ids: list[UUID] = Query(min_length=1, max_length=32), user=Depends(current_user)):
+    if len(set(ids)) != len(ids):
+        raise HTTPException(422, 'Bitte jedes Foto nur einmal auswählen.')
+    from .photo_batches import response
+    return response(ids, request, user)
+
+
 @router.get("/{identity}")
 def detail(identity: UUID, user=Depends(current_user)):
     original(identity, user)
