@@ -49,7 +49,7 @@ const scopes: Record<Scope, string> = {
   server: "Server",
 };
 const sections = [
-  {id:"code-build",scope:"server",title:"Code-Buildrechner",description:"SSH-Rechner geschützt einrichten, prüfen und freigeben.",icon:Monitor,keywords:"Code Build Test SSH Hostschlüssel Ausführungsziel"},
+  {id:"code-build",scope:"server",title:"Build- & Browserrechner",description:"SSH-Rechner für Code und Browser geschützt einrichten und freigeben.",icon:Monitor,keywords:"Code Build Test Browser Playwright MCP SSH Hostschlüssel Ausführungsziel"},
   { id: "photos", scope: "apps", title: "Photos", description: "Fotobibliothek aktivieren und ihr Verzeichnis festlegen.", icon: Grid2X2, keywords: "Fotos Photos Verzeichnis Ordner Bibliothek Speicherziel" },
   {
     id: "general",
