@@ -31,6 +31,12 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [steps, setSteps] = useState(() => window.matchMedia("(min-width: 1001px)").matches);
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 1001px)");
+    const resized = () => { if (!wide.matches) setSteps(false); };
+    wide.addEventListener("change", resized);
+    return () => wide.removeEventListener("change", resized);
+  }, []);
   const transcript = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const turn = useRef<HTMLDivElement>(null);

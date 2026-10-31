@@ -30,5 +30,10 @@ async page => {
  await page.getByRole('textbox',{name:'Nachricht'}).fill('Zeile\n'.repeat(4));await page.waitForTimeout(100);
  assert(await page.evaluate(()=>{const v=document.querySelector(".conversation-transcript"),t=document.querySelector(".conversation-current-turn");return Math.abs(t.getBoundingClientRect().top-v.getBoundingClientRect().top-parseFloat(getComputedStyle(v).paddingTop))<2}),'composer growth keeps prompt');
  for(const width of [390,1024]){await page.setViewportSize({width,height:720});await page.waitForTimeout(100);assert(await page.evaluate(()=>{const v=document.querySelector(".conversation-transcript"),t=document.querySelector(".conversation-current-turn");return Math.abs(t.getBoundingClientRect().top-v.getBoundingClientRect().top-parseFloat(getComputedStyle(v).paddingTop))<2}),'resize preserves turn '+width);}
- return {passed:true,scenarios:7};
+ await page.getByRole('button',{name:'Arbeitsschritte',exact:true}).click();
+ await page.locator('.conversation-context').waitFor({state:'visible'});
+ await page.setViewportSize({width:390,height:720});
+ await page.locator('.conversation-context').waitFor({state:'hidden'});
+ await page.getByRole('textbox',{name:'Nachricht',exact:true}).click();
+ return {passed:true,scenarios:8,compactResizeKeepsComposerAccessible:true};
 }
