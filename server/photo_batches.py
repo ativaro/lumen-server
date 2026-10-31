@@ -56,10 +56,10 @@ def snapshot(ids, user):
         return result, rows
 
 
-def read(row, destination):
+def read(row, store):
     if row['size']>MAX_BYTES or row['mime'] not in ('image/jpeg','image/png','image/webp','image/gif'):
         raise HTTPException(413, 'Diese Vorschau benötigt einen einzelnen Abruf.')
-    with Objects(destination).open(row['storage_key'] or str(row['id'])) as stream:
+    with store.open(row['storage_key'] or str(row['id'])) as stream:
         data=stream.read(MAX_BYTES+1)
     if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
         raise HTTPException(409, 'Die Vorschau wurde während des Lesens geändert.')
@@ -87,8 +87,10 @@ def response(ids, request, user):
     batch=_Batch()
     try:
         before,rows=snapshot(ids,user)
-        destinations={key:target(key) for key in {row['storage_target'] for row in rows.values()}}
-        batch.pending={_pool.submit(read,row,destinations[row['storage_target']]):identity for identity,row in rows.items()}
+        stores={key:Objects(target(key)) for key in {row['storage_target'] for row in rows.values()}}
+        for key,store in stores.items():
+            store.prefetch_headers([row['storage_key'] or str(row['id']) for row in rows.values() if row['storage_target']==key])
+        batch.pending={_pool.submit(read,row,stores[row['storage_target']]):identity for identity,row in rows.items()}
     except BaseException:
         batch.close()
         raise

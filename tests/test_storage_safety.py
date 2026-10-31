@@ -5,6 +5,43 @@ from cryptography.exceptions import InvalidTag
 from server.storage_crypto import ObjectStream, header, CHUNK
 
 
+def test_prefetched_headers_keep_encryption_and_are_consumed_once(monkeypatch, tmp_path, isolated_database):
+    from contextlib import contextmanager
+    from fastapi import HTTPException
+    from server import storage
+    from server.db import connection
+    from test_file_binding_roundtrips import CountQueries
+
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    store = storage.Objects(storage.target('local-data'))
+    for key in ('one', 'two'):
+        store.put(key, io.BytesIO(key.encode()), encrypt=True)
+    counts = []
+    @contextmanager
+    def counted():
+        with connection() as db:
+            wrapped = CountQueries(db)
+            yield wrapped
+            counts.append(wrapped.calls)
+    monkeypatch.setattr(storage, 'connection', counted)
+    store.prefetch_headers(['one', 'two'])
+    for key in ('one', 'two'):
+        with store.open(key) as stream:
+            assert stream.read() == key.encode()
+    assert counts == [1], 'The catalogue is read once for the whole batch'
+    with store.open('one') as stream:
+        assert stream.read() == b'one'
+    assert counts == [1, 1], 'A later open reads fresh catalogue state'
+    store.prefetch_headers(['two'])
+    path = tmp_path / 'files/two'
+    data = bytearray(path.read_bytes()); data[-1] ^= 1; path.write_bytes(data)
+    with pytest.raises(HTTPException) as error:
+        store.open('two')
+    assert error.value.status_code == 503
+    with pytest.raises(ValueError):
+        store.prefetch_headers([str(n) for n in range(33)])
+
+
 def test_object_encryption_roundtrip_seek_binding_and_tamper(monkeypatch):
     monkeypatch.setenv("LUMEN_SECRET_KEY", "synthetic encryption key " * 3)
     for plain in (b"", b"synthetic secret", os.urandom(CHUNK * 2 + 17)):
