@@ -24,13 +24,15 @@ FIELDS = ('id','family','version','revision','purpose','author_id','data_owner',
 
 def snapshot(ids, user):
     with connection(user['id']) as db:
+        # Keep primary-key probes lateral so RLS never scans unrelated catalogue rows.
         found = db.execute("""SELECT p.file_id AS id,current_role AS role,lumen_uid()::text AS actor,
             row_to_json(original) AS original,row_to_json(variant) AS variant,
             lumen_photo_contains(original.data_owner,original.folder_id) AS allowed,
             ARRAY(SELECT id FROM lumen_file_task_bindings(original.id)) AS original_tasks,
             ARRAY(SELECT id FROM lumen_file_task_bindings(variant.id)) AS variant_tasks
-            FROM photos p JOIN files original ON original.id=p.file_id
-            JOIN files variant ON variant.id=p.thumbnail_id WHERE p.file_id=ANY(%s::uuid[])""", (ids,)).fetchall()
+            FROM photos p JOIN LATERAL (SELECT * FROM files WHERE id=p.file_id LIMIT 1) original ON true
+            JOIN LATERAL (SELECT * FROM files WHERE id=p.thumbnail_id LIMIT 1) variant ON true
+            WHERE p.file_id=ANY(%s::uuid[])""", (ids,)).fetchall()
         if len(found)!=len(ids):
             raise HTTPException(404, 'Fotovorschau nicht verfügbar.')
         result, rows = {}, {}
