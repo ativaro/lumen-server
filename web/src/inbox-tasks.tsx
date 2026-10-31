@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,lazy,Suspense} from 'react';
-import {ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
+import {ArrowLeft,ListTodo,Plus,RefreshCw,Workflow} from 'lucide-react';
 import {api} from './api';
 import {tr} from './i18n';
 import {Empty} from './ui';
@@ -15,6 +15,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
   const [editingId,setEditingId]=useState<string|null>(null),[editingRevision,setEditingRevision]=useState(0);
   const [creating,setCreating]=useState(false),[draft,setDraft]=useState(emptyTask),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const alive=useRef(true),pending=useRef(false);
+  const [detail,setDetail]=useState(!!initialId),readingPane=useRef<HTMLElement|null>(null),lastTaskButton=useRef<HTMLButtonElement|null>(null);
   const [automating,setAutomating]=useState(false),[template,setTemplate]=useState(''),[filter,setFilter]=useState('open'),[query,setQuery]=useState(''),[loading,setLoading]=useState(true);
   const cache=useRef(new Map<string,string>()),sequence=useRef(0),loadingRequest=useRef<AbortController|null>(null),writes=useRef(new Set<string>()),[mutating,setMutating]=useState<string[]>([]),[automationDirty,setAutomationDirty]=useState(false);
   const hasBody=!!selected&&cache.current.has(selected.id+':'+selected.revision);
@@ -22,6 +23,11 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
   useEffect(()=>onContext({area:"tasks",resource:selected?.id,title:selected?.title}),[selected?.id,selected?.title,onContext]);
   useEffect(()=>{if(source){setDraft({...emptyTask(),title:source.subject.slice(0,300),body:(source.body||'').slice(0,12000),source_id:source.reference_id});setCreating(true);}},[source?.reference_id]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  useEffect(()=>{
+    if(creating||!window.matchMedia('(max-width:600px)').matches)return;
+    if(detail&&selected){readingPane.current?.focus({preventScroll:true});readingPane.current?.scrollIntoView({block:'start'});}
+    else if(lastTaskButton.current?.isConnected){lastTaskButton.current.focus({preventScroll:true});lastTaskButton.current.scrollIntoView({block:'nearest'});}
+  },[detail,selected?.id,creating]);
   useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
   async function act(fn:()=>Promise<void>){
     if(pending.current)return;pending.current=true;setBusy(true);setError('');
@@ -40,7 +46,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
     finally{if(alive.current&&token===sequence.current)setLoading(false);}
   }
   useEffect(()=>{const timer=setTimeout(()=>void load(),query?150:0);return()=>{clearTimeout(timer);loadingRequest.current?.abort();++sequence.current;};},[trash,filter,query]);
-  useEffect(()=>{if(!initialId)return;const c=new AbortController();void api<InboxTask>('/inbox/tasks/'+initialId,undefined,undefined,c.signal).then(setSelected).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[initialId]);
+  useEffect(()=>{if(!initialId)return;const c=new AbortController();void api<InboxTask>('/inbox/tasks/'+initialId,undefined,undefined,c.signal).then(value=>{setSelected(value);setDetail(true);}).catch(e=>{if(!c.signal.aborted)setError(e.message);});return()=>c.abort();},[initialId]);
   useEffect(()=>{
     setBodyError('');setReading(false);
     if(!selected||selected.state!=='ready'){setBody('');return;}
@@ -61,7 +67,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
     finally{writes.current.delete(target.id);if(alive.current)setMutating(ids=>ids.filter(id=>id!==target.id));}
   }
   if(automating)return <Suspense fallback={<p role="status">{tr('Automation wird geladen …')}</p>}><InboxTaskAutomation task={template?undefined:selected||undefined} template={template||undefined} canCreate={canCreate} onDirty={setAutomationDirty} close={()=>{setAutomating(false);setAutomationDirty(false);}}/></Suspense>;
-  return <section className="li-personal-tasks" aria-label={tr('Persönliche Inbox-Aufgaben')}>
+  return <section className="li-personal-tasks" data-detail={detail} aria-label={tr('Persönliche Inbox-Aufgaben')}>
     <p className="muted">{tr('Deine Aufgaben im Blick. Lumen kann deinen Tag vorbereiten und Fristen begleiten.')}</p>
     <div className="inbox-toolbar">
       <div className="segmented" aria-label={tr('Aufgabenansichten')}>
@@ -79,7 +85,7 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
       if([...draft.title].length>300)throw Error(tr('Titel: höchstens 300 Zeichen.'));
       if([...draft.body].length>12000||new TextEncoder().encode(draft.body).length>48000)throw Error(tr('Aufgabeninhalt: höchstens 12.000 Zeichen und 48.000 UTF-8-Bytes.'));
       const value=await api<InboxTask>('/inbox/tasks'+(editingId?'/'+editingId:''),{...draft,due:draft.due||null,...(editingId?{revision:editingRevision}:{})},editingId?'PUT':'POST');
-      if(!alive.current)return;cacheBody(value.id+':'+value.revision,draft.body);setDraft(emptyTask());setCreating(false);setTrash(false);setSelected(value);setRows(old=>[value,...old.filter(t=>t.id!==value.id)]);
+      if(!alive.current)return;cacheBody(value.id+':'+value.revision,draft.body);setDraft(emptyTask());setCreating(false);setTrash(false);setSelected(value);setDetail(true);setRows(old=>[value,...old.filter(t=>t.id!==value.id)]);
     });}}>
       <label>{tr('Titel der Aufgabe')}<input required maxLength={600} value={draft.title} disabled={busy} onChange={e=>setDraft({...draft,title:e.target.value})}/></label>
       <label>{tr('Aufgabeninhalt')}<textarea rows={6} maxLength={24000} value={draft.body} disabled={busy} onChange={e=>setDraft({...draft,body:e.target.value})}/></label>
@@ -93,12 +99,13 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
         {loading&&<p role="status">{tr('Aufgaben werden aktualisiert …')}</p>}
         {rows.filter(t=>t.trashed===trash&&(trash||filter==='all'||filter==='done'?trash||filter!=='done'||t.done:!t.done&&(filter!=='due'||!!t.due&&t.due<=new Date().toLocaleDateString('sv-SE')))&&t.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())).map(t=><div className={'li-task-row'+(selected?.id===t.id?' active':'')} key={t.id}>
           {!trash&&<input type="checkbox" aria-label={tr('Erledigt')+': '+t.title} checked={t.done} disabled={!canCreate||t.state!=='ready'||mutating.includes(t.id)} onChange={()=>void change({done:!t.done},t)}/>}
-          <button className="inbox-message" aria-pressed={selected?.id===t.id} onClick={()=>setSelected(t)}><strong>{t.title}</strong><span>{tr(t.state==='pending'?'Anlage unvollständig':t.done?'Erledigt':'Offen')}{t.due?' · '+t.due:''}</span></button>
+          <button className="inbox-message" aria-pressed={selected?.id===t.id} onClick={e=>{lastTaskButton.current=e.currentTarget;setSelected(t);setDetail(true);}}><strong>{t.title}</strong><span>{tr(t.state==='pending'?'Anlage unvollständig':t.done?'Erledigt':'Offen')}{t.due?' · '+t.due:''}</span></button>
         </div>)}
         {next!==null&&<button disabled={busy} onClick={()=>void act(()=>load(trash,next))}>{tr('Mehr laden')}</button>}
 
       </section>
-      <section className="panel inbox-reading" aria-label={tr('Aufgabendetails')}>
+      <section className="panel inbox-reading" ref={readingPane} tabIndex={-1} aria-label={tr('Aufgabendetails')}>
+        {selected&&<button className="li-mobile-back" onClick={()=>setDetail(false)}><ArrowLeft size={16}/>{tr('Zur Aufgabenliste')}</button>}
         {selected?<><h2>{selected.title}</h2><p role="status">{tr(selected.trashed?'Im Papierkorb':selected.state==='pending'?'Anlage unvollständig':selected.done?'Erledigt':'Offen')}</p>
           {selected.source_id&&<p className="li-notice">{tr('Aus einer Mail erstellt. Der Text ist eine Kopie.')} <a href={'/?app=inbox&mail='+selected.source_id}>{tr('Originalmail öffnen')}</a></p>}
           {selected.due&&<p>{tr('Fällig am')}: {selected.due}</p>}
