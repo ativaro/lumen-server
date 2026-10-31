@@ -7,7 +7,7 @@ import pytest
 from psycopg.types.json import Jsonb
 from server import drive_uploads
 from server.data_ownership import DataOwner
-from server.db import connection
+from server.db import close_pool, connection, migrate as migrate_current
 from test_mobile_drive_uploads import upload_mobile
 from test_mobile_panorama import grants
 from test_mobile_scopes import mobile_storage
@@ -267,7 +267,6 @@ def test_real_schema157_scope_free_mobile_receipt_survives_cutover(legacy_databa
     from server.auth import digest as token_digest
     from starlette.requests import Request
     from test_mobile_login import phone
-    from test_ownership_migrations import cutover
     db=legacy_database
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     monkeypatch.setenv('LUMEN_DRIVE_STAGE_RESERVE_BYTES','0')
@@ -302,21 +301,33 @@ def test_real_schema157_scope_free_mobile_receipt_survives_cutover(legacy_databa
     db.execute("INSERT INTO devices(id,user_id,name,token_hash,kind,capabilities) VALUES(%s,%s,'Mobile before cut',%s,'mobile',ARRAY['drive'])",(device,owner,uuid4().hex))
     db.execute("INSERT INTO sessions(token_hash,user_id,csrf,device_id,expires) VALUES(%s,%s,%s,%s,now()+interval '1 day')",(token_digest(token),owner,csrf,device))
     db.execute("UPDATE storage_targets SET budget_bytes=1048576,reserve_bytes=0,reserve_percent=0 WHERE id='local-data'")
-    begun=old.begin(request,old.Upload(**expected),user)
-    assert begun['id']==key and begun['offset']==0
-    async def receive():return {'type':'http.request','body':payload if completed else payload[:4],'more_body':False}
-    transport=Request({'type':'http','method':'PUT','path':'/api/drive/uploads/'+str(key),'headers':[]},receive)
-    progressed=asyncio.run(old.append(key,transport,0,user))
-    assert progressed['offset']==(len(payload) if completed else 4)
-    old_hash=hashlib.sha256(json.dumps([str(legacy),expected['name'],str(None),str(None),None,expected['sha256']]).encode()).hexdigest()
-    if completed:
-        saved=asyncio.run(old.finish(key,user))
-        assert saved['id']==key
-        assert db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(key,)).fetchone()[0]==old_hash
-        db.execute('UPDATE drive_uploads SET completed=false WHERE id=%s',(key,))
-    with db.transaction():
-        cutover(db)
-        db.execute((Path(__file__).parents[1]/'server/migrations/161_mobile_upload_resume.sql').read_text())
+    # Replay the frozen reader with its original dependencies, not removed live modules.
+    with monkeypatch.context() as origin_imports:
+        import server
+        origin_imports.setitem(sys.modules, 'server.files', old_files)
+        origin_imports.setattr(server, 'files', old_files)
+        for name in ('code_project_exec', 'code_project_storage', 'code_project_runs', 'code_project_results'):
+            module = types.ModuleType('server.' + name)
+            module.__package__ = 'server'
+            origin_imports.setitem(sys.modules, module.__name__, module)
+            origin_imports.setattr(server, name, module, raising=False)
+            frozen = subprocess.check_output(['git', 'show', '1d19a5b6169e6671fee9c43ae64160bbfefbb96e:server/' + name + '.py'], text=True)
+            exec(compile(frozen, 'frozen1d19/' + name + '.py', 'exec'), module.__dict__)
+        begun=old.begin(request,old.Upload(**expected),user)
+        assert begun['id']==key and begun['offset']==0
+        async def receive():return {'type':'http.request','body':payload if completed else payload[:4],'more_body':False}
+        transport=Request({'type':'http','method':'PUT','path':'/api/drive/uploads/'+str(key),'headers':[]},receive)
+        progressed=asyncio.run(old.append(key,transport,0,user))
+        assert progressed['offset']==(len(payload) if completed else 4)
+        old_hash=hashlib.sha256(json.dumps([str(legacy),expected['name'],str(None),str(None),None,expected['sha256']]).encode()).hexdigest()
+        if completed:
+            saved=asyncio.run(old.finish(key,user))
+            assert saved['id']==key
+            assert db.execute('SELECT upload_fingerprint FROM files WHERE id=%s',(key,)).fetchone()[0]==old_hash
+            db.execute('UPDATE drive_uploads SET completed=false WHERE id=%s',(key,))
+    db.close()
+    close_pool()
+    migrate_current(ownership_cutover=True)
     client=phone();client.cookies.set('lumen_session',token);client.headers['X-Lumen-CSRF']=csrf
     c=dict(mobile=client,user={'id':owner},device=device,request=request,key=key,expected=expected)
     # The new client's clean DTO still hits the old UUID5 identity after cutover.

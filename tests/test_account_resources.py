@@ -1,7 +1,7 @@
 from uuid import uuid4
 import pytest
 from test_auth import account
-from server.db import connection, migrate as migrate_current
+from server.db import close_pool, connection, migrate as migrate_current
 from server.data_ownership import DataOwner
 from test_photos import upload
 from test_ownership_migrations import legacy_database
@@ -243,6 +243,7 @@ def test_legacy_upload_only_replays_existing_receipts_or_checks_resource_target(
         queued.append(dict(request_id=str(request),transfer_id=str(key),body=body,payload=payload))
     original=db.execute("SELECT id,upload_fingerprint,sha256 FROM files").fetchone()
     db.close()
+    close_pool()
     migrate_current(ownership_cutover=True)
     client=TestClient(app,headers={'Authorization':'Bearer '+token})
     pending,stored=queued
@@ -410,6 +411,7 @@ def test_ocr_copy_uses_personal_target_and_replays_legacy_receipt(legacy_databas
         VALUES(%s,%s,%s,'note','Reviewed',%s,'Reviewed.md',false)""",(old_note,personal,c.reader,old_body))
     email=db.execute('SELECT email FROM users WHERE id=%s',(c.reader,)).fetchone()[0]
     db.close()
+    close_pool()
     migrate_current(ownership_cutover=True)
     reader=TestClient(app,client=(uuid4().hex,50000))
     login=reader.post('/api/auth/login',json={'email':email,'password':phrase},headers={'Origin':'http://testserver'})
