@@ -26,7 +26,7 @@ def test_bidirectional_projects_replay_and_grants(isolated_database):
     # A project must not become another private account inbox used by device joins.
     assert "workspace_id" not in client.get("/bridge/me").json()
     with connection() as db:
-        assert db.execute("SELECT count(*) n FROM workspaces WHERE owner_id=%s", (user["id"],)).fetchone()["n"] == 1
+        assert db.execute("SELECT to_regclass('public.workspaces') AS legacy").fetchone()['legacy'] is None
     root = client.get(path).json()["project"]
     change = dict(revision=root["revision"], title="Renamed", notes="Desktop notes")
     changed = client.post(path + "/items/" + identity, json=change)

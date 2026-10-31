@@ -406,10 +406,8 @@ def test_actual_original_validator_is_called_and_its_locks_are_retained(readers,
             with pytest.raises(psycopg.errors.LockNotAvailable):
                 with probe.transaction():
                     probe.execute('SELECT id FROM devices WHERE id=%s FOR UPDATE NOWAIT', (actor['device_id'],))
-    with connection() as db:
-        db.execute('SELECT pg_stat_clear_snapshot()')
-        row = db.execute('SELECT calls FROM pg_stat_user_functions WHERE funcname=%s', (validator,)).fetchone()
-    assert row and row['calls'] > 0, 'Real unchanged validator invocation must be observable'
+        row = db.execute('SELECT calls FROM pg_stat_xact_user_functions WHERE funcname=%s', (validator,)).fetchone()
+        assert row and row['calls'] > 0, 'Real unchanged validator invocation must be observable'
 
 
 def test_native_artifacts_only_does_not_gain_tasks_and_legacy_cannot_adopt_bound_task(readers):

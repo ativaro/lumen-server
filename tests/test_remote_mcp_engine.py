@@ -12,7 +12,7 @@ from server import engine, native_tools
 
 ALIAS = "m_" + "a" * 12
 REMOTE = {ALIAS: dict(type="remote", url="https://fixture.invalid/mcp", headers={"Authorization": "Bearer synthetic-only"}, enabled=True, oauth=False)}
-SKILLS = ["lumen-memory", "lumen-audio", "lumen-service-access", "lumen-documents", "lumen-project-tasks"]
+SKILLS = ["lumen-memory", "lumen-audio", "lumen-service-access", "lumen-documents", "lumen-project-tasks", "lumen-inbox"]
 
 
 @pytest.fixture

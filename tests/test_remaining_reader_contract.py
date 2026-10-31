@@ -2,6 +2,8 @@
 import ast
 from pathlib import Path
 import unittest
+from uuid import uuid4
+from server.data_ownership import DataOwner
 
 
 class HTTPError(Exception):
@@ -15,8 +17,8 @@ class ReaderInvocationContract(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "server" / "reader.py"
         tree = ast.parse(path.read_text())
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "document")
-        self.user = {"id": "synthetic-account"}
-        self.row = {"workspace_id": "synthetic-storage", "mime": "application/pdf"}
+        self.user = {"id": uuid4()}
+        self.row = {"data_owner": DataOwner(self.user['id']), "mime": "application/pdf"}
         self.lookups, self.checks = [], []
 
         def file_record(identity, user):
@@ -33,11 +35,11 @@ class ReaderInvocationContract(unittest.TestCase):
     def test_read_preserves_file_and_account_and_requires_read_access(self):
         self.assertIs(self.document("synthetic-file", self.user), self.row)
         self.assertEqual(self.lookups, [("synthetic-file", self.user)])
-        self.assertEqual(self.checks, [(self.user, "synthetic-storage", False)])
+        self.assertEqual(self.checks, [(self.user, self.row['data_owner'], False)])
 
     def test_write_requires_write_access_to_the_same_object(self):
         self.assertIs(self.document("synthetic-file", self.user, True), self.row)
-        self.assertEqual(self.checks, [(self.user, "synthetic-storage", True)])
+        self.assertEqual(self.checks, [(self.user, self.row['data_owner'], True)])
 
     def test_revoked_access_propagates_before_mime_or_content_is_returned(self):
         self.row["mime"] = "text/plain"
@@ -64,7 +66,7 @@ class ReaderInvocationContract(unittest.TestCase):
         with self.assertRaises(HTTPError) as result:
             self.document("synthetic-file", self.user)
         self.assertEqual(result.exception.status_code, 400)
-        self.assertEqual(self.checks, [(self.user, "synthetic-storage", False)])
+        self.assertEqual(self.checks, [(self.user, self.row['data_owner'], False)])
 
 
 if __name__ == "__main__":

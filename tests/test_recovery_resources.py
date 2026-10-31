@@ -132,7 +132,7 @@ def test_compose_resolves_one_candidate_subnet_and_keeps_proxy_alias(tmp_path):
     if not shutil.which('docker'):pytest.skip('Docker Compose CLI unavailable')
     root=Path(__file__).parents[1]
     recovery.save_override(tmp_path,{'networks':{'proxy':{'internal':True,'ipam':{'config':[{'subnet':'172.21.0.0/29'}]}}},'services':{'api':{'environment':{'FORWARDED_ALLOW_IPS':'172.21.0.2'},'networks':{'proxy':{'ipv4_address':'172.21.0.3'}}},'web':{'networks':{'proxy':{'ipv4_address':'172.21.0.2'}}}}})
-    env=dict(os.environ,LUMEN_DB_PASSWORD='synthetic',LUMEN_SECRET_KEY='synthetic',LUMEN_SETUP_TOKEN='synthetic')
+    env=dict(os.environ,LUMEN_DB_PASSWORD='synthetic',LUMEN_SECRET_KEY='synthetic',LUMEN_SETUP_TOKEN='synthetic',LUMEN_DOCKER_GID='1000')
     result=subprocess.run(['docker','compose','--env-file','/dev/null','-p','synthetic-candidate','-f',str(root/'compose.yaml'),'-f',str(tmp_path/'compose.override.yaml'),'config','--format','json'],env=env,capture_output=True,text=True,timeout=10,check=True)
     config=json.loads(result.stdout)
     assert config['networks']['proxy']['ipam']['config']==[{'subnet':'172.21.0.0/29'}]

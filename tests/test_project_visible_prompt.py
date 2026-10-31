@@ -24,6 +24,7 @@ def test_project_question_public_prompt_and_title_are_only_user_text(isolated_da
 
 
 def test_running_prompt_is_clean_but_engine_followup_and_rerun_keep_private_horizon(isolated_database,monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client,user,project,note=setup();question='Welche Quellen gehören zu diesem Projekt?'
     task=start(client,project,question).json()['task'];requests=[];current={}
     monkeypatch.setattr(engine,'engine',lambda *args,**kwargs:('http://synthetic-engine','synthetic-engine-password'))
@@ -41,20 +42,21 @@ def test_running_prompt_is_clean_but_engine_followup_and_rerun_keep_private_hori
         # This is the real engine HTTP payload, not a manually assembled prompt.
         text=payload['parts'][0]['text']
         assert 'User request:\n'+current['prompt']+'\n\nContext and actual execution history:' in text
-        assert 'Only this project and its permitted source snapshots are the factual horizon.' in text
+        assert 'Only this project, its permitted source snapshots and actual results from explicitly delegated remote MCP tools establish project facts.' in text
         assert project['id'] in text and project['title'] in text
         assert 'Use lumen_project_read to discover available sources' in text
         assert 'lumen_project_source_read for a relevant source/version' in text
         assert 'Never infer missing project facts from general knowledge or memory.' in text
         catalogue=json.JSONDecoder().raw_decode(payload['system'].split('Available application tools: ',1)[1])[0]
-        assert {item['name'] for item in catalogue}=={'lumen_project_read','lumen_project_source_read'}
+        assert {item['name'] for item in catalogue}=={'lumen_project_read','lumen_project_source_read',
+            'lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait'}
         return httpx.Response(200,json={'info':{'role':'assistant','time':{'completed':1},'structured':dict(action='answer',text='Synthetic project answer')},'parts':[]})
     monkeypatch.setattr(engine.httpx,'Client',lambda **kwargs:client_type(transport=httpx.MockTransport(handle),**kwargs))
     monkeypatch.setattr(engine.httpx,'AsyncClient',lambda **kwargs:async_client_type(transport=httpx.MockTransport(handle),**kwargs))
     def run(value,prompt):
         current.update(id=value['id'],prompt=prompt);worker.execute(value['id'])
         saved=client.get('/api/tasks/'+value['id']).json()
-        assert saved['state']=='completed',saved.get('error')
+        assert saved['state']=='completed',(saved.get('error'),requests)
         assert saved['prompt']==prompt and saved['project_context']['id']==project['id']
         return saved
     first=run(task,question)

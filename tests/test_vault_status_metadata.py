@@ -49,11 +49,14 @@ class VaultStatusMetadata(unittest.TestCase):
     def test_missing_vault_returns_no_versions(self):
         self.assertEqual(self.read(), [])
 
-    def test_native_allowlist_is_not_expanded_by_metadata_fix(self):
-        tree = ast.parse((ROOT / "server/native_tools.py").read_text())
-        names = next(n.value for n in tree.body if isinstance(n, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "NAMES" for target in n.targets))
-        self.assertNotIn("lumen_vault_status", ast.literal_eval(names))
+    def test_metadata_tool_keeps_private_vault_read_grant(self):
+        tree = ast.parse((ROOT / "server/assistant_tools.py").read_text())
+        function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "lumen_vault_status")
+        declaration = function.decorator_list[0]
+        self.assertEqual(ast.literal_eval(declaration.args[0]), 'vault_sync')
+        options = {v.arg: ast.literal_eval(v.value) for v in declaration.keywords}
+        self.assertTrue(options['private'])
+        self.assertFalse(options.get('writes', False))
 
 
 if __name__ == "__main__":
