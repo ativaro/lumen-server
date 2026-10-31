@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import project_watch_external as external
 
 router = APIRouter()
+MAX_EVALUATION_ATTEMPTS = 3
 
 
 class Preparation(BaseModel):
@@ -469,7 +470,9 @@ def dispatch(db, routine, now):
         return
     latest = source_event(db, routine)
     if latest <= routine['last_event'] and not review_due(routine, now):
-        return
+        previous = last_evaluation(db, routine)
+        if not previous or previous['state'] not in ('failed', 'interrupted'):
+            return
     try:
         with connection(routine['user_id']) as scoped:
             snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False, goal=routine['prompt'])
@@ -532,11 +535,9 @@ def probe(routine_id, revision):
 def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
     destination = personal_owner({'id':routine['user_id']})
     has_external = bool(external.selections(routine['source_ids']))
-    previous = db.execute("""SELECT watch_snapshot FROM tasks WHERE routine_id=%s
-        AND routine_revision=%s AND state='completed' ORDER BY created DESC LIMIT 1""",
-        (routine['id'], routine['revision'])).fetchone()
+    previous = last_evaluation(db, routine)
     review = review_due(routine, now or datetime.now(timezone.utc))
-    if previous and previous['watch_snapshot'] == snapshot and not review:
+    if previous and previous['state'] == 'completed' and previous['watch_snapshot'] == snapshot and not review:
         db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, routine['id']))
         return
     task_id = uuid4()
@@ -545,6 +546,15 @@ def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
     occurrence = f"watch:{routine['id']}:{routine['revision']}:{version}"
     if review:
         occurrence += ':review:' + review.isoformat()
+    elif previous and previous['state'] in ('failed', 'interrupted') and previous['watch_snapshot'] == snapshot:
+        base, separator, attempt = previous['idempotency_key'].partition(':retry:')
+        attempt = int(attempt) if separator else 1
+        if attempt >= MAX_EVALUATION_ATTEMPTS:
+            db.execute('UPDATE routines SET project_error=%s,last_event=%s WHERE id=%s',
+                       ('Prüfung nach drei Versuchen nicht abgeschlossen. Lumen prüft bei einer Quellenänderung oder nach erneutem Aktivieren weiter.', latest, routine['id']))
+            return
+        occurrence = base + ':retry:' + str(attempt + 1)
+        review = previous['watch_review_at']
     inserted = db.execute(
         """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
         routine_id,routine_revision,context_ids,conversation_id,watch_snapshot,watch_review_at,tools_enabled)
@@ -571,6 +581,12 @@ def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
         if review:
             db.execute('UPDATE routines SET next_review_at=NULL WHERE id=%s AND next_review_at=%s', (routine['id'], review))
     db.execute("UPDATE routines SET last_event=%s,project_error='' WHERE id=%s", (latest, routine["id"]))
+
+
+def last_evaluation(db, routine):
+    return db.execute('''SELECT state,watch_snapshot,watch_review_at,idempotency_key FROM tasks
+        WHERE routine_id=%s AND routine_revision=%s ORDER BY created DESC,id DESC LIMIT 1''',
+        (routine['id'], routine['revision'])).fetchone()
 
 
 class Evidence(BaseModel):

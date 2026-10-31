@@ -15,7 +15,10 @@ gegen das gespeicherte Projektziel und den eigenen Beobachtungsauftrag geprüft.
 5. Erledigt, Nicht relevant und In einer Stunde speichern Feedback zum Vorschlag.
    Zurückgestellte und bewertete Vorschläge lassen sich anzeigen und wieder öffnen.
 
-Die Freigabe erstellt keine Aufgaben, ändert keine Termine und versendet nichts.
+Ohne zusätzliche Vorbereitungsfreigabe erstellt die Beobachtung keine Inhalte.
+Eine ausdrücklich gewählte Notizsammlung beziehungsweise Mailentwürfe darf Lumen
+über die vorhandenen Werkzeuge vorbereiten. Originalquellen bleiben unverändert;
+Mails werden nicht versendet und Termine nicht geändert.
 Mitdenken ist anfangs aus und jederzeit pausierbar. Bestehende feste Projektkopien
 und Kontextreferenzen werden nicht auf eine laufende Beobachtung umgestellt.
 
@@ -40,10 +43,21 @@ Sperre paralleler Läufe derselben Routine gelten weiterhin. Geänderte Quellen
 blenden veraltete Vorschläge bis zur nächsten erfolgreichen Prüfung aus.
 
 Ein abgestürzter Worker markiert einen abgelaufenen Lauf als unterbrochen.
-Erneute Aktivierung im Projekt startet eine Prüfung aktueller Fassungen.
+Fehlgeschlagene und unterbrochene Prüfungen werden im nächsten Intervall erneut
+versucht, höchstens dreimal pro Quellenstand beziehungsweise geplantem Prüfzeitpunkt.
+Danach bleibt ein sichtbarer Fehler, bis eine Quelle geändert oder die Beobachtung
+erneut aktiviert wird. Ruhezeiten und das gemeinsame Tageslimit gelten auch hier.
+Bereits gespeicherte Vorbereitungen bleiben über ihre Werkzeugquittungen bekannt;
+ein Wiederholungsversuch erzeugt für dieselbe Quelle und Fassung keine zweite Kopie.
 Feedback gilt pro stabilem Befundschlüssel; das Modell erhält daraus kein
 allgemeines persönliches Präferenzprofil. Exakte Zitate werden geprüft,
 die inhaltliche Interpretation bleibt eine Modellantwort.
+
+Eine erneute Bestätigung desselben Befunds aktualisiert seine bestehende Meldung
+und Quellenbelege, ohne Erledigt-, Gelesen- oder Später-Entscheidungen zurückzusetzen.
+Entfällt der Befund, wird die Meldung automatisch geschlossen, ohne dies als
+persönliche Erledigt-Rückmeldung zu speichern. Fehler derselben Prüfung teilen eine
+Meldung; nach erfolgreicher Prüfung wird auch diese geschlossen.
 
 Der Projektbeobachter verwendet ausgewählte Servernotizen, Projektaufgaben und Drive-Dateien.
 Die Fassung und der Quelltyp gehören zu jedem Beleg. Bei Drive-Dateien bleibt

@@ -81,6 +81,45 @@ def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monke
         assert receipt['result']['created'] is False
 
 
+@pytest.mark.parametrize('repeat_tool', [False, True])
+def test_retry_knows_preparation_saved_before_the_previous_failure(isolated_database, monkeypatch, tmp_path, repeat_tool):
+    client, user, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    calls = []
+    def interrupted(task, context, check, progress):
+        calls.append(True)
+        if len(calls) == 1:
+            return json.dumps(dict(action='tool', tool='lumen_notes_create', arguments=dict(
+                title='Gesicherte Vorbereitung', body='Lieferung am 20. Oktober.', collection='Vorbereitungen')))
+        raise RuntimeError('Antwort nach dem Speichern unterbrochen.')
+    monkeypatch.setattr(worker, 'respond', interrupted)
+    first = due(routine)[0]
+    worker.execute(first['id'])
+    assert client.get('/api/tasks/' + str(first['id'])).json()['state'] == 'failed'
+    saved = client.get('/api/documents?collection=Vorbereitungen').json()
+    assert len(saved) == 1
+    resumed = []
+    def recover(task, context, check, progress):
+        check()
+        value = json.loads(context.split('\nService call history (data):', 1)[0])
+        assert value['existing_preparations'][0]['id'] == saved[0]['id']
+        assert value['existing_preparations_current']
+        resumed.append(True)
+        if repeat_tool and len(resumed) == 1:
+            return json.dumps(dict(action='tool', tool='lumen_notes_create', arguments=dict(
+                title='Gesicherte Vorbereitung', body='Lieferung am 20. Oktober.', collection='Vorbereitungen')))
+        return json.dumps(dict(action='answer', text=output(note)))
+    monkeypatch.setattr(worker, 'respond', recover)
+    retry = due(routine)[0]
+    worker.execute(retry['id'])
+    assert client.get('/api/tasks/' + str(retry['id'])).json()['state'] == 'completed'
+    assert len(client.get('/api/documents?collection=Vorbereitungen').json()) == 1
+    notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    assert notice['prepared'][0]['id'] == saved[0]['id']
+    document = client.get('/api/documents/' + saved[0]['id']).json()
+    client.patch('/api/documents/' + document['id'], json={**document, 'ai_allowed':False}).raise_for_status()
+    assert client.get('/api/notifications/' + str(notice['id'])).json()['prepared'] == []
+
+
 def test_new_source_version_retains_readable_prior_work(isolated_database,monkeypatch,tmp_path):
     client,user,project,root,note,routine=prepared_watch(monkeypatch,tmp_path)
     choices=iter([

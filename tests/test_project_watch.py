@@ -122,6 +122,51 @@ def test_today_feedback_reaches_next_observation_and_project(isolated_database,m
     assert seen[0]['feedback']=='done'
 
 
+def test_today_refreshes_existing_finding_and_resolves_disappeared_condition(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client, user, project, _, note, routine = setup_watch()
+    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    execute(due(routine)[0]['id'])
+    first = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    client.post('/api/notifications/' + str(first['id']), json=dict(revision=first['state_revision'], read=True)).raise_for_status()
+    note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Die Lieferung kommt am 21. Oktober.'}).json()
+    execute(due(routine)[0]['id'])
+    current = client.get('/api/notifications/' + str(first['id'])).json()
+    assert current['source_current'] and current['read'] and not current['resolved']
+    assert current['evidence'][0]['quote'] == note['body']
+    assert current['task_id'] != first['task_id'] and not current['push_pending']
+    note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Die Lieferung ist da. Keine Abstimmung mehr nötig.'}).json()
+    monkeypatch.setattr('server.worker.respond', lambda *args: json.dumps(dict(summary='Alles erledigt.', findings=[])))
+    execute(due(routine)[0]['id'])
+    assert client.get('/api/notifications/feed?view=proactive').json()['items'] == []
+    assert client.get('/api/notifications/' + str(first['id'])).json()['resolved']
+    with connection(user['id']) as db:
+        finding = db.execute('SELECT active,feedback FROM routine_findings WHERE routine_id=%s', (routine['id'],)).fetchone()
+        assert finding == dict(active=False, feedback='open')
+    note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Eine neue Lieferung kommt am 22. Oktober.'}).json()
+    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    execute(due(routine)[0]['id'])
+    reopened = client.get('/api/notifications/feed?view=proactive').json()['items']
+    assert len(reopened) == 1 and reopened[0]['id'] == first['id'] and not reopened[0]['read']
+
+
+@pytest.mark.parametrize('state', ['snoozed_until', 'archived', 'resolved'])
+def test_silent_refresh_preserves_explicit_notification_decisions(isolated_database, monkeypatch, tmp_path, state):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client, _, _, _, note, routine = setup_watch()
+    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    execute(due(routine)[0]['id'])
+    notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    value = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat() if state == 'snoozed_until' else True
+    saved = client.post('/api/notifications/' + str(notice['id']), json={'revision':notice['state_revision'], state:value}).json()
+    note = client.patch('/api/documents/' + note['id'], json={**note, 'body':'Lieferung erneut bestätigt: 20. Oktober.'}).json()
+    execute(due(routine)[0]['id'])
+    refreshed = client.get('/api/notifications/' + str(notice['id'])).json()
+    assert refreshed['source_current'] and refreshed[state] == saved[state]
+    assert refreshed['evidence'][0]['quote'] == note['body']
+    assert not refreshed['push_pending']
+
+
 def test_model_prepares_watch_for_review_without_activating_it(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
@@ -456,8 +501,12 @@ def test_watch_resolves_snoozes_and_survives_worker_restart(isolated_database, m
         )
         recover_expired(db)
     assert client.get("/api/tasks/" + str(task["id"])).json()["state"] == "interrupted"
-    # Explicit reactivation checks current versions; no accidental replay after restart.
-    assert len(due(routine)) == 2
+    # The next interval retries the interrupted check against current sources.
+    retried = due(routine)
+    assert len(retried) == 3 and retried[0]['id'] != task['id']
+    execute(retried[0]['id'])
+    assert client.get('/api/tasks/' + str(retried[0]['id'])).json()['state'] == 'completed'
+    assert client.get(f'/api/projects/{space}/suggestions').json()[0]['snoozed_until']
     response = client.put(
         f"/api/projects/{space}/watch",
         json=dict(

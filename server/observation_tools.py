@@ -70,6 +70,17 @@ def operation(task, name, call_id, source=None):
     return uuid5(UUID(str(task['routine_id'])), f"{task['routine_revision']}:{name}:{source}:{fingerprint}")
 
 
+def previous_preparation(db, task):
+    return db.execute('''SELECT t.id,t.watch_snapshot FROM tasks t
+        WHERE t.routine_id=%s AND t.routine_revision=%s AND t.id<>%s
+        AND t.created<=(SELECT created FROM tasks WHERE id=%s)
+        AND t.state IN ('completed','failed','interrupted') AND EXISTS(
+            SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed'
+            AND c.name IN ('lumen_notes_create','lumen_inbox_draft'))
+        ORDER BY t.created DESC,t.id DESC LIMIT 1''',
+        (task['routine_id'], task['routine_revision'], task['id'], task['id'])).fetchone()
+
+
 def results(db, task_id, user=None):
     rows = db.execute("SELECT name,result FROM assistant_tool_calls WHERE task_id=%s AND state='completed' ORDER BY created,id", (task_id,)).fetchall()
     result=[]

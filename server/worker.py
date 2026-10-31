@@ -255,13 +255,9 @@ def execute(task_id, generation=1):
                         previous.update({key:item[key] for key in ('title','detail','next_step')})
                     observed['previous_feedback'].append(previous)
                 task['_watch_feedback'] = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key', (task['routine_id'],)).fetchall()
-                prior = db.execute("""SELECT t.id,t.watch_snapshot FROM tasks t WHERE t.routine_id=%s
-                    AND t.routine_revision=%s AND t.state='completed' AND EXISTS(
-                        SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed'
-                        AND c.name IN ('lumen_notes_create','lumen_inbox_draft')) ORDER BY t.created DESC LIMIT 1""",
-                    (task['routine_id'],task['routine_revision'])).fetchone()
+                from .observation_tools import previous_preparation, results
+                prior = previous_preparation(db, task)
                 if prior:
-                    from .observation_tools import results
                     observed['existing_preparations'] = results(db,prior['id'])
                     observed['existing_preparations_current'] = prior['watch_snapshot'] == task['watch_snapshot']
             observed['observation_time'] = datetime.now(timezone.utc).isoformat()
@@ -427,6 +423,10 @@ def execute(task_id, generation=1):
                         from .findings import record
 
                     notify = bool(record(db, task, evaluation))
+                    if task.get('watch_snapshot'):
+                        db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
+                            WHERE user_id=%s AND source_key LIKE %s AND NOT resolved''',
+                            (task['actor_id'], 'watch-problem:' + str(task['routine_id']) + ':%'))
                 if routine.get('code_plan'):
                     from .code_flow_execution import finish
                     plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
@@ -443,8 +443,12 @@ def execute(task_id, generation=1):
                     visible = quiet_until(routine, now) or now
                     from .notifications import proactive
                     proactive(db, task, evaluation, visible, result)
-                elif previous and not routine.get('code_plan'):
-                    db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
+                else:
+                    if task.get('watch_snapshot'):
+                        from .notifications import proactive
+                        proactive(db, task, evaluation, datetime.now(timezone.utc), result, notify=False)
+                    if previous and not routine.get('code_plan'):
+                        db.execute("UPDATE tasks SET dismissed=true WHERE id=%s", (task_id,))
             if changed:
                 event(db, task["data_owner"], "task.completed", {"id": str(task_id)})
                 desktop_app_tasks.lock(db, task_id)
@@ -492,10 +496,13 @@ def execute(task_id, generation=1):
                 (message[:300], task_id, generation),
             ).fetchone()
             if failed and not task.get("photo_background"):
-                from .notifications import publish
-                publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte den Auftrag nicht abschließen',
-                        message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
-                        origin={'kind':'task','id':str(task_id)}, attention=True)
+                from .notifications import observation_problem, publish
+                if task.get('watch_snapshot'):
+                    observation_problem(db, task, message[:300])
+                else:
+                    publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte den Auftrag nicht abschließen',
+                            message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,
+                            origin={'kind':'task','id':str(task_id)}, attention=True)
             if task.get("project_run") and not task.get("manual_run"):
                 db.execute(
                     """UPDATE routines SET enabled=false,revision=revision+1,project_error=%s

@@ -143,11 +143,22 @@ def put_preferences(body: Preferences, user=Depends(current_user)):
         return row
 
 
-def proactive(db, task, evaluation, visible_after, summary=""):
+def proactive(db, task, evaluation, visible_after, summary="", *, notify=True):
     """Publish model-selected findings through the same inbox used by paired devices."""
     findings = evaluation.findings if evaluation is not None else []
     title = findings[0].title if len(findings) == 1 else task["title"]
     body = ("\n\n".join(item.title + "\n" + item.detail for item in findings) or summary)[:2000]
+    if not notify:
+        # Refresh the evidence without waking a read, snoozed or dismissed card again.
+        if findings:
+            db.execute('''UPDATE notifications SET title=%s,body=%s,task_id=%s,updated=clock_timestamp()
+                WHERE user_id=%s AND source_key=%s''',
+                (title[:300], body, task['id'], task['actor_id'], 'routine:' + str(task['routine_id'])))
+        else:
+            db.execute('''UPDATE notifications SET resolved=true,attention=false,push_pending=false,updated=clock_timestamp()
+                WHERE user_id=%s AND source_key=%s AND NOT resolved''',
+                (task['actor_id'], 'routine:' + str(task['routine_id'])))
+        return
     identity = publish(db, task['actor_id'], task['data_owner'], title[:300], body,
                        kind='suggestion', key='routine:' + str(task['routine_id']) if task.get('routine_id') else None,
                        task_id=task['id'], attention=True, proactive=True, visible_after=visible_after)
@@ -160,6 +171,21 @@ def proactive(db, task, evaluation, visible_after, summary=""):
             from .notification_delivery import schedule
             schedule(db,task['actor_id'],identity,'suggestion',visible_after,delivery.model_copy(update={'modes':{**delivery.modes,'suggestion':'immediate'}}))
     return identity
+
+
+def observation_problem(db, task, message):
+    import hashlib
+    occurrence = task['idempotency_key'].partition(':retry:')[0]
+    key = 'watch-problem:' + str(task['routine_id']) + ':' + hashlib.sha256(occurrence.encode()).hexdigest()
+    reference = {'kind': 'task', 'id': str(task['id'])}
+    existing = db.execute('SELECT id,body FROM notifications WHERE user_id=%s AND source_key=%s FOR UPDATE',
+                          (task['actor_id'], key)).fetchone()
+    if existing and existing['body'] == message:
+        db.execute('UPDATE notifications SET task_id=%s,origin=%s WHERE id=%s',
+                   (task['id'], Jsonb(reference), existing['id']))
+        return existing['id']
+    return publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte das Thema nicht prüfen', message,
+                   kind='problem', key=key, task_id=task['id'], origin=reference, attention=True)
 
 
 class Reminder(BaseModel):
@@ -217,7 +243,7 @@ def current_sources(db, rows, user=None):
     if not identities:
         return rows
     tasks = {row['id']: row for row in db.execute(
-        'SELECT id,routine_id,context_ids,watch_snapshot FROM tasks WHERE id=ANY(%s::uuid[])',
+        'SELECT id,routine_id,routine_revision,context_ids,watch_snapshot FROM tasks WHERE id=ANY(%s::uuid[])',
         (identities,),
     ).fetchall()}
     findings = {}
@@ -242,8 +268,12 @@ def current_sources(db, rows, user=None):
             if not routine['project_id']:
                 row['observation_id'] = str(task['routine_id'])
             row['evidence'] = findings.get(task['id'], [])
-            from .observation_tools import results
+            from .observation_tools import previous_preparation, results
             row['prepared'] = results(db, task['id'], user)
+            if not row['prepared']:
+                prior = previous_preparation(db, task)
+                if prior:
+                    row['prepared'] = results(db, prior['id'], user)
             row['source_current'] = True
         except (RuntimeError, HTTPException):
             row.update(title='Ergebnis nicht mehr aktuell',
