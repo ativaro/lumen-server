@@ -686,25 +686,6 @@ def _artifact_binding(db, identity, user, expected=None):
     return tasks
 
 
-def _read_files(db, identities, user):
-    """Batch ordinary file reads; task-bound and other protected files keep their full reader."""
-    with db.transaction():
-        links = db.execute("""SELECT requested.id,current_role role,lumen_uid()::text actor,
-            CASE WHEN current_role='lumen_app' AND lumen_uid()=%s
-            THEN ARRAY(SELECT id FROM lumen_file_task_bindings(requested.id)) ELSE '{}'::uuid[] END tasks
-            FROM unnest(%s::uuid[]) requested(id)""", (user['id'], identities)).fetchall()
-        if not links or any(row['role']!='lumen_app' or row['actor']!=str(user['id']) for row in links):
-            raise HTTPException(403, 'Die Dateitransaktion gehört nicht zu diesem Benutzer.')
-        bindings = {row['id']: tuple(sorted(row['tasks'], key=str)) for row in links}
-        rows = {row['id']: row for row in db.execute('SELECT * FROM files WHERE id=ANY(%s::uuid[])', (identities,)).fetchall()}
-        if len(rows)!=len(identities) or any(len(value)>1 for value in bindings.values()):
-            raise HTTPException(404, 'Datei nicht gefunden.')
-        for identity, row in rows.items():
-            if bindings[identity] or row['purpose'] not in ('user', 'photo_preview'):
-                rows[identity] = _read_file(db, identity, user, expected=bindings[identity])[0]
-        return rows, bindings
-
-
 def _read_file(db, identity, user, *, expected=None):
     from .desktop_app_tasks import read_result
 

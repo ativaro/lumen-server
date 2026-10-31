@@ -114,3 +114,21 @@ def test_revoke_during_large_frame_stops_before_its_remaining_bytes(monkeypatch,
             error=json.loads(await anext(iterator));assert error['status']==401 and 'data' not in error
         finally:await iterator.aclose()
     asyncio.run(read())
+
+
+def test_snapshot_coalesces_authority_and_metadata_into_one_read(monkeypatch,tmp_path):
+    from contextlib import contextmanager
+    from test_file_binding_roundtrips import CountQueries
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account();first,second,_=two(owner,user)
+    counts=[]
+    @contextmanager
+    def counted(identity):
+        with connection(identity) as db:
+            wrapped=CountQueries(db)
+            yield wrapped
+            counts.append(wrapped.calls)
+    monkeypatch.setattr(photo_batches,'connection',counted)
+    states,rows=photo_batches.snapshot([UUID(first['id']),UUID(second['id'])],user)
+    assert len(states)==len(rows)==2
+    assert counts==[1], 'A plain thumbnail batch must not issue per-file metadata/authority reads'
