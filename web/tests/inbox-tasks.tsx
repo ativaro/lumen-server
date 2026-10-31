@@ -7,6 +7,7 @@ import '@fontsource/dm-sans/latin.css';
 const params=new URLSearchParams(location.search),delay=Number(params.get('delay')||200),native=window.fetch.bind(window),calls:any[]=[];
 const templates=await (await native('/tests/.task-templates.json')).json();
 const rows=[['101','Angebot prüfen','Die Rückmeldung ist bis Freitag nötig.'],['102','Unterlagen vorbereiten','Nutze den neuen Plan.']].map(([id,title,body])=>({id:'10000000-0000-4000-8000-'+id.padStart(12,'0'),operation_id:crypto.randomUUID(),title,body,revision:1,state:'ready',done:false,trashed:false,due:'2026-11-06',source_id:null}));
+for(let i=2;i<Math.min(200,Number(params.get('count'))||2);i++)rows.push({...rows[0],id:'10000000-0000-4000-8000-'+String(101+i).padStart(12,'0'),operation_id:crypto.randomUUID(),title:'Zusatzaufgabe '+i,body:('Langer Prüftext '+i+'\n').repeat(300)});
 const entries=new Map();
 let contentFailure=params.has('content-failure');
 const timing=document.createElement('output');timing.id='fixture-timing';timing.hidden=true;document.body.append(timing);

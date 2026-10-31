@@ -24,9 +24,10 @@ export function InboxTasks({initialId,canCreate,onDirty,onContext,source}:{initi
   useEffect(()=>{if(source){setDraft({...emptyTask(),title:source.subject.slice(0,300),body:(source.body||'').slice(0,12000),source_id:source.reference_id});setCreating(true);}},[source?.reference_id]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
-    if(creating||!window.matchMedia('(max-width:600px)').matches)return;
-    if(detail&&selected){readingPane.current?.focus({preventScroll:true});readingPane.current?.scrollIntoView({block:'start'});}
-    else if(lastTaskButton.current?.isConnected){lastTaskButton.current.focus({preventScroll:true});lastTaskButton.current.scrollIntoView({block:'nearest'});}
+    if(creating)return;
+    const narrow=window.matchMedia('(max-width:600px)').matches;
+    if(detail&&selected){readingPane.current?.scrollTo({top:0});if(narrow){readingPane.current?.focus({preventScroll:true});readingPane.current?.scrollIntoView({block:'start'});}}
+    else if(narrow&&lastTaskButton.current?.isConnected){lastTaskButton.current.focus({preventScroll:true});lastTaskButton.current.scrollIntoView({block:'nearest'});}
   },[detail,selected?.id,creating]);
   useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
   async function act(fn:()=>Promise<void>){
