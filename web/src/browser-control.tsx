@@ -13,6 +13,15 @@ function BrowserSession({kind,context,disabled=false}:{kind:'conversation'|'code
  const [open,setOpen]=useState(()=>!!new URLSearchParams(location.search).get('browser'));
  const [list,setList]=useState<Listing|null>(null),[id,setId]=useState(''),[target,setTarget]=useState('');
  const [view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [imageUrl,setImageUrl]=useState<string|null>(null);
+ useEffect(()=>{
+  const image=view?.image;setImageUrl(null);if(!image?.data)return;
+  try{
+   if(!['image/jpeg','image/png','image/webp'].includes(image.mimeType||''))throw new Error();
+   const url=URL.createObjectURL(new Blob([Uint8Array.from(atob(image.data),c=>c.charCodeAt(0))],{type:image.mimeType}));
+   setImageUrl(url);return()=>URL.revokeObjectURL(url);
+  }catch{setError(tr('Die Browseransicht konnte nicht angezeigt werden. Bitte aktualisieren.'));}
+ },[view?.image?.data,view?.image?.mimeType]);
  const [url,setUrl]=useState(''),[text,setText]=useState('');
  const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),live=useRef(true);
  const base='/browsers/'+kind+'/'+context,current=list?.items.find(row=>row.id===id);
@@ -59,7 +68,7 @@ function BrowserSession({kind,context,disabled=false}:{kind:'conversation'|'code
     <div>{['Tab','Enter','Backspace','Escape','ArrowUp','ArrowDown'].map(key=><button key={key} disabled={busy} onClick={()=>void action(()=>command('browser_press_key',{key}))}>{key}</button>)}<button disabled={busy} onClick={()=>void action(()=>command('browser_mouse_wheel',{deltaX:0,deltaY:600}))}>{tr('Weiter scrollen')}</button></div>
    </div>}
    <div className={'browser-screen'+(current.paused?' is-manual':'')} aria-busy={busy}>
-    {view?.image?.data?<img src={'data:'+view.image.mimeType+';base64,'+view.image.data} alt={tr('Aktuelle Browseransicht')} tabIndex={current.paused?0:undefined} onClick={e=>{if(!current.paused||busy)return;const image=e.currentTarget,box=image.getBoundingClientRect();void action(()=>command('browser_mouse_click_xy',{x:Math.round((e.clientX-box.left)*image.naturalWidth/box.width),y:Math.round((e.clientY-box.top)*image.naturalHeight/box.height)}));}} onKeyDown={e=>{if(current.paused&&['Tab','Enter','Backspace','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();void action(()=>command('browser_press_key',{key:e.key}));}}}/>:<p role="status">{tr('Die aktuelle Seite wird geladen …')}</p>}
+    {imageUrl?<img src={imageUrl} alt={tr('Aktuelle Browseransicht')} tabIndex={current.paused?0:undefined} onClick={e=>{if(!current.paused||busy)return;const image=e.currentTarget,box=image.getBoundingClientRect();void action(()=>command('browser_mouse_click_xy',{x:Math.round((e.clientX-box.left)*image.naturalWidth/box.width),y:Math.round((e.clientY-box.top)*image.naturalHeight/box.height)}));}} onKeyDown={e=>{if(current.paused&&['Tab','Enter','Backspace','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();void action(()=>command('browser_press_key',{key:e.key}));}}}/>:<p role="status">{tr('Die aktuelle Seite wird geladen …')}</p>}
    </div>
    <footer><details><summary>{tr('Geöffnete Tabs')}</summary><pre>{tabs}</pre></details><p>{tr('Anmeldungen direkt nach Übernehmen eingeben. Beim Beenden wird das getrennte Browserprofil gelöscht.')} <a href="/?app=vault" target="_blank" rel="noreferrer">{tr('Vault öffnen')}</a></p></footer>
    </>}
