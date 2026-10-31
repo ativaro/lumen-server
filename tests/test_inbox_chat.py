@@ -10,6 +10,20 @@ from test_inbox import setup, SECRET
 from test_desktop_inbox import connect
 
 
+@pytest.mark.parametrize('attachments', [[{}], [None], [3], [{'kind': 'inbox'}],
+    [{'kind': 'inbox', 'scope': {'area': 'invalid'}}],
+    [{'kind': 'inbox', 'scope': {'area': 'mail'}}] * 2])
+def test_malformed_stored_context_is_denied_without_a_server_error(attachments, isolated_database):
+    from psycopg.types.json import Jsonb
+
+    owner, user = account()
+    task = owner.post('/api/tasks', json={'prompt': 'Synthetic context boundary', 'idempotency_key': str(uuid4())}).json()
+    with connection(user['id']) as db:
+        db.execute('UPDATE tasks SET attachments=%s WHERE id=%s', (Jsonb(attachments), task['id']))
+    response = owner.get('/api/tasks/' + task['id'])
+    assert response.status_code == 403 and 'result' not in response.json()
+
+
 def mail(owner, cfg, monkeypatch):
     monkeypatch.setattr(mail_transport, "inbox", lambda *a: dict(
         uid=31, validity="1", folder="INBOX", subject="Meeting offer", sender="sender@example.test",

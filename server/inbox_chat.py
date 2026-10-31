@@ -133,7 +133,19 @@ def source(db, scope, user, *, metadata=False):
 
 
 def scope_of(task):
-    return next((ref for ref in task["attachments"] if ref["kind"] == "inbox"), None)
+    refs = task["attachments"]
+    if not isinstance(refs, list) or any(not isinstance(ref, dict) or not isinstance(ref.get("kind"), str) for ref in refs):
+        raise HTTPException(403, "Der gespeicherte Gesprächskontext ist ungültig.")
+    matches = [ref for ref in refs if ref["kind"] == "inbox"]
+    if len(matches) > 1:
+        raise HTTPException(403, "Der gespeicherte Gesprächskontext ist nicht eindeutig.")
+    if matches:
+        try:
+            Scope.model_validate(matches[0].get("scope"))
+        except ValueError:
+            raise HTTPException(403, "Der gespeicherte Inbox-Kontext ist ungültig.") from None
+        return matches[0]
+    return None
 
 
 def guard(db, identity, *, user=None, executing=True):
