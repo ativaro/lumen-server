@@ -132,7 +132,10 @@ def task_scope(task):
         row=db.execute('SELECT conversation_id FROM tasks WHERE id=%s',(task['id'],)).fetchone()
     kind='code' if code else 'conversation'
     identity=code['entry_id'] if code else row['conversation_id']
-    return user,kind,identity,authorize(user,kind,identity)
+    # A running Code task carries a durable task grant, not a browser-cookie grant.
+    context=(str(uuid5(UUID(str(user['id'])),'browser:code:'+str(identity)))
+             if code else authorize(user,kind,identity))
+    return user,kind,identity,context
 
 
 def model(task,action,identity=None,target=None,name=None,arguments=None,call_id=None):

@@ -94,3 +94,19 @@ def test_large_browser_inventory_is_not_cut_into_invalid_json(isolated_database,
         result=rpc(native,'tools/call',{'name':'lumen_browser_tools','arguments':{'session_id':str(uuid4())}},3).json()['result']
     import json
     assert len(json.loads(result['content'][0]['text'])['tools'])==31
+
+
+def test_code_task_uses_its_durable_grant_not_a_cookie_session(isolated_database,monkeypatch):
+    from test_code_followups import prepared
+    client,user,entry,base=prepared(monkeypatch)
+    response=client.post(base+'/turns',json={'entry_revision':1,'prompt':'Browser test','mode':'build','session_id':'ses_test','idempotency_key':str(uuid4())})
+    assert response.status_code==200,response.text
+    with connection() as db:
+        task=db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",(response.json()['id'],)).fetchone()
+    principal,kind,identity,context=browsers.task_scope(task)
+    assert kind=='code' and str(identity)==entry['id'] and str(principal['id'])==str(user['id'])
+    assert 'csrf' not in principal
+    monkeypatch.setattr(browsers,'runtime',lambda *a,**kw:{'items':[],'providers':[]})
+    assert browsers.model(task,'list')['items']==[]
+    with connection() as db:db.execute("UPDATE tasks SET state='cancelled' WHERE id=%s",(task['id'],))
+    with pytest.raises(HTTPException):browsers.task_scope(task)
