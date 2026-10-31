@@ -42,6 +42,7 @@ class MCPSource(BaseModel):
 
 
 def authorize(db, user, project_id, identity, expected=None, lock=False):
+    remote_mcp.device_access(user)
     selected = project(db, project_id)
     if selected['archived'] or selected['role'] not in ('manager','editor'):
         raise HTTPException(409, 'Das beobachtete Projekt ist archiviert.')

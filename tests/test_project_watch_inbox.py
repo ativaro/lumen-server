@@ -30,6 +30,7 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     assert web.get(path+'?kind=calendars').status_code==200
     assert web.get(path+'?kind=tasks').status_code==200
     assert web.get(path+'?kind=services').status_code==200
+    assert web.get('/api/projects/'+project+'/watch/mcp/00000000-0000-4000-8000-000000000001/tools').status_code==404
     assert web.get('/api/inbox/accounts').status_code==403
     other,_=new_account();foreign=collection(other)['id']
     assert web.get('/api/projects/'+foreign+'/watch/source-options?kind=accounts').status_code==404
@@ -39,6 +40,7 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     assert web.get(path+'?kind=tasks').status_code==403
     with connection() as db:db.execute("UPDATE devices SET capabilities=array_remove(capabilities,'services') WHERE id=%s",(device['id'],))
     assert web.get(path+'?kind=services').status_code==403
+    assert web.get('/api/projects/'+project+'/watch/mcp/00000000-0000-4000-8000-000000000001/tools').status_code==403
 
 
 def test_mobile_project_picker_retains_inbox_permissions(isolated_database):

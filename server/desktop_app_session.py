@@ -323,6 +323,7 @@ def authorize(request, user):
         ("PATCH", "/api/projects/{project_id}/items/{identity}/archive"),
         ("GET", "/api/projects/{project_id}/watch"),
         ("GET", "/api/projects/{project_id}/watch/source-options"),
+        ("GET", "/api/projects/{project_id}/watch/mcp/{identity}/tools"),
         ("GET", "/api/projects/{project_id}/watch/proposals/{identity}"),
         ("GET", "/api/projects/{project_id}/suggestions"),
         ("PUT", "/api/projects/{project_id}/watch"),
