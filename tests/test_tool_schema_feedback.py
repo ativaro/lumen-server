@@ -18,11 +18,13 @@ def text_catalogue(payload):
 
 def test_project_runner_transmits_schema_and_recovers_from_actual_validation_failure(isolated_database,monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
     client,user,project,_=setup();job=start(client,project).json()['task'];requests=[]
     monkeypatch.setattr(engine,'engine',lambda *args,**kwargs:('http://synthetic-engine','synthetic-engine-password'))
     monkeypatch.setattr(engine,'load_config',lambda *args:{'model':'synthetic/model'})
     client_type=httpx.Client;async_client_type=httpx.AsyncClient
-    expected={name:tools.TOOLS[name]['model'].model_json_schema() for name in ('lumen_project_read','lumen_project_source_read')}
+    expected={name:tools.TOOLS[name]['model'].model_json_schema() for name in ('lumen_project_read','lumen_project_source_read',
+        'lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait')}
     def handle(request):
         if request.url.path=='/session':return httpx.Response(200,json={'id':'synthetic-session'})
         if request.url.path.endswith('/abort'):return httpx.Response(200,json=True)

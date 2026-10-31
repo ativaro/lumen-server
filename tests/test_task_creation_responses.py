@@ -255,7 +255,7 @@ def test_existing_active_photo_producer_is_reused_without_mutation(monkeypatch, 
 
 
 @pytest.mark.parametrize('areas', [['photos'], ['photos', 'tasks']])
-def test_mobile_photo_grants_do_not_open_processing_posts(creation, areas):
+def test_mobile_photo_processing_requires_selected_scope(creation, areas):
     owner, actor, path, payload = creation
     ticket, body = start(owner)
     mobile = phone()
@@ -268,8 +268,16 @@ def test_mobile_photo_grants_do_not_open_processing_posts(creation, areas):
     grant = '/api/devices/' + device + '/data-access'
     owner.put(grant, json={'areas': areas, 'revision': owner.get(grant).json()['revision']}).raise_for_status()
     before = snapshot()
-    assert mobile.post(path, json=payload).status_code == 403
-    assert snapshot() == before
+    result = mobile.post(path, json=payload)
+    if path.startswith('/api/photos/') and '/imports/' not in path and 'tasks' in areas:
+        assert result.status_code == 200, result.text
+        after = snapshot()
+        assert len(after['tasks']) == len(before['tasks']) + 1
+        assert len(after['outbox']) == len(before['outbox']) + 1
+        assert mobile.get('/api/tasks/' + result.json()['id']).status_code == 200
+    else:
+        assert result.status_code == 403, result.text
+        assert snapshot() == before
 
 
 def test_bearer_alone_does_not_authenticate_browser_creation_routes(creation):
