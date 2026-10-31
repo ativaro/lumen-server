@@ -3,17 +3,18 @@ import {api} from './api';
 import {tr} from './i18n';
 import {codeTargetChecks} from './code-execution-setup';
 
-type Target={id:string;title:string;owner:string;hostname:string;port:number;user:string;root:string;public_key:string;fingerprint:string;enabled:boolean;revision:number};
+type Target={id:string;title:string;owner:string;hostname:string;port:number;user:string;root:string;public_key:string;fingerprint:string;enabled:boolean;revision:number;browser?:{title:string;command:string[]}|null};
 type Probe={ready:boolean;checks:Record<string,boolean>;tools:string[];free_bytes:number};
 type Catalogue={items:Target[];owners:{id:string;name:string;email:string}[]};
 const empty={title:'',owner:'',hostname:'',port:22,user:'',root:'',host_key:''};
 
 export function CodeBuildTargets({owner,dirty}:{owner:string;dirty:(value:boolean)=>void}){
- const [catalogue,setCatalogue]=useState<Catalogue>({items:[],owners:[]}),[draft,setDraft]=useState({...empty,owner}),[selected,setSelected]=useState(''),[probe,setProbe]=useState<Probe|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [catalogue,setCatalogue]=useState<Catalogue>({items:[],owners:[]}),[draft,setDraft]=useState({...empty,owner}),[selected,setSelected]=useState(''),[probe,setProbe]=useState<Probe|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[browserCommand,setBrowserCommand]=useState('');
  const pending=useRef(false),current=catalogue.items.find(row=>row.id===selected);
  async function load(){setCatalogue(await api<Catalogue>('/code-build-targets'));}
+ useEffect(()=>{setBrowserCommand(current?.browser?.command[0]||'');},[current?.id,current?.revision]);
  useEffect(()=>{void load().catch(e=>setError(e.message));},[]);
- useEffect(()=>{dirty(!!(draft.title||draft.hostname||draft.user||draft.root||draft.host_key));return()=>dirty(false);},[draft,dirty]);
+ useEffect(()=>{dirty(!!(draft.title||draft.hostname||draft.user||draft.root||draft.host_key)||(browserCommand!==(current?.browser?.command[0]||'')));return()=>dirty(false);},[draft,dirty,browserCommand,current?.id,current?.revision]);
  async function action(work:()=>Promise<void>){if(pending.current)return;pending.current=true;setBusy(true);setError('');setNotice('');try{await work();}catch(e){setError((e as Error).message);}finally{setBusy(false);pending.current=false;}}
  function field(name:keyof typeof empty,label:string){return <label>{tr(label)}<input required disabled={busy} value={draft[name]} maxLength={name==='root'?1024:name==='title'?100:name==='user'?64:253} type={name==='port'?'number':'text'} min={name==='port'?1:undefined} max={name==='port'?65535:undefined} onChange={e=>setDraft({...draft,[name]:name==='port'?Number(e.target.value):e.target.value})}/></label>;}
  return <section className="panel form-panel">
@@ -33,6 +34,7 @@ export function CodeBuildTargets({owner,dirty}:{owner:string;dirty:(value:boolea
    {probe&&<div role="status"><p>{tr(probe.ready?'Der Buildrechner ist bereit.':'Einrichtung noch unvollständig.')}</p>{Object.entries(probe.checks).map(([name,ok])=><p key={name}>{tr(codeTargetChecks[name]||name)}: {tr(ok?'Erfüllt':'Fehlt')}</p>)}<p>{probe.tools.join(', ')} · {(probe.free_bytes/1024**3).toFixed(1)} GiB</p></div>}
    <h3>{tr('3 · Für dieses Lumen-Konto freigeben')}</h3><p>{tr('Die Freigabe gilt nur für das ausgewählte Lumen-Konto. Das Ziel muss anschließend im jeweiligen Code-Projekt gewählt werden.')}</p>
    {!current.enabled?<button className="primary" disabled={busy||!probe?.ready} onClick={()=>void action(async()=>{await api('/code-build-targets/'+current.id+'/activate',{revision:current.revision});await load();setNotice(tr('Buildrechner freigegeben.'));})}>{tr('Geprüften Buildrechner freigeben')}</button>:<p role="status">{tr('Freigegeben')}</p>}
+   <h3>{tr('Browsersteuerung · optional')}</h3><p>{tr('Ein eigener Browser für dieses Lumen-Konto. Installiere den dokumentierten Playwright-MCP-Starter auf dem SSH-Rechner. Er nutzt getrennte, kurzlebige Profile. Der SSH-Benutzer bestimmt die erreichbaren Dateien und Netzwerkziele.')}</p><label>{tr('Absoluter Pfad zum Browser-Starter')}<input value={browserCommand} onChange={e=>setBrowserCommand(e.target.value)} placeholder="/home/lumen/bin/lumen-browser"/></label><div className="actions"><button disabled={busy||!current.enabled||!browserCommand.startsWith('/')} onClick={()=>void action(async()=>{await api('/code-build-targets/'+current.id+'/browser',{revision:current.revision,program:{title:'Playwright Browser',command:[browserCommand]}});await load();setNotice(tr('Browser für dieses Konto freigegeben.'));})}>{tr('Browser freigeben')}</button>{current.browser&&<button disabled={busy} onClick={()=>void action(async()=>{await api('/code-build-targets/'+current.id+'/browser',{revision:current.revision,program:null});await load();setNotice(tr('Browserfreigabe widerrufen.'));})}>{tr('Browserfreigabe widerrufen')}</button>}</div>
    <button disabled={busy} onClick={()=>{if(window.confirm(tr('Zugang in Lumen widerrufen und laufende Befehle beenden? Entferne danach den öffentlichen Schlüssel auch vom Buildrechner.')))void action(async()=>{await api('/code-build-targets/'+current.id,{revision:current.revision},'DELETE');setSelected('');setProbe(null);await load();setNotice(tr('Zugang in Lumen widerrufen.'));});}}>{tr('Zugang widerrufen')}</button>
   </section>}
  </section>;

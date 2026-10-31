@@ -135,3 +135,16 @@ def test_managed_target_executes_and_returns_files_without_a_static_config(ssh_t
         assert (ssh_target.working/'result.txt').read_text()=='safe'
         registry.remove(row['id'],2)
     finally:box['service'].terminate()
+
+
+def test_browser_opt_in_and_revocation_replaces_cached_target(managed,monkeypatch):
+    row=registry.create(managed)
+    monkeypatch.setattr(code_ssh,'probe_target',lambda *_:dict(ready=True))
+    row=registry.check(row['id'],1,activate=True)['target']
+    assert not registry.targets(row['owner'])[row['id']].get('browser')
+    program={'title':'Browser','command':['/home/test/lumen-browser']}
+    row=registry.browser(row['id'],row['revision'],program)
+    assert registry.targets(row['owner'])[row['id']]['browser']==program
+    with pytest.raises(ValueError):registry.browser(row['id'],row['revision']-1,None)
+    row=registry.browser(row['id'],row['revision'],None)
+    assert not registry.targets(row['owner'])[row['id']].get('browser')

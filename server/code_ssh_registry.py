@@ -62,7 +62,7 @@ def save(value):
 
 
 def public(value):
-    return {key: value[key] for key in _fields}
+    return {**{key: value[key] for key in _fields},'browser':value.get('browser')}
 
 
 def listing():
@@ -125,7 +125,8 @@ def target(value):
                 fd,known = _memory_file((value['id']+' '+value['host_key']+'\n').encode()); fds.append(fd)
                 config = f"Host {value['id']}\n HostName {value['hostname']}\n Port {value['port']}\n User {value['user']}\n IdentityFile {private}\n IdentitiesOnly yes\n HostKeyAlias {value['id']}\n UserKnownHostsFile {known}\n GlobalKnownHostsFile /dev/null\n UpdateHostKeys no\n"
                 fd,path = _memory_file(config.encode()); fds.append(fd)
-                _handles[key] = (fds,dict(title=value['title'],owners=[value['owner']],host=value['id'],config=path,root=value['root']))
+                _handles[key] = (fds,dict(title=value['title'],owners=[value['owner']],host=value['id'],config=path,
+                                        root=value['root'],browser=value.get('browser')))
             except BaseException:
                 for fd in fds:os.close(fd)
                 raise
@@ -172,3 +173,20 @@ def remove(identity,revision):
             if key[0]==identity:
                 for fd in _handles.pop(key)[0]:os.close(fd)
     return value['owner']
+
+
+def browser(identity,revision,program):
+    try:
+        from .code_ssh import validate_program
+    except ImportError:
+        from code_ssh import validate_program
+    if program is not None:validate_program(program)
+    with _lock:
+        value=read(identity)
+        if value['revision']!=revision:raise ValueError('Der Browserrechner wurde inzwischen geändert.')
+        value.update(browser=program,revision=revision+1)
+        save(value)
+        for key in list(_handles):
+            if key[0]==identity:
+                for fd in _handles.pop(key)[0]:os.close(fd)
+        return public(value)

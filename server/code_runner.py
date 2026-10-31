@@ -23,13 +23,13 @@ from uuid import UUID,uuid4
 
 from fastapi import HTTPException
 try:
-    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry
+    from . import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry, browser_runtime
     from .code_transfer import snapshot as project_snapshot
     from .code_repository import Repository
     from .code_workload_client import Process, request as workload_request
     from .code_runtime_auth import token as runtime_token
 except ImportError:
-    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry
+    import code_git, code_git_actions, code_ssh, code_stdio, code_events, code_evidence, code_parallel, code_ssh_registry, browser_runtime
     from code_transfer import snapshot as project_snapshot
     from code_repository import Repository
     from code_workload_client import Process, request as workload_request
@@ -58,6 +58,7 @@ class Projects:
         self.git_processes={}
         self.last_output_cleanup=0
         self.stdio = code_stdio.Sessions()
+        self.browsers = browser_runtime.Sessions()
 
     def workload(self, repo, *, mode='build'):
         try:
@@ -439,6 +440,25 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
+        if parts and parts[0]=='browsers':
+            try:
+                if len(parts)<3:raise HTTPException(404,'Browsersitzung nicht gefunden.')
+                owner,context=str(UUID(parts[1])),str(UUID(parts[2]))
+                manager=self.server.projects.browsers
+                if len(parts)==3 and self.command=='GET':return self.json(200,manager.listing(owner,context))
+                if len(parts)<4:raise HTTPException(404,'Browseraktion nicht gefunden.')
+                body=json.loads(b''.join(self.chunks()) or b'{}')
+                identity=str(UUID(parts[3]))
+                if len(parts)==4:
+                    if self.command=='POST':return self.json(200,manager.start(owner,identity,context,body['target']))
+                    manager.current(owner,identity,context)
+                    if self.command=='DELETE':manager.close(owner,identity);return self.json(200,{})
+                    if self.command=='PATCH':return self.json(200,manager.change(owner,identity,context,body['revision'],body['paused']))
+                if len(parts)==5 and parts[4]=='call' and self.command=='POST':
+                    return self.json(200,manager.call(owner,identity,context,body['method'],body.get('params',{}),
+                                                     human=body.get('human',False),call_id=body.get('call_id')))
+                raise HTTPException(404,'Browseraktion nicht gefunden.')
+            except ValueError as error:raise HTTPException(409,str(error)) from None
         if parts and parts[0] == 'ssh-targets':
             if self.command == 'GET' and len(parts)==1:
                 return self.json(200,dict(items=code_ssh_registry.listing()))
@@ -446,6 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if self.command=='POST' and len(parts)==1:
                     return self.json(201,code_ssh_registry.create(payload))
+                if len(parts)==3 and parts[2]=='browser' and self.command=='POST' and set(payload)=={'revision','program'}:
+                    return self.json(200,code_ssh_registry.browser(parts[1],payload['revision'],payload['program']))
                 if len(parts)==3 and parts[2] in ('check','activate') and self.command=='POST' and set(payload)=={'revision'}:
                     return self.json(200,code_ssh_registry.check(parts[1],payload['revision'],activate=parts[2]=='activate'))
                 if len(parts)==2 and self.command=='DELETE' and set(payload)=={'revision'}:

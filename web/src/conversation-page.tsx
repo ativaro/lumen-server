@@ -10,6 +10,7 @@ import { ToolActivity } from "./tool-activity";
 import { TaskChanges } from "./proposals";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
+import { BrowserControl } from "./browser-control";
 import { LearnSolution } from "./learn-solution";
 
 export function isConversation(task: Task) {
@@ -92,6 +93,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
   }
   return <>
     <PageTitle eyebrow="" title={selected?.conversation_title ?? selected?.title ?? tr("Neues Gespräch")}>
+      {selected&&!projectOnly&&<BrowserControl kind="conversation" context={selected.conversation_id||selected.id} disabled={!writable}/>}
       <button aria-label={tr("Arbeitsschritte")} aria-expanded={steps} aria-controls="conversation-steps" onClick={() => setSteps(value => !value)}><ListTree size={17}/>{tr("Arbeitsschritte")}</button>
       {!projectOnly&&<button onClick={() => select(null)} disabled={!canCreate}><Plus size={17}/>{tr("Neues Gespräch")}</button>}
     </PageTitle>

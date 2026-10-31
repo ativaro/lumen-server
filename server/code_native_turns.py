@@ -130,7 +130,7 @@ def process(task, check, progress):
     bound = {**task, '_code_project': True, '_code_mode': turn['mode']}
     with native_tools.binding(bound, check, provider=provider) as native:
         url = 'http://127.0.0.1:' + str(native['port']) + '/model'
-        options = {'skills': {'paths': ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access']},
+        options = {'skills': {'paths': ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access', '/runner/skills/lumen-browser']},
             'permission': {'*': 'allow', 'external_directory': 'deny', 'lumen_*': 'allow'},
             'model': model, 'provider': {provider_id: {'npm': npm, 'options': {'baseURL': url,
                 'apiKey': native['token']}, 'models': {model_id: {'name': model_id}}}},

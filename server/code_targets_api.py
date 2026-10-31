@@ -57,8 +57,11 @@ async def change(request:Request,identity:str='',operation:str='',user=Depends(a
         value=json.loads(raw)
         if not isinstance(value,dict):raise ValueError()
         if identity:
-            if not re.fullmatch('build-[a-f0-9]{24}',identity) or operation not in ('','check','activate'):raise ValueError()
-            if set(value)!={'revision'} or type(value['revision']) is not int or value['revision']<1:raise ValueError()
+            if not re.fullmatch('build-[a-f0-9]{24}',identity) or operation not in ('','check','activate','browser'):raise ValueError()
+            if set(value)!=({'revision','program'} if operation=='browser' else {'revision'}) or type(value['revision']) is not int or value['revision']<1:raise ValueError()
+            if operation=='browser' and value['program'] is not None:
+                from .code_ssh import validate_program
+                validate_program(value['program'])
         elif set(value)!={'title','owner','hostname','port','user','root','host_key'}:
             raise ValueError()
         else:
