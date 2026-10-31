@@ -290,7 +290,7 @@ function App() {
   const photoReady = useRef("");
   const [taskKind, setTaskKind] = useState("assistant");
   const [plannedProjectTask, setPlannedProjectTask] = useState<{id?:string;project:import("./project-collections").Project} | null>(null);
-  const [taskLimit, setTaskLimit] = useState(100);
+  const [taskLimit, setTaskLimit] = useState(50);
   const [routineKind, setRoutineKind] = useState<string | undefined>();
   useLanguage();
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -312,6 +312,7 @@ function App() {
     >([]),
     [jump, setJump] = useState<{ id: string; kind: string; run?:string; task?:string;occurrence?:string } | null>(readAppRoute().jump);
   const [referenceRevision, setReferenceRevision] = useState(0);
+  const taskListVisible = page === "tasks";
   const [readerReturn, setReaderReturn] = useState<AppRoute | null>(null);
   const selectedRef=useRef(selected);selectedRef.current=selected;
   useAppHistory({ page, jump }, Boolean(profile) && !loading, next => {
@@ -357,7 +358,7 @@ function App() {
     setAttachments([]);
     setSelected(null);
     setPrompt("");
-    setTaskLimit(100);
+    setTaskLimit(50);
     setTaskKind("assistant");
   }, [profile?.user.id]);
   async function refreshSelection(rows:Task[], signal?:AbortSignal) {
@@ -413,11 +414,11 @@ function App() {
   }, []);
   async function refresh() {
     if (profile) {
-      const rows = await api<Task[]>(
+      const rows = taskListVisible ? await api<Task[]>(
         "/tasks?include_dismissed=true&limit=" +
           taskLimit,
-      );
-      setTasks(rows);
+      ) : [];
+      if (taskListVisible) setTasks(rows);
       await refreshSelection(rows);
     }
   }
@@ -513,11 +514,11 @@ function App() {
     const controller = new AbortController();
     const updates = refreshQueue(() => {
       const requests = [
-        api<Task[]>(
+        taskListVisible ? api<Task[]>(
           "/tasks?include_dismissed=true&limit=" +
             taskLimit,
           undefined, undefined, controller.signal,
-        ),
+        ) : Promise.resolve([] as Task[]),
         api<{ worker: boolean }>("/health", undefined, undefined, controller.signal),
         api<Profile>("/me", undefined, undefined, controller.signal),
       ] as const;
@@ -527,7 +528,7 @@ function App() {
             setConnected(true);
             setProfile(updatedProfile);
             setWorkerReady(health.worker);
-            setTasks(rows);
+            if (taskListVisible) setTasks(rows);
             await refreshSelection(rows,controller.signal);
           }
         })
@@ -587,7 +588,7 @@ function App() {
         events.close();
       };
     }
-  }, [desktop, mobile, profile?.user.id, taskLimit]);
+  }, [desktop, mobile, profile?.user.id, taskLimit, taskListVisible]);
   function go(next: string, transferringDraft = false) {
     if (
       next !== page &&
@@ -930,7 +931,7 @@ function App() {
               }}
               loadMore={
                 tasks.length >= taskLimit && taskLimit < 500
-                  ? () => setTaskLimit(taskLimit + 100)
+                  ? () => setTaskLimit(taskLimit + 50)
                   : undefined
               }
             >

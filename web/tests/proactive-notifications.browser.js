@@ -2,7 +2,7 @@ async page => {
   const origin = new URL(page.url()).origin;
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) throw Error('Synthetic loopback fixture required');
   await page.unrouteAll({behavior:'wait'});page.removeAllListeners('pageerror');
-  const errors=[],writes=[],assert=(ok,label)=>{if(!ok)throw Error(label);};
+  let taskReads=0;const errors=[],writes=[],assert=(ok,label)=>{if(!ok)throw Error(label);};
   let preferences={revision:1,modes:{suggestion:'inbox'},timezone:'Europe/Zurich',quiet_from:22,quiet_until:7,digest_hour:8};
   const now=new Date().toISOString(),items=[
     {id:1,task_id:null,title:'Neue relevante Frist',body:'Eine **synthetische Frist** benötigt Aufmerksamkeit.\n\n[Aufgabe öffnen](/?app=inbox&area=tasks)\n\n<script>window.__noticeInjected=true</script>',proactive:true},
@@ -20,6 +20,7 @@ async page => {
     }
     if(path==='/api/me')return send({user:{id:'30000000-0000-4000-8000-000000000001',name:'Lumen QA',email:'fixture@example.test',csrf:'synthetic',admin:false},can_create:true});
     if(path==='/api/health')return send({worker:true});
+    if(path==='/api/tasks'){taskReads++;assert(new URL(req.url()).searchParams.get('limit')==='50','Initial diagnostic page is bounded');return send([]);}
     if(path==='/api/sync-preferences')return send({profile:{language:'de',appearance:'graphite'},enabled:false,revision:0});
     if(path==='/api/notifications/delivery')return send(preferences);
     if(path==='/api/notifications/feed')return send({items,next:null});
@@ -68,5 +69,8 @@ async page => {
   await main.locator('.device-workspace h1').waitFor();
   await page.waitForFunction(()=>document.querySelector('.device-workspace h1')===document.activeElement);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile settings fit the viewport');
-  return {passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
+  assert(taskReads===0,'Unrelated pages fetched the full task backlog');
+  await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),page.goto(origin+'/?app=tasks')]);
+  assert(taskReads>0,'Task diagnostics did not fetch its own list');
+  return {taskBacklogScoped:true,passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }
