@@ -211,6 +211,40 @@ def authorize(user):
         require(user, "notifications")
 
 
+def current_sources(db, rows):
+    """Keep derived watch text behind the same current-source check as its project."""
+    identities = list({row['task_id'] for row in rows if row.get('proactive') and row.get('task_id')})
+    if not identities:
+        return rows
+    tasks = {row['id']: row for row in db.execute(
+        'SELECT id,routine_id,context_ids,watch_snapshot FROM tasks WHERE id=ANY(%s::uuid[])',
+        (identities,),
+    ).fetchall()}
+    findings = {}
+    for finding in db.execute('SELECT task_id,evidence FROM routine_findings WHERE task_id=ANY(%s::uuid[]) AND active', (identities,)).fetchall():
+        findings.setdefault(finding['task_id'], []).extend(finding['evidence'])
+    from .project_watch import validate
+    for row in rows:
+        if not row.get('proactive') or not row.get('task_id'):
+            continue
+        task = tasks.get(row['task_id'])
+        if task and not task['watch_snapshot']:
+            continue
+        try:
+            if task is None:
+                raise RuntimeError('Result no longer available')
+            validate(db, task)
+            routine = db.execute('SELECT project_id FROM routines WHERE id=%s', (task['routine_id'],)).fetchone()
+            row['origin'] = {'kind': 'project', 'id': str(routine['project_id'])}
+            row['evidence'] = findings.get(task['id'], [])
+            row['source_current'] = True
+        except (RuntimeError, HTTPException):
+            row.update(title='Ergebnis nicht mehr aktuell',
+                       body='Eine verwendete Quelle wurde geändert oder ist nicht mehr freigegeben. Lumen muss den aktuellen Stand erneut prüfen.',
+                       origin={}, task_id=None, evidence=[], source_current=False)
+    return rows
+
+
 def page(user, after, descending=False):
     authorize(user)
     if not 0 <= after <= 9223372036854775807:
@@ -231,7 +265,7 @@ def page(user, after, descending=False):
         ).fetchall()
         next_cursor=rows[-1]['id'] if len(rows)==100 else None
         from .calendar_reminders import decorate,unread as calendar_unread
-        rows=decorate(db,rows,user,datetime.now(timezone.utc))
+        rows=current_sources(db,decorate(db,rows,user,datetime.now(timezone.utc)))
         unread = db.execute(
             """SELECT count(*) AS n FROM notifications WHERE user_id=%s
             AND visible_after<=now() AND NOT read AND NOT archived AND NOT resolved
@@ -279,9 +313,9 @@ def update(identity, body, user):
     with connection(user["id"]) as db:
         row = owned(db, identity, user, lock=True)
         from .calendar_reminders import decorate
-        projected=decorate(db,[row],user,datetime.now(timezone.utc))[0]
+        projected=current_sources(db,decorate(db,[dict(row)],user,datetime.now(timezone.utc)))[0]
         if fields.get('resolved') is False and projected.get('source_current') is False:
-            raise HTTPException(409,'Diese Terminerinnerung ist nicht mehr aktiv. Bitte den Kalender öffnen.')
+            raise HTTPException(409,'Die Quelle dieser Meldung ist nicht mehr aktuell. Bitte den aktuellen Stand öffnen.')
         if fields.get('resolved') and row['kind'] == 'decision':
             reference = row['origin']
             if reference.get('kind')=='task' and db.execute("SELECT 1 FROM tasks WHERE id=%s AND actor_id=%s AND state='waiting_approval'",(UUID(reference['id']),user['id'])).fetchone():
@@ -300,7 +334,7 @@ def update(identity, body, user):
             + " WHERE id=%s RETURNING *",
             (*fields.values(), identity),
         ).fetchone()
-        updated=decorate(db,[updated],user,datetime.now(timezone.utc))[0]
+        updated=current_sources(db,decorate(db,[updated],user,datetime.now(timezone.utc)))[0]
         return {k: v for k, v in updated.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
 
 
@@ -315,6 +349,8 @@ def context(identity, user):
         require(user, 'tasks')
     with connection(user['id']) as db:
         row = owned(db, identity, user)
+        if current_sources(db, [dict(row)])[0].get('source_current') is False:
+            raise HTTPException(409, 'Die Quellen dieses Ergebnisses sind nicht mehr aktuell oder freigegeben.')
         if row["origin"].get("kind")=="project" and row["origin"].get("item_id") and not db.execute("SELECT lumen_project_task_reminder_current(%s) AS valid",(identity,)).fetchone()["valid"]:
             raise HTTPException(404,"Diese Aufgabe ist nicht mehr verfügbar.")
         if row['origin'].get('kind')=='calendar_event':
@@ -350,7 +386,7 @@ def device_update(identity: int, body: State, user=Depends(device_user)):
 
 @router.get('/api/notifications/feed')
 def feed(view: Literal['open','attention','proactive','later','done','history']='open', q: str=Query('', max_length=300),
-         cursor: str=Query('', max_length=160), user=Depends(current_user)):
+         cursor: str=Query('', max_length=160), limit: int=Query(100, ge=1, le=100), user=Depends(current_user)):
     """Search all owned messages; a stable timestamp/id pair keeps older updates reachable."""
     import base64
     import json
@@ -388,15 +424,15 @@ def feed(view: Literal['open','attention','proactive','later','done','history']=
         scan_values=list(values)
         while True:
             raw=db.execute('SELECT *,GREATEST(updated,visible_after) AS rank FROM notifications WHERE '+' AND '.join(scan_clauses)+
-                           ' ORDER BY GREATEST(updated,visible_after) DESC,id DESC LIMIT 100',scan_values).fetchall()
+                           ' ORDER BY GREATEST(updated,visible_after) DESC,id DESC LIMIT %s',[*scan_values,limit]).fetchall()
             projected=decorate(db,raw,user,datetime.now(timezone.utc))
             collected.extend(row for row in projected if view=='history' or bool(row['resolved'])==(view=='done'))
-            if len(collected)>=100 or len(raw)<100:
+            if len(collected)>=limit or len(raw)<limit:
                 break
             scan_clauses=[*clauses,'(GREATEST(updated,visible_after),id)<(%s,%s)']
             scan_values=[*values,raw[-1]['rank'],raw[-1]['id']]
-        more=len(collected)>=100
-        rows=collected[:100]
+        more=len(collected)>=limit
+        rows=current_sources(db,collected[:limit])
         next_cursor=base64.urlsafe_b64encode(json.dumps([rows[-1]['rank'].isoformat(),rows[-1]['id']]).encode()).decode().rstrip('=') if more else None
         for row in rows:
             row.pop('data_owner')
@@ -411,5 +447,5 @@ def single(identity: int, user=Depends(current_user)):
     with connection(user['id']) as db:
         row=owned(db,identity,user)
         from .calendar_reminders import decorate
-        row=decorate(db,[row],user,datetime.now(timezone.utc))[0]
+        row=current_sources(db,decorate(db,[row],user,datetime.now(timezone.utc)))[0]
         return {k:v for k,v in row.items() if k!='data_owner'}

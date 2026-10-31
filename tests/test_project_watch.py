@@ -76,6 +76,33 @@ def output(note):
     )
 
 
+def test_watch_notification_hides_revoked_sources_on_every_read(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client, user, project_id, _, note, routine = setup_watch()
+    task = due(routine)[0]
+    monkeypatch.setattr('server.worker.respond', lambda *args: output(note))
+    execute(task['id'])
+    rows = client.get('/api/notifications/feed?view=proactive&limit=5').json()['items']
+    assert len(rows) == 1
+    notice = rows[0]
+    assert notice['origin'] == {'kind': 'project', 'id': project_id}
+    assert notice['evidence'][0]['quote'] == note['body']
+    client.patch('/api/documents/'+note['id'], json={**note, 'ai_allowed': False}).raise_for_status()
+    identity = notice['id']
+    for path in ['/api/notifications/feed?view=proactive', '/api/notifications']:
+        row = next(item for item in client.get(path).json()['items'] if item['id'] == identity)
+        assert row['source_current'] is False
+        assert row['evidence'] == [] and row['origin'] == {} and row['task_id'] is None
+        assert note['body'] not in row['body']
+        assert 'Einbau nach Lieferung' not in row['title']
+    row = client.get(f'/api/notifications/{identity}').json()
+    assert row['source_current'] is False
+    assert client.get(f'/api/notifications/{identity}/context').status_code == 409
+    row = client.post(f'/api/notifications/{identity}', json={'revision': row['state_revision'], 'resolved': True}).json()
+    assert row['source_current'] is False and row['resolved']
+    assert client.post(f'/api/notifications/{identity}', json={'revision': row['state_revision'], 'resolved': False}).status_code == 409
+
+
 def test_selected_project_task_uses_same_watch_worker_and_evidence(isolated_database, monkeypatch, tmp_path):
     from server.project_watch import capture
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
