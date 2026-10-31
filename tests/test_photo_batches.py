@@ -145,3 +145,43 @@ def test_snapshot_coalesces_authority_and_metadata_into_one_read(monkeypatch,tmp
     states,rows=photo_batches.snapshot([UUID(first['id']),UUID(second['id'])],user)
     assert len(states)==len(rows)==2
     assert counts==[1], 'A plain thumbnail batch must not issue per-file metadata/authority reads'
+
+
+def test_large_catalogue_only_checks_requested_file_rows(monkeypatch,tmp_path):
+    from contextlib import contextmanager
+    from photo_fixtures import private_owner
+    from server.photo_jobs import publish
+    from test_photo_cache import JPEG
+    from test_photos import upload
+    from test_file_binding_roundtrips import CountQueries
+    from uuid import uuid4
+
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    owner,user=account();ids=[]
+    for i in range(32):
+        source=upload(owner,private_owner(user),f'Batch {i}.png');ids.append(UUID(source['id']))
+        with connection() as db:
+            publish(db,dict(id=uuid4(),generation=1,media_file=source['id'],data_owner=private_owner(user),actor_id=user['id']),
+                    dict(metadata={'width':16,'height':12},images={'thumbnail':JPEG,'preview':JPEG}))
+    with connection() as db:
+        db.execute("""INSERT INTO files(id,family,data_owner,author_id,name,mime,size,sha256)
+            SELECT id,id,%s,%s,'Unrelated '||id,'image/png',0,repeat('0',64)
+            FROM (SELECT gen_random_uuid() id FROM generate_series(1,1200)) seed""",(private_owner(user),user['id']))
+        db.execute('ANALYZE files')
+    statements=[]
+    class Capture(CountQueries):
+        def execute(self,*args,**kwargs):
+            statements.append(args)
+            return super().execute(*args,**kwargs)
+    @contextmanager
+    def captured(identity):
+        with connection(identity) as db:yield Capture(db)
+    monkeypatch.setattr(photo_batches,'connection',captured)
+    assert len(photo_batches.snapshot(ids,user)[0])==32
+    with connection(user['id']) as db:
+        plan=db.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+statements[0][0],statements[0][1]).fetchone()['QUERY PLAN'][0]['Plan']
+    def nodes(node):
+        yield node
+        for child in node.get('Plans',[]):yield from nodes(child)
+    files=[n for n in nodes(plan) if n.get('Relation Name')=='files']
+    assert files and all(n['Node Type']!='Seq Scan' for n in files), 'Unrelated files must not pay per-row permission checks'
