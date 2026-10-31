@@ -385,7 +385,7 @@ def test_legacy_pointer_is_rechecked_after_actual_task_row_wait(published,retain
 
 
 def classification_query(query):
-    return isinstance(query,str) and ('FROM tasks WHERE artifact_id=' in query or 'JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=' in query)
+    return isinstance(query,str) and 'FROM lumen_file_task_bindings(' in query
 
 
 def test_id_only_classification_uses_protected_role_and_restores_actual_actor(published,monkeypatch):
@@ -397,7 +397,6 @@ def test_id_only_classification_uses_protected_role_and_restores_actual_actor(pu
         before=execute("SELECT current_role role,session_user login,current_setting('lumen.user_id',true) actor").fetchone()
         def observed(query,params=None,**kwargs):
             if classification_query(query):
-                assert query.startswith(('SELECT id FROM tasks','SELECT DISTINCT t.id FROM tasks'))
                 captured.append(execute("SELECT current_role role,current_setting('lumen.user_id',true) actor").fetchone())
             return execute(query,params,**kwargs)
         monkeypatch.setattr(db,'execute',observed)
@@ -405,7 +404,10 @@ def test_id_only_classification_uses_protected_role_and_restores_actual_actor(pu
         after=execute("SELECT current_role role,session_user login,current_setting('lumen.user_id',true) actor").fetchone()
         assert row['id']==ordinary['id'] and bound is False
         assert before==after and before['role']=='lumen_app' and before['actor']==str(actor['id'])
-        assert len(captured)==2 and all(state==dict(role=before['login'],actor='') for state in captured)
+        assert captured==[dict(role='lumen_app',actor=str(actor['id']))]
+        function=execute("SELECT prosecdef,proconfig,proowner::regrole::text owner FROM pg_proc WHERE oid='lumen_file_task_bindings(uuid)'::regprocedure").fetchone()
+        assert function['prosecdef'] and function['owner']==before['login']
+        assert 'search_path=public, pg_temp' in function['proconfig']
 
 
 def test_failed_classification_restores_role_guc_and_outer_transaction(published,monkeypatch):
@@ -457,19 +459,22 @@ def test_actual_classification_nonmatches_use_indexes_without_forcing_planner(pu
     with connection() as db:
         assert db.execute('SHOW enable_seqscan').fetchone()['enable_seqscan']=='on'
         assert db.execute('SHOW enable_indexscan').fetchone()['enable_indexscan']=='on'
-        for query,params,state in queries:
-            plan=db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+query,params).fetchone()['QUERY PLAN'][0]
-            plans.append(dict(query=query,actual_classification_state=state,plan=plan))
+        assert len(queries)==1
+        # EXPLAIN the exact stored function body; SECURITY DEFINER is not inlined.
+        query=db.execute("SELECT prosrc FROM pg_proc WHERE oid='lumen_file_task_bindings(uuid)'::regprocedure").fetchone()['prosrc']
+        query=query.replace('=identity','=%s')
+        params=(ordinary['id'],)*query.count('%s')
+        plan=db.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+query,params).fetchone()['QUERY PLAN'][0]
+        plans.append(dict(query=query,actual_classification_state=queries[0][2],plan=plan))
     (tmp_path/'classification-query-plans.json').write_text(json.dumps(dict(history_rows=1024,enable_seqscan='on',enable_indexscan='on',plans=plans),indent=2)+'\n')
     def nodes(plan):
         yield plan
         for child in plan.get('Plans',[]): yield from nodes(child)
-    assert len(plans)==2
-    for value,index in zip(plans,['tasks_artifact_read_idx','handoffs_artifact_read_idx']):
-        tree=list(nodes(value['plan']['Plan']))
-        assert value['plan']['Plan']['Actual Rows']==0
-        assert any(node.get('Index Name')==index and node['Actual Loops']>0 for node in tree), value
-        assert not any(node['Node Type']=='Seq Scan' and node['Actual Loops']>0 and node.get('Relation Name') in ('tasks','handoffs') for node in tree)
+    tree=list(nodes(plans[0]['plan']['Plan']))
+    assert plans[0]['plan']['Plan']['Actual Rows']==0
+    for index in ['tasks_artifact_read_idx','handoffs_artifact_read_idx']:
+        assert any(node.get('Index Name')==index and node['Actual Loops']>0 for node in tree), plans
+    assert not any(node['Node Type']=='Seq Scan' and node['Actual Loops']>0 and node.get('Relation Name') in ('tasks','handoffs') for node in tree)
 
 
 def test_hidden_bound_handoff_is_not_masked_by_visible_legacy_direct_reference(published):
