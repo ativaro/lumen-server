@@ -110,6 +110,8 @@ def test_migration_uses_provenance_and_preserves_organized_or_ambiguous_files(mo
             db.execute("INSERT INTO tasks(id,workspace_id,actor_id,title,prompt,kind,idempotency_key,request_hash,artifact_id,conversation_id) VALUES(%s,%s,%s,'Report','Report','summary',%s,'legacy-proof',%s,%s)",(task,workspace,user['id'],str(task),identity,task))
         db.execute("INSERT INTO documents(id,workspace_id,author_id,kind,title,note_assets) VALUES(%s,%s,%s,'note','Note',%s)",(uuid4(),workspace,user['id'],Jsonb([{'path':'attachments/'+checksum+'.bin','sha256':checksum}])))
     for identity,raw in contents.items():(storage()/str(identity)).write_bytes(raw)
+    from server.db import close_pool
+    close_pool()
     migrate(ownership_cutover=True)
     owner=TestClient(app,client=(uuid4().hex,50000))
     response=owner.post('/api/auth/login',json={'email':user['email'],'password':'synthetic legacy test password'},headers={'Origin':'http://testserver'})

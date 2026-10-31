@@ -19,6 +19,18 @@ def items(code):
     return response.json()['items']
 
 
+def read_with_worker(monkeypatch, name, identity):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
+    contexts = []
+    decisions = iter([{'action': 'tool', 'tool': name, 'arguments': {'id': identity}},
+                      {'action': 'answer', 'text': 'Selected source read'}])
+    def respond(task, context, *args):
+        contexts.append(context)
+        return json.dumps(next(decisions))
+    monkeypatch.setattr('server.worker.respond', respond)
+    return contexts
+
+
 def test_note_picker_capability_preview_and_real_tool_execution_share_one_reference(monkeypatch):
     from server.worker import execute
     owner,user,device,native,code,actor=environment(('code','tasks','memory','notes'))
@@ -29,12 +41,14 @@ def test_note_picker_capability_preview_and_real_tool_execution_share_one_refere
     preview=code.post('/api/context/preview',json=chosen)
     assert preview.status_code==200 and 'LUMEN-TOOL-572' in preview.json()['text'],preview.text
     response=run(code,entry,attachments=[chosen]);assert response.status_code==200,response.text
-    contexts=[]
-    monkeypatch.setattr('server.engine.respond',lambda task,context,*args:(contexts.append(context) or 'Lumen Quelle geprüft'))
+    contexts=read_with_worker(monkeypatch, 'lumen_notes_read', source['id'])
     execute(UUID(response.json()['id']))
     result=code.get('/api/tasks/'+response.json()['id'])
     assert result.status_code==200 and result.json()['state']=='completed',result.text
-    assert contexts and 'LUMEN-TOOL-572' in contexts[0]
+    assert len(contexts)==2 and source['id'] in contexts[0]
+    assert 'LUMEN-TOOL-572' in contexts[1]
+    with connection(user['id']) as db:
+        assert db.execute('SELECT name,state FROM assistant_tool_calls WHERE task_id=%s', (response.json()['id'],)).fetchall()==[{'name':'lumen_notes_read','state':'completed'}]
 
 
 def test_missing_source_grant_hides_names_and_rejects_guessed_ids_before_preview():
@@ -145,12 +159,16 @@ def test_selected_file_is_read_by_tool_and_automation_and_revocation_blocks_the_
     with connection(user['id']) as db:
         assert db.execute("SELECT body FROM documents WHERE title='Lumen file result'").fetchone()['body']=='LUMEN-SOURCE-739'
     response=run(code,tool(code),attachments=[chosen]);assert response.status_code==200,response.text
-    contexts=[];monkeypatch.setattr('server.engine.respond',lambda task,context,*args:(contexts.append(context) or 'Lumen Datei gelesen'))
-    execute(UUID(response.json()['id']));assert contexts and 'LUMEN-SOURCE-739' in contexts[0]
+    contexts=read_with_worker(monkeypatch, 'lumen_files_read', file['id'])
+    execute(UUID(response.json()['id']))
+    assert len(contexts)==2 and file['id'] in contexts[0]
+    assert 'LUMEN-SOURCE-739' in contexts[1]
+    with connection(user['id']) as db:
+        assert db.execute('SELECT name,state FROM assistant_tool_calls WHERE task_id=%s', (response.json()['id'],)).fetchall()==[{'name':'lumen_files_read','state':'completed'}]
     blocked=run(code,tool(code),attachments=[chosen]);assert blocked.status_code==200,blocked.text
     path='/api/devices/'+device['id']+'/data-access';before=owner.get(path).json()
     owner.put(path,json={'areas':['code','tasks','artifacts','notes'],'revision':before['revision']}).raise_for_status()
-    monkeypatch.setattr('server.engine.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
+    monkeypatch.setattr('server.worker.respond',lambda *args:pytest.fail('No model after Drive grant was removed'))
     execute(UUID(blocked.json()['id']))
     with connection(user['id']) as db:
         assert db.execute('SELECT state FROM tasks WHERE id=%s',(blocked.json()['id'],)).fetchone()['state']=='cancelled'
