@@ -670,22 +670,16 @@ def user_file(row):
         )
 
 
-def _artifact_tasks(db, identity):
-    # Roll back this ID-only lookup's role/GUC changes on success and error alike.
-    with db.transaction(force_rollback=True):
-        db.execute("RESET ROLE")
-        db.execute("SELECT set_config('lumen.user_id','',true)")
-        tasks = db.execute("SELECT id FROM tasks WHERE artifact_id=%s LIMIT 2", (identity,)).fetchall()
-        tasks += db.execute("SELECT DISTINCT t.id FROM tasks t JOIN handoffs h ON h.task_id=t.id WHERE h.artifact_id=%s LIMIT 2", (identity,)).fetchall()
-        tasks += db.execute("SELECT task_id AS id FROM compose_pdf_jobs WHERE input_id=%s OR output_id=%s LIMIT 2", (identity, identity)).fetchall()
-        return list({row["id"]: row for row in tasks}.values())
-
-
 def _artifact_binding(db, identity, user, expected=None):
-    actor=db.execute('SELECT current_role role,lumen_uid()::text actor').fetchone()
+    # Keep lookup failures isolated from the caller's transaction, as before.
+    with db.transaction(force_rollback=True):
+        actor=db.execute('''SELECT current_role role,lumen_uid()::text actor,
+            CASE WHEN current_role='lumen_app' AND lumen_uid()=%s
+            THEN ARRAY(SELECT id FROM lumen_file_task_bindings(%s)) ELSE '{}'::uuid[] END tasks''',
+            (user['id'], identity)).fetchone()
     if actor['role']!='lumen_app' or actor['actor']!=str(user['id']):
         raise HTTPException(403,'Die Dateitransaktion gehört nicht zu diesem Benutzer.')
-    tasks=tuple(sorted((row['id'] for row in _artifact_tasks(db,identity)),key=str))
+    tasks=tuple(sorted(actor['tasks'],key=str))
     if len(tasks)>1:raise HTTPException(404,'Ergebnisdatei ist keinem eindeutigen Auftrag zugeordnet.')
     if expected is not None and tasks!=expected:
         raise HTTPException(409,'Die Dateizuordnung wurde während des Lesens geändert.')
