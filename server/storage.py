@@ -295,17 +295,31 @@ def capacity(row):
 
 
 class Objects(RawObjects):
+    def prefetch_headers(self, keys):
+        keys = list(dict.fromkeys(keys))
+        if not keys or len(keys) > 32:
+            raise ValueError('Expected 1–32 object keys')
+        with connection() as db:
+            items = db.execute('SELECT key,header FROM storage_objects WHERE target_id=%s AND key=ANY(%s)',
+                               (self.row['id'], keys)).fetchall()
+        self._headers = dict.fromkeys(keys)
+        self._headers.update((item['key'], item['header']) for item in items)
+
     def open(self, key):
         from .storage_crypto import ObjectStream
 
-        with connection() as db:
-            item = db.execute(
-                "SELECT header FROM storage_objects WHERE target_id=%s AND key=%s", (self.row["id"], key)
-            ).fetchone()
+        missing = object()
+        header = getattr(self, '_headers', {}).pop(key, missing)
+        if header is missing:
+            with connection() as db:
+                item = db.execute(
+                    "SELECT header FROM storage_objects WHERE target_id=%s AND key=%s", (self.row["id"], key)
+                ).fetchone()
+            header = item['header'] if item else None
         raw = RawObjects.open(self, key)
         try:
-            if item and item["header"] is not None:
-                return ObjectStream(raw, bytes(item["header"]), self.context(key))
+            if header is not None:
+                return ObjectStream(raw, bytes(header), self.context(key))
             return raw
         except Exception:
             raw.close()
