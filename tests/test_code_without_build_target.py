@@ -145,7 +145,7 @@ def test_native_code_uses_normal_shared_skills_without_execution_grants(monkeypa
     monkeypatch.setattr(turns, 'runtime', runtime)
     with pytest.raises(Opened):
         turns.process(dict(id=uuid4(), actor_id=uuid4(), attachments=[], prompt='Edit the real file'), lambda: None, lambda *a: None)
-    assert seen['skills']['paths'] == ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access']
+    assert seen['skills']['paths'] == ['/runner/skills/lumen-code', '/runner/skills/lumen-service-access', '/runner/skills/lumen-browser']
     for path in seen['skills']['paths']:
         name=path.rsplit('/', 1)[1]
         assert (Path('server/skills') / name / 'SKILL.md').is_file()
