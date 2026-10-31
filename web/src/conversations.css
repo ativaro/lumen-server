@@ -95,17 +95,12 @@
 .recent-conversations .list-row strong, .recent-conversations .list-row small { display: block; }
 .recent-conversations .list-row small { color: var(--muted); margin-top: 4px; font-size: 12px; }
 .recent-conversations .list-row[aria-current] { border-color: var(--accent); background: var(--surface); }
-.dashboard-conversations { grid-column: 2; grid-row: 1 / 3; min-width: 0; }
-.dashboard-conversations .composer { margin-top: 12px; }
-.dashboard-conversations .recent-conversations { margin-top: 28px; }
 .dashboard-diagnostics { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; }
 .dashboard-diagnostics summary { cursor: pointer; color: var(--muted); }
 .dashboard-diagnostics button { margin-top: 12px; }
 @media (max-width: 1200px) {
-  .dashboard-conversations { grid-row: 1; }
 }
 @media (max-width: 760px) {
-  .dashboard-conversations { order: 0; }
   .conversations-active .content { padding: 12px; }
   .conversations-active .page-title { flex-direction: row; gap: 8px; margin-bottom: 12px; }
   .conversations-active .page-title .eyebrow { display: none; }

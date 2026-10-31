@@ -1260,62 +1260,6 @@ option {
 .skip-link:focus {
   top: 12px;
 }
-.server-hero {
-  position: relative;
-  isolation: isolate;
-  min-height: 153px;
-  display: flex;
-  align-items: center;
-  gap: 30px;
-  padding: 28px 10px;
-}
-.server-hero::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 0;
-  background:
-    linear-gradient(90deg, var(--window) 15%, #081f2730 58%, var(--window) 99%),
-    linear-gradient(0deg, var(--window), transparent 45%, #081f2750),
-    url("/alpenlicht.png") 65% 54% / cover;
-  opacity: 0.72;
-}
-.server-hero > div:first-child {
-  flex: 1;
-}
-.server-hero h1 {
-  font-size: clamp(30px, 3vw, 44px);
-  letter-spacing: -0.6px;
-  font-weight: 400;
-}
-.server-hero > div > p {
-  font-size: 21px;
-  margin-top: 7px;
-  color: #b5c7d6;
-}
-.hero-status {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 13px;
-}
-.hero-status > span {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 15px;
-  margin-bottom: 12px;
-}
-.hero-status small {
-  font-size: 10px;
-}
-.hero-motto {
-  font-size: 11px;
-  line-height: 1.85;
-  border-left: 1px solid #6a8087;
-  padding-left: 18px;
-}
 .dot {
   display: inline-block;
   width: 8px;
@@ -1323,11 +1267,6 @@ option {
   border-radius: 50%;
   background: #65e6a7;
   flex-shrink: 0;
-}
-.hero-status .dot {
-  width: 11px;
-  height: 11px;
-  box-shadow: 0 0 0 3px #52dba838;
 }
 .dot.offline {
   background: #98a8b7;
@@ -1809,9 +1748,6 @@ option {
   color: #3e646e;
 }
 @media (min-width: 1500px) {
-  .server-hero {
-    min-height: 153px;
-  }
   .server-apps button {
     min-height: 123px;
   }
@@ -1842,9 +1778,6 @@ option {
   }
   .nav-tools {
     gap: 8px;
-  }
-  .hero-motto {
-    display: none;
   }
   .dashboard-grid {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
@@ -1900,21 +1833,6 @@ option {
   }
   .dashboard-content {
     padding: 0 16px 12px;
-  }
-  .server-hero {
-    min-height: 175px;
-    padding: 30px 3px;
-  }
-  .server-hero h1 {
-    font-size: 30px;
-    letter-spacing: -0.6px;
-    max-width: 300px;
-  }
-  .server-hero > div > p {
-    font-size: 14px;
-  }
-  .hero-status {
-    display: none;
   }
   .dashboard-grid {
     display: flex;

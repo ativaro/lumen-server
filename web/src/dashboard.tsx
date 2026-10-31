@@ -22,6 +22,8 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { AppIcon } from "./app-icon";
+import { LumenHalo } from "./lumen-halo";
+import "./today.css";
 
 const appIcons: Record<string, string> = {
   code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
@@ -157,12 +159,14 @@ function Heading({
 }
 
 export function Dashboard({
+  attention,
   openNote,
   connected,
   workerReady,
   go,
   children,
 }: {
+  attention: ReactNode;
   openNote: (id: string) => void;
   connected: boolean;
   workerReady: boolean;
@@ -174,7 +178,9 @@ export function Dashboard({
   const [metrics, setMetrics] = useState<Metrics | null>(null),
     [history, setHistory] = useState<{ time: number; value: number }[]>([]);
   const previous = useRef<Metrics | null>(null);
+  const [overviewOpen, setOverviewOpen] = useState(false);
   useEffect(() => {
+    if (!overviewOpen) return;
     let active = true;
     const poll = () => {
       api<Device[]>("/devices")
@@ -228,7 +234,7 @@ export function Dashboard({
       active = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [overviewOpen]);
   const backups = (devices ?? [])
     .filter((d) => d.last_backup)
     .sort((a, b) => Date.parse(b.last_backup!) - Date.parse(a.last_backup!));
@@ -243,31 +249,18 @@ export function Dashboard({
   const [details, setDetails] = useState(false);
   return (
     <>
-      <section className="server-hero">
-        <div>
-          <h1>{tr("Dein Server arbeitet weiter.")}</h1>
-          <p>{tr("Alles im Blick. Überall erreichbar.")}</p>
-        </div>
-        <div className="hero-status">
-          <span>
-            <i className={connected ? "dot" : "dot warning"} />
-            {connected ? "Online" : tr("Verbindung unterbrochen")}
-          </span>
-          <strong>Lumen Server</strong>
-          <small>
-            {workerReady
-              ? tr("Für dich da. Auch wenn du gehst.")
-              : tr("Auftragsdienst wird geprüft.")}
-          </small>
-        </div>
-        <p className="hero-motto">
-          {tr("Deine Daten.")}
-          <br />
-          {tr("Deine Unabhängigkeit.")}
-          <br />
-          {tr("Ein hellerer Morgen.")}
-        </p>
-      </section>
+      <header className="today-heading">
+        <div><span className="eyebrow">{tr("FÜR DICH")}</span><h1>{tr("Heute")}</h1>
+          <p>{new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</p></div>
+        <button className="secondary" onClick={()=>go("projects")}>{tr("Mitdenken einstellen")}<ArrowRight size={16}/></button>
+      </header>
+      <div className="today-presence"><LumenHalo/><div><strong>{tr("Lumen bleibt für dich dran.")}</strong>
+        <p>{tr("Ergebnisse aus deinen freigegebenen Themen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
+        <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
+      {attention}
+      <section className="today-conversations"><Heading title={tr("Mit Lumen weiterdenken")} link={tr("Gespräche öffnen")} action={()=>go("conversations")}/>{children}</section>
+      <details className="dashboard-overview" open={overviewOpen} onToggle={e=>setOverviewOpen(e.currentTarget.open)}>
+      <summary>{tr("Apps, Geräte & Serverstatus")}</summary>
       <div className="dashboard-grid">
         <div className="dashboard-left">
           <section className="panel apps-panel">
@@ -326,16 +319,6 @@ export function Dashboard({
             )}
           </section>
         </div>
-        <section className="panel dashboard-conversations">
-          <Heading title={tr("Gespräche")} link={tr("Gespräche öffnen")} action={() => go("conversations")} />
-          {children}
-          <details className="dashboard-diagnostics">
-            <summary>{tr("Wartung & Diagnose")}</summary>
-            <p className="muted">{tr("Ausführungen, Fehler und Freigaben prüfen.")}</p>
-            <button onClick={() => go("tasks")}>{tr("Alle Aufträge anzeigen")}</button>
-            <button onClick={() => go("backups")}>{tr("Sicherungen")}</button>
-          </details>
-        </section>
         <div className="dashboard-right">
           <section className="panel backup-panel">
             <Heading
@@ -507,6 +490,7 @@ export function Dashboard({
           </section>
         </div>
       </div>
+      </details>
     </>
   );
 }

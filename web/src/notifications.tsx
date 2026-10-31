@@ -9,7 +9,7 @@ import { Empty, PageTitle } from "./ui";
 import { Answer } from "./answer";
 
 export type Notice = { id:number; task_id:string|null; title:string; body:string;
-  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
+  created:string; updated?:string; kind?:string; origin?:NoticeOrigin;source_current?:boolean; evidence?:{id:string;kind:string;revision:number;quote:string}[]; resolved?:boolean; read:boolean; archived:boolean; snoozed_until:string|null; state_revision:number; attention:boolean; proactive:boolean };
 export type NoticeOrigin = { kind: 'task'|'service_call'|'project'|'code_run'|'file'|'note'|'inbox_message'|'calendar_event'; id:string; item_id?:string;occurrence?:string;due?:string;starts_at?:string;event_revision?:number };
 export type NoticeDraft = { prompt:string; parent_id:string|null; origin:NoticeOrigin|Record<string,never> };
 type Inbox = { items:Notice[]; next:number|null; unread:number };
@@ -36,28 +36,29 @@ const intents: Record<string, {label:string; icon:typeof Bell; action:string}> =
   suggestion:{label:'Vorschlag',icon:Lightbulb,action:'Vorschlag ansehen'}, problem:{label:'Problem',icon:TriangleAlert,action:'Ursache prüfen'},
   reminder:{label:'Erinnerung',icon:AlarmClock,action:'Öffnen'},
 };
-export function Notifications({ openTask, discuss, openOrigin, canReply, replied }: {
+export type NotificationActions = {
   canReply:()=>boolean; replied:(id:string)=>Promise<void>;
   openTask:(id:string)=>Promise<void>; discuss:(draft:NoticeDraft)=>Promise<boolean>; openOrigin:(origin:NoticeOrigin,noticeId:number)=>Promise<void>;
-}) {
+};
+export function Notifications({ openTask, discuss, openOrigin, canReply, replied, today=false, showAll }: NotificationActions & {today?:boolean;showAll?:()=>void}) {
   const [items,setItems]=useState<Notice[]>([]),[next,setNext]=useState<string|null>(null),
-    [error,setError]=useState(''),[busy,setBusy]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState('open');
+    [error,setError]=useState(''),[busy,setBusy]=useState(true),[loaded,setLoaded]=useState(false),[query,setQuery]=useState(''),[filter,setFilter]=useState(today?'proactive':'open');
   const generation=useRef(0),mutating=useRef(false),replyIntent=useRef({signature:'',key:''});
   const [answer,setAnswer]=useState<{id:number;text:string;revision:number}|null>(null),[decision,setDecision]=useState<Notice|null>(null);
   function changed(fresh:Notice){setItems(old=>[fresh,...old.filter(item=>item.id!==fresh.id)]);}
-  useEffect(()=>{const params=new URLSearchParams(location.search),id=params.get('notice');if(!id||!/^\d{1,18}$/.test(id))return;let active=true;void api<Notice>('/notifications/'+id).then(row=>{if(!active)return;changed(row);setFilter(row.resolved?'done':'open');if(params.get('action')==='discuss')void talk(row);else if(params.get('action')==='review'){if(row.origin?.kind==='service_call')setDecision(row);else if(row.kind==='question')setAnswer({id:row.id,text:'',revision:row.state_revision});else void open(row);}}).catch(e=>{if(active)setError((e as Error).message);});return()=>{active=false;};},[]);
+  useEffect(()=>{if(today)return;const params=new URLSearchParams(location.search),id=params.get('notice');if(!id||!/^\d{1,18}$/.test(id))return;let active=true;void api<Notice>('/notifications/'+id).then(row=>{if(!active)return;changed(row);setFilter(row.resolved?'done':'open');if(params.get('action')==='discuss')void talk(row);else if(params.get('action')==='review'){if(row.origin?.kind==='service_call')setDecision(row);else if(row.kind==='question')setAnswer({id:row.id,text:'',revision:row.state_revision});else void open(row);}}).catch(e=>{if(active)setError((e as Error).message);});return()=>{active=false;};},[]);
   async function load(after='') {
     if(mutating.current)return;
     const run=++generation.current;setBusy(true);
     try {
-      const result=await api<{items:Notice[];next:string|null}>('/notifications/feed?'+new URLSearchParams({view:filter,q:query,cursor:after}));
+      const result=await api<{items:Notice[];next:string|null}>('/notifications/feed?'+new URLSearchParams({view:filter,q:query,cursor:after,limit:today?'5':'100'}));
       if(run!==generation.current)return;
       setItems(old=>after?[...old.filter(row=>!result.items.some(fresh=>fresh.id===row.id)),...result.items]:result.items);
-      setNext(result.next);setError('');
+      setNext(result.next);setError('');setLoaded(true);
     } catch(e) {if(run===generation.current)setError((e as Error).message);}
     finally {if(run===generation.current)setBusy(false);}
   }
-  useEffect(()=>{if(answer||decision)return;const delay=setTimeout(()=>void load(),150),timer=setInterval(()=>{if(!document.hidden&&!answer&&!decision)void load();},30000);return ()=>{generation.current++;clearTimeout(delay);clearInterval(timer);};},[filter,query,!!answer,!!decision]);
+  useEffect(()=>{if(answer||decision)return;const delay=setTimeout(()=>void load(),query?150:0),timer=setInterval(()=>{if(!document.hidden&&!answer&&!decision)void load();},30000);return ()=>{generation.current++;clearTimeout(delay);clearInterval(timer);};},[filter,query,!!answer,!!decision]);
   async function run(fn:()=>Promise<void>) {
     if(mutating.current)return;
     mutating.current=true;++generation.current;setBusy(true);setError('');
@@ -98,7 +99,8 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
     return (filter==='history'?row.archived:!row.archived&&(filter==='done'?row.resolved:!row.resolved&&
        (filter==='later'?later:!later&&(filter!=='attention'||row.attention||['question','decision','problem'].includes(row.kind??''))&&(filter!=='proactive'||row.proactive))));
   }).sort((a,b)=>Date.parse(b.updated??b.created)-Date.parse(a.updated??a.created));
-  return <section className="notification-center">
+  return <section className={'notification-center'+(today?' today-results':'')}>
+    {today?<div className="section-title"><h2>{tr('Für dich vorbereitet')}</h2><button className="text-button" onClick={showAll}>{tr('Alle Mitteilungen')}<ExternalLink size={15}/></button></div>:<>
     <PageTitle title="Lumen Notification" eyebrow={tr('DEIN DIREKTER DRAHT ZU LUMEN')}/>
     <p className="notification-intro">{tr('Ergebnisse, Rückfragen und nächste Schritte. Alles bleibt mit seinem Zusammenhang verbunden.')}</p>
     <div className="notification-toolbar">
@@ -108,9 +110,9 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
     <div className="notification-filters" role="group" aria-label={tr('Meldungsansicht')}>
       {[["open","Offen"],["attention","Braucht dich"],["proactive","Proaktiv"],["later","Später"],["done","Erledigt"],["history","Verlauf"]].map(([key,label])=>
         <button key={key} className={filter===key?'active':''} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{tr(label)}</button>)}
-    </div>
-    {error&&<p className="error" role="alert">{error}</p>}
-    {!shown.length&&<Empty icon={Bell} title={busy?tr('Wird geladen …'):tr(filter==='done'?'Noch keine erledigten Meldungen.':'Hier ist gerade alles ruhig.')} text={tr('Lumen meldet sich hier, wenn es etwas für dich gibt.')}/>}
+    </div></>}
+    {error&&<p className="error" role="alert">{error}<button onClick={()=>void load()} disabled={busy}>{tr('Erneut versuchen')}</button></p>}
+    {!error&&!shown.length&&<Empty icon={Bell} title={!loaded?tr('Ergebnisse werden geladen …'):tr(filter==='done'?'Noch keine erledigten Meldungen.':'Hier ist gerade alles ruhig.')} text={loaded?tr('Lumen meldet sich hier, wenn es etwas für dich gibt.'):tr('Die letzte Prüfung wird abgerufen.')}/>}
     <div className="notification-cards" aria-busy={busy}>
       {shown.map(row=>{
         const intent=intents[row.kind??'']??intents.message,Icon=intent.icon;
@@ -120,7 +122,8 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
             <time dateTime={row.updated??row.created}>{new Date(row.updated??row.created).toLocaleString(locale())}</time>
             <button aria-label={tr(row.archived?'Wiederherstellen':'Meldung schließen')} disabled={busy} onClick={()=>void change(row,{archived:!row.archived})}>{row.archived?<Undo2 size={18}/>:<X size={18}/>}</button>
           </div>
-          <h2>{row.title}</h2>{row.body&&<Answer text={row.body}/>}{row.source_current===false&&<p className="muted">{tr("Diese Erinnerung ist nicht mehr aktiv.")}</p>}
+          <h2>{row.title}</h2>{row.body&&<Answer text={row.body}/>}{row.source_current===false&&<p className="muted">{tr("Die ursprünglichen Inhalte werden nicht mehr angezeigt.")}</p>}
+          {!!row.evidence?.length&&<details className="notification-evidence"><summary>{tr('Verwendete Quellen')} · {row.evidence.length}</summary>{row.evidence.map((source,index)=><div key={source.id+':'+index}><blockquote>{source.quote}</blockquote><button className="text-button" disabled={busy} onClick={()=>void run(()=>openOrigin(source.kind==='note'||source.kind==='file'?{kind:source.kind,id:source.id}:row.origin!,row.id))}>{tr(source.kind==='note'?'Notiz öffnen':source.kind==='file'?'Datei öffnen':'Projektquelle öffnen')} · {tr('Version')} {source.revision}<ExternalLink size={14}/></button></div>)}</details>}
           <div className="notification-actions">
             {row.kind==='question'?<button className="primary" disabled={busy} onClick={()=>setAnswer(answer?.id===row.id?answer:{id:row.id,text:'',revision:row.state_revision})}><MessageCircle size={17}/>{tr('Antworten')}</button>:
              (row.task_id||row.origin?.kind)&&<button className="primary" disabled={busy} onClick={()=>void open(row)}><ExternalLink size={17}/>{tr(intent.action)}</button>}
@@ -140,8 +143,8 @@ export function Notifications({ openTask, discuss, openOrigin, canReply, replied
         </article>;
       })}
     </div>
-    {next!==null&&<button disabled={busy} onClick={()=>void load(next)}>{tr('Weitere laden')}</button>}
+    {next!==null&&(today?<button onClick={showAll}>{tr('Alle Mitteilungen ansehen')}</button>:<button disabled={busy} onClick={()=>void load(next)}>{tr('Weitere laden')}</button>)}
     {decision&&<NotificationDecision notice={decision} close={()=>setDecision(null)} changed={changed}/>}
-    <p className="notification-footnote">{tr('Gelesen bedeutet gesehen. Erledigt heißt: Für dich ist nichts mehr offen. Freigaben werden gesondert bestätigt.')}</p>
+    {!today&&<p className="notification-footnote">{tr('Gelesen bedeutet gesehen. Erledigt heißt: Für dich ist nichts mehr offen. Freigaben werden gesondert bestätigt.')}</p>}
   </section>;
 }

@@ -664,6 +664,32 @@ function App() {
     }
   };
   const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id]);
+  const notificationCenter = (today=false) => (<Notifications today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
+            const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
+          }} openTask={async(id)=>{
+            const task=await api<Task>('/tasks/'+id);
+            if (task.watch_snapshot) go('home');
+            else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
+          }} discuss={async draft=>{
+            if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
+            const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
+            if(!go('conversations'))return false;
+            setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
+            requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
+            return true;
+          }} openOrigin={async (origin,noticeId)=>{
+            if(origin.kind==='task'){
+              const task=await api<Task>('/tasks/'+origin.id);
+              if(!go(isConversation(task)?'conversations':'tasks'))return;
+              setSelected(task);
+            } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
+            else if(origin.kind==='service_call'){go('settings');}
+            else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
+            else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
+            else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
+              setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
+            }
+          }}/>);
   if (loading)
     return (
       <div className="loading">
@@ -809,6 +835,7 @@ function App() {
           )}
           {page === "home" && (
             <Dashboard
+              attention={notificationCenter(true)}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               connected={connected}
@@ -990,32 +1017,7 @@ function App() {
             </TaskCenter>
           )}
           {page === "missing" && <p role="alert">{tr("Dieser Lumen-Bereich ist unbekannt. Bitte wähle eine App aus der Übersicht.")}</p>}
-          {page === "notifications" && <Notifications canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
-            const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
-          }} openTask={async(id)=>{
-            const task=await api<Task>('/tasks/'+id);
-            if (task.watch_snapshot) go('home');
-            else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
-          }} discuss={async draft=>{
-            if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
-            const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
-            if(!go('conversations'))return false;
-            setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
-            requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
-            return true;
-          }} openOrigin={async (origin,noticeId)=>{
-            if(origin.kind==='task'){
-              const task=await api<Task>('/tasks/'+origin.id);
-              if(!go(isConversation(task)?'conversations':'tasks'))return;
-              setSelected(task);
-            } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
-            else if(origin.kind==='service_call'){go('settings');}
-            else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
-            else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
-            else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
-              setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});
-            }
-          }}/>}
+          {page === "notifications" && notificationCenter()}
 
           {(page === "note" || page === "memory") && (
             <Documents
