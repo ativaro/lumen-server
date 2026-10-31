@@ -8,6 +8,7 @@ const params=new URLSearchParams(location.search),delay=Number(params.get('delay
 const templates=await (await native('/tests/.task-templates.json')).json();
 const rows=[['101','Angebot prüfen','Die Rückmeldung ist bis Freitag nötig.'],['102','Unterlagen vorbereiten','Nutze den neuen Plan.']].map(([id,title,body])=>({id:'10000000-0000-4000-8000-'+id.padStart(12,'0'),operation_id:crypto.randomUUID(),title,body,revision:1,state:'ready',done:false,trashed:false,due:'2026-11-06',source_id:null}));
 const entries=new Map();
+let contentFailure=params.has('content-failure');
 const timing=document.createElement('output');timing.id='fixture-timing';timing.hidden=true;document.body.append(timing);
 const timings:any[]=[];let started=0,expected='';
 document.addEventListener('click',e=>{const button=(e.target as Element).closest('.inbox-message');if(!button)return;const row=rows.find(r=>button.textContent?.includes(r.title));if(row){started=performance.now();expected=row.body;}},true);
@@ -27,7 +28,7 @@ window.fetch=async(input:any,init:any={})=>{
  if(path.startsWith('/api/code-library/')){if(path.endsWith('block-runs'))return response([]);if(path.endsWith('block-trigger'))return response({enabled:false,revision:1,entry_revision:1});return response(entries.get(path.split('/')[3]));}
  if(path==='/api/inbox/tasks'){const status=url.searchParams.get('status'),search=(url.searchParams.get('search')||'').toLowerCase();return response({items:rows.filter(r=>(!status||status==='all'||(status==='done'?r.done:!r.done))&&r.title.toLowerCase().includes(search)).map(({body,...r})=>r),next:null});}
  const row=rows.find(r=>path.includes(r.id));
- if(row){if(path.endsWith('/content'))return response({body:row.body});if(method==='PATCH'){if(params.has('fail'))return new Response(JSON.stringify({detail:'Testkonflikt'}),{status:409});Object.assign(row,body,{revision:row.revision+1});}return response(row);}
+ if(row){if(path.endsWith('/content')){if(contentFailure){contentFailure=false;return new Response(JSON.stringify({detail:'Inhalt vorübergehend nicht verfügbar.'}),{status:503});}return response({body:row.body});}if(method==='PATCH'){if(params.has('fail'))return new Response(JSON.stringify({detail:'Testkonflikt'}),{status:409});Object.assign(row,body,{revision:row.revision+1});}return response(row);}
  throw Error('Unexpected '+path);
 };
 document.documentElement.dataset.theme=params.get('theme')||'graphite';
