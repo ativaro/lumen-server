@@ -135,25 +135,11 @@ class RawObjects:
         return key if self.row["kind"] == "local" else hashlib.sha256(key.encode()).hexdigest()
 
     def s3(self):
-        import boto3
-        from botocore.config import Config
+        from .storage_clients import client
 
         if self.config["endpoint"] not in origins():
             raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
-        return boto3.client(
-            "s3",
-            endpoint_url=self.config["endpoint"],
-            region_name=self.config["region"],
-            aws_access_key_id=self.config["access_key"],
-            aws_secret_access_key=self.config["secret_key"],
-            config=Config(
-                connect_timeout=5,
-                read_timeout=30,
-                retries={"max_attempts": 2},
-                s3={"addressing_style": "path"},
-                request_checksum_calculation="when_required",
-            ),
-        )
+        return client(self.config)
 
     def open(self, key):
         with storage_errors():
