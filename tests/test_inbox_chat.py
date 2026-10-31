@@ -172,6 +172,9 @@ def test_mobile_chat_keeps_current_inbox_and_task_grants_and_internal_context(mo
     current=owner.get(path).json()
     assert owner.put(path,json={"areas":["tasks"],"revision":current['revision']}).status_code==200
     assert mobile.get('/api/tasks/'+task['id']).status_code==403
+    ordinary=owner.post('/api/tasks',json={'prompt':'Ordinary task outside Inbox','idempotency_key':str(uuid4())}).json()
+    assert mobile.get('/api/tasks/'+ordinary['id']).status_code==200
+    assert mobile.post('/api/tasks/'+ordinary['id']+'/cancel').status_code==200
 
 
 def test_preferences_context_is_structured_json_instead_of_model_repr(isolated_database):

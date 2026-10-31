@@ -39,29 +39,28 @@ permit('drive', 'PATCH', '/api/file-folders/{identity}')
 permit('drive', 'PUT', '/api/drive/uploads/{key}')
 permit('drive', 'DELETE', '/api/drive/uploads/{key}')
 permit('drive', 'DELETE', '/api/drive/shares/{kind}/{identity}/{share}', extra=('drive_sharing',))
-permit('code', 'GET POST PUT PATCH DELETE',
+permit('code', 'POST',
        '/api/code-library/{identity}/runtime/create',
        '/api/code-library/{identity}/runtime/open',
-       '/api/code-library/{identity}/runtime/info',
+       '/api/code-library/{identity}/runtime/cancel-git',
        '/api/code-library/{identity}/runtime/mode',
-       '/api/code-library/{identity}/runtime/targets',
-       '/api/code-library/{identity}/runtime/result',
-       '/api/code-library/{identity}/runtime/app-result',
-       '/api/code-library/{identity}/runtime/app-snapshot',
-       '/api/code-library/{identity}/runtime/publish',
-       '/api/code-library/{identity}/runtime/launch',
        '/api/code-library/{identity}/runtime/turns',
        '/api/code-library/{identity}/runtime/apply',
        '/api/code-library/{identity}/runtime/git',
        '/api/code-library/{identity}/runtime/execution',
        '/api/code-library/{identity}/runtime/execution/check',
-       '/api/code-library/{identity}/runtime/models',
-       '/api/code-library/{identity}/runtime/parallel',
        '/api/code-library/{identity}/runtime/fork',
        '/api/code-library/{identity}/runtime/merge-fork',
        '/api/code-library/{identity}/runtime/turns/stop',
-       '/api/code-library/{identity}/runtime/{path:path}',
        extra=('tasks', 'artifacts'))
+permit('code', 'GET',
+       '/api/code-library/{identity}/runtime/info',
+       '/api/code-library/{identity}/runtime/turns',
+       '/api/code-library/{identity}/runtime/execution',
+       '/api/code-library/{identity}/runtime/models',
+       '/api/code-library/{identity}/runtime/parallel', extra=('tasks', 'artifacts'))
+permit('code', 'GET POST PUT PATCH DELETE',
+       '/api/code-library/{identity}/runtime/{path:path}', extra=('tasks', 'artifacts'))
 permit('code', 'POST', '/api/code-library', '/api/code-library/{identity}/runs', '/api/code-library/{identity}/block-preview', '/api/code-library/{identity}/block-runs', '/api/code-library/{identity}/block-runs/{run_id}', '/api/code-library/{identity}/tool-test', extra=('tasks',))
 permit('code', 'PUT', '/api/code-library/{identity}')
 permit('code', 'GET', '/api/code-library/content/catalog')
@@ -105,7 +104,8 @@ permit('photos', 'PUT', '/api/photos/albums/{identity}/items', '/api/photos/lock
 permit('photos', 'DELETE', '/api/photos/albums/{identity}')
 
 for inbox_method, inbox_paths in inbox_routes.items():
-    permit("inbox", inbox_method, *sorted(inbox_paths))
+    # Shared task URLs check the task's actual source in read_result/guard.
+    permit("inbox", inbox_method, *sorted(path for path in inbox_paths if not path.startswith('/api/tasks/')))
 permit('household', 'GET', '/api/household')
 permit('household', 'PUT', '/api/household/{identity}')
 permit('backup', 'GET', '/api/backups/catalogue', '/api/backups/overview', '/api/backups/devices', '/api/backups/{device}/usage',
