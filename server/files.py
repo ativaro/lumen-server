@@ -214,7 +214,7 @@ def staged_upload_access(db, stage, user, *, verified_receipt=None):
     saved = db.execute("SELECT * FROM files WHERE id=%s FOR SHARE", (stage["id"],)).fetchone()
     if saved is None:
         if stage["completed"]:
-            raise HTTPException(409, "Das ursprüngliche Upload-Receipt ist nicht mehr verfügbar.")
+            raise HTTPException(404, "Die hochgeladene Datei ist nicht mehr verfügbar.")
         check_folder(db, owner, folder, existing=bool(replaces))
         mobile_folder_access(db, user, owner, folder)
         upload_access(db, owner, folder=folder, replaces=replaces)

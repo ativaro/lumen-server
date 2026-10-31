@@ -128,7 +128,10 @@ def test_no_legacy_selector_and_immutable_upload_target(isolated_database, tmp_p
     with connection() as db:
         assert db.execute('SELECT data_owner FROM files WHERE id=%s', (session,)).fetchone()['data_owner'] == shared
         db.execute('DELETE FROM project_collection_members WHERE project_id=%s AND user_id=%s', (shared.project_id, member['id']))
-    assert b.post(path, json=body).status_code == 404
+    revoked = b.post(path, json=body)
+    assert revoked.status_code == 404, revoked.text
+    assert b.get('/bridge/drive/uploads/' + session).status_code == 404
+    assert b.post('/bridge/drive/uploads/' + session + '/finish').status_code == 404
     with connection() as db:
         assert db.execute('SELECT data_owner FROM files WHERE id=%s',(session,)).fetchone()['data_owner'] == shared
     assert b.get('/bridge/drive/files/' + session + '/content').status_code == 404
