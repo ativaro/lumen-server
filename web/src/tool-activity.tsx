@@ -5,6 +5,8 @@ import { tr } from "./i18n";
 import "./tool-activity.css";
 
 const names: Record<string, string> = {
+  lumen_browser_sessions:"Browsersitzungen prüfen", lumen_browser_start:"Browser starten",
+  lumen_browser_tools:"Browserwerkzeuge laden", lumen_browser_call:"Browser bedienen", lumen_browser_close:"Browser beenden",
   lumen_code_files:"Projektdateien prüfen", lumen_code_file_read:"Code lesen", lumen_code_file_write:"Prüffassung schreiben",
   lumen_code_file_replace:"Textstelle ändern", lumen_code_file_delete:"Datei aus Prüffassung entfernen", lumen_code_diff:"Änderungen vergleichen",
   lumen_notes_search: "Notizen suchen", lumen_notes_read: "Notiz lesen",
