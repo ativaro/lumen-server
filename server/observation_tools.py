@@ -70,10 +70,18 @@ def operation(task, name, call_id, source=None):
     return uuid5(UUID(str(task['routine_id'])), f"{task['routine_revision']}:{name}:{source}:{fingerprint}")
 
 
-def results(db, task_id):
+def results(db, task_id, user=None):
     rows = db.execute("SELECT name,result FROM assistant_tool_calls WHERE task_id=%s AND state='completed' ORDER BY created,id", (task_id,)).fetchall()
     result=[]
     for row in rows:
+        if user and user.get('device_id') and row['name'] in ('lumen_notes_create','lumen_inbox_draft'):
+            from .devices import require
+            try:
+                require(user, ('notes' if user.get('device_kind')=='mobile' else 'memory') if row['name']=='lumen_notes_create' else 'inbox')
+            except HTTPException as error:
+                if error.status_code != 403:
+                    raise
+                continue
         value=row['result']
         if row['name']=='lumen_notes_create' and isinstance(value,dict) and value.get('id'):
             note=db.execute("SELECT id,title FROM documents WHERE id=%s AND NOT deleted AND ai_allowed",(value['id'],)).fetchone()

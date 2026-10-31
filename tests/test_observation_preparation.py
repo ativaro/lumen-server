@@ -30,6 +30,12 @@ def test_observation_creates_real_note_with_bounded_permission(isolated_database
     rows=client.get('/api/notifications/feed?view=proactive').json()['items']
     assert rows[0]['prepared'][0]['id']==notes[0]['id']
     assert rows[0]['prepared'][0]['kind']=='note'
+    from server.observation_tools import results
+    from fastapi import HTTPException
+    def denied(*args): raise HTTPException(403,'Device area revoked')
+    monkeypatch.setattr('server.devices.require',denied)
+    with connection(user['id']) as db:
+        assert results(db,task['id'],{'id':user['id'],'device_id':'denied','device_kind':'mobile'})==[]
 
 
 @pytest.mark.parametrize('change',['pause','revoke','wrong_destination'])

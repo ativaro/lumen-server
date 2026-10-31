@@ -243,7 +243,7 @@ def current_sources(db, rows, user=None):
                 row['observation_id'] = str(task['routine_id'])
             row['evidence'] = findings.get(task['id'], [])
             from .observation_tools import results
-            row['prepared'] = results(db, task['id'])
+            row['prepared'] = results(db, task['id'], user)
             row['source_current'] = True
         except (RuntimeError, HTTPException):
             row.update(title='Ergebnis nicht mehr aktuell',
