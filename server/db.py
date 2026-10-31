@@ -55,11 +55,12 @@ def _connections():
 @contextmanager
 def connection(user_id=None, *, pooled=True):
     # Nested independent transactions must not wait for their own pool slot.
-    direct = not pooled or getattr(_active, "depth", 0) > 0
+    active = _active.__dict__
+    direct = not pooled or active.get("depth", 0) > 0
     manager = (psycopg.connect(os.environ["LUMEN_DATABASE_URL"], row_factory=dict_row)
                if direct else _connections().connection())
     with manager as db:
-        _active.depth = getattr(_active, "depth", 0) + 1
+        active["depth"] = active.get("depth", 0) + 1
         try:
             if direct:
                 register_owner(db, required=False)
@@ -68,7 +69,8 @@ def connection(user_id=None, *, pooled=True):
                 db.execute("SELECT set_config('lumen.user_id', %s, true)", (str(user_id),))
             yield db
         finally:
-            _active.depth -= 1
+            # Streaming authority may be released on the event-loop thread.
+            active["depth"] -= 1
 
 
 def migrate(*, ownership_cutover=False):

@@ -50,3 +50,25 @@ def test_concurrent_accounts_and_nested_transactions_remain_independent():
 
     with ThreadPoolExecutor(max_workers=12) as executor:
         list(executor.map(read, [first, second] * 12))
+
+
+def test_streamed_authority_can_close_on_the_event_loop_thread():
+    from server.db import _connections
+
+    _, user = account()
+    pool = _connections()
+    requests = pool.get_stats().get('requests_num', 0)
+    manager = connection(user['id'])
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        executor.submit(manager.__enter__).result()
+        manager.__exit__(None, None, None)
+
+        def read_again():
+            with connection() as reused:
+                row = reused.execute('SELECT pg_backend_pid() AS pid,current_user AS role,lumen_uid() AS actor').fetchone()
+                assert row['role'] != 'lumen_app' and row['actor'] is None
+                with connection() as nested:
+                    assert nested.execute('SELECT pg_backend_pid() AS pid').fetchone()['pid'] != row['pid']
+
+        executor.submit(read_again).result()
+    assert pool.get_stats()['requests_num'] == requests + 2

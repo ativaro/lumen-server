@@ -64,10 +64,8 @@ def test_real_worker_outputs_once_and_rejects_changed_plan(monkeypatch,tmp_path)
     with connection(user['id']) as db:assert not db.execute('SELECT * FROM documents WHERE source_task=%s',(task3['id'],)).fetchall()
 
 
-def test_working_examples_have_restricted_document_policy():
+def test_retired_example_documents_are_not_exposed():
     a,_=account()
     for key in ('compare','packing','budget'):
         response=a.get('/api/code-library/example-'+key+'/document')
-        assert response.status_code==200,response.text
-        assert 'sandbox allow-scripts allow-forms' in response.headers['Content-Security-Policy']
-        assert 'allow-same-origin' not in response.text
+        assert response.status_code==404,response.text
