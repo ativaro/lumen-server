@@ -4,18 +4,20 @@ from uuid import uuid4
 import hashlib
 import pytest
 from test_project_sync import paired
-from test_drive_binding_migration import setup, plan, preview, apply, upload_body, ok, BASE
+from test_drive_binding_migration import setup, plan, preview, apply, upload_body, ok, BASE, historical_stage, resume
 
 
 def prepare(monkeypatch, tmp_path):
     owner, user, a, device, file = setup(monkeypatch, tmp_path)
-    b, _ = paired(owner, ["drive"])
+    b, second_device = paired(owner, ["drive"])
     body = plan(user, file)
     view = preview(a, body)
     request = str(uuid4())
     original = upload_body(user)
-    session = ok(b.post("/bridge/drive/uploads/" + request, json=original))
+    session = historical_stage(user, second_device, request, original)
     assert apply(a, body, view).status_code == 409
+    resumed = {**body, 'uploads': [dict(request_id=request, transfer_id=session['id'], body=original)]}
+    resume(b, resumed, preview(b, resumed), session['id'])
     ok(b.put("/bridge/drive/uploads/" + session["id"], params={"offset": 0}, content=b"queued"))
     saved = ok(b.post("/bridge/drive/uploads/" + session["id"] + "/finish"))
     ok(apply(a, body, preview(a, body)))
@@ -51,7 +53,8 @@ def test_completed_new_upload_adopt_is_explicit_and_third_device_blocks_moves(
         after[saved["id"]]["folder_id"] == body["folder"] and after[saved["id"]]["family"] == saved["family"]
     )
     assert b.get("/bridge/drive/files/" + saved["id"] + "/content").content == b"queued"
-    assert ok(b.post("/bridge/drive/uploads/" + request, json=original))["completed"]
+    assert b.post("/bridge/drive/uploads/" + request, json=original).status_code == 410
+    assert ok(b.get("/bridge/drive/uploads/" + saved["id"]))["completed"]
     assert ok(b.post("/bridge/drive/uploads/" + saved["id"] + "/finish"))["id"] == saved["id"]
 
 

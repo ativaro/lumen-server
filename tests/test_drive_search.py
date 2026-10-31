@@ -42,7 +42,7 @@ def test_drive_search_shared_by_assistant_and_paired_desktop(monkeypatch, tmp_pa
     assert "lumen_drive_search" in names and "lumen_files_search" not in names
     result = tools.invoke(task, "lumen_drive_search", {"query": "100%_öl"}, uuid4())
     assert [row["id"] for row in result] == [str(visible["id"])]
-    assert set(result[0]) == {"id", "name", "mime", "size", "version", "folder_id", "updated", "open_url", "download_url"}
+    assert set(result[0]) == {"id", "name", "mime", "size", "version", "revision", "folder_id", "updated", "open_url", "download_url", "matches"}
     response = desktop.get("/bridge/drive/search", params={"query": "100%_öl"})
     assert response.status_code == 200 and response.json() == result
     assert len(desktop.get("/bridge/drive/search", params={"query": "Rechnung"}).json()) == 2

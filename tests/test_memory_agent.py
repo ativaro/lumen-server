@@ -32,4 +32,4 @@ def test_shared_desktop_contract_matches():
     desktop=os.environ.get('LUMEN_DESKTOP_SOURCE')
     if not desktop:
         pytest.skip('Set LUMEN_DESKTOP_SOURCE to check the sibling Desktop contract')
-    assert (here/'server/memory_agent.py').read_bytes()==(Path(desktop)/'files/memory_agent.py').read_bytes()
+    assert (here/'server/memory_agent.py').read_bytes()==(Path(desktop)/'memory_agent.py').read_bytes()

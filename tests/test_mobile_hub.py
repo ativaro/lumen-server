@@ -105,22 +105,9 @@ def test_translate_does_not_offer_unusable_jobs_without_task_permission():
         assert not db.execute('SELECT 1 FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()
 
 
-def test_small_app_has_mobile_viewport_without_widening_sandbox():
-    from html.parser import HTMLParser
-    from test_code_library import make
+def test_mobile_cannot_reintroduce_retired_small_apps():
     owner, user, mobile, _ = paired_mobile()
-    saved=make(owner,kind='app',title='Small app',definition=dict(html='<button>Run</button>'))
-    response=mobile.get('/api/code-library/'+saved['id']+'/document')
-    assert response.status_code==200
-    class Page(HTMLParser):
-        def __init__(self):super().__init__();self.viewports=[];self.child=None
-        def handle_starttag(self,tag,attrs):
-            values=dict(attrs)
-            if tag=='meta' and values.get('name')=='viewport':self.viewports.append(values['content'])
-            if tag=='iframe':
-                assert values['sandbox']=='allow-scripts allow-forms'
-                self.child=values['srcdoc']
-    outer=Page();outer.feed(response.text);inner=Page();inner.feed(outer.child)
-    assert outer.viewports==inner.viewports==['width=device-width, initial-scale=1']
-    assert "connect-src 'none'" in response.headers['content-security-policy']
-    assert 'allow-same-origin' not in response.text
+    response = mobile.post('/api/code-library', json={
+        'kind': 'app', 'title': 'Retired small app', 'definition': {'html': '<button>Run</button>'}})
+    assert response.status_code == 422
+    assert all(row['title'] != 'Retired small app' for row in owner.get('/api/code-library').json()['items'])

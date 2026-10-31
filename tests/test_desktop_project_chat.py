@@ -11,6 +11,11 @@ from test_project_chat import start,raw
 from test_project_collections import create
 
 
+@pytest.fixture(autouse=True)
+def scripted_worker(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
+
+
 def environment(areas=('projects','tasks','notes')):
     owner,user,device,native=grant_all()
     path='/api/devices/'+device['id']+'/data-access'
