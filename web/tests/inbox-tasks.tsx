@@ -27,12 +27,16 @@ window.fetch=async(input:any,init:any={})=>{
  if(path==='/api/code-library/content/preview')return response({groups:body.blocks.map((b:any)=>({kind:b.kind,project_id:null,items:rows.filter(r=>!r.done).map(r=>({id:r.id,title:r.title}))})),projects:{},since:null,until:new Date().toISOString(),writes:false});
  if(path==='/api/inbox/task-automations'){const entry={id:body.id,title:body.name,kind:'automation',definition:{flow:JSON.stringify(body.plan),assistant_policy:body.policy},revision:1,manual_blocks:true,archived:false};entries.set(entry.id,entry);return response(entry);}
  if(path.startsWith('/api/code-library/')){if(path.endsWith('block-runs'))return response([]);if(path.endsWith('block-trigger'))return response({enabled:false,revision:1,entry_revision:1});return response(entries.get(path.split('/')[3]));}
- if(path==='/api/inbox/tasks'){const status=url.searchParams.get('status'),search=(url.searchParams.get('search')||'').toLowerCase();return response({items:rows.filter(r=>(!status||status==='all'||(status==='done'?r.done:!r.done))&&r.title.toLowerCase().includes(search)).map(({body,...r})=>r),next:null});}
+ if(path==='/api/inbox/tasks'){
+  if(method==='POST'){const row={...rows[0],...body,id:crypto.randomUUID(),revision:1,done:false,trashed:false};rows.unshift(row);return response(row);}
+  const status=url.searchParams.get('status'),search=(url.searchParams.get('search')||'').trim().toLowerCase(),trash=url.searchParams.get('trash')==='true',today=url.searchParams.get('on')||'';
+  return response({items:rows.filter(r=>r.trashed===trash&&(!status||status==='all'||(status==='done'?r.done:!r.done&&(status!=='due'||!!r.due&&r.due<=today)))&&r.title.toLowerCase().includes(search)).map(({body,...r})=>r),next:null});
+ }
  const row=rows.find(r=>path.includes(r.id));
- if(row){if(path.endsWith('/content')){if(contentFailure){contentFailure=false;return new Response(JSON.stringify({detail:'Inhalt vorübergehend nicht verfügbar.'}),{status:503});}return response({body:row.body});}if(method==='PATCH'){if(params.has('fail'))return new Response(JSON.stringify({detail:'Testkonflikt'}),{status:409});Object.assign(row,body,{revision:row.revision+1});}return response(row);}
+ if(row){if(path.endsWith('/content')){if(contentFailure){contentFailure=false;return new Response(JSON.stringify({detail:'Inhalt vorübergehend nicht verfügbar.'}),{status:503});}return response({body:row.body});}if(method==='PATCH'||method==='PUT'){if(params.has('fail'))return new Response(JSON.stringify({detail:'Testkonflikt'}),{status:409});Object.assign(row,body,{revision:row.revision+1});}return response(row);}
  throw Error('Unexpected '+path);
 };
 document.documentElement.dataset.theme=params.get('theme')||'graphite';
 const baselineModule='./.task-baseline.tsx';
 const Component=params.has('baseline')?(await import(/* @vite-ignore */ baselineModule)).InboxTasks:InboxTasks;
-createRoot(document.getElementById('root')!).render(<main className="panorama" style={{padding:24,maxWidth:1280,margin:'auto'}}><div className="inbox-app"><section className="li-stage"><Component canCreate onDirty={()=>{}} onContext={()=>{}}/></section></div></main>);
+createRoot(document.getElementById('root')!).render(<main className="panorama" style={{padding:24,maxWidth:1280,margin:'auto'}}><div className="inbox-app"><section className="li-stage"><Component canCreate={!params.has('readonly')} onDirty={()=>{}} onContext={()=>{}}/></section></div></main>);

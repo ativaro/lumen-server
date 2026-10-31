@@ -4043,7 +4043,6 @@
   "Fällig am (optional)": "Due on (optional)",
   "Bei einem Fehler bleiben deine Eingaben und dieselbe Anlagekennung für einen erneuten Versuch erhalten.": "If an error occurs, your input and the same creation ID remain available for a retry.",
   "Aufgabe speichern": "Save task",
-  "Ungespeicherte Eingaben verwerfen? Eine bereits bestätigte Serveranlage bleibt erhalten.": "Discard unsaved input? A task already confirmed by the server will remain.",
   "Keine Aufgaben im Papierkorb.": "No tasks in the trash.",
   "Noch keine persönlichen Inbox-Aufgaben.": "No personal Inbox tasks yet.",
   "Anlage unvollständig": "Creation incomplete",
@@ -5517,5 +5516,9 @@
   "Kein Spam": "Not spam",
   "Spamordner unter Konten zuordnen": "Assign the spam folder under Accounts",
   "In den Posteingang verschieben": "Move to inbox",
-  "In Spam verschieben": "Move to spam"
+  "In Spam verschieben": "Move to spam",
+  "Keine Aufgaben für diese Suche.": "No tasks match this search.",
+  "Noch keine erledigten Aufgaben.": "No completed tasks yet.",
+  "Heute sind keine Aufgaben fällig oder überfällig.": "No tasks are due or overdue today.",
+  "Suche zurücksetzen": "Clear search"
 }
