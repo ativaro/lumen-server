@@ -166,12 +166,12 @@ export function VaultAssistant({scope,worker,version,revision,busy,signal,isCurr
   };
   return <section className="vault-assistant" aria-label={tr("Lumen Zugriff")}>
     <h3>{tr("Lumen Zugriff")}</h3>
-    {!requestId&&<><p>{tr("Lumen darf Namen, Typen und Dienste erkennen – auch bei gesperrtem Tresor. Passwörter, Schlüssel, Codes und private Notizen bleiben geschützt.")}</p>
+    {!requestId&&<details><summary>{tr("Welche Daten Lumen sehen darf")}</summary><p>{tr("Lumen darf Namen, Typen und Dienste erkennen – auch bei gesperrtem Tresor. Passwörter, Schlüssel, Codes und private Notizen bleiben geschützt.")}</p>
     {catalogue?<>
       <p role="status">{catalogue.entries.length} {tr("Einträge für Lumen sichtbar")}{catalogue.stale?" · "+tr("Verzeichnis veraltet. Bitte entsperren und abgleichen."):""}</p>
     </>:<p>{tr("Nach dem Entsperren werden die sichtbaren Einträge automatisch aktualisiert.")}</p>}
     <p>{tr("Einzelne Einträge kannst du unter Bearbeiten mit „Für Lumen nicht freigeben“ vollständig ausblenden.")}</p>
-    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und bestätigst den angefragten Zugriff im Tresor.")}</small></>}
+    <small>{tr("Das Verzeichnis enthält keine Secrets. Die sichtbaren Namen können an dein KI-Modell gelangen. Du prüfst und bestätigst den angefragten Zugriff im Tresor.")}</small></details>}
     {error&&<p className="vault-notice error" role="alert">{error}</p>}
     {requests.filter(row=>!requestId||row.id===requestId).map(row=><article key={row.id} className="vault-use-request">
       <VaultRequestPlan row={row}/>

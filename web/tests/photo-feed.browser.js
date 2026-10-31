@@ -2,6 +2,7 @@ async page => {
  const origin=new URL(page.url()).origin;
  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Private loopback only');
  page.setDefaultTimeout(10000);
+ await page.setViewportSize({width:1440,height:1000});
  const checks=[],errors=[];
  const check=(ok,label)=>{checks.push({label,passed:!!ok});if(!ok)throw Error(label);};
  page.on('pageerror',error=>errors.push(error.message));

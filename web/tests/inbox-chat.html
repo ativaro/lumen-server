@@ -82,6 +82,7 @@ window.fetch=async(url,options={})=>{
  if(path.endsWith('/sync'))return response({revision:liveRevision,folders_total:2,folders_done:2,complete:true,limited:false,error:'',messages:params.has('live')?messages.filter(m=>m.folder===(new URL(url,location.origin).searchParams.get('folder')||'INBOX')).map(({body,body_html,...row})=>row):[],gone:[],validity:'1'});
  if(path==='/api/inbox/accounts')return response(accounts);
  if(path==='/api/inbox/preferences'){
+  if(method==='GET'&&params.has('pref-delay'))await new Promise(resolve=>setTimeout(resolve,800));
   if(method==='GET'&&++preferenceReads===1&&params.has('pref-failure'))return new Response(JSON.stringify({detail:'Einstellungen vorübergehend nicht erreichbar.'}),{status:503});
   if(method==='PUT'){
    if(!preferenceConflict&&params.has('pref-conflict')){preferenceConflict=true;preferences={...preferences,week_start:'sunday',revision:preferences.revision+1};}

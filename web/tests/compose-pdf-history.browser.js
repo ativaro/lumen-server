@@ -23,6 +23,8 @@ async page => {
       return route.fulfill({json:[]});
     });
     await page.goto(origin + '/?app=translate&presentation=desktop');
+    await page.getByRole('heading',{name:'Lumen Compose',exact:true}).waitFor();
+    assert(history.length === 0, 'Text mode unnecessarily loaded PDF history');
     await page.getByRole('button',{name:'PDF-Dokument',exact:true}).click();
     await page.getByLabel('PDF auswählen',{exact:true}).setInputFiles({name:'Fixture.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n%%EOF')});
     await page.getByRole('button',{name:'Mit Lumen bearbeiten',exact:true}).click();
@@ -35,6 +37,9 @@ async page => {
     assert(await page.locator('.compose-pdf-status').getByRole('button',{name:'Abbrechen',exact:true}).isVisible(), 'New job lost its controls');
     assert(await page.getByLabel('PDF auswählen',{exact:true}).isDisabled(), 'Second upload allowed while current job is active');
     assert(posts === 1, 'Unexpected duplicate submission');
+    await page.getByRole('button',{name:'Text',exact:true}).click();
+    await page.getByRole('button',{name:'PDF-Dokument',exact:true}).click();
+    assert(await page.getByLabel('Dokumentauftrag auswählen').inputValue() === job.id, 'Switching formats discarded the PDF job');
     results.push({oldRows:snapshot.length,selected:job.id,posts});
   }
   return {passed:true,apiMocked:true,results};

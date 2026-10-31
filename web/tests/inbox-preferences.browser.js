@@ -4,6 +4,10 @@ async tab=>{
  const assert=(value,message)=>{if(!value)throw Error(message);};
  const button=name=>page.getByRole('button',{name,exact:true});
  const inspect=()=>page.evaluate(()=>JSON.parse(document.getElementById('fixture-log').textContent));
+ await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&pref-delay=1');
+ await page.getByRole('status').filter({hasText:'Einstellungen werden geladen'}).waitFor();
+ assert(await page.getByRole('button',{name:'Post',exact:true}).isEnabled(),'Read-only loading must not lock navigation as unsaved changes');
+ await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=preferences&area=preferences&templates=1&groups=1&saved-searches=1');
  await page.getByRole('switch',{name:'Mit Tastenkürzeln arbeiten',exact:true}).press('Space');
  await button('Hinweise & Ruhezeiten').click();
  await page.getByRole('switch',{name:'An Termine erinnern',exact:true}).check();

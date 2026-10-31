@@ -23,7 +23,7 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
   catch(e){if(!c.signal.aborted)setError((e as Error).message);}finally{if(!c.signal.aborted&&alive.current)setBusy(false);}
  }
  useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;controller.current?.abort();};},[]);
- useEffect(()=>{onDirty(dirty||busy);return()=>onDirty(false);},[dirty,busy,onDirty]);
+ useEffect(()=>{onDirty(dirty||pending.current);return()=>onDirty(false);},[dirty,busy,onDirty]);
  function change(values:Partial<InboxPreferencesValue>){setValue(v=>v?{...v,...values}:v);setNotice('');}
  function problem(tab:Section,message:string){setSection(tab);setError(tr(message));requestAnimationFrame(()=>panel.current?.querySelector<HTMLInputElement>(':invalid')?.focus());}
  async function save(){

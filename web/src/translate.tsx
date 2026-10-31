@@ -20,6 +20,7 @@ export function Translate({
 }) {
   const [desktop] = useState(isDesktopPresentation);
   const [format, setFormat] = useState('text'), [pdfDirty, setPdfDirty] = useState(false);
+  const [pdfOpened, setPdfOpened] = useState(false);
   const [mode, setMode] = useState("translate"),
     [text, setText] = useState(initialText),
     [language, setLanguage] = useState("English"),
@@ -107,7 +108,7 @@ export function Translate({
       <PageTitle eyebrow={tr("DEINE WORTE. DEIN STIL.")} title="Lumen Compose" />
       <div className="compose-formats" role="group" aria-label={tr('Inhalt auswählen')}>
         {[['text', tr('Text')], ['pdf', tr('PDF-Dokument')]].map(([id, label]) => <button key={id} className={format === id ? 'active' : ''}
-          aria-pressed={format === id} onClick={() => setFormat(id)}>{label}</button>)}
+          aria-pressed={format === id} onClick={() => {setFormat(id);if(id==='pdf')setPdfOpened(true);}}>{label}</button>)}
       </div>
       <div
         className="translate-modes"
@@ -134,8 +135,8 @@ export function Translate({
           {error}
         </p>
       )}
-      <div hidden={format !== 'pdf'}><ComposePdf canCreate={canCreate} mode={mode} language={language} style={style}
-        setLanguage={setLanguage} setStyle={setStyle} onDirty={setPdfDirty}/></div>
+      <div hidden={format !== 'pdf'}>{pdfOpened&&<ComposePdf canCreate={canCreate} mode={mode} language={language} style={style}
+        setLanguage={setLanguage} setStyle={setStyle} onDirty={setPdfDirty}/>}</div>
       <div className="translate-columns" hidden={format !== 'text'}>
         <form className="panel" onSubmit={submit}>
           <h2>{tr("Dein Text")}</h2>

@@ -2976,6 +2976,8 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-meta button {padding:8px;min-height:36px;min-width:36px;border:0;background:none}
 .notification-card h2 {font-size:20px;font-weight:500;margin:14px 0 10px;overflow-wrap:anywhere;line-height:1.4}
 .notification-card p {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-width:78ch;margin:0}
+.notification-card > .answer { margin: 12px 0; }
+.notification-card > .answer :is(h1,h2,h3) { font-size: 17px; margin: 16px 0 8px; }
 .notification-actions {margin-top:20px;gap:8px}
 .notification-actions button,.notification-state-actions button {display:inline-flex;align-items:center;gap:8px;font-size:14px}
 .notification-state-actions {display:flex;flex-wrap:wrap;gap:16px;margin-top:14px}
@@ -2992,7 +2994,7 @@ input[type="range"] { accent-color:var(--accent); }
 .notification-reply p {font-size:13px}
 .notification-decision {color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:16px;max-width:660px;width:calc(100% - 32px);max-height:85dvh;padding:28px;overflow:auto}
 .notification-decision::backdrop {background:#0009}
-.notification-decision pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:35dvh;overflow:auto;padding:16px;background:var(--bg);border-radius:8px}
+.notification-decision pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:35dvh;overflow:auto;padding:16px;background:var(--window);border-radius:8px}
 .notification-decision .notification-request {overflow-wrap:anywhere;margin:20px 0}
 .notification-delivery {margin-top:24px}
 .notification-delivery summary {cursor:pointer;padding:14px 0}

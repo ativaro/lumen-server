@@ -219,6 +219,7 @@ export function SettingsPage(props: Props) {
     [query, setQuery] = useState("");
   const [visited, setVisited] = useState<string[]>([props.initialSection ?? "general"]);
   const [drafts, setDrafts] = useState<Record<string, boolean>>({});
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const main = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const available = sections.filter(
@@ -267,6 +268,7 @@ export function SettingsPage(props: Props) {
   useEffect(() => () => onDirty(false), [onDirty]);
   function open(item: Section) {
     setSelected(item.id);
+    setNavigationOpen(false);
     setQuery("");
     setVisited((old) => (old.includes(item.id) ? old : [...old, item.id]));
     main.current?.scrollTo(0, 0);
@@ -484,8 +486,12 @@ export function SettingsPage(props: Props) {
     }
   }
   return (
-    <div className="settings-layout">
+    <div className="settings-layout" data-navigation={navigationOpen} data-searching={tokens.length > 0}>
+      <button className="settings-mobile-navigation" aria-expanded={navigationOpen} aria-controls="settings-categories" onClick={() => setNavigationOpen(value => !value)}>
+        <span>{tr("Einstellungen")} · {tr(current.title)}</span><ChevronRight size={18}/>
+      </button>
       <aside
+        id="settings-categories"
         className="settings-sidebar"
         aria-label={tr("Einstellungskategorien")}
       >

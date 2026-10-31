@@ -5520,5 +5520,6 @@
   "Keine Aufgaben für diese Suche.": "No tasks match this search.",
   "Noch keine erledigten Aufgaben.": "No completed tasks yet.",
   "Heute sind keine Aufgaben fällig oder überfällig.": "No tasks are due or overdue today.",
-  "Suche zurücksetzen": "Clear search"
+  "Suche zurücksetzen": "Clear search",
+  "Welche Daten Lumen sehen darf": "What data Lumen can see"
 }

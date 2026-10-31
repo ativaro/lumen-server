@@ -6,6 +6,7 @@ async page=>{
  for(let pass=0;pass<3;pass++)for(const width of [320,390,760,1024,1440,1920,2560]){
   await page.getByLabel('Fensterbreite').selectOption(String(width));
   await page.waitForFunction(expected=>JSON.parse(document.querySelector('#geometry').textContent||'{}').viewport===expected,width);
+  await page.frameLocator('iframe').locator('body').evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
   const row=JSON.parse(await page.locator('#geometry').textContent());
   if(row.overflow||row.all!==10||new Set(row.visible.map(v=>v.width)).size!==1||row.visible.some(v=>v.height!==44))throw Error(JSON.stringify(row));
   if(width>=1440&&!row.visible.some(v=>v.text==='Inbox'))throw Error('Inbox not promoted');

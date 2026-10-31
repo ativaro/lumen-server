@@ -785,6 +785,7 @@ function App() {
         </aside>}
         <main
           id="main-content"
+          tabIndex={-1}
           className={page === "home" ? "content dashboard-content" : page === "settings" ? "content settings-content" : "content"}
           key={profile.user.id}
         >

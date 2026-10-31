@@ -206,7 +206,7 @@
 .li-compose-menu{position:absolute;z-index:20;right:0;top:calc(100% + 8px);width:280px;max-width:calc(100vw - 48px);background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 12px 36px #0003;padding:16px;display:grid;gap:12px}
 .li-compose-inline .li-compose-menu{top:auto;bottom:calc(100% + 8px);left:0;right:auto}.li-compose-menu label{margin:0}.li-compose-menu button{justify-content:flex-start}.li-compose-menu strong{font-weight:500}
 .li-compose-files{display:flex;gap:8px;flex-wrap:wrap;padding:12px 0}.li-compose-inline .li-compose-files{padding:12px 20px}.li-compose-files>span{display:inline-flex;align-items:center;gap:8px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;max-width:100%}.li-compose-files a{display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}.li-compose-files button{border:0;padding:4px;background:transparent;min-height:30px}
-.li-compose-source-files{padding:12px}.li-compose-source-files button{margin:8px}.li-compose-error{padding:12px;border-left:2px solid var(--error);margin:12px 0}.li-compose-error p{margin:0 0 8px}
+.li-compose-source-files{padding:12px}.li-compose-source-files button{margin:8px}.li-compose-error{padding:12px;border-left:2px solid var(--danger);margin:12px 0}.li-compose-error p{margin:0 0 8px}
 .li-compose-result{padding:32px 20px}.li-compose-result button{margin:8px 8px 0 0}.li-compose-result p{overflow-wrap:anywhere}
 .li-original>summary{display:none}.li-original:not([open])>summary{display:block;cursor:pointer;min-height:44px;color:var(--muted);font-size:13px;padding:12px 0;border-bottom:1px solid var(--line)}
 .li-original[open]:has(+.li-compose)>summary{display:block;cursor:pointer;color:var(--muted);margin-bottom:20px}
@@ -238,7 +238,7 @@
 
 .li-compose[aria-disabled=true] img,.li-compose[aria-disabled=true] .li-compose-files{display:none}
 
-.li-recipient-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1}.li-recipient-chips>input{flex:1;min-width:130px}.li-recipient-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 4px 3px 9px;border:1px solid var(--line);background:var(--hover);border-radius:16px;font-size:13px}.li-recipient-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.inbox-app .li-recipient-chip button{min-height:26px;width:26px;padding:2px;flex-shrink:0}
+.li-recipient-chips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:1}.li-recipient-chips>input{flex:1;min-width:130px}.li-recipient-chip{display:inline-flex;align-items:center;gap:6px;max-width:100%;padding:3px 4px 3px 9px;border:1px solid var(--line);background:var(--soft);border-radius:16px;font-size:13px}.li-recipient-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.inbox-app .li-recipient-chip button{min-height:26px;width:26px;padding:2px;flex-shrink:0}
 
 .li-saved-views{display:flex;align-items:end;gap:12px;flex-wrap:wrap;margin-bottom:16px}.li-saved-views label{margin:0;min-width:150px}.li-saved-views form,.li-label-add{display:flex;gap:8px;align-items:end;flex-wrap:wrap}.li-label-add{padding:16px 0}.li-label-add label{margin:0;flex:1}.li-mail-labels{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.li-mail-labels>span{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:14px;padding:3px 8px;font-size:12px}.li-mail-labels button{min-height:24px;width:24px;padding:2px}
 
