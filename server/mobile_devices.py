@@ -38,6 +38,8 @@ TOOL_AREAS = {
     "lumen_project_source_read": ("projects",),
     "lumen_project_source_describe": ("projects",),
     "lumen_project_resources": ("projects",),
+    "lumen_project_watch_read": ("projects",),
+    "lumen_project_watch_propose": ("projects",),
     "lumen_notifications_list": ("notifications",),
     "lumen_notification_remind": ("notifications",),
     "lumen_notification_state": ("notifications",),

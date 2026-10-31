@@ -103,6 +103,37 @@ def test_watch_notification_hides_revoked_sources_on_every_read(isolated_databas
     assert client.post(f'/api/notifications/{identity}', json={'revision': row['state_revision'], 'resolved': False}).status_code == 409
 
 
+def test_model_prepares_watch_for_review_without_activating_it(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
+    client, user, project_id, project, note, routine = setup_watch()
+    paused = client.put(f'/api/projects/{project_id}/watch', json=dict(
+        revision=routine['revision'], project_revision=project['revision'], enabled=False,
+        source_ids=[note['id']], quiet_start=0, quiet_end=0)).json()
+    config = dict(revision=paused['revision'], project_revision=project['revision'], enabled=True,
+                  source_ids=[note['id']], prompt='Behalte die Lieferzusage im Blick.', timezone='Europe/Zurich')
+    decisions = iter([
+        dict(action='tool', tool='lumen_project_watch_read', arguments=dict(project_id=project_id)),
+        dict(action='tool', tool='lumen_project_watch_propose', arguments=dict(project_id=project_id, configuration=config)),
+        dict(action='answer', text='Dein Beobachtungsvorschlag ist vorbereitet.'),
+    ])
+    monkeypatch.setattr('server.worker.respond', lambda *args: json.dumps(next(decisions)))
+    task = client.post('/api/tasks', json=dict(prompt='Plane Mitdenken für dieses Projekt.', idempotency_key=str(uuid4()))).json()
+    execute(task['id'])
+    assert client.get('/api/tasks/'+task['id']).json()['state'] == 'completed'
+    calls = client.get('/api/tasks/'+task['id']+'/tools').json()
+    proposal_id = next(call['id'] for call in calls if call['name']=='lumen_project_watch_propose')
+    path = f'/api/projects/{project_id}/watch/proposals/{proposal_id}'
+    result = client.get(path)
+    assert result.status_code == 200, result.text
+    assert result.json()['active'] is False and result.json()['configuration']['prompt'] == config['prompt']
+    assert not client.get(f'/api/projects/{project_id}/watch').json()['routine']['enabled']
+    other, _ = account()
+    assert other.get(path).status_code == 404
+    client.patch('/api/documents/'+note['id'], json={**note, 'body':'Die Zusage wurde geändert.'}).raise_for_status()
+    assert client.get(path).status_code == 409
+
+
 def test_selected_project_task_uses_same_watch_worker_and_evidence(isolated_database, monkeypatch, tmp_path):
     from server.project_watch import capture
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))

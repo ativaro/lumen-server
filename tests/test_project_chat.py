@@ -24,6 +24,30 @@ def raw(identity):
     with connection() as db:return db.execute('SELECT * FROM tasks WHERE id=%s',(identity,)).fetchone()
 
 
+def test_watch_proposal_cannot_expand_project_conversation_sources(isolated_database):
+    client, user, project, note = setup()
+    foreign = client.post('/api/documents', json=dict(title='Outside', body='Not part of this project.', ai_allowed=True)).json()
+    task = raw(start(client, project).json()['task']['id'])
+    with pytest.raises(HTTPException) as error:
+        tools.invoke(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
+            revision=0, project_revision=project['revision'], enabled=True, source_ids=[foreign['id']], prompt='Watch this.')), uuid4())
+    assert error.value.status_code == 403
+
+
+def test_watch_proposal_can_use_an_actual_project_source(isolated_database):
+    from test_projects import save
+    client, user, project, note = setup()
+    item = client.get('/api/projects/'+project['id']).json()['project']
+    item = save(client, project['id'], item, goal='Prüfe Änderungen des Messwerts.').json()
+    project = client.get('/api/project-collections/'+project['id']).json()['project']
+    task = raw(start(client, project).json()['task']['id'])
+    result = tools.invoke(task, 'lumen_project_watch_propose', dict(project_id=project['id'], configuration=dict(
+        revision=0, project_revision=item['revision'], enabled=True, source_ids=[note['id']], prompt='Melde wesentliche Messwertänderungen.')), uuid4())
+    assert result['active'] is False
+    assert result['sources'][0]['id'] == note['id']
+    assert client.get('/api/projects/'+project['id']+'/watch').json()['routine'] is None
+
+
 def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation_link(isolated_database):
     client,user,p,note=setup();response=start(client,p)
     assert response.status_code==200,response.text
@@ -31,7 +55,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     assert first['project_context']['id']==p['id'] and first['attachments']==[]
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
     task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
-    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait'}
+    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose'}
     listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]
@@ -206,7 +230,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
         assert 'Only this project' in context
         native = task['_native']
         names = {row['name'] for row in rpc(native,'tools/list').json()['result']['tools']}
-        assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait'}
+        assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose'}
         for name,args in [('lumen_project_read',dict(project_id=p['id'])),('lumen_project_source_read',dict(id=note['id'],kind='note',revision=1))]:
             result=rpc(native,'tools/call',dict(name=name,arguments=args),identity=name).json()['result']
             assert not result.get('isError'),result

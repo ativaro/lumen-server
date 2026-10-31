@@ -379,6 +379,14 @@ def lumen_server_project(project_id: str, offset: int = 0) -> dict:
 
 
 @server.tool()
+def lumen_server_project_watch(project_id: str) -> dict:
+    """Read a project's goal and current observation configuration. Does not activate it. To prepare a change, submit the user's request as a normal server task; Lumen can return a reviewed proposal with lumen_project_watch_propose."""
+    from .project_collections import paired
+    from .project_watch import configuration
+    return jsonable_encoder(configuration(UUID(project_id), paired(caller.get())))
+
+
+@server.tool()
 def lumen_server_project_create(title: str, idempotency_key: str, notes: str = "") -> dict:
     """Create a requested project collection. Reuse the UUID idempotency_key on retries. Does not create a data scope, share originals or execute tasks."""
     from .project_collections import paired, Create, create

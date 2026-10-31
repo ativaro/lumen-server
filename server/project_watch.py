@@ -1,6 +1,7 @@
 """Opt-in checks over selected project sources, using the existing routine worker."""
 
 import json
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
@@ -157,7 +158,68 @@ def configuration(project_id: UUID, user=Depends(current_user)):
             if row
             else None
         )
-        return dict(routine={k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} if row else None, latest=latest)
+        project = db.execute('SELECT goal,revision FROM project_items WHERE id=%s AND project_id=%s', (project_id, project_id)).fetchone()
+        return dict(routine={k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} if row else None,
+                    latest=latest, goal=project['goal'] if project else '', project_revision=project['revision'] if project else 0)
+
+
+def selected_sources(db, project_id, body):
+    source_ids = body.model_dump(mode='json')['source_ids']
+    if body.enabled:
+        if not source_ids or len({json.dumps(value, sort_keys=True) for value in source_ids}) != len(source_ids):
+            raise HTTPException(422, "Bitte 1–20 unterschiedliche Quellen wählen.")
+        try:
+            snapshot, _, sources = capture(db, project_id, source_ids, content=False)
+            families = {str(s['anchor_id']): str(s['family']) for s in sources if s['kind'] == 'file'}
+            normalized = [families.get(value, value) if isinstance(value, str) else value for value in source_ids]
+            if normalized != source_ids:
+                if len({json.dumps(value, sort_keys=True) for value in normalized}) != len(normalized):
+                    raise RuntimeError('Eine beobachtete Quelle ist nicht eindeutig verfügbar.')
+                capture(db, project_id, normalized, content=False)
+            source_ids = normalized
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from None
+        if (
+            next(r["revision"] for r in snapshot["project"] if r["id"] == str(project_id))
+            != body.project_revision
+        ):
+            raise HTTPException(409, "Das Projektziel wurde geändert. Bitte neu laden.")
+    return source_ids
+
+
+def preview(project_id, body, user, *, transaction=None):
+    """A model-proposed selection; validation never activates its observation."""
+    if not body.enabled or not (body.prompt or '').strip():
+        raise HTTPException(422, 'Bitte ein Ziel für die Beobachtung angeben.')
+    try:
+        ZoneInfo(body.timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise HTTPException(422, 'Bitte eine gültige Zeitzone wählen.') from None
+    with (nullcontext(transaction) if transaction is not None else connection(user['id'])) as db:
+        collection(db, project_id, write=True)
+        current = owned(db, project_id)
+        if body.revision != (current['revision'] if current else 0):
+            raise HTTPException(409, 'Mitdenken wurde inzwischen geändert. Bitte neu lesen.')
+        source_ids = selected_sources(db, project_id, body)
+        snapshot, _, sources = capture(db, project_id, source_ids, content=False)
+        normalized = Watch.model_validate({**body.model_dump(mode='json'), 'source_ids': source_ids})
+        return dict(project_id=str(project_id), configuration=normalized.model_dump(mode='json'),
+                    snapshot=snapshot, sources=[{key: source[key] for key in ('id', 'title', 'kind', 'revision') if key in source} for source in sources],
+                    active=False)
+
+
+@router.get('/{project_id}/watch/proposals/{identity}')
+def read_proposal(project_id: UUID, identity: UUID, user=Depends(current_user)):
+    from .jobs import get_task
+    with connection(user['id']) as db:
+        row = db.execute("SELECT task_id,result FROM assistant_tool_calls WHERE id=%s AND actor_id=%s AND name='lumen_project_watch_propose' AND state='completed'", (identity, user['id'])).fetchone()
+        if not row or row['result'].get('project_id') != str(project_id):
+            raise HTTPException(404, 'Vorschlag nicht gefunden.')
+        get_task(row['task_id'], user, transaction=db)
+        result = preview(project_id, Watch.model_validate(row['result']['configuration']), user, transaction=db)
+        if result['snapshot'] != row['result']['snapshot']:
+            raise HTTPException(409, 'Die vorgeschlagenen Quellen haben sich geändert. Bitte neu planen.')
+        return result
 
 
 @router.put("/{project_id}/watch")
@@ -177,26 +239,7 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
         collection(db, project_id, write=True)
         if (row["revision"] if row else 0) != body.revision:
             raise HTTPException(409, "Mitdenken wurde inzwischen geändert. Bitte neu laden.")
-        source_ids = body.model_dump(mode='json')['source_ids']
-        if body.enabled:
-            if not source_ids or len({json.dumps(value, sort_keys=True) for value in source_ids}) != len(source_ids):
-                raise HTTPException(422, "Bitte 1–20 unterschiedliche Quellen wählen.")
-            try:
-                snapshot, _, sources = capture(db, project_id, source_ids, content=False)
-                families = {str(s['anchor_id']): str(s['family']) for s in sources if s['kind'] == 'file'}
-                normalized = [families.get(value, value) if isinstance(value, str) else value for value in source_ids]
-                if normalized != source_ids:
-                    if len({json.dumps(value, sort_keys=True) for value in normalized}) != len(normalized):
-                        raise RuntimeError('Eine beobachtete Quelle ist nicht eindeutig verfügbar.')
-                    capture(db, project_id, normalized, content=False)
-                source_ids = normalized
-            except RuntimeError as error:
-                raise HTTPException(409, str(error)) from None
-            if (
-                next(r["revision"] for r in snapshot["project"] if r["id"] == str(project_id))
-                != body.project_revision
-            ):
-                raise HTTPException(409, "Das Projektziel wurde geändert. Bitte neu laden.")
+        source_ids = selected_sources(db, project_id, body)
         if not row:
             row = db.execute(
                 """INSERT INTO routines(id,user_id,data_owner,project_id,name,kind,prompt,trigger,interval_minutes,
