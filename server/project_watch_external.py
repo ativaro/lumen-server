@@ -92,6 +92,16 @@ def message_source(selection, value):
     return record, source
 
 
+def calendar_entry(item):
+    entry = {key: item.get(key) for key in ('id', 'title', 'start', 'end', 'description', 'location')}
+    # Participation changes matter; display order and transport sequence numbers do not.
+    entry['attendees'] = sorted(item.get('attendees') or [])
+    entry['responses'] = sorted(item.get('responses') or [], key=lambda row: (row['email'], row['status']))
+    invitation = item.get('invitation') or {}
+    entry['invitation'] = {key: invitation[key] for key in ('uid', 'organizer', 'method') if key in invitation}
+    return entry
+
+
 def capture(db, user, selection, *, project_id=None, expected=None, previous=None, refresh=True, content=True):
     if isinstance(selection, InboxTask):
         from .inbox import task_lock, task_record
@@ -134,9 +144,8 @@ def capture(db, user, selection, *, project_id=None, expected=None, previous=Non
         page = read_events(db, selection.calendar_id, selection.start, selection.end, None, user)
         if page['next'] is not None:
             raise RuntimeError('Der Kalenderzeitraum enthält zu viele Termine. Bitte die Auswahl verkleinern.')
-        entries = sorted(({
-            key: item.get(key) for key in ('id', 'title', 'start', 'end', 'description', 'location')
-        } for item in page['items']), key=lambda item: (str(item['id']), str(item['start'])))
+        entries = sorted((calendar_entry(item) for item in page['items']),
+                         key=lambda item: (str(item['id']), str(item['start'])))
         body = json.dumps(entries, default=str, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(body.encode()).hexdigest()
         snapshot = dict(id=identity(selection), sha256=digest,
