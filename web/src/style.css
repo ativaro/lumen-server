@@ -1044,7 +1044,7 @@ select {
 }
 input::placeholder,
 textarea::placeholder {
-  color: #a5bbc7;
+  color: var(--muted);
   opacity: 1;
 }
 input:focus-visible,

@@ -74,10 +74,10 @@ async page => {
     await page.waitForTimeout(200);
     const palette=await page.evaluate(()=>{
       const probe=document.createElement('span');probe.style.backgroundColor='var(--window)';document.body.append(probe);
-      const expected=getComputedStyle(probe).backgroundColor;probe.remove();
-      return {expected,page:getComputedStyle(document.querySelector('.settings-active')).backgroundColor,field:getComputedStyle(document.querySelector('.settings-layout input:not([type=checkbox])')).backgroundColor};
+      const expected=getComputedStyle(probe).backgroundColor;probe.style.color='var(--muted)';const muted=getComputedStyle(probe).color;probe.remove();
+      const field=document.querySelector('.settings-layout input:not([type=checkbox])');return {expected,muted,page:getComputedStyle(document.querySelector('.settings-active')).backgroundColor,field:getComputedStyle(field).backgroundColor,placeholder:getComputedStyle(field,'::placeholder').color};
     });
-    assert(palette.page===palette.expected&&palette.field===palette.expected,'Settings must use the '+theme+' palette: '+JSON.stringify(palette));
+    assert(palette.page===palette.expected&&palette.field===palette.expected&&palette.placeholder===palette.muted,'Settings must use the '+theme+' palette: '+JSON.stringify(palette));
   }
   assert(taskReads===0,'Unrelated pages fetched the full task backlog');
   await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),page.goto(origin+'/?app=tasks')]);
