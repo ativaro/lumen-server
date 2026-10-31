@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -144,7 +144,7 @@ def configure_personal(identity: UUID, body: PersonalObservation, user=Depends(c
                 raise HTTPException(404, 'Thema nicht verfügbar.')
         row = db.execute('''UPDATE routines SET name=%s,prompt=%s,enabled=%s,source_ids=%s,timezone=%s,
             interval_minutes=COALESCE(%s,interval_minutes),quiet_start=%s,quiet_end=%s,revision=revision+1,
-            next_run=now(),last_event=0,project_error='' WHERE id=%s RETURNING *''',
+            next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *''',
             (body.title.strip(),body.prompt.strip(),body.enabled,Jsonb(source_ids),body.timezone,body.interval_minutes,
              body.quiet_start,body.quiet_end,identity)).fetchone()
         return {k:v for k,v in row.items() if k not in ('data_owner','owner_user_id','owner_project_id')}
@@ -372,7 +372,7 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
             ).fetchone()
         saved = db.execute(
             """UPDATE routines SET enabled=%s,source_ids=%s,timezone=%s,quiet_start=%s,quiet_end=%s,
-            interval_minutes=COALESCE(%s,interval_minutes),prompt=COALESCE(%s,prompt),revision=revision+1,next_run=now(),last_event=0,project_error='' WHERE id=%s RETURNING *""",
+            interval_minutes=COALESCE(%s,interval_minutes),prompt=COALESCE(%s,prompt),revision=revision+1,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *""",
             (
                 body.enabled,
                 Jsonb(source_ids),
@@ -416,7 +416,7 @@ def dispatch(db, routine, now):
         schedule_probe(db, routine)
         return
     latest = source_event(db, routine)
-    if latest <= routine['last_event']:
+    if latest <= routine['last_event'] and not review_due(routine, now):
         return
     try:
         with connection(routine['user_id']) as scoped:
@@ -424,7 +424,12 @@ def dispatch(db, routine, now):
     except (RuntimeError, HTTPException):
         unavailable(db, routine)
         return
-    enqueue_evaluation(db, routine, snapshot, sources, latest)
+    enqueue_evaluation(db, routine, snapshot, sources, latest, now)
+
+
+def review_due(routine, now):
+    value = routine.get('next_review_at')
+    return value if value and value <= now else None
 
 
 def unavailable(db, routine):
@@ -469,26 +474,29 @@ def probe(routine_id, revision):
             return
         if db.execute("SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (routine_id,)).fetchone():
             return
-        enqueue_evaluation(db, current, snapshot, sources, source_event(db, current))
+        enqueue_evaluation(db, current, snapshot, sources, source_event(db, current), datetime.now(timezone.utc))
 
 
-def enqueue_evaluation(db, routine, snapshot, sources, latest):
+def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
     destination = personal_owner({'id':routine['user_id']})
     has_external = bool(external.selections(routine['source_ids']))
     previous = db.execute("""SELECT watch_snapshot FROM tasks WHERE routine_id=%s
         AND routine_revision=%s AND state='completed' ORDER BY created DESC LIMIT 1""",
         (routine['id'], routine['revision'])).fetchone()
-    if previous and previous['watch_snapshot'] == snapshot:
+    review = review_due(routine, now or datetime.now(timezone.utc))
+    if previous and previous['watch_snapshot'] == snapshot and not review:
         db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, routine['id']))
         return
     task_id = uuid4()
     import hashlib
     version = hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()[:32] if has_external else str(latest)
     occurrence = f"watch:{routine['id']}:{routine['revision']}:{version}"
+    if review:
+        occurrence += ':review:' + review.isoformat()
     inserted = db.execute(
         """INSERT INTO tasks(id,data_owner,actor_id,title,prompt,kind,idempotency_key,request_hash,
-        routine_id,routine_revision,context_ids,conversation_id,watch_snapshot)
-        VALUES(%s,%s,%s,'Lumen Mitdenken',%s,'assistant',%s,%s,%s,%s,%s,%s,%s)
+        routine_id,routine_revision,context_ids,conversation_id,watch_snapshot,watch_review_at)
+        VALUES(%s,%s,%s,'Lumen Mitdenken',%s,'assistant',%s,%s,%s,%s,%s,%s,%s,%s)
         ON CONFLICT(actor_id,idempotency_key) DO NOTHING RETURNING id""",
         (
             task_id,
@@ -502,10 +510,13 @@ def enqueue_evaluation(db, routine, snapshot, sources, latest):
             Jsonb([str(s["id"]) for s in sources if s["kind"] == "note"]),
             task_id,
             Jsonb(snapshot),
+            review,
         ),
     ).fetchone()
     if inserted:
         db.execute("INSERT INTO outbox(task_id) VALUES(%s)", (task_id,))
+        if review:
+            db.execute('UPDATE routines SET next_review_at=NULL WHERE id=%s AND next_review_at=%s', (routine['id'], review))
     db.execute("UPDATE routines SET last_event=%s,project_error='' WHERE id=%s", (latest, routine["id"]))
 
 
@@ -527,12 +538,25 @@ class Evaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: str = Field(max_length=16000)
     findings: list[Suggestion] = Field(max_length=5)
+    next_review_at: datetime | None = None
+
+    @field_validator('next_review_at')
+    @classmethod
+    def future_review(cls, value):
+        if value is not None:
+            now = datetime.now(timezone.utc)
+            if value.tzinfo is None or not now + timedelta(minutes=1) <= value <= now + timedelta(days=366):
+                raise ValueError('Next review needs an explicit timezone and must be between one minute and one year ahead.')
+        return value
 
 
 def instruction():
     return (
         "\nThis is an opt-in observation. Evaluate the supplied goal and plan against the selected sources. "
-        "Return JSON with summary and findings. Each finding needs key, title, detail (why it matters now), "
+        "Return JSON with summary, findings and optional next_review_at. Schedule the next review only when time itself "
+        "can change the relevance of these sources, such as a deadline. Use an explicit timezone, at least one minute "
+        "and at most one year ahead; otherwise null. Unchanged sources alone will not wake you. "
+        "Each finding needs key, title, detail (why it matters now), "
         "next_step (a concrete human action), evidence [{id,kind,revision,quote}], and optional due. "
         "Use exact verbatim quotes from supplied source bodies, their real kind, UUIDs and revisions. "
         "Only entries in sources are citable evidence; project rows provide planning context, not additional sources. "
@@ -583,6 +607,13 @@ def record(db, task, evaluation):
     for identity in sorted({str(s.calendar_id) for s in external.selections(routine['source_ids']) if isinstance(s, external.CalendarWindow)}):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ('shared-calendar:' + identity,))
     validate(db, task, refresh=True)
+    from .routines import next_time, quiet_until
+    now = datetime.now(timezone.utc)
+    current = db.execute('UPDATE routines SET next_review_at=%s WHERE id=%s RETURNING *',
+                         (evaluation.next_review_at, task['routine_id'])).fetchone()
+    next_run = next_time(current, now)
+    db.execute('UPDATE routines SET next_run=%s WHERE id=%s',
+               (quiet_until(current, next_run) or next_run, task['routine_id']))
     for selection in external.selections(routine['source_ids']):
         if isinstance(selection, external.MCPSource):
             from .project_watch_mcp import authorize

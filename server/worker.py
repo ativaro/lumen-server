@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+from datetime import datetime, timezone
 import procrastinate
 from fastapi import HTTPException
 from .db import connection, migrate
@@ -242,6 +243,9 @@ def execute(task_id, generation=1):
 
             with connection(task["actor_id"]) as db:
                 context, watch_sources = validate_watch(db, task, content=True)
+            context += '\nObservation time: ' + datetime.now(timezone.utc).isoformat()
+            if task.get('watch_review_at'):
+                context += '\nScheduled review became due: ' + task['watch_review_at'].isoformat()
         evaluation = None
         audio = None
         photo_result = None
@@ -413,7 +417,6 @@ def execute(task_id, generation=1):
                     )
                 if notify:
                     from .routines import quiet_until
-                    from datetime import datetime, timezone
 
                     now = datetime.now(timezone.utc)
                     visible = quiet_until(routine, now) or now

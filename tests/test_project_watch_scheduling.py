@@ -85,3 +85,60 @@ def test_temporary_source_failure_retries_but_revocation_pauses(isolated_databas
     monkeypatch.setattr(project_watch,'capture',denied)
     project_watch.probe(str(routine['id']),routine['revision'])
     assert not client.get('/api/projects/'+project+'/watch').json()['routine']['enabled']
+
+
+def test_model_review_time_wakes_unchanged_sources_once(isolated_database, monkeypatch, tmp_path):
+    import json
+    from test_project_watch import setup_watch, due, output
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client,user,project,_,note,routine=setup_watch()
+    review=datetime.now(timezone.utc)+timedelta(hours=2)
+    value=json.loads(output(note));value['next_review_at']=review.isoformat()
+    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(value))
+    first=due(routine)[0];worker.execute(first['id'])
+    with connection() as db:
+        row=db.execute('SELECT * FROM routines WHERE id=%s',(routine['id'],)).fetchone()
+        assert row['next_review_at']==review
+    assert len(due(routine))==1
+    with connection() as db:
+        now=datetime.now(timezone.utc)
+        db.execute('UPDATE routines SET next_review_at=%s,next_run=%s WHERE id=%s',
+                   (now-timedelta(seconds=1),now-timedelta(seconds=1),routine['id']))
+    tick(now)
+    with connection() as db:
+        tasks=db.execute('SELECT * FROM tasks WHERE routine_id=%s ORDER BY created',(routine['id'],)).fetchall()
+        assert len(tasks)==2 and tasks[-1]['watch_review_at'] is not None
+        assert db.execute('SELECT next_review_at FROM routines WHERE id=%s',(routine['id'],)).fetchone()['next_review_at'] is None
+    tick(now+timedelta(seconds=1))
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=%s',(routine['id'],)).fetchone()['n']==2
+
+
+def test_review_time_obeys_quiet_hours_and_source_revocation(isolated_database, monkeypatch, tmp_path):
+    from test_project_watch import setup_watch, due, output
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    client,user,project,_,note,routine=setup_watch()
+    monkeypatch.setattr(worker,'respond',lambda *args:output(note))
+    first=due(routine)[0];worker.execute(first['id'])
+    now=datetime.now(timezone.utc).replace(hour=2)
+    with connection() as db:
+        db.execute("UPDATE routines SET next_review_at=%s,next_run=%s,timezone='UTC',quiet_start=22,quiet_end=7 WHERE id=%s",(now-timedelta(minutes=1),now-timedelta(minutes=1),routine['id']))
+    tick(now)
+    with connection() as db:
+        row=db.execute('SELECT * FROM routines WHERE id=%s',(routine['id'],)).fetchone()
+        assert row['next_review_at'] is not None and row['next_run'].hour==7
+    client.patch('/api/documents/'+note['id'],json={**note,'ai_allowed':False}).raise_for_status()
+    tick(now.replace(hour=8))
+    with connection() as db:
+        assert not db.execute('SELECT enabled FROM routines WHERE id=%s',(routine['id'],)).fetchone()['enabled']
+        assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=%s',(routine['id'],)).fetchone()['n']==1
+
+
+def test_review_time_requires_bounded_explicit_timezone():
+    import json
+    import pytest
+    from server.project_watch import parse
+    for value in ['2027-01-01T09:00:00', (datetime.now(timezone.utc)-timedelta(hours=1)).isoformat(),
+                  (datetime.now(timezone.utc)+timedelta(days=400)).isoformat()]:
+        with pytest.raises(RuntimeError):
+            parse(json.dumps(dict(summary='Nothing changed',findings=[],next_review_at=value)),[])
