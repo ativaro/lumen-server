@@ -31,6 +31,18 @@ def test_readable_pdf_with_recoverable_header_and_empty_open_password():
         assert 'CHF 123.45' in resource_text.extract(data,'pdf')
 
 
+
+def test_page_image_does_not_claim_a_missing_text_layer():
+    original = pdf('Known text layer 482.70')
+    image = resource_text.read_portion(BytesIO(original), 'pdf', page=1)
+    assert image['coverage']['text_extraction_performed'] is False
+    assert 'not inspected' in image['text']
+    assert 'pages_without_text' not in image['coverage']
+    text = resource_text.read_portion(BytesIO(original), 'pdf')
+    assert text['coverage']['text_extraction_performed'] is True
+    assert 'Known text layer 482.70' in text['text']
+
+
 def test_password_and_invalid_documents_have_distinct_diagnostics():
     for data,code in ((pdf(password='not-in-logs'),'password_required'),(b'not a PDF','parse_failed')):
         with pytest.raises(HTTPException) as error:

@@ -155,7 +155,7 @@ if __name__ == "__main__":
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         os.chdir(sys.argv[4])
         resume = json.loads(sys.argv[6])
-        info = {}
+        info = {"text_extraction_performed": sys.argv[5] == "-" and sys.argv[2] != "wav"}
         with os.fdopen(int(sys.argv[1]), "rb", closefd=False) as stream:
             stream.seek(0)
             result = (

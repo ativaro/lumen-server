@@ -135,7 +135,9 @@ def view(stream, format, page, root):
             raise ValueError("Page view budget exceeded")
         image.thumbnail((int(image.width * 0.8), int(image.height * 0.8)))
     return dict(
-        text=f"Visual source view, page/image {page}. Read only what is visible.",
+        text=f"Visual source view, page/image {page}. Read only what is visible. "
+             "The text layer was not inspected in this view. Do not infer that extraction failed or no text exists; "
+             "read without page to inspect textual content.",
         next_offset=None,
         blocks=[dict(location=dict(page=page), method="image", width=image.width, height=image.height)],
         _image=dict(mime_type="image/jpeg", data=base64.b64encode(output.getvalue()).decode()),
