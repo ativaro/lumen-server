@@ -142,7 +142,7 @@ def run(task, context, check, respond):
     }
     from . import assistant_tools
 
-    app_tools = bool(task.get("tools_enabled") and not task.get("routine_id"))
+    app_tools = bool(task.get("tools_enabled") and (not task.get("routine_id") or task.get('watch_snapshot')))
     selection_errors = 0
     for _ in range(21 if app_tools else 7):
         check()
@@ -212,7 +212,15 @@ def run(task, context, check, respond):
                     "or answer honestly if the requested action is unsupported. Never invent a grant or infer absence from a rejected decision."
                 )
         if task.get("routine_id"):
-            from .findings import Evaluation
+            if task.get('watch_snapshot'):
+                from .project_watch import Evaluation, instruction as observation_instruction
+                with connection(task['actor_id']) as db:
+                    from .observation_tools import permissions
+                    preparation = permissions(db, task)['preparation']
+                instruction += observation_instruction(preparing=True)
+                instruction += '\nOnly these preparations were explicitly authorized: '+json.dumps(preparation,ensure_ascii=False)+'. Use the listed tools to actually save useful work. No mail sending or changes to existing sources. If no preparation is useful, do not manufacture one.'
+            else:
+                from .findings import Evaluation
 
             instruction += (
                 " For an answer, the text string must contain a JSON object matching this proactive evaluation schema: "

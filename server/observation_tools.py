@@ -1,0 +1,84 @@
+"""Saved observation permissions around normal application tools."""
+from contextlib import contextmanager
+import hashlib
+import json
+from uuid import UUID, uuid5
+
+from fastapi import HTTPException
+from .db import connection
+
+
+def permissions(db, task):
+    row = db.execute('SELECT * FROM routines WHERE id=%s AND user_id=%s AND enabled AND revision=%s',
+                     (task['routine_id'], task['actor_id'], task['routine_revision'])).fetchone()
+    if not row:
+        raise HTTPException(409, 'Das Thema wurde geändert oder pausiert.')
+    return row
+
+
+def permit(task, name, user):
+    if not task.get('watch_snapshot'):
+        return
+    if '_observation_permissions' not in user:
+        with connection(task['actor_id']) as db:
+            user['_observation_permissions'] = permissions(db, task)['preparation']
+    grant = user['_observation_permissions']
+    if name == 'lumen_notes_create' and grant.get('note_collection') is not None:
+        return
+    if name == 'lumen_inbox_draft' and grant.get('mail_drafts'):
+        return
+    raise HTTPException(403, 'Dieses Thema darf nur die ausdrücklich erlaubten Vorbereitungen anlegen.')
+
+
+@contextmanager
+def invocation(task, name, arguments):
+    if not task.get('watch_snapshot'):
+        yield {}
+        return
+    from .project_watch import validate, lock_sources
+    from .service_tasks import guard
+    with connection(task['actor_id']) as db:
+        guard(db, task['id'], {'id':task['actor_id']}, task['generation'], ('running',))
+        row = permissions(db, task)
+        feedback = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key FOR SHARE', (task['routine_id'],)).fetchall()
+        if task.get('_watch_feedback') is not None and feedback != task['_watch_feedback']:
+            raise HTTPException(409, 'Deine Rückmeldung hat sich während der Vorbereitung geändert. Es wurde nichts neu gespeichert.')
+        lock_sources(db, task, row)
+        validate(db, task, refresh=True)
+        grant = row['preparation']
+        if name == 'lumen_notes_create':
+            if grant.get('note_collection') is None or arguments.get('collection', '') != grant['note_collection']:
+                raise HTTPException(403, 'Die gewählte Notizsammlung ist für dieses Thema nicht freigegeben.')
+        elif name == 'lumen_inbox_draft':
+            accounts = {str(s['account_id']):s for s in row['source_ids'] if isinstance(s,dict) and s.get('kind')=='inbox'}
+            selection = accounts.get(str(arguments.get('account_id')))
+            from .project_watch_external import selection_type, identity
+            selected = identity(selection_type.validate_python(selection)) if selection else None
+            messages = next((s.get('entries',[]) for s in task['watch_snapshot'].get('external',[]) if s['id']==selected), [])
+            if not grant.get('mail_drafts') or str(arguments.get('source_id')) not in {str(m['id']) for m in messages}:
+                raise HTTPException(403, 'Dieser Mailentwurf gehört nicht zu den ausgewählten Nachrichten.')
+        else:
+            raise HTTPException(403, 'Dieses Werkzeug ist für das Thema nicht freigegeben.')
+        yield {'_observation_db':db}
+
+
+def operation(task, name, call_id, source=None):
+    if not task.get('watch_snapshot'):
+        return call_id
+    fingerprint = hashlib.sha256(json.dumps(task['watch_snapshot'],sort_keys=True).encode()).hexdigest()
+    # One preparation per tool/source/version, also when a timed review repeats.
+    return uuid5(UUID(str(task['routine_id'])), f"{task['routine_revision']}:{name}:{source}:{fingerprint}")
+
+
+def results(db, task_id):
+    rows = db.execute("SELECT name,result FROM assistant_tool_calls WHERE task_id=%s AND state='completed' ORDER BY created,id", (task_id,)).fetchall()
+    result=[]
+    for row in rows:
+        value=row['result']
+        if row['name']=='lumen_notes_create' and isinstance(value,dict) and value.get('id'):
+            note=db.execute("SELECT id,title FROM documents WHERE id=%s AND NOT deleted AND ai_allowed",(value['id'],)).fetchone()
+            if note: result.append(dict(kind='note',id=str(note['id']),title=note['title'],created=value.get('created',False)))
+        if row['name']=='lumen_inbox_draft' and isinstance(value,dict) and value.get('id'):
+            draft=db.execute("SELECT id,subject FROM mail_drafts WHERE id=%s AND state='pending'",(value['id'],)).fetchone()
+            if draft: result.append(dict(kind='inbox_draft',id=str(draft['id']),title=draft['subject'],created=value.get('created',False)))
+    return list({(r['kind'],r['id']):r for r in result}.values())

@@ -1,6 +1,7 @@
 """Editable private drafts; explicit approval always binds the displayed revision."""
 
 from datetime import datetime, timedelta, timezone
+from contextlib import nullcontext
 import time
 from psycopg.errors import InsufficientPrivilege
 from email.utils import getaddresses
@@ -144,8 +145,8 @@ def source_headers(db, body, user):
     return {"source_id": str(body.source_id), "in_reply_to": msgid, "references": " ".join(refs + [msgid])}
 
 
-def save(body, user, update=False, *, calendar=None):
-    with connection(user["id"]) as db:
+def save(body, user, update=False, *, calendar=None, transaction=None):
+    with (nullcontext(transaction) if transaction is not None else connection(user["id"])) as db:
         task_lock(db, user)
         account = owned(db, body.account_id, user)
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("mail:" + str(user["id"]),))

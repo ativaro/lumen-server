@@ -687,6 +687,7 @@ function App() {
             else if(origin.kind==='service_call'){go('settings');}
             else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
+            else if(origin.kind==='inbox_draft'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
               setJump({id:origin.id,kind:origin.kind,...(origin.kind==='project'&&origin.item_id?{task:origin.item_id}:{})});

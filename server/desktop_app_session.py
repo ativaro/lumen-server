@@ -321,6 +321,12 @@ def authorize(request, user):
         ("POST", "/api/projects/{project_id}/items"),
         ("PUT", "/api/projects/{project_id}/items/{identity}"),
         ("PATCH", "/api/projects/{project_id}/items/{identity}/archive"),
+        ("GET", "/api/projects/{project_id}/watch"),
+        ("GET", "/api/projects/{project_id}/watch/proposals/{identity}"),
+        ("GET", "/api/projects/{project_id}/suggestions"),
+        ("PUT", "/api/projects/{project_id}/watch"),
+        ("POST", "/api/projects/{project_id}/suggestions/{identity}"),
+        ("POST", "/api/projects/{project_id}/suggestions/{identity}/task"),
     }:
         return  # Each writer/reader holds its actual transaction and source rights.
     if app != "notes":

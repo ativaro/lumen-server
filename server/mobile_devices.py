@@ -55,6 +55,7 @@ TOOL_AREAS = {
     "lumen_tasks_list": ("tasks",),
     "lumen_notes_search": ("notes",),
     "lumen_notes_read": ("notes",),
+    "lumen_notes_create": ("notes",),
     "lumen_notes_propose_edit": ("notes",),
     "lumen_notes_propose_connections": ("notes",),
     "lumen_memory_list": ("memory",),

@@ -58,3 +58,11 @@ For a personal goal without a project, use `lumen_observations_list` and
 `lumen_observation_read`, then `lumen_observation_propose`. Do not create a fake
 project. Use real selected notes/files or explicit Inbox folders, calendar windows
 and Inbox task IDs. The returned review link opens the same Today configuration.
+
+Preparation permissions are separate from observing. Propose `note_collection`
+or `mail_drafts` only when the user requests that continuing work; otherwise leave
+them disabled. Preserve existing permissions during unrelated edits. The review
+screen shows their exact scope. A running observation may use its granted normal
+tools to save a note or prepare a reply, but never to send mail or alter originals.
+Respect explicit feedback and existing preparations; do not infer preferences
+from silence or create the same output again on a time-only check.

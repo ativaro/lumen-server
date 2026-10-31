@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from psycopg.types.json import Jsonb
 import procrastinate
 from fastapi import HTTPException
 from .db import connection, migrate
@@ -243,9 +244,17 @@ def execute(task_id, generation=1):
 
             with connection(task["actor_id"]) as db:
                 context, watch_sources = validate_watch(db, task, content=True)
-            context += '\nObservation time: ' + datetime.now(timezone.utc).isoformat()
-            if task.get('watch_review_at'):
-                context += '\nScheduled review became due: ' + task['watch_review_at'].isoformat()
+            observed = json.loads(context)
+            with connection(task['actor_id']) as db:
+                observed['previous_feedback'] = db.execute('SELECT key,feedback,active,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY updated DESC LIMIT 100', (task['routine_id'],)).fetchall()
+                task['_watch_feedback'] = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key', (task['routine_id'],)).fetchall()
+                prior = db.execute("SELECT id FROM tasks WHERE routine_id=%s AND routine_revision=%s AND state='completed' AND watch_snapshot=%s ORDER BY created DESC LIMIT 1", (task['routine_id'],task['routine_revision'],Jsonb(task['watch_snapshot']))).fetchone()
+                if prior:
+                    from .observation_tools import results
+                    observed['existing_preparations'] = results(db,prior['id'])
+            observed['observation_time'] = datetime.now(timezone.utc).isoformat()
+            observed['scheduled_review_at'] = task['watch_review_at'].isoformat() if task.get('watch_review_at') else None
+            context = json.dumps(observed, ensure_ascii=False, default=str)
         evaluation = None
         audio = None
         photo_result = None
@@ -324,7 +333,7 @@ def execute(task_id, generation=1):
         elif native:
             result = native_tools.run(task, context, check, progress)
         elif task.get("service_refs") or (
-            task.get("tools_enabled") and task["kind"] == "assistant" and not task.get("routine_id")
+            task.get("tools_enabled") and task["kind"] == "assistant" and (not task.get("routine_id") or task.get('watch_snapshot'))
         ):
             from .service_tasks import run
 
@@ -345,7 +354,7 @@ def execute(task_id, generation=1):
                         "Project rows are context, not citable sources. Return findings:[] if no valid finding remains.")
                     evaluation = parse(respond(retry, context, check, None), watch_sources)
                 # Source-derived suggestions are served through the live consent/version check.
-                result = "Projektprüfung abgeschlossen. Aktuelle Vorschläge stehen in Lumen Heute und im Projekt unter Mitdenken."
+                result = "Prüfung abgeschlossen. Aktuelle Ergebnisse stehen in Lumen Heute und beim beobachteten Thema."
             else:
                 from .findings import parse
 
@@ -435,7 +444,7 @@ def execute(task_id, generation=1):
             try:
                 from .mobile_devices import task_scope
                 scopes = task_scope(task)
-                if not project_scope and (scopes is None or 'memory' in scopes):
+                if not project_scope and not task.get('routine_id') and (scopes is None or 'memory' in scopes):
                     learn(task)
             except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
     except desktop_app_tasks.Denied:

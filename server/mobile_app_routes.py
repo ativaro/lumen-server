@@ -29,6 +29,12 @@ permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
        '/api/memory/review', '/api/memory/learning-status')
 permit('memory_sync', 'POST', '/api/memory/permissions')
 permit('tasks', 'GET PUT', '/api/persona')
+permit('tasks', 'GET', '/api/observations', '/api/observations/{identity}', '/api/observations/proposals/{identity}')
+permit('tasks', 'PUT', '/api/observations/{identity}')
+permit('projects', 'GET', '/api/projects/{project_id}/watch', '/api/projects/{project_id}/watch/proposals/{identity}', '/api/projects/{project_id}/suggestions')
+permit('projects', 'PUT', '/api/projects/{project_id}/watch')
+permit('projects', 'POST', '/api/projects/{project_id}/suggestions/{identity}', '/api/projects/{project_id}/suggestions/{identity}/task')
+permit('projects', 'GET', '/api/projects/{project_id}/watch/mcp/{identity}/tools', extra=('services',))
 permit('drive', 'GET', '/api/drive/documents/status', '/api/drive/documents/search', '/api/drive/documents/{identity}/content', '/api/files', '/api/file-folders', '/api/file-destinations', '/api/files-storage',
        '/api/drive/shares/{kind}/{identity}', '/api/drive/uploads/{key}')
 permit('drive', 'POST', '/api/file-folders',

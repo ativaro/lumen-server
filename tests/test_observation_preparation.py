@@ -1,0 +1,111 @@
+import json
+import pytest
+from server import assistant_tools, worker
+from server.db import connection
+from test_project_watch import setup_watch, due, output
+
+
+def prepared_watch(monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    client,user,project_id,project,note,routine=setup_watch()
+    response=client.put(f'/api/projects/{project_id}/watch',json=dict(revision=routine['revision'],project_revision=project['revision'],enabled=True,
+        source_ids=[note['id']],quiet_start=0,quiet_end=0,preparation=dict(note_collection='Vorbereitungen')))
+    response.raise_for_status()
+    return client,user,project_id,project,note,response.json()
+
+
+def test_observation_creates_real_note_with_bounded_permission(isolated_database,monkeypatch,tmp_path):
+    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
+    task=due(routine)[0]
+    decisions=iter([
+        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober. Zuerst Einbau absprechen.',collection='Vorbereitungen')),
+        dict(action='answer',text=output(note)),
+    ])
+    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(next(decisions)))
+    worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    notes=client.get('/api/documents?collection=Vorbereitungen').json()
+    assert len(notes)==1 and notes[0]['body'].startswith('Lieferung am 20.')
+    assert client.get('/api/documents/'+note['id']).json()['body']==note['body']
+    rows=client.get('/api/notifications/feed?view=proactive').json()['items']
+    assert rows[0]['prepared'][0]['id']==notes[0]['id']
+    assert rows[0]['prepared'][0]['kind']=='note'
+
+
+@pytest.mark.parametrize('change',['pause','revoke','wrong_destination'])
+def test_observation_cannot_write_after_authority_changes(isolated_database,monkeypatch,tmp_path,change):
+    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
+    task=due(routine)[0]
+    def respond(*args):
+        if change=='pause':
+            client.put(f'/api/projects/{project_id}/watch',json=dict(revision=routine['revision'],project_revision=project['revision'],enabled=False,source_ids=[note['id']])).raise_for_status()
+        if change=='revoke':
+            client.patch('/api/documents/'+note['id'],json={**note,'ai_allowed':False}).raise_for_status()
+        return json.dumps(dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Forbidden',body='Must not be stored',collection='Elsewhere' if change=='wrong_destination' else 'Vorbereitungen')))
+    monkeypatch.setattr(worker,'respond',respond)
+    worker.execute(task['id'])
+    assert client.get('/api/documents?collection=Vorbereitungen').json()==[]
+    assert client.get('/api/documents?collection=Elsewhere').json()==[]
+
+
+def test_observation_tool_catalogue_has_no_ungranted_writes(isolated_database,monkeypatch,tmp_path):
+    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
+    task=due(routine)[0]
+    names={tool['name'] for tool in assistant_tools.catalogue(task)}
+    assert names=={'lumen_notes_create'}
+
+
+def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monkeypatch,tmp_path):
+    from server.observation_tools import operation
+    from server.content import Document, personal_owner, store_document
+    from uuid import uuid4
+    client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
+    task=due(routine)[0]
+    operation_id=operation(task,'lumen_notes_create',uuid4())
+    value=Document(operation_id=operation_id,data_owner=personal_owner(user),title='Already saved',body='Before response was lost',collection='Vorbereitungen',ai_allowed=True)
+    with connection(user['id']) as db:store_document(value,user,transaction=db)
+    decisions=iter([
+        dict(action='tool',tool='lumen_notes_create',arguments=dict(title=value.title,body=value.body,collection=value.collection)),
+        dict(action='answer',text=output(note))])
+    monkeypatch.setattr(worker,'respond',lambda *a:json.dumps(next(decisions)))
+    worker.execute(task['id'])
+    assert len(client.get('/api/documents?collection=Vorbereitungen').json())==1
+    with connection(user['id']) as db:
+        receipt=db.execute('SELECT result FROM assistant_tool_calls WHERE task_id=%s',(task['id'],)).fetchone()
+        assert receipt['result']['created'] is False
+
+
+def test_mail_preparation_uses_selected_mail_and_never_sends(isolated_database,monkeypatch,tmp_path):
+    from test_project_watch_inbox import fixture
+    client,user,account,project,messages,calls,routine=fixture(monkeypatch,tmp_path)
+    root=client.get('/api/projects/'+project).json()['project']
+    routine=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
+        source_ids=routine['source_ids'],quiet_start=0,quiet_end=0,preparation={'mail_drafts':True})).json()
+    task=due(routine)[0]
+    reference=task['watch_snapshot']['external'][0]['entries'][0]['id']
+    choices=iter([dict(action='tool',tool='lumen_inbox_draft',arguments=dict(account_id=account['id'],source_id=reference,recipients=['test@example.test'],subject='Re: Frist',body='Danke, die Frist ist vorgemerkt.')),
+                  dict(action='answer',text=json.dumps(dict(summary='Antwort vorbereitet',findings=[])))])
+    monkeypatch.setattr(worker,'respond',lambda *a:json.dumps(next(choices)))
+    worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+    drafts=client.get('/api/inbox/drafts').json()
+    assert len(drafts)==1 and drafts[0]['state']=='pending'
+    rows=client.get('/api/notifications/feed?view=proactive').json()['items']
+    assert rows[0]['prepared'][0]['kind']=='inbox_draft'
+    assert rows[0]['prepared'][0]['id']==drafts[0]['id']
+
+
+def test_done_during_timed_review_stops_new_preparation(isolated_database,monkeypatch,tmp_path):
+    from datetime import datetime,timedelta,timezone
+    client,user,project,root,note,routine=prepared_watch(monkeypatch,tmp_path)
+    monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(dict(action='answer',text=output(note))))
+    worker.execute(due(routine)[0]['id'])
+    notice=client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    with connection() as db:db.execute('UPDATE routines SET next_review_at=%s WHERE id=%s',(datetime.now(timezone.utc)-timedelta(seconds=1),routine['id']))
+    def answer(*args):
+        response=client.post('/api/notifications/'+str(notice['id']),json=dict(revision=notice['state_revision'],resolved=True))
+        response.raise_for_status()
+        return json.dumps(dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Too late',body='Should not be saved',collection='Vorbereitungen')))
+    monkeypatch.setattr(worker,'respond',answer)
+    worker.execute(due(routine)[0]['id'])
+    assert client.get('/api/documents?collection=Vorbereitungen').json()==[]

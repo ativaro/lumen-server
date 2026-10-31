@@ -18,6 +18,7 @@ async page=>{
    }
    return send(items.find(item=>item.id===id));
   }
+  if(path==='/api/note-collections')return send([{name:'Vorbereitung',can_write:true}]);
   if(path==='/api/context/sources')return send({items:[file],next_offset:null});
   if(path==='/api/context/capability')return send(file);
   if(path==='/api/inbox/accounts'||path==='/api/calendar/local')return send([]);
@@ -33,11 +34,14 @@ async page=>{
  await page.getByRole('button',{name:'Quelle auswählen',exact:true}).click();
  await page.getByText('Aufgaben einbeziehen',{exact:true}).click();
  await page.getByRole('checkbox',{name:'Unterlagen liefern',exact:true}).check();
+ await page.getByRole('checkbox',{name:'Vorbereitungen in meinen Notes speichern',exact:true}).check();
+ await page.getByRole('combobox',{name:'Zielsammlung',exact:true}).selectOption('Vorbereitung');
  await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
  assert(writes.length===0,'Review does not activate');
  await page.getByRole('button',{name:'Für mich mitdenken',exact:true}).click();
  await page.getByRole('heading',{name:'Behalte meine Liefertermine im Blick.',exact:true}).waitFor();
  assert(writes.length===1&&writes[0].enabled&&writes[0].source_ids.length===2,'New personal goal uses real selected sources');
+ assert(writes[0].preparation.note_collection==='Vorbereitung','Selected preparation grant persisted');
  assert(!('project_id' in writes[0]),'No synthetic project');
  await page.getByRole('button',{name:'Anpassen',exact:true}).click();
  await page.getByRole('button',{name:'Pausieren',exact:true}).click();

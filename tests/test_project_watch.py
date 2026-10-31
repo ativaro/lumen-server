@@ -103,6 +103,25 @@ def test_watch_notification_hides_revoked_sources_on_every_read(isolated_databas
     assert client.post(f'/api/notifications/{identity}', json={'revision': row['state_revision'], 'resolved': False}).status_code == 409
 
 
+def test_today_feedback_reaches_next_observation_and_project(isolated_database,monkeypatch,tmp_path):
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    client,user,project,_,note,routine=setup_watch()
+    monkeypatch.setattr('server.worker.respond',lambda *args:output(note))
+    execute(due(routine)[0]['id'])
+    notice=client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    response=client.post('/api/notifications/'+str(notice['id']),json=dict(revision=notice['state_revision'],resolved=True))
+    response.raise_for_status()
+    assert client.get(f'/api/projects/{project}/suggestions').json()[0]['feedback']=='done'
+    client.patch('/api/documents/'+note['id'],json={**note,'body':'Die Lieferung verschiebt sich.'}).raise_for_status()
+    seen=[]
+    def respond(task,context,check,progress):
+        state=json.loads(context)['previous_feedback'];seen.extend(state)
+        return json.dumps(dict(summary='Keine erneute Vorbereitung nötig.',findings=[]))
+    monkeypatch.setattr('server.worker.respond',respond)
+    execute(due(routine)[0]['id'])
+    assert seen[0]['feedback']=='done'
+
+
 def test_model_prepares_watch_for_review_without_activating_it(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')

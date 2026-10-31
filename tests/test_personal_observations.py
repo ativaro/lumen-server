@@ -9,6 +9,23 @@ from test_inbox_tasks import inbox_target, create
 from test_project_watch import due
 
 
+def test_mobile_observation_routes_keep_source_scopes(isolated_database):
+    from test_mobile_scopes import paired_mobile
+    owner,user,mobile,device=paired_mobile()
+    note=owner.post('/api/documents',json=dict(title='Source',body='Private selected text',ai_allowed=True)).json()
+    goal_id=str(uuid4())
+    body=dict(revision=0,enabled=True,title='My goal',prompt='Notice relevant changes',source_ids=[note['id']],preparation={'note_collection':''})
+    saved=mobile.put('/api/observations/'+goal_id,json=body)
+    assert saved.status_code==200,saved.text
+    assert mobile.get('/api/observations').json()['items'][0]['id']==goal_id
+    access='/api/devices/'+device+'/data-access'
+    current=owner.get(access).json()
+    owner.put(access,json={'areas':['tasks'],'revision':current['revision']}).raise_for_status()
+    assert mobile.put('/api/observations/'+goal_id,json={**body,'revision':saved.json()['revision']}).status_code==403
+    paused=mobile.put('/api/observations/'+goal_id,json={**body,'enabled':False,'revision':saved.json()['revision']})
+    assert paused.status_code==200 and paused.json()['enabled'] is False
+
+
 def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, monkeypatch):
     client, user = account()
     text = 'Die zugesagten Unterlagen fehlen weiterhin.'
