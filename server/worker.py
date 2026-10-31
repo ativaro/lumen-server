@@ -249,10 +249,10 @@ def execute(task_id, generation=1):
                 history = db.execute('SELECT key,feedback,active,snoozed_until,title,detail,next_step,evidence FROM routine_findings WHERE routine_id=%s ORDER BY updated DESC LIMIT 100', (task['routine_id'],)).fetchall()
                 available = {(source['kind'], str(source['id'])) for source in watch_sources}
                 observed['previous_feedback'] = []
-                for item in history:
+                for index,item in enumerate(history):
                     previous = {key:item[key] for key in ('key','feedback','active','snoozed_until')}
-                    if item['evidence'] and all((ref['kind'],str(ref['id'])) in available for ref in item['evidence']):
-                        previous.update({key:item[key] for key in ('title','detail','next_step','evidence')})
+                    if index < 5 and item['evidence'] and all((ref['kind'],str(ref['id'])) in available for ref in item['evidence']):
+                        previous.update({key:item[key] for key in ('title','detail','next_step')})
                     observed['previous_feedback'].append(previous)
                 task['_watch_feedback'] = db.execute('SELECT key,feedback,snoozed_until FROM routine_findings WHERE routine_id=%s ORDER BY key', (task['routine_id'],)).fetchall()
                 prior = db.execute("""SELECT t.id,t.watch_snapshot FROM tasks t WHERE t.routine_id=%s

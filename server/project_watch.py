@@ -599,7 +599,7 @@ def instruction(*, preparing=False):
         "keep that key across rephrasing and new revisions. Include only actionable, currently relevant findings; "
         "return findings:[] when nothing needs attention. Do not repeat completed work. "
         "previous_feedback contains the user's explicit decisions. Respect done/dismissed and future snoozed_until; "
-        "Its earlier titles, decisions and evidence describe historical work, not current source facts. "
+        "Its earlier titles and decisions describe historical work, not current source facts. "
         "Correlate the same matter across selected sources into one finding and preserve its existing key when still supported. "
         "existing_preparations identifies work already saved; existing_preparations_current tells whether its sources are unchanged. "
         "Do not duplicate useful preparation just because another source reports the same matter. "
