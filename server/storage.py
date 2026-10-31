@@ -141,7 +141,7 @@ class RawObjects:
             raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
         return client(self.config)
 
-    def open(self, key):
+    def open(self, key, *, max_bytes=None):
         with storage_errors():
             name = self.key(key)
             if self.row["kind"] == "s3":
@@ -150,6 +150,16 @@ class RawObjects:
 
                 client = self.s3()
                 try:
+                    if max_bytes is not None:
+                        result = client.get_object(Bucket=self.config['bucket'], Key=name)
+                        with result['Body'] as body:
+                            if result['ContentLength'] > max_bytes:
+                                raise HTTPException(413, 'Speicherobjekt überschreitet die Lesegrenze.')
+                            data = body.read(max_bytes + 1)
+                            if len(data) != result['ContentLength']:
+                                raise HTTPException(409, 'Speicherobjekt ist unvollständig.')
+                        client.close()
+                        return io.BytesIO(data)
                     return S3Stream(client, self.config["bucket"], name)
                 except ClientError as error:
                     client.close()
@@ -169,6 +179,9 @@ class RawObjects:
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     os.close(fd)
                     raise HTTPException(404, "Datei nicht erreichbar.")
+                if max_bytes is not None and os.fstat(fd).st_size > max_bytes:
+                    os.close(fd)
+                    raise HTTPException(413, 'Speicherobjekt überschreitet die Lesegrenze.')
                 return os.fdopen(fd, "rb")
 
     def put(self, key, source):
@@ -305,8 +318,8 @@ class Objects(RawObjects):
         self._headers = dict.fromkeys(keys)
         self._headers.update((item['key'], item['header']) for item in items)
 
-    def open(self, key):
-        from .storage_crypto import ObjectStream
+    def open(self, key, *, max_bytes=None):
+        from .storage_crypto import ObjectStream, encoded_size
 
         missing = object()
         header = getattr(self, '_headers', {}).pop(key, missing)
@@ -316,7 +329,8 @@ class Objects(RawObjects):
                     "SELECT header FROM storage_objects WHERE target_id=%s AND key=%s", (self.row["id"], key)
                 ).fetchone()
             header = item['header'] if item else None
-        raw = RawObjects.open(self, key)
+        limit = encoded_size(max_bytes) if header is not None and max_bytes is not None else max_bytes
+        raw = RawObjects.open(self, key) if limit is None else RawObjects.open(self, key, max_bytes=limit)
         try:
             if header is not None:
                 return ObjectStream(raw, bytes(header), self.context(key))

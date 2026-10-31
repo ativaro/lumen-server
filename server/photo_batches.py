@@ -61,7 +61,7 @@ def snapshot(ids, user):
 def read(row, store):
     if row['size']>MAX_BYTES or row['mime'] not in ('image/jpeg','image/png','image/webp','image/gif'):
         raise HTTPException(413, 'Diese Vorschau benötigt einen einzelnen Abruf.')
-    with store.open(row['storage_key'] or str(row['id'])) as stream:
+    with store.open(row['storage_key'] or str(row['id']), max_bytes=MAX_BYTES) as stream:
         data=stream.read(MAX_BYTES+1)
     if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['sha256']:
         raise HTTPException(409, 'Die Vorschau wurde während des Lesens geändert.')
