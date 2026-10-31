@@ -314,3 +314,7 @@
 .li-task-automation-start{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:24px 0;margin:24px 0;border-block:1px solid var(--line)}.li-task-automation-start h3{display:flex;gap:8px;align-items:center;font-size:15px;margin:0 0 8px}.li-task-automation-start p{margin:0;font-size:12px}.li-task-automation-start>button{flex-shrink:0}@media(max-width:600px){.li-task-automation-start{align-items:flex-start;flex-direction:column}}
 
 .li-rule-templates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:16px;margin:24px 0}.li-rule-templates>button{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:8px;padding:20px;border:1px solid var(--line);border-radius:var(--radius)}.li-rule-templates span{color:var(--muted);font-size:14px;line-height:1.5}
+
+.li-task-presets{margin:16px 0}.li-task-row{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}.li-task-row>input{flex:none;margin-left:12px;width:18px;height:18px}.li-task-row>.inbox-message{flex:1;min-width:0}.li-task-row.active{background:var(--hover)}.li-task-row strong{overflow-wrap:anywhere}.inbox-toolbar input[type=search]{min-width:160px;flex:1}
+
+.inbox-app .li-personal-tasks .inbox-columns{margin-top:24px}

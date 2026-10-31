@@ -242,7 +242,7 @@ def capabilities(user=Depends(current_user)):
 
 
 @router.get('/content/catalog')
-def content_catalog(kind: Literal['projects','tasks','conversations','sources'], project_id: UUID | None = None,
+def content_catalog(kind: Literal['projects','tasks','inbox_tasks','conversations','sources'], project_id: UUID | None = None,
                     offset: int = Query(0,ge=0,le=5000), user=Depends(current_user)):
     from .code_app_access import request
     from .code_content import catalog

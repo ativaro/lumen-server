@@ -114,3 +114,11 @@ Dubletten, erfinde keine Frist und behalte eine bekannte Mailreferenz als
 Handlungsbedarf soll keine Benachrichtigungsflut erzeugen. Termine werden mit
 relevanten, tatsächlich gelesenen Mails, Kontakten, Notizen und Projektquellen
 vorbereitet; fehlende Informationen bleiben erkennbar.
+
+For personal task support, call `lumen_inbox_rule_templates(area="tasks")`.
+The task_day and task_due templates select live Inbox metadata on every scheduled
+run. Read a relevant body with `lumen_inbox_read(area="tasks",resource=<id>)`.
+Completed tasks disappear from the live selection. With no matching tasks, the
+plan stops before calling the model or notifying. Save the reviewed plan through
+`lumen_inbox_rule_prepare`; it stays paused until its ordinary test and activation.
+Use `/?app=inbox&inbox_task=<id>` to link directly to a task.

@@ -25,7 +25,7 @@ def configured(plan):
     value=source_shape(config(plan['nodes'][0]))
     if 'blocks' in value:
         for block in value['blocks']:
-            if block['kind']=='text' and not block['text'].strip() or block['kind']=='sources' and not block.get('refs') or block['kind']=='conversations' and not block.get('ids') or block['kind']=='tasks' and block['scope']=='selected' and not block.get('ids'):
+            if block['kind']=='text' and not block['text'].strip() or block['kind']=='sources' and not block.get('refs') or block['kind']=='conversations' and not block.get('ids') or block['kind'] in ('tasks','inbox_tasks') and block['scope']=='selected' and not block.get('ids'):
                 raise ValueError('Bitte den Inhalt jedes Bausteins auswählen.')
     if value['kind']=='file' and not value.get('ref'):raise ValueError('Bitte eine Quelle auswählen.')
     if value.get('trigger',{}).get('kind')=='folder' and not value['trigger']['folder_id']:raise ValueError('Bitte einen Drive-Ordner auswählen.')

@@ -1,0 +1,4 @@
+<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Aufgaben · synthetische Prüfung</title><body><div id="root"></div><output id="fixture-log" hidden></output><script type="module">
+const p=new URLSearchParams(location.search);
+if(p.has('frame')){const f=document.createElement('iframe');p.delete('frame');f.src=location.pathname+'?'+p;f.style.cssText='border:0;width:'+p.get('width')+'px;height:1100px;max-width:100%';f.title='Prüfgröße';document.getElementById('root').append(f);}else await import('/tests/inbox-tasks.tsx');
+</script></body></html>

@@ -144,6 +144,7 @@ window.fetch=async(url,options={})=>{
   if(method==='DELETE'||path.endsWith('/restore'))Object.assign(row,{trashed:method==='DELETE',revision:row.revision+1});else Object.assign(row,body,{revision:row.revision+1});return response(row);
  }
  if(path==='/api/inbox/rules')return response({items:[],next:null});
+ if(path==='/api/inbox/task-templates')return nativeFetch('/tests/.task-templates.json').then(r=>r.json()).then(v=>response(new URL(url,location.origin).searchParams.get('identity')?v.plans[new URL(url,location.origin).searchParams.get('identity')]:v.catalog));
  if(path==='/api/inbox/tasks')return response({items:todos.map(({body,...row})=>row),next:null});
  if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/content$/))return response({body:todos.find(t=>path.includes(t.id)).body});
  if(path.match(/^\/api\/inbox\/tasks\/[^/]+\/automation$/)){const entry={id:body.id,revision:1,title:body.name,description:'Aus der Aufgabe',kind:'automation',definition:{flow:JSON.stringify(body.plan)},manual_blocks:true,archived:false,favorite:false,project_id:null};automations.set(entry.id,entry);return response(entry);}

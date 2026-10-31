@@ -147,10 +147,18 @@ def create_inbox_task(body: InboxTaskCreate, user=Depends(current_user)):
 
 
 @router.get('/tasks')
-def inbox_tasks(trash:bool=False,offset:int=Query(0,ge=0,le=500),user=Depends(current_user)):
+def inbox_tasks(trash:bool=False,offset:int=Query(0,ge=0,le=500),user=Depends(current_user),
+                status:Literal['all','open','due','done']='all',search:str=Query('',max_length=200),on:date|None=None):
+    search=search if isinstance(search,str) else ''
+    today=on or date.today()
     with connection(user['id']) as db:
         task_lock(db,user)
-        rows=db.execute('SELECT * FROM inbox_tasks WHERE trashed=%s ORDER BY created DESC,id LIMIT 101 OFFSET %s',(trash,offset)).fetchall()
+        rows=db.execute('''SELECT * FROM inbox_tasks WHERE trashed=%s
+            AND (%s='all' OR (%s='done' AND done) OR (%s='open' AND NOT done)
+                 OR (%s='due' AND NOT done AND due<=%s))
+            AND (%s='' OR title ILIKE %s ESCAPE '\\')
+            ORDER BY done,due NULLS LAST,created DESC,id LIMIT 101 OFFSET %s''',
+            (trash,status,status,status,status,today,search,'%'+search.replace('\\','\\\\').replace('%','\\%').replace('_','\\_')+'%',offset)).fetchall()
         return dict(items=[task_metadata(r) for r in rows[:100]],next=offset+100 if len(rows)>100 else None)
 
 

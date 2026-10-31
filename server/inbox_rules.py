@@ -105,6 +105,7 @@ class TaskAutomation(BaseModel):
     revision: int = Field(ge=1)
     name: str = Field(min_length=1, max_length=160)
     plan: dict
+    policy: Literal['','read','inbox_tasks'] = ''
 
     @model_validator(mode='after')
     def checked(self):
@@ -130,7 +131,7 @@ def task_automation(identity: UUID, body: TaskAutomation, user=Depends(current_u
         principal = code_actor(db, user)
         return create_entry(Entry(kind='automation', title=body.name,
             description=f"Erstellt aus Inbox-Aufgabe „{task['title']}“ (Fassung {task['revision']}).",
-            definition={'flow': json.dumps(body.plan)}), principal, body.id)
+            definition={'flow': json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}), principal, body.id)
 
 
 @router.get('/rule-templates')
@@ -138,3 +139,18 @@ def templates(identity:str='',mode:Literal['suggest','tasks']='suggest',user=Dep
     from .inbox_automation_templates import CATALOG,template
     with connection(user['id']) as db:code_actor(db,user)
     return template(identity,mode) if identity else CATALOG
+
+
+@router.get('/task-templates')
+def task_templates(identity:str='',user=Depends(current_user)):
+    from .inbox_automation_templates import TASK_CATALOG,template
+    with connection(user['id']) as db:code_actor(db,user)
+    if identity and identity not in {v['id'] for v in TASK_CATALOG}:raise HTTPException(422,'Aufgabenvorlage auswählen.')
+    return template(identity) if identity else TASK_CATALOG
+
+
+@router.post('/task-automations')
+def task_plan(body:TaskAutomation,user=Depends(current_user)):
+    with connection(user['id']) as db:
+        principal=code_actor(db,user)
+        return create_entry(Entry(kind='automation',title=body.name,definition={'flow':json.dumps(body.plan),**({'assistant_policy':body.policy} if body.policy else {})}),principal,body.id)

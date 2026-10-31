@@ -1060,8 +1060,12 @@ def lumen_inbox_organize(task, user, call_id, message_id: UUID, changes: Organiz
 
 @tool("inbox", private=True, writes=True)
 def lumen_inbox_rule_prepare(task, user, call_id, name: Title, plan: dict, policy:Literal['','read','inbox_tasks']=''):
-    """Create a PAUSED mail- or calendar-triggered Code automation, visible as the same rule in Inbox. policy read limits model tools to reading Lumen content; inbox_tasks additionally permits personal Inbox task creation. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
-    from .inbox_rules import create, Rule
+    """Create a PAUSED Inbox Code automation (mail, calendar or scheduled personal tasks), visible as the same rule in Inbox. policy read limits model tools to reading Lumen content; inbox_tasks additionally permits personal Inbox task creation. Discover current Code capabilities, mail account, opaque folder IDs and a real mail sample first. Supply a complete v3 plan; no guessed IDs. Never activates or sends mail. Test and activation use the normal Code tools."""
+    from .inbox_rules import create,Rule,task_plan,TaskAutomation
+    from .code_blocks import parse
+    source=json.loads(parse(plan)['nodes'][0]['config'])
+    if any(b.get('kind')=='inbox_tasks' for b in source.get('blocks',[])):
+        return task_plan(TaskAutomation(id=call_id,revision=1,name=name,plan=plan,policy=policy),user)
     return create(Rule(id=call_id,name=name,plan=plan,policy=policy),user)
 
 
@@ -1672,10 +1676,10 @@ def lumen_inbox_task_create(task,user,call_id,title:Annotated[str,Field(min_leng
 
 
 @tool('inbox',private=True)
-def lumen_inbox_rule_templates(task,user,call_id,identity:str='',mode:Literal['suggest','tasks']='suggest'):
-    """Discover editable Mail-to-task and meeting-preparation plans with explicit read/tasks policies. An optional identity returns a v3 plan without personal bindings; select actual sources with Code event tools before saving. Does not create, activate or execute anything."""
-    from .inbox_rules import templates
-    return templates(identity,mode,user)
+def lumen_inbox_rule_templates(task,user,call_id,identity:str='',mode:Literal['suggest','tasks']='suggest',area:Literal['rules','tasks']='rules'):
+    """Discover editable Mail-to-task, meeting-preparation and personal-task plans (area=tasks) with explicit read/tasks policies. An optional identity returns a v3 plan without personal bindings; select actual sources with Code event tools before saving. Does not create, activate or execute anything."""
+    from .inbox_rules import templates,task_templates
+    return task_templates(identity,user) if area=='tasks' else templates(identity,mode,user)
 
 
 @tool('inbox',private=True)

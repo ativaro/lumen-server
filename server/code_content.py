@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from .context import read, ensure_audience
 from .project_collections import project, grant
 
-KINDS = {'tasks', 'conversations', 'sources', 'changes', 'text'}
+KINDS = {'inbox_tasks', 'tasks', 'conversations', 'sources', 'changes', 'text'}
 
 
 def validate(blocks):
@@ -29,7 +29,8 @@ def validate(blocks):
         if block.get('project_id') is not None:
             if not isinstance(block['project_id'], str):raise ValueError('Ungültiges Quellprojekt.')
             UUID(block['project_id'])
-        scopes = {'tasks': {'open', 'due', 'selected'}, 'conversations': {'new', 'all'}, 'sources': {'selected'}, 'changes': {'new'}}
+        if kind == 'inbox_tasks' and block.get('project_id') is not None:raise ValueError('Persönliche Inbox-Aufgaben haben kein Quellprojekt.')
+        scopes = {'inbox_tasks': {'open', 'due', 'selected'}, 'tasks': {'open', 'due', 'selected'}, 'conversations': {'new', 'all'}, 'sources': {'selected'}, 'changes': {'new'}}
         if block.get('scope') not in scopes[kind]:raise ValueError('Einen verfügbaren Inhaltsumfang wählen.')
         ids = block.get('ids', [])
         if not isinstance(ids, list) or len(ids) > 20 or any(not isinstance(x, str) for x in ids):raise ValueError('Höchstens zwanzig konkrete Inhalte auswählen.')
@@ -73,7 +74,14 @@ def tasks(db, user, project_id=None):
         ORDER BY i.updated DESC,i.id LIMIT 1001""", (project_id, project_id, project_id, user['id'])).fetchall()
 
 
+def inbox_tasks(db,user):
+    from .inbox import task_lock
+    task_lock(db,user)
+    return db.execute("SELECT id,title,due,revision,updated,CASE WHEN done THEN 'completed' ELSE 'open' END AS state FROM inbox_tasks WHERE state='ready' AND NOT trashed ORDER BY due NULLS LAST,created,id LIMIT 501").fetchall()
+
+
 def catalog(db, user, kind, project_id=None, offset=0):
+    if kind=='inbox_tasks' and project_id:raise HTTPException(422,'Persönliche Aufgaben haben kein Quellprojekt.')
     if kind == 'projects':
         grant(user,'project_task')
         rows=db.execute('SELECT id,title,revision FROM project_collections WHERE NOT archived ORDER BY updated DESC,id LIMIT 51 OFFSET %s',(offset,)).fetchall()
@@ -81,6 +89,9 @@ def catalog(db, user, kind, project_id=None, offset=0):
     if project_id:
         grant(user, 'project_task')
         if project(db, UUID(str(project_id)))['archived']:raise HTTPException(409, 'Das Quellprojekt ist archiviert.')
+    if kind == 'inbox_tasks':
+        rows = inbox_tasks(db,user)
+        return dict(items=rows[offset:offset+50],next_offset=offset+50 if len(rows)>offset+50 else None)
     if kind == 'tasks':
         rows = tasks(db, user, project_id)
         return dict(items=rows[offset:offset+50], next_offset=offset+50 if len(rows)>offset+50 else None)
@@ -184,6 +195,17 @@ def resolve(db, blocks, user, *, since=None, until=None, metadata_only=False, de
         if kind=='text':
             items=[dict(kind='text',text=block['text'])]
             if not metadata_only:texts.append(block['text'])
+        if kind=='inbox_tasks':
+            rows=inbox_tasks(db,user)
+            if len(rows)>500:raise HTTPException(413,'Höchstens 500 persönliche Aufgaben auswählen.')
+            selected=set(block.get('ids',[]))
+            if block['scope']=='selected' and not selected <= {str(r['id']) for r in rows}:raise HTTPException(403,'Eine ausgewählte Inbox-Aufgabe ist nicht mehr verfügbar.')
+            today=until.astimezone(ZoneInfo(zone)).date()
+            chosen=[r for r in rows if r['state']!='completed' and (block['scope']=='open' or block['scope']=='selected' and str(r['id']) in selected or block['scope']=='due' and r['due'] is not None and r['due']<=today+timedelta(days=7))]
+            for row in chosen:
+                item=dict(kind='inbox_task',id=str(row['id']),title=row['title'],revision=row['revision'],state=row['state'],updated=row['updated'].isoformat(),due=str(row['due']) if row['due'] else None)
+                items.append(item)
+                if not metadata_only:texts.append(json.dumps(item,ensure_ascii=False))
         if kind in ('tasks','changes'):
             rows=tasks(db,user,pid)
             if len(rows)>1000:raise HTTPException(413,'Zu viele Aufgaben. Bitte ein Projekt oder einzelne Aufgaben auswählen.')
@@ -224,7 +246,7 @@ def resolve(db, blocks, user, *, since=None, until=None, metadata_only=False, de
             for ref in selected:
                 item=add_ref(ref,pid,kind=='changes')
                 if item:items.append(item)
-        if len(items)>50:raise HTTPException(413,'Mehr als fünfzig Inhalte in einem Baustein. Bitte die Auswahl eingrenzen.')
+        if len(items)>(500 if kind=='inbox_tasks' else 50):raise HTTPException(413,'Mehr als fünfzig Inhalte in einem Baustein. Bitte die Auswahl eingrenzen.')
         for identity in sorted({x['project_id'] for x in items if x.get('project_id')} - projects.keys()):
             current=project(db,UUID(identity))
             projects[identity]=dict(title=current['title'],revision=current['revision'])
@@ -250,6 +272,13 @@ def authorize_snapshot(db, contents, user):
         if REVISION in user:db.execute('SELECT lumen_lock_code_area(%s,%s)',(user['device_id'],'projects'))
         project(db,UUID(identity))
     for group in contents['groups']:
+        if group['kind']=='inbox_tasks':
+            from .inbox import task_lock
+            task_lock(db,user)
+            ids={UUID(row['id']) for row in group['items']}
+            available={r['id'] for r in db.execute("SELECT id FROM inbox_tasks WHERE id=ANY(%s::uuid[]) AND state='ready' AND NOT trashed AND NOT done",(list(ids),)).fetchall()}
+            if available!=ids:raise HTTPException(409,'Eine verwendete Aufgabe ist erledigt oder nicht mehr verfügbar.')
+            continue
         pid=group.get('project_id')
         for item in group['items']:
             kind=item['kind']

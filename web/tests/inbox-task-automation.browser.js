@@ -31,12 +31,12 @@ async tab=>{
  const log=await page.evaluate(()=>JSON.parse(document.getElementById('fixture-log').textContent));
  const saved=log.find(row=>row.path.endsWith('/automation')&&row.method==='POST');
  assert(JSON.parse(saved.body.plan.nodes[0].config).trigger.clock.kind==='daily','Daily automatic trigger saved');
- assert(saved.body.plan.nodes[0].config.includes('Prüfe die offenen Punkte.'),'Task text included in saved source');
+ assert(JSON.parse(saved.body.plan.nodes[0].config).blocks[0].kind==='inbox_tasks','Task source stays live');
  assert(!log.some(row=>row.path.includes('/block-runs')&&row.method==='POST'),'Save does not execute');
  assert(!log.some(row=>row.path.includes('/inbox/tasks/')&&row.method==='PATCH'),'Task untouched');
  await tab.goto('http://127.0.0.1:18670/tests/inbox-chat.html?scenario=tasks&task-automation=1&long-task=1');
  await button('Aufgaben').click();await button('Unterlagen für Freitag vorbereiten Offen · 2026-11-06').click();await button('Automatisieren').click();
- await page.getByRole('alert').filter({hasText:'Deine Aufgabe bleibt vollständig erhalten.'}).waitFor({state:'visible'});
- assert((await page.getByRole('alert').innerText()).includes('Kürze den Text'),'Long source is explicit, never silently truncated');
+ await page.getByRole('heading',{name:'Aufgabe automatisieren',exact:true}).waitFor({state:'visible'});
+ assert(!(await page.getByRole('alert').count()),'Long task uses its live reference without copying or truncating');
  return {automatic_trigger_required:true,long_source_guard:true,creation:true,review:true,same_code_entry:true,task_unchanged:true,link};
 }
