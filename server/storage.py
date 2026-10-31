@@ -4,6 +4,7 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,8 +16,6 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
-import boto3
-from botocore.config import Config
 from psycopg import sql
 from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
 from psycopg.pq import TransactionStatus
@@ -27,6 +26,21 @@ from .db import connection
 from .engine import cipher
 
 router = APIRouter(prefix="/api/storage")
+
+
+def prepare_clients():
+    """Pay SDK/model initialization before readiness, without reading user objects."""
+    with connection() as db:
+        rows = db.execute("SELECT DISTINCT t.id FROM storage_targets t JOIN storage_classes c ON c.target_id=t.id WHERE t.kind='s3'").fetchall()
+    for row in rows:
+        try:
+            destination = target(row['id'])
+            if destination['config'].get('endpoint') in origins():
+                with closing(RawObjects(destination).s3()):
+                    pass
+        except Exception:
+            # Preparation must not turn a broken optional destination into a server outage.
+            logging.getLogger(__name__).warning('S3 client preparation unavailable; access will validate again.')
 
 
 def roots():
@@ -121,6 +135,9 @@ class RawObjects:
         return key if self.row["kind"] == "local" else hashlib.sha256(key.encode()).hexdigest()
 
     def s3(self):
+        import boto3
+        from botocore.config import Config
+
         if self.config["endpoint"] not in origins():
             raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
         return boto3.client(

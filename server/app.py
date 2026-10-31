@@ -12,7 +12,7 @@ from .knowledge_permissions import router as knowledge_permissions_router, bridg
 from .skill_catalog import router as skill_catalog_router
 from .db import migrate
 from .note_collections_sync import router as note_collections_router
-from .storage import router as storage_router
+from .storage import router as storage_router, prepare_clients as prepare_storage_clients
 from .storage_assistant import router as storage_assistant_router
 from .vault_storage import router as vault_storage_router
 from .code_targets_api import router as code_targets_router
@@ -138,6 +138,7 @@ from .note_versions import router as note_versions_router
 @asynccontextmanager
 async def lifespan(app):
     migrate()
+    await asyncio.to_thread(prepare_storage_clients)
     from .code_runtime_auth import prepare
     prepare()
     from .drive_uploads import reconcile
