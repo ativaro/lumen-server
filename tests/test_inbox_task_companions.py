@@ -53,6 +53,9 @@ def test_due_and_search_are_server_filters(inbox_target):
     assert [r['id'] for r in client.get('/api/inbox/tasks',params={'status':'due','on':str(today)}).json()['items']]==[due['id']]
     assert [r['id'] for r in client.get('/api/inbox/tasks',params={'search':'%'}).json()['items']]==[due['id']]
     assert [r['id'] for r in client.get('/api/inbox/tasks?status=done').json()['items']]==[done['id']]
+    from server.assistant_tools import lumen_inbox_tasks
+    page=lumen_inbox_tasks(None,user,uuid4(),status='upcoming',on=today)
+    assert [str(r['id']) for r in page['items']]==[due['id']]
     with connection(user['id']) as db:
         result=resolve(db,[dict(kind='inbox_tasks',scope='due')],user)
         assert [r['id'] for r in result['groups'][0]['items']]==[due['id']]
