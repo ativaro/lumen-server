@@ -31,7 +31,7 @@ export function PageTitle({
     <div className="page-title">
       <div>
         <span className="eyebrow">{eyebrow}</span>
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
       </div>
       {children && <div className="page-actions">{children}</div>}
     </div>

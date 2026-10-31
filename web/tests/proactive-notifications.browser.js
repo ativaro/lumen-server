@@ -63,6 +63,10 @@ async page => {
   const title=main.getByRole('heading',{name:'Allgemein',exact:true});
   assert(await title.evaluate(e=>e===document.activeElement),'Selecting a setting moves focus to its heading');
   assert(!await page.locator('.settings-sidebar').isVisible(),'Selecting a setting closes mobile navigation');
+  await page.locator('.settings-mobile-navigation').click();
+  await main.getByRole('button',{name:'Geräte',exact:true}).click();
+  await main.locator('.device-workspace h1').waitFor();
+  assert(await main.locator('.device-workspace h1').evaluate(e=>e===document.activeElement),'Shared app headings receive settings focus');
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile settings fit the viewport');
   return {passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }
