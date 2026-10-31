@@ -67,7 +67,12 @@ def test_saved_tool_revision_and_kind_are_not_a_generic_coding_or_app_executor()
     for changes in [{'target':device['id']},{'parent_id':str(uuid4())},{'service_ids':[str(uuid4())]}]:
         assert run(code,item,**changes).status_code in (403,422)
     other=code.post('/api/code-library',json={'kind':'code','title':'Lumen Code Entwurf','definition':{'prompt':'Test'}}).json()
-    assert run(code,other).status_code==403
+    with connection(user['id']) as db:
+        before=db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']
+    response=run(code,other)
+    assert response.status_code==422 and 'native Projektlaufzeit' in response.json()['detail']
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) AS n FROM tasks').fetchone()['n']==before
 
 
 @pytest.mark.parametrize('field,value',[('prompt','Changed contract'),('tool_device_id',None),('tools_enabled',False)])
