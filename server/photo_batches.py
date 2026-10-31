@@ -1,7 +1,7 @@
 """Bounded thumbnail batches with fresh authority before every emitted chunk."""
-import base64
 import hashlib
 import json
+import secrets
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import BoundedSemaphore, Lock
 
@@ -17,7 +17,7 @@ from .storage import Objects, target
 _pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix='photo-read')
 _slots = BoundedSemaphore(4)
 MAX_BYTES = 2 * 1024 * 1024
-CHUNK_BYTES = 95 * 1024  # Base64 plus framing stays below the existing 128 KiB recheck boundary.
+CHUNK_BYTES = 127 * 1024  # Leave room for the MIME header within the 128 KiB recheck boundary.
 FIELDS = ('id','family','version','revision','purpose','author_id','data_owner','mime',
           'current','trashed','size','sha256','storage_target','storage_key','saved_from')
 
@@ -93,27 +93,41 @@ def response(ids, request, user):
         batch.close()
         raise
 
+    boundary='lumen-'+secrets.token_hex(24)
+    def part(name, mime, filename=None):
+        disposition=f'Content-Disposition: form-data; name="{name}"'
+        if filename:disposition+=f'; filename="{filename}"'
+        return (f'--{boundary}\r\n{disposition}\r\nContent-Type: {mime}\r\n\r\n').encode()
+
     def chunks():
+        errors={}
         try:
             for future in as_completed(tuple(batch.pending)):
                 identity=batch.pending.pop(future,None)
                 if batch.closed or identity is None:return
+                try:data=future.result()
+                except Exception as error:
+                    errors[str(identity)]=error.status_code if isinstance(error,HTTPException) else 503
+                    continue
+                started=False
                 try:
-                    data=future.result()
-                    for start in range(0,max(1,len(data)),CHUNK_BYTES):
+                    for offset in range(0,max(1,len(data)),CHUNK_BYTES):
                         actor=current_user(request)
                         now,_=snapshot([identity],actor)
                         if now[identity]!=before[identity]:
                             raise HTTPException(409, 'Die Fotofreigabe wurde während des Lesens geändert.')
-                        part=data[start:start+CHUNK_BYTES]
-                        yield json.dumps({'id':str(identity),'mime':rows[identity]['mime'],
-                                          'data':base64.b64encode(part).decode(),
-                                          'done':start+len(part)>=len(data)},separators=(',',':')).encode()+b'\n'
+                        header=part(str(identity),rows[identity]['mime'],'thumbnail') if not started else b''
+                        started=True
+                        yield header+data[offset:offset+CHUNK_BYTES]
                 except Exception as error:
-                    status=error.status_code if isinstance(error,HTTPException) else 503
-                    yield json.dumps({'id':str(identity),'status':status}).encode()+b'\n'
-                    if status in (401,403):return
+                    errors['*']=error.status_code if isinstance(error,HTTPException) else 503
+                    if started:yield b'\r\n'
+                    break
+                yield b'\r\n'
+            if errors:
+                yield part('__errors','application/json')+json.dumps(errors).encode()+b'\r\n'
+            yield f'--{boundary}--\r\n'.encode()
         finally:batch.close()
 
-    return _Response(chunks(),source=batch,lifetime=45,media_type='application/x-ndjson',
+    return _Response(chunks(),source=batch,lifetime=45,media_type='multipart/form-data; boundary='+boundary,
                      headers={'Cache-Control':'private, no-store','Vary':'Cookie'})

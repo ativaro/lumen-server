@@ -5,17 +5,19 @@ const original=globalThis.fetch;
 const id=(n:number)=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const url=(n:number)=>'/api/photos/'+id(n)+'/thumbnail?v=one';
 const signal=()=>new AbortController().signal;
-const wire=(ids:string[])=>ids.flatMap(id=>[
- JSON.stringify({id,mime:'image/jpeg',data:btoa('first'),done:false}),
- JSON.stringify({id,mime:'image/jpeg',data:btoa('last'),done:true})
-]).join('\n')+'\n';
+const reply=(ids:string[],data:BlobPart='firstlast',errors?:Record<string,number>)=>{
+ const form=new FormData();
+ for(const value of ids) form.append(value,new Blob([data],{type:'image/jpeg'}),'thumbnail');
+ if(errors)form.set('__errors',JSON.stringify(errors));
+ return new Response(form);
+};
 let calls=0;
 try {
  globalThis.fetch=async input=>{
   calls++;
   const ids=new URL(String(input),'https://test.invalid').searchParams.getAll('ids');
   assert(ids.length<=32);
-  return new Response(wire(ids),{headers:{'Content-Type':'application/x-ndjson'}});
+  return reply(ids);
  };
  const cache=new PhotoThumbnailCache();
  const images=await Promise.all(Array.from({length:112},(_,i)=>cache.load(url(i),signal())));
@@ -26,19 +28,21 @@ try {
 
  globalThis.fetch=async input=>{
   const ids=new URL(String(input),'https://test.invalid').searchParams.getAll('ids');
-  const all=wire(ids);
-  return new Response(new ReadableStream({start(c){const bytes=new TextEncoder().encode(all);for(let i=0;i<bytes.length;i+=13)c.enqueue(bytes.slice(i,i+13));c.close();}}));
+  const response=reply(ids),bytes=new Uint8Array(await response.arrayBuffer());
+  return new Response(new ReadableStream({start(c){for(let i=0;i<bytes.length;i+=13)c.enqueue(bytes.slice(i,i+13));c.close();}}),{headers:response.headers});
  };
- const split=new PhotoThumbnailCache();
- assert.equal(await (await split.load(url(200),signal())).text(),'firstlast','JSON lines may cross network chunks');
-
- globalThis.fetch=async ()=>new Response(JSON.stringify({id:id(201),mime:'image/jpeg',data:btoa('unfinished'),done:false})+'\n');
- await assert.rejects(new PhotoThumbnailCache().load(url(201),signal()),/Incomplete/);
- globalThis.fetch=async ()=>new Response(JSON.stringify({id:id(999),mime:'image/jpeg',data:btoa('wrong'),done:true})+'\n');
+ assert.equal(await (await new PhotoThumbnailCache().load(url(200),signal())).text(),'firstlast','MIME parts may cross network chunks');
+ globalThis.fetch=async ()=>{
+  const response=reply([id(201)]),bytes=new Uint8Array(await response.arrayBuffer());
+  return new Response(bytes.slice(0,-20),{headers:response.headers});
+ };
+ await assert.rejects(new PhotoThumbnailCache().load(url(201),signal()));
+ globalThis.fetch=async ()=>reply([id(999)]);
  await assert.rejects(new PhotoThumbnailCache().load(url(202),signal()),/Unexpected/);
- globalThis.fetch=async ()=>new Response(JSON.stringify({id:id(203),status:403})+'\n');
- await assert.rejects(new PhotoThumbnailCache().load(url(203),signal()),{status:403});
-
+ globalThis.fetch=async ()=>reply([id(203)],'must not appear',{'*':403});
+ const denied=new PhotoThumbnailCache();
+ await assert.rejects(denied.load(url(203),signal()),{status:403});
+ assert.equal(denied.read(url(203)),undefined,'A denied batch never caches even completed MIME parts');
 
  for (const status of [404,413,429]) {
   globalThis.fetch=async input=>String(input).includes('/thumbnails?')
@@ -47,10 +51,9 @@ try {
   assert.equal(await (await new PhotoThumbnailCache().load(url(210+status),signal())).text(),'fallback');
  }
  const binary=new Uint8Array(100000);for(let i=0;i<binary.length;i++)binary[i]=i%256;
- globalThis.fetch=async()=>new Response([binary.slice(0,95000),binary.slice(95000)].map((bytes,index)=>JSON.stringify({
-  id:id(207),mime:'image/jpeg',data:Buffer.from(bytes).toString('base64'),done:index===1
- })).join('\n')+'\n');
+ globalThis.fetch=async()=>reply([id(207)],binary);
  assert.deepEqual(new Uint8Array(await (await new PhotoThumbnailCache().load(url(207),signal())).arrayBuffer()),binary);
+
  let batchSignal:AbortSignal|undefined,finish!:(response:Response)=>void;
  globalThis.fetch=async (_input,options)=>{
   batchSignal=options?.signal??undefined;
@@ -61,7 +64,7 @@ try {
  await new Promise(resolve=>setTimeout(resolve,0));
  a.abort();await assert.rejects(first,{name:'AbortError'});
  assert(!batchSignal?.aborted,'One recycled tile must not cancel the other visible tile');
- finish(new Response(wire([id(204),id(205)])));
+ finish(reply([id(204),id(205)]));
  await second;assert.equal(cancelling.read(url(204)),undefined);
  assert(cancelling.read(url(205)));
 
@@ -70,5 +73,5 @@ try {
  await new Promise(resolve=>setTimeout(resolve,0));clear.clear();
  await assert.rejects(stale,{name:'AbortError'});
  assert(batchSignal?.aborted);assert.equal(clear.read(url(206)),undefined);
- console.log('PASS: batching, framing, partial/error responses, scrolling and cancellation');
+ console.log('PASS: native MIME batching, framing, partial/error responses, scrolling and cancellation');
 } finally {globalThis.fetch=original;}
