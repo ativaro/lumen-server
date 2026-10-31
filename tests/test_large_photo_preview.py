@@ -10,11 +10,12 @@ import zlib
 
 
 SOURCE = Path(__file__).resolve().parents[1]
-MEDIA = SOURCE / 'media-tools' / '.test-lumen-media'
+MEDIA = Path(os.environ.get('LUMEN_PHOTO_BIN', SOURCE / 'media-tools' / '.test-lumen-media'))
+PYTHON = os.environ.get('LUMEN_PHOTO_AI_PYTHON', '/usr/bin/python')
 
 
 def system_python(code, *arguments):
-    return subprocess.run(['/usr/bin/python', '-c', code, *map(str, arguments)],
+    return subprocess.run([PYTHON, '-c', code, *map(str, arguments)],
                           capture_output=True, text=True, timeout=90, check=True)
 
 
@@ -30,7 +31,7 @@ def digest(path):
 
 
 def decode(directory):
-    return subprocess.run(['/usr/bin/python', '-m', 'server.photo_decode', str(directory), str(os.getpid())],
+    return subprocess.run([PYTHON, '-m', 'server.photo_decode', str(directory), str(os.getpid())],
                           cwd=SOURCE, env={'LANG': 'C.UTF-8'}, capture_output=True, text=True, timeout=90)
 
 

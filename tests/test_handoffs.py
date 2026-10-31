@@ -8,6 +8,11 @@ from server.worker import execute, recover_expired
 from test_auth import account
 
 
+@pytest.fixture(autouse=True)
+def scripted_worker(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
+
+
 def test_checkpoint_generation_fences_replay_pause_and_expiry(monkeypatch, tmp_path):
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     owner, user = account()

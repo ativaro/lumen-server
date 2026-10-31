@@ -70,7 +70,7 @@ class RuntimeOwnershipTests(unittest.TestCase):
         mobile=ModuleType('server.mobile_devices')
         mobile.task_sources=lambda db,value:seen.append(value)
         mobile.AUDIO_KINDS=mobile.PHOTO_KINDS=()
-        request=definition('jobs.py',{'_request'},resolve_task=lambda body,user:body,access=lambda *args:None,
+        request=definition('jobs.py',{'_request','request_fingerprint'},resolve_task=lambda body,user:body,access=lambda *args:None,
                            connection=lambda identity:nullcontext(Database()),check_private_sources=lambda *args:None,
                            hashlib=hashlib,json=json)['_request']
         with patch.dict(sys.modules,{'server.mobile_devices':mobile}):

@@ -10,6 +10,11 @@ from test_project_collections import create
 from test_project_chat import start,raw
 
 
+@pytest.fixture(autouse=True)
+def scripted_worker(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
+
+
 def areas(owner,device,values):
     path='/api/devices/'+device+'/data-access'
     result=owner.put(path,json=dict(areas=values,revision=owner.get(path).json()['revision']))
