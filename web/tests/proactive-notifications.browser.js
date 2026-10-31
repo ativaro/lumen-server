@@ -66,7 +66,7 @@ async page => {
   await page.locator('.settings-mobile-navigation').click();
   await main.getByRole('button',{name:'Geräte',exact:true}).click();
   await main.locator('.device-workspace h1').waitFor();
-  assert(await main.locator('.device-workspace h1').evaluate(e=>e===document.activeElement),'Shared app headings receive settings focus');
+  await page.waitForFunction(()=>document.querySelector('.device-workspace h1')===document.activeElement);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile settings fit the viewport');
   return {passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }
