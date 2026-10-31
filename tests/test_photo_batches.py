@@ -30,6 +30,18 @@ def request(client):
                     'route':SimpleNamespace(path='/api/photos/thumbnails')},receive)
 
 
+def test_batch_close_survives_concurrent_completion(monkeypatch):
+    from concurrent.futures import Future
+    releases=[]
+    monkeypatch.setattr(photo_batches,'_slots',SimpleNamespace(release=lambda:releases.append(True)))
+    batch=photo_batches._Batch();first,second=Future(),Future()
+    batch.pending={first:'first',second:'second'}
+    first.add_done_callback(lambda _:batch.pending.pop(second,None))
+    batch.close();batch.close()
+    assert first.cancelled() and second.cancelled()
+    assert releases==[True] and not batch.pending
+
+
 def two(owner, user):
     first, payload, _ = prepared(owner, user)
     row = owner.get('/api/files/'+first['id']).json()

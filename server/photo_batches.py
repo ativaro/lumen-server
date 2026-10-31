@@ -78,7 +78,7 @@ class _Batch:
         with self.lock:
             if self.closed:return
             self.closed=True
-            for future in self.pending:future.cancel()
+            for future in tuple(self.pending):future.cancel()
             self.pending.clear()
             _slots.release()
 
