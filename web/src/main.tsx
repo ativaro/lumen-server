@@ -1057,11 +1057,11 @@ function App() {
             />
           </div>}
           {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
-            {!desktop && !mobile && photoReadyUser !== profile.user.id ? <p role="status">{tr("Fotos werden geladen …")}</p> : <Photos key={profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
+            <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}
-              openTask={(task) => { setSelected(task); setPage("tasks"); }} />}
+              openTask={(task) => { setSelected(task); setPage("tasks"); }} />
           </React.Suspense>}
           {page === "reader" && <div>
             <React.Suspense

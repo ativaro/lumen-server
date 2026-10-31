@@ -37,7 +37,7 @@ window.fetch=async(input,options={})=>{
  if(photo)return Response.json({...photo});
  return Response.json([]);
 };
-function Harness(){const[user,setUser]=useState('a'),[visible,setVisible]=useState(true),[revision,setRevision]=useState(0);window.__account=user;const navigation=useMemo(()=>({current:null}),[user]);
- return h(React.Fragment,null,h('header',{className:'inline-actions'},h('button',{onClick:()=>setVisible(v=>!v)},'Fixture: unmount'),h('button',{onClick:()=>setUser(v=>v==='a'?'b':'a')},'Fixture: account'),h('button',{onClick:()=>setRevision(n=>n+1)},'Fixture: reload')),visible?h(Photos,{user,canCreate:true,navigation,serverRevision:revision,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}):h('p',null,'Other app'));}
+function Harness(){const[user,setUser]=useState('a'),[visible,setVisible]=useState(true),[revision,setRevision]=useState(0),[ready,setReady]=useState(mode!=='startup');window.__account=user;const navigation=useMemo(()=>({current:null}),[user]);
+ return h(React.Fragment,null,h('header',{className:'inline-actions'},h('button',{onClick:()=>setVisible(v=>!v)},'Fixture: unmount'),h('button',{onClick:()=>setUser(v=>v==='a'?'b':'a')},'Fixture: account'),h('button',{onClick:()=>setRevision(n=>n+1)},'Fixture: reload'),h('button',{onClick:()=>setReady(true)},'Fixture: stream ready')),visible?h(Photos,{user,ready,canCreate:true,navigation,serverRevision:revision,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}):h('p',null,'Other app'));}
 createRoot(document.getElementById('root')).render(h(Harness));
 </script></body></html>
