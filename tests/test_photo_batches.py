@@ -1,6 +1,5 @@
 """Batched thumbnails retain original, variant, task and live-session authority."""
 import asyncio
-import base64
 import json
 from types import SimpleNamespace
 from uuid import UUID
@@ -15,6 +14,12 @@ from test_auth import account
 from test_photo_cache import prepared
 
 pytestmark = pytest.mark.usefixtures('isolated_database')
+
+def parts(content_type, content):
+    from email.parser import BytesParser
+    from email import policy
+    message=BytesParser(policy=policy.default).parsebytes(b'Content-Type: '+content_type.encode()+b'\r\n\r\n'+content)
+    return {part.get_param('name',header='content-disposition'):part.get_payload(decode=True) for part in message.iter_parts()}
 
 
 def request(client):
@@ -41,9 +46,10 @@ def test_batch_uses_real_bytes_and_keeps_foreign_files_private(monkeypatch,tmp_p
     url='/api/photos/thumbnails?ids='+first['id']+'&ids='+second['id']
     response=a.get(url);assert response.status_code==200,response.text
     assert response.headers['cache-control']=='private, no-store'
-    rows=[json.loads(row) for row in response.content.splitlines()]
-    assert {row['id'] for row in rows}=={first['id'],second['id']}
-    assert all(base64.b64decode(row['data'])==payload and row['mime']=='image/jpeg' for row in rows)
+    assert response.headers['content-type'].startswith('multipart/form-data; boundary=')
+    rows=parts(response.headers['content-type'],response.content)
+    assert set(rows)=={first['id'],second['id']}
+    assert all(value==payload for value in rows.values())
     assert a.get(url+'&ids='+foreign['id']).status_code==404
     assert a.get('/api/photos/thumbnails?ids='+first['id']+'&ids='+first['id']).status_code==422
     assert a.get('/api/photos/thumbnails?'+'&'.join('ids='+first['id'] for _ in range(33))).status_code==422
@@ -58,17 +64,21 @@ def test_stream_revalidates_before_more_bytes(monkeypatch,tmp_path,change):
         response=photo_batches.response([UUID(first['id']),UUID(second['id'])],req,current_user(req))
         iterator=response.body_iterator
         try:
-            first_frame=json.loads(await anext(iterator))
-            assert 'data' in first_frame
-            pending=second['id'] if first_frame['id']==first['id'] else first['id']
+            import re
+            first_chunk=await anext(iterator)
+            first_id=re.search(rb'name="([^"]+)"',first_chunk)[1].decode()
+            pending=second['id'] if first_id==first['id'] else first['id']
             if change=='session':owner.post('/api/auth/logout')
             else:
                 with connection() as db:
                     if change=='library':db.execute('UPDATE photo_libraries SET enabled=false WHERE (data_owner).user_id=%s',(user['id'],))
                     elif change=='original':db.execute('UPDATE files SET trashed=true WHERE id=%s',(pending,))
                     else:db.execute("UPDATE files SET purpose='user' WHERE id=(SELECT thumbnail_id FROM photos WHERE file_id=%s)",(pending,))
-            frames=[json.loads(frame) async for frame in iterator]
-            assert frames and 'data' not in frames[-1] and frames[-1]['status'] in (401,403,404,409)
+            rest=b''.join([chunk async for chunk in iterator])
+            values=parts(response.headers['content-type'],first_chunk+rest)
+            errors=json.loads(values['__errors'])
+            assert errors['*'] in (401,403,404,409)
+            assert pending not in values
         finally:await iterator.aclose()
         assert photo_batches._slots.acquire(blocking=False)
         photo_batches._slots.release()
@@ -108,10 +118,13 @@ def test_revoke_during_large_frame_stops_before_its_remaining_bytes(monkeypatch,
     async def read():
         req=request(owner);response=photo_batches.response([UUID(first['id'])],req,current_user(req));iterator=response.body_iterator
         try:
-            frame=json.loads(await anext(iterator));assert frame['done'] is False
-            assert len(base64.b64decode(frame['data']))==photo_batches.CHUNK_BYTES
+            first_chunk=await anext(iterator)
+            assert len(first_chunk.split(b'\r\n\r\n',1)[1])==photo_batches.CHUNK_BYTES
             owner.post('/api/auth/logout')
-            error=json.loads(await anext(iterator));assert error['status']==401 and 'data' not in error
+            rest=b''.join([chunk async for chunk in iterator])
+            values=parts(response.headers['content-type'],first_chunk+rest)
+            assert json.loads(values['__errors'])['*']==401
+            assert b'x'*1024 not in rest
         finally:await iterator.aclose()
     asyncio.run(read())
 

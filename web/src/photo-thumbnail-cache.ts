@@ -50,11 +50,9 @@ export class PhotoThumbnailCache {
     for (const entry of entries) entry.signal.addEventListener("abort", cancelIfUnused);
     const waiting = new Map<string, Pending[]>();
     for (const entry of entries) waiting.set(entry.id, [...(waiting.get(entry.id) ?? []), entry]);
-    const parts = new Map<string, { chunks: Uint8Array[]; size: number; mime: string }>();
     const fallback = async (items: Pending[]) => Promise.all(items.map(async entry => {
       try { entry.resolve(await this.single(entry.source, entry.signal)); } catch (error) { entry.reject(error); }
     }));
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const query = new URLSearchParams();
       for (const id of waiting.keys()) query.append("ids", id);
@@ -63,51 +61,32 @@ export class PhotoThumbnailCache {
       });
       if ([404, 413, 429].includes(response.status)) { await response.body?.cancel(); await fallback(entries); return; }
       if (!response.ok) throw failure(response.status);
-      if (!response.body) throw new Error("Missing photo stream");
-      reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const next = await reader.read();
-        buffer += decoder.decode(next.value, { stream: !next.done });
-        let boundary: number;
-        while ((boundary = buffer.indexOf("\n")) >= 0) {
-          if (boundary > 128 * 1024) throw new Error("Invalid photo frame");
-          const frame = JSON.parse(buffer.slice(0, boundary)); buffer = buffer.slice(boundary + 1);
-          const items = waiting.get(frame.id);
-          if (!items) throw new Error("Unexpected photo frame");
-          if (typeof frame.status === "number") {
-            if ([401, 403].includes(frame.status)) throw failure(frame.status);
-            waiting.delete(frame.id); parts.delete(frame.id);
-            if (frame.status === 413) await fallback(items);
-            else for (const item of items) item.reject(failure(frame.status));
-            continue;
-          }
-          if (typeof frame.data !== "string" || typeof frame.done !== "boolean" ||
-              !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(frame.mime)) throw new Error("Invalid photo frame");
-          const part: { chunks: Uint8Array[]; size: number; mime: string } = parts.get(frame.id) ?? { chunks: [], size: 0, mime: frame.mime };
-          if (part.mime !== frame.mime) throw new Error("Changed photo type");
-          const decoded = atob(frame.data), bytes = new Uint8Array(decoded.length);
-          for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
-          if (bytes.length > 95 * 1024) throw new Error("Invalid photo chunk");
-          part.size += bytes.length;
-          if (part.size > 2 * 1024 * 1024) throw new Error("Photo frame limit exceeded");
-          part.chunks.push(bytes); parts.set(frame.id, part);
-          if (frame.done) {
-            const image = new Blob(part.chunks as BlobPart[], { type: part.mime });
-            waiting.delete(frame.id); parts.delete(frame.id);
-            for (const item of items) item.resolve(image);
-          }
-        }
-        if (buffer.length > 128 * 1024) throw new Error("Invalid photo frame");
-        if (next.done) break;
+      const form = await response.formData();
+      controller.signal.throwIfAborted();
+      const raw = form.get("__errors");
+      if (form.getAll("__errors").length > 1 || (raw !== null && typeof raw !== "string")) throw new Error("Invalid photo errors");
+      const errors = raw === null ? {} : JSON.parse(raw as string);
+      if (!errors || typeof errors !== "object" || Array.isArray(errors)) throw new Error("Invalid photo errors");
+      for (const [id, status] of Object.entries(errors)) {
+        if ((id !== "*" && !waiting.has(id)) || typeof status !== "number" || status < 400 || status > 599) throw new Error("Invalid photo errors");
+        if (id === "*" || [401, 403].includes(status)) throw failure(status);
       }
-      if (buffer || waiting.size) throw new Error("Incomplete photo stream");
+      for (const key of form.keys()) if (key !== "__errors" && !waiting.has(key)) throw new Error("Unexpected photo part");
+      for (const [id, items] of waiting) {
+        if (errors[id]) continue;
+        const image = form.get(id);
+        if (form.getAll(id).length !== 1 || !(image instanceof Blob) || image.size > 2 * 1024 * 1024 ||
+            !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(image.type)) throw new Error("Invalid photo part");
+      }
+      // Validate every part before resolving any image from this batch.
+      for (const [id, items] of waiting) {
+        if (errors[id] === 413) await fallback(items);
+        else if (errors[id]) for (const item of items) item.reject(failure(errors[id]));
+        else for (const item of items) item.resolve(form.get(id) as Blob);
+      }
     } catch (error) {
       for (const items of waiting.values()) for (const item of items) item.reject(error);
     } finally {
-      await reader?.cancel().catch(() => {});
-      reader?.releaseLock();
       this.requests.delete(controller);
       for (const entry of entries) entry.signal.removeEventListener("abort", cancelIfUnused);
     }
