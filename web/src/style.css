@@ -770,7 +770,9 @@ code {
   margin-top: 8px;
 }
 .auth-form > button {
-  margin-top: 23px;
+  margin-top: 16px;
+  margin-right: 16px;
+  min-height: 44px;
 }
 .auth-form footer {
   display: flex;
@@ -2502,6 +2504,8 @@ option {
   font-size: 12px;
 }
 .auth-form > .language-switch {
+  display: block;
+  margin-left: auto;
   align-self: flex-end;
   margin-bottom: 16px;
 }
