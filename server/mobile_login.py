@@ -52,8 +52,9 @@ def revocation(user=Depends(current_user)):
 def revoke_receipt(body: Revocation, request: Request):
     limit(request, 'mobile-revoke')
     with connection() as db:
-        row = db.execute('SELECT device_id FROM sessions WHERE revoke_hash=%s FOR UPDATE', (digest(body.token),)).fetchone()
+        row = db.execute('SELECT device_id,user_id FROM sessions WHERE revoke_hash=%s', (digest(body.token),)).fetchone()
         if row:
+            db.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (row['user_id'],))
             db.execute('UPDATE devices SET revoked=true,permissions_revision=permissions_revision+1,disconnected_at=coalesce(disconnected_at,now()) WHERE id=%s', (row['device_id'],))
             db.execute('DELETE FROM sessions WHERE device_id=%s', (row['device_id'],))
     return {'ok':True}
@@ -179,6 +180,7 @@ def approve(identity: UUID, request: Request, user=Depends(current_user)):
 @router.delete("/{identity}")
 def cancel(identity: UUID, request: Request, user=Depends(current_user)):
     with connection() as db:
+        db.execute('SELECT id FROM users WHERE id=%s FOR UPDATE', (user['id'],))
         row = db.execute("DELETE FROM mobile_logins WHERE id=%s AND user_id=%s AND parent_hash=%s RETURNING id",
                          (identity, user["id"], digest(request.cookies["lumen_session"]))).fetchone()
         if row:
