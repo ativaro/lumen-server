@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from .auth import current_user
 from .db import connection
-from .files import _read_files
+from .files import _read_file
 from .file_ranges import _Response
 from .photo_formats import MIMES
 from .storage import Objects, target
@@ -24,24 +24,36 @@ FIELDS = ('id','family','version','revision','purpose','author_id','data_owner',
 
 def snapshot(ids, user):
     with connection(user['id']) as db:
-        links = {row['file_id']:row['thumbnail_id'] for row in db.execute(
-            'SELECT file_id,thumbnail_id FROM photos WHERE file_id=ANY(%s::uuid[])', (ids,)).fetchall()}
-        if len(links)!=len(ids) or not all(links.values()):
+        found = db.execute("""SELECT p.file_id AS id,current_role AS role,lumen_uid()::text AS actor,
+            row_to_json(original) AS original,row_to_json(variant) AS variant,
+            lumen_photo_contains(original.data_owner,original.folder_id) AS allowed,
+            ARRAY(SELECT id FROM lumen_file_task_bindings(original.id)) AS original_tasks,
+            ARRAY(SELECT id FROM lumen_file_task_bindings(variant.id)) AS variant_tasks
+            FROM photos p JOIN files original ON original.id=p.file_id
+            JOIN files variant ON variant.id=p.thumbnail_id WHERE p.file_id=ANY(%s::uuid[])""", (ids,)).fetchall()
+        if len(found)!=len(ids):
             raise HTTPException(404, 'Fotovorschau nicht verfügbar.')
-        keys = list(dict.fromkeys([*ids,*links.values()]))
-        rows, bindings = _read_files(db, keys, user)
-        allowed = {row['id']:row['allowed'] for row in db.execute(
-            'SELECT id,lumen_photo_contains(data_owner,folder_id) AS allowed FROM files WHERE id=ANY(%s::uuid[])', (ids,)).fetchall()}
-        result = {}
-        for identity in ids:
-            original, variant = rows[identity], rows[links[identity]]
-            if (original['purpose']!='user' or not original['current'] or original['trashed']
-                    or original['mime'] not in MIMES or not allowed.get(identity)
-                    or variant['purpose']!='photo_preview' or variant['saved_from']!=identity):
+        result, rows = {}, {}
+        for item in found:
+            if item['role']!='lumen_app' or item['actor']!=str(user['id']):
+                raise HTTPException(403, 'Die Dateitransaktion gehört nicht zu diesem Benutzer.')
+            identity=item['id']
+            original, variant = item['original'], item['variant']
+            original_tasks=tuple(sorted(item['original_tasks'],key=str))
+            variant_tasks=tuple(sorted(item['variant_tasks'],key=str))
+            if len(original_tasks)>1 or len(variant_tasks)>1:
                 raise HTTPException(404, 'Fotovorschau nicht verfügbar.')
-            result[identity] = (tuple(original[k] for k in FIELDS),
-                                tuple(variant[k] for k in FIELDS), bindings[identity], bindings[variant['id']])
-        return result, {identity:rows[links[identity]] for identity in ids}
+            # Linked task artifacts retain the canonical result reader and its current lease.
+            if original_tasks:original=_read_file(db,identity,user,expected=original_tasks)[0]
+            if variant_tasks:variant=_read_file(db,variant['id'],user,expected=variant_tasks)[0]
+            if (original['purpose']!='user' or not original['current'] or original['trashed']
+                    or original['mime'] not in MIMES or not item['allowed']
+                    or variant['purpose']!='photo_preview' or str(variant['saved_from'])!=str(identity)):
+                raise HTTPException(404, 'Fotovorschau nicht verfügbar.')
+            result[identity]=(tuple(original[k] for k in FIELDS),tuple(variant[k] for k in FIELDS),
+                              original_tasks,variant_tasks)
+            rows[identity]=variant
+        return result, rows
 
 
 def read(row, destination):
