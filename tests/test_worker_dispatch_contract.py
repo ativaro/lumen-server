@@ -143,7 +143,7 @@ def dispatch_once(state):
     package = types.ModuleType("dispatch_audit")
     package.__path__ = []
     modules = {"dispatch_audit": package}
-    for name in ("routines", "device_schedules", "document_index", "inbox_processing"):
+    for name in ("routines", "device_schedules", "document_index", "inbox_processing", "inbox_sync", "calendar_cache"):
         module = types.ModuleType("dispatch_audit." + name)
         module.tick = lambda: None
         module.enqueue = lambda *args: None

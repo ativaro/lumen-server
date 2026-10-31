@@ -6,6 +6,11 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from test_auth import account
+
+
+@pytest.fixture(autouse=True)
+def scripted_worker(monkeypatch):
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
 from server import assistant_tools, weather, worker
 
 
