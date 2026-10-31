@@ -1563,7 +1563,7 @@ def lumen_drive_copy(task,user,call_id,id:UUID,revision:Annotated[int,Field(ge=1
 
 @tool(private=True)
 def lumen_code_list(task,user,call_id,query:Query='',offset:Offset=0):
-    """Find your saved Lumen automations and current revisions. Metadata only; does not read sources or start anything."""
+    """Discover current automation capabilities and find saved Lumen automations/revisions. The capabilities field describes supported blocks, triggers and plan contracts. Metadata only; does not read sources or start anything."""
     from .code_automation_tools import list_entries
     return list_entries(user,query,offset)
 

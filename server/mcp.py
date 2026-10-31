@@ -1023,7 +1023,7 @@ def lumen_server_read(name: str, arguments: dict | None = None) -> dict:
 
 @server.tool()
 def lumen_server_code_list(query:str='',offset:int=0)->dict:
-    """Find your saved Lumen automations. Metadata only; no execution or source read."""
+    """Discover supported automation blocks, triggers and plan contracts in capabilities, plus saved automations. Metadata only; no execution or source read."""
     from .code_automation_tools import list_entries
     if len(query)>200 or not 0<=offset<=5000:raise ValueError('Invalid query or offset')
     return jsonable_encoder(list_entries(caller.get(),query,offset))
