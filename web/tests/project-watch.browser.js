@@ -23,13 +23,17 @@ async page=>{
  await page.route('**/api/projects/*/suggestions',route=>route.fulfill({json:[{routine_id:routine.id,key:task+':approval',title:'Freigabe fehlt',detail:'Vor Beginn benötigt.',next_step:'Freigabe prüfen.',revision:1,feedback:'open',snoozed_until:null,evidence:[{id:task,kind:'project_task',revision:2,quote:'Die Freigabe fehlt.'},{id:note,kind:'note',revision:1,quote:'Lieferung zugesagt.'},{id:fileVersion,kind:'file',revision:2,quote:'Fee: 25 CHF.'},{id:account,kind:'inbox',revision:5,quote:'Eine neue Frist.'},{id:calendar,kind:'calendar',revision:6,quote:'Termin verschoben.'}]}]}));
  await page.goto(origin+'/tests/project-watch.html');
  await page.getByRole('button',{name:'Mitdenken',exact:true}).click();
+ await page.getByRole('button',{name:'Projektziel ändern',exact:true}).click();
  await page.getByRole('textbox',{name:'Projektziel',exact:true}).fill('Material und Freigabe vor Beginn bereitstellen');
  await page.getByRole('button',{name:'Projektziel speichern',exact:true}).click();
  if(savedGoal?.goal!=='Material und Freigabe vor Beginn bereitstellen'||savedGoal.title!==project.title)throw Error('Goal not saved independently');
  await page.getByRole('checkbox',{name:'Freigabe einholen · Aufgabe'}).check();
  await page.getByRole('checkbox',{name:'Konditionen.txt · Datei'}).check();
+ await page.getByText('Zeitpunkt und Ruhezeiten',{exact:true}).click();
  await page.getByRole('spinbutton',{name:'Prüfintervall in Minuten'}).fill('60');
  await page.getByRole('textbox',{name:'Worauf soll Lumen achten?'}).fill('Melde fehlende Freigaben vor dem Start.');
+ await page.getByRole('button',{name:'Mit Lumen planen',exact:true}).click();
+ if(!(await page.getByTestId('opened').textContent()).includes('Melde fehlende Freigaben vor dem Start.')||saved)throw Error('Planning must use the goal without activating');
  await page.getByText('Inbox und Kalender einbeziehen',{exact:true}).click();
  await page.getByRole('combobox',{name:/Mailkonto/}).selectOption(account);
  await page.getByRole('combobox',{name:/Mailordner/}).selectOption('INBOX');
@@ -40,6 +44,7 @@ async page=>{
  await page.getByRole('combobox',{name:/Freigegebener Dienst/}).selectOption(service);
  await page.getByRole('combobox',{name:/Lesewerkzeug/}).selectOption('read_status');
  await page.getByRole('button',{name:'Lesewerkzeug hinzufügen',exact:true}).click();
+ await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
  await page.getByRole('button',{name:'Mitdenken aktivieren',exact:true}).click();
  if(saved?.interval_minutes!==60||!saved?.enabled||saved.prompt!=='Melde fehlende Freigaben vor dem Start.'||saved.source_ids.length!==6||!saved.source_ids.includes(task))throw Error('Watch selection or prompt lost');
  await page.getByText('Quellenbelege',{exact:true}).click();
@@ -72,5 +77,15 @@ async page=>{
   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('Horizontal overflow');
   layouts.push(width);
  }
- return {passed:true,selectedNoteAndTask:true,selectedFile:true,fileVersionOpened:true,promptSaved:true,evidenceNavigation:true,paused:true,widths:layouts};
+ const proposal='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ await page.route('**/watch/proposals/'+proposal,route=>route.fulfill({json:{active:false,configuration:{...routine,source_ids:[note],prompt:'Prüfe die aktualisierte Lieferzusage.',interval_minutes:30}}}));
+ saved=null;
+ await page.goto(origin+'/tests/project-watch.html?watch_proposal='+proposal);
+ await page.waitForFunction(()=>document.querySelector('.project-watch textarea')?.value==='Prüfe die aktualisierte Lieferzusage.');
+ if(saved)throw Error('Opening a proposal must not activate');
+ await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
+ await page.getByRole('button',{name:'Mitdenken aktivieren',exact:true}).click();
+ await page.waitForFunction(()=>!new URL(location.href).searchParams.has('watch_proposal'));
+ if(saved?.prompt!=='Prüfe die aktualisierte Lieferzusage.'||saved?.interval_minutes!==30||new URL(page.url()).searchParams.has('watch_proposal'))throw Error('Reviewed proposal not saved or URL not consumed');
+ return {passed:true,modelPlanning:true,proposalReview:true,selectedNoteAndTask:true,selectedFile:true,fileVersionOpened:true,promptSaved:true,evidenceNavigation:true,paused:true,widths:layouts};
 }

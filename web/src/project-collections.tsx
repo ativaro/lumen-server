@@ -120,9 +120,9 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
       if(request===detailRequest.current&&!request?.signal.aborted)setData(fresh);
     }).catch(e=>{if(request===detailRequest.current&&!request?.signal.aborted)setError(e.message);});
   }
-  async function sendQuestion() {
-    if(!data||busy||!question.trim()||!beforeQuestion())return;
-    const request=detailRequest.current, project=data.project, text=question.trim();
+  async function sendQuestion(override?:string) {
+    if(!data||busy||!(override??question).trim()||!beforeQuestion())return;
+    const request=detailRequest.current, project=data.project, text=(override??question).trim();
     let submission=questionRequest.current;
     if(!submission||submission.project!==project.id||submission.question!==text) {
       submission={project:project.id,question:text,id:crypto.randomUUID()};questionRequest.current=submission;
@@ -232,7 +232,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
           {chat?<ProjectConversation task={chat} changed={updateChat} dirty={setChatDirty} close={()=>{setChat(null);setRefresh(value=>value+1);}}/>:<ProjectJournal key={data.project.id} project={data.project} links={data.links} hasMore={data.next_offset !== null}
             busy={busy||tasksDirty} editable={editable} question={question} setQuestion={setQuestion} view={view} setView={next=>{if(tasksDirty&&!confirm(tr("Ungespeicherte Änderungen verwerfen?")))return;setView(next);}}
             createdTask={id=>{setTasksDirty(false);setTaskFocus(id);setView("tasks");refreshTasks();}} startAnalysis={setAnalysisPurpose} members={()=>setMembers(true)} initialTask={taskFocus} onTasksDirty={setTasksDirty} tasksChanged={refreshTasks}
-            ask={() => void sendQuestion()}
+            ask={text => void sendQuestion(text)}
             edit={() => { setCreating(false); setDraft({...data.project}); }}
             archive={() => { setError(""); setTrash({...data.project}); }}
             pick={nextKind => { resourceRequest.current?.abort(); setResources([]); setResourceNext(null); setPickView(view); setKind(nextKind && assignable[view].includes(nextKind) ? nextKind : assignable[view][0]); setTerm(""); setSearching(true); setPicking(true); }}
