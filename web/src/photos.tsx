@@ -48,16 +48,18 @@ export type PhotoNavigation = {
 const active = (photo: Photo | null) => ["queued", "running"].includes(photo?.task?.state ?? "");
 const imageURL = (photo: Photo, kind: string) => `/api/photos/${photo.id}/${kind}?v=${encodeURIComponent(photo.processed_at ?? "")}`;
 
-export default function Photos(props: ComponentProps<typeof PhotosLibrary>) {
+export default function Photos({ ready = true, ...props }: ComponentProps<typeof PhotosLibrary> & { ready?: boolean }) {
   const [library, setLibrary] = useState<PhotoLibraries | null>(null), [error, setError] = useState("");
   const [reload, setReload] = useState(0), [locked, setLocked] = useState(false);
   useEffect(() => {
+    if (!ready) return;
     const c = new AbortController();
     api<PhotoLibraries>(`/photos/settings`, undefined, undefined, c.signal)
       .then(s => { if (!c.signal.aborted) { setLibrary(s); setError(""); } })
       .catch(e => { if (!c.signal.aborted) { setLibrary(null); setError(e.message); } });
     return () => c.abort();
-  }, [props.user, props.serverRevision, reload]);
+  }, [ready, props.user, props.serverRevision, reload]);
+  if (!ready) return <p role="status">{tr("Fotos werden geladen …")}</p>;
   if (library?.enabled && library.available) return <PhotosLibrary key={props.user} {...props}/>;
   return <section className="photos"><PageTitle eyebrow="Lumen" title="Photos"/>
     {error ? <><p role="alert" className="error">{error}</p><button onClick={() => setReload(n => n + 1)}>{tr("Neu laden")}</button></> : library ? <>

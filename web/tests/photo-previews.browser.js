@@ -10,6 +10,13 @@ async page => {
  await page.route('**/api/photos/*/thumbnail*',r=>r.fulfill({contentType:'image/jpeg',body:jpeg}));
  await page.route('**/api/photos/*/preview*',r=>r.fulfill({contentType:'image/jpeg',body:jpeg}));
  await page.setViewportSize({width:1280,height:900});
+ await page.goto(origin+'/tests/photo-previews.html?mode=startup');
+ await page.getByRole('button',{name:'Fixture: stream ready',exact:true}).waitFor();
+ await page.waitForTimeout(100);
+ check(await page.evaluate(()=>window.__photos.reads.length===0),'Preloaded gallery waits for the live event cursor before reading protected data');
+ await page.getByRole('button',{name:'Fixture: stream ready',exact:true}).click();
+ await page.getByRole('heading',{name:'Alle Fotos',exact:true}).waitFor();
+ check(await page.evaluate(()=>window.__photos.reads.some(r=>r.path==='/api/photos')),'Opening the live cursor releases the preloaded gallery');
  await page.goto(origin+'/tests/photo-previews.html');
  await page.getByRole('heading',{name:'Alle Fotos',exact:true}).waitFor();
  await page.getByRole('status').filter({hasText:'Vorschauen werden im Hintergrund erstellt'}).waitFor();
