@@ -9,6 +9,7 @@ import time
 from uuid import UUID
 
 from anyio.from_thread import start_blocking_portal
+from anyio import fail_after
 from mcp import ClientSession, types
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
@@ -27,6 +28,33 @@ METHODS = {
     'prompts/list': (types.ListPromptsRequest, types.ListPromptsResult),
     'prompts/get': (types.GetPromptRequest, types.GetPromptResult),
 }
+
+
+def connect(parameters):
+    """One owned MCP process; callers supply its authorization and lifetime."""
+    stack = ExitStack()
+    try:
+        portal = stack.enter_context(start_blocking_portal())
+        stderr = stack.enter_context(open(os.devnull, 'w'))
+        streams = stack.enter_context(portal.wrap_async_context_manager(stdio_client(parameters, errlog=stderr)))
+        session = stack.enter_context(portal.wrap_async_context_manager(ClientSession(*streams)))
+        async def initialize():
+            with fail_after(30):return await session.initialize()
+        portal.call(initialize)
+        return dict(stack=stack, portal=portal, session=session, lock=threading.Lock())
+    except BaseException:
+        stack.close()
+        raise
+
+
+def send(item, method, params):
+    request_type, result_type = METHODS[method]
+    request = request_type.model_validate(dict(method=method, params=params))
+    result = item['portal'].call(item['session'].send_request, request, result_type, 60)
+    value = result.model_dump(mode='json', by_alias=True, exclude_none=True)
+    if len(json.dumps(value).encode()) > 4 * 1024 * 1024:
+        raise ValueError('MCP result exceeds the response budget')
+    return value
 
 
 def configuration(repo):
@@ -54,8 +82,8 @@ class Sessions:
 
     def call(self, repo, binding, name, fingerprint, method, params):
         binding = str(UUID(binding))
-        request_type, result_type = METHODS[method]
-        request = request_type.model_validate(dict(method=method, params=params))
+        request_type, _ = METHODS[method]
+        request_type.model_validate(dict(method=method, params=params))
         key = (str(repo.root), binding, name)
         with self.lock:
             if not self.watching:
@@ -68,29 +96,15 @@ class Sessions:
             if item is None:
                 if len(self.items) >= 64:
                     raise ValueError('MCP connection capacity reached')
-                stack = ExitStack()
-                try:
-                    portal = stack.enter_context(start_blocking_portal())
-                    stderr = stack.enter_context(open(os.devnull, 'w'))
-                    parameters = StdioServerParameters(command='ssh', args=code_ssh.arguments(target) + [
-                        shlex.join(commands[name]['command'])], env=dict(PATH='/usr/bin:/bin', HOME='/nonexistent', LANG='C.UTF-8'))
-                    streams = stack.enter_context(portal.wrap_async_context_manager(stdio_client(parameters, errlog=stderr)))
-                    session = stack.enter_context(portal.wrap_async_context_manager(ClientSession(*streams)))
-                    portal.call(session.initialize)
-                    item = dict(stack=stack, portal=portal, session=session, repo=repo, fingerprint=fingerprint,
-                                touched=time.monotonic(), lock=threading.Lock())
-                    self.items[key] = item
-                except BaseException:
-                    stack.close()
-                    raise
+                parameters = StdioServerParameters(command='ssh', args=code_ssh.arguments(target) + [
+                    shlex.join(commands[name]['command'])], env=dict(PATH='/usr/bin:/bin', HOME='/nonexistent', LANG='C.UTF-8'))
+                item = dict(connect(parameters), repo=repo, fingerprint=fingerprint, touched=time.monotonic())
+                self.items[key] = item
             item['touched'] = time.monotonic()
         with item['lock']:
             self.current(repo, fingerprint)
-            result = item['portal'].call(item['session'].send_request, request, result_type, 60)
+            value = send(item, method, params)
             self.current(repo, fingerprint)
-            value = result.model_dump(mode='json', by_alias=True, exclude_none=True)
-            if len(json.dumps(value).encode()) > 4 * 1024 * 1024:
-                raise ValueError('MCP result exceeds the response budget')
             return value
 
     def close(self, root, binding=None):
