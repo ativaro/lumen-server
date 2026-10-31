@@ -69,8 +69,18 @@ async page => {
   await main.locator('.device-workspace h1').waitFor();
   await page.waitForFunction(()=>document.querySelector('.device-workspace h1')===document.activeElement);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile settings fit the viewport');
+  for(const theme of ['graphite','glass','atelier','midnight']){
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    await page.waitForTimeout(200);
+    const palette=await page.evaluate(()=>{
+      const probe=document.createElement('span');probe.style.backgroundColor='var(--window)';document.body.append(probe);
+      const expected=getComputedStyle(probe).backgroundColor;probe.remove();
+      return {expected,page:getComputedStyle(document.querySelector('.settings-active')).backgroundColor,field:getComputedStyle(document.querySelector('.settings-layout input:not([type=checkbox])')).backgroundColor};
+    });
+    assert(palette.page===palette.expected&&palette.field===palette.expected,'Settings must use the '+theme+' palette: '+JSON.stringify(palette));
+  }
   assert(taskReads===0,'Unrelated pages fetched the full task backlog');
   await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname==='/api/tasks'),page.goto(origin+'/?app=tasks')]);
   assert(taskReads>0,'Task diagnostics did not fetch its own list');
-  return {taskBacklogScoped:true,passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
+  return {settingsThemes:true,taskBacklogScoped:true,passed:true,filter:true,findingBody:true,defaultOff:true,persistence:true,optOut:true,skipLink:true,mobileNavigation:true,errors,writes};
 }

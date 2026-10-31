@@ -321,7 +321,7 @@
   cursor: not-allowed;
 }
 .settings-layout :is(input, select, textarea) {
-  background-color: #1e2022;
+  background-color: var(--window);
 }
 .settings-layout input[type="checkbox"] {
   accent-color: var(--accent);
@@ -417,7 +417,7 @@
 }
 
 .settings-active {
-  background: #191a1c;
+  background: var(--window);
 }
 .settings-active .server-nav,
 .settings-active .statusbar {
