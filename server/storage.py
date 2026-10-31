@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+import boto3
+from botocore.config import Config
 from psycopg import sql
 from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
 from psycopg.pq import TransactionStatus
@@ -119,9 +121,6 @@ class RawObjects:
         return key if self.row["kind"] == "local" else hashlib.sha256(key.encode()).hexdigest()
 
     def s3(self):
-        import boto3
-        from botocore.config import Config
-
         if self.config["endpoint"] not in origins():
             raise HTTPException(503, "S3-Adresse ist nicht mehr freigegeben.")
         return boto3.client(
