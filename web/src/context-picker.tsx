@@ -5,7 +5,7 @@ import {api,type Profile} from './api';
 import {uploadDrive} from './drive-upload';
 export type Attachment={id:string;kind:'note'|'file'|'conversation';revision:number;mode:'reference'|'copy';title:string};
 type Source=Attachment&{supported:boolean;inspectable?:boolean;reason:string};
-export function ContextPicker({value,change,maxItems=20,completeCopies=false,onBusy}:{value:Attachment[];change:(value:Attachment[])=>void;maxItems?:number|null;completeCopies?:boolean;onBusy?:(busy:boolean)=>void}){
+export function ContextPicker({value,change,maxItems=20,completeCopies=false,onBusy,kinds=['file','note','conversation'],referenceOnly=false,label='Kontext anhängen'}:{value:Attachment[];change:(value:Attachment[])=>void;maxItems?:number|null;completeCopies?:boolean;onBusy?:(busy:boolean)=>void;kinds?:Attachment['kind'][];referenceOnly?:boolean;label?:string}){
  const dialog=useRef<HTMLDialogElement>(null),button=useRef<HTMLButtonElement>(null),fileInput=useRef<HTMLInputElement>(null),request=useRef<AbortController|null>(null),current=useRef(value),alive=useRef(true);
  current.current=value;
  const [open,setOpen]=useState(false),[kind,setKind]=useState<Attachment['kind']>('file'),[query,setQuery]=useState(''),[rows,setRows]=useState<Source[]>([]),[next,setNext]=useState<number|null>(null);
@@ -52,7 +52,7 @@ export function ContextPicker({value,change,maxItems=20,completeCopies=false,onB
  }
  useEffect(()=>{const form=button.current?.closest('form');if(!form)return;const paste=(e:ClipboardEvent)=>{const files=Array.from(e.clipboardData?.files||[]);if(!files.length)return;e.preventDefault();if(!uploading)void upload(files.map(file=>file.name==='clipboard.png'||file.name==='image.png'?new File([file],'Zwischenablage-'+Date.now()+'.png',{type:file.type}):file));};form.addEventListener('paste',paste);return()=>form.removeEventListener('paste',paste);},[uploading,maxItems,change]);
  return <>
-  <button ref={button} type="button" className="composer-tool" aria-label={tr('Kontext anhängen')} onClick={show}><Paperclip size={20}/>{value.length>0&&<small>{value.length}</small>}</button>
+  <button ref={button} type="button" className="composer-tool" aria-label={tr(label)} onClick={show}><Paperclip size={20}/>{referenceOnly&&tr(label)}{value.length>0&&<small>{value.length}</small>}</button>
   <dialog ref={dialog} className="context-dialog" onCancel={e=>{if(uploading)e.preventDefault();else close();}}>
    <div className="section-title"><h2>{tr('Anhänge für Lumen')}</h2><button type="button" disabled={uploading} aria-label={tr('Kontext schließen')} onClick={close}><X/></button></div>
    <p className="muted">{tr('Dateien auswählen oder Bilder direkt in das Eingabefeld einfügen. Uploads bleiben in deinem persönlichen Lumen Drive.')}</p>
@@ -62,7 +62,7 @@ export function ContextPicker({value,change,maxItems=20,completeCopies=false,onB
    {error&&<p role="alert" className="error">{error}</p>}
    {value.map((item,i)=><div className="list-row" key={item.kind+item.id}><span>{item.title} · {item.mode==='copy'?tr('Kopie'):tr('Verknüpfung')} · v{item.revision}</span><button type="button" disabled={uploading} aria-label={tr('Entfernen: ')+item.title} onClick={()=>change(value.filter((_,index)=>index!==i))}><X size={16}/></button></div>)}
    <div className="context-actions" aria-label={tr('Quellen')}>
-    {([['file','Lumen Drive',FolderOpen],['note','Lumen Notes',FileText],['conversation','Gespräche',MessageCircle]] as const).map(([key,title,Icon])=><button type="button" key={key} aria-pressed={kind===key} disabled={uploading} onClick={()=>setKind(key)}><Icon size={16}/>{tr(title)}</button>)}
+    {([['file','Lumen Drive',FolderOpen],['note','Lumen Notes',FileText],['conversation','Gespräche',MessageCircle]] as const).filter(([key])=>kinds.includes(key)).map(([key,title,Icon])=><button type="button" key={key} aria-pressed={kind===key} disabled={uploading} onClick={()=>setKind(key)}><Icon size={16}/>{tr(title)}</button>)}
    </div>
    <label>{tr('Quelle suchen')}<input type="search" value={query} disabled={uploading} onChange={e=>setQuery(e.target.value)} placeholder={tr('Nach Namen suchen …')}/></label>
    {kind==='note'&&<p className="muted">{tr('Notizen zuerst in Lumen Notes für Lumen freigeben.')}</p>}
@@ -75,8 +75,8 @@ export function ContextPicker({value,change,maxItems=20,completeCopies=false,onB
    {selected&&<>
     {selected.text?<pre className="context-excerpt">{selected.text}</pre>:<p>{tr('Die Datei wird als Anhang verknüpft. Lumen kann ihren Inhalt bei Bedarf mit seinen Werkzeugen lesen.')}</p>}
     {selected.truncated&&<p className="muted">{tr('Die Vorschau zeigt den ersten Abschnitt. Weitere Abschnitte bleiben für Lumen über den Verweis erreichbar.')}</p>}
-    <fieldset><legend>{tr('So verwenden')}</legend><label><input type="radio" name="context-mode" checked={mode==='reference'} onChange={()=>setMode('reference')}/>{tr('Verknüpfung: nur solange diese Version verfügbar und freigegeben ist')}</label><label><input type="radio" name="context-mode" checked={mode==='copy'} disabled={selected.truncated&&!completeCopies} onChange={()=>setMode('copy')}/>{tr('Textkopie: den gelesenen Inhalt im Auftrag speichern; Änderungen oder Löschen der Quelle entfernen die Textkopie nicht')}</label></fieldset>
-    <button type="button" className="primary" disabled={uploading||(maxItems!==null&&value.length>=maxItems)||(mode==='copy'&&selected.truncated&&!completeCopies)} onClick={()=>{add({id:selected.id,kind:selected.kind,revision:selected.revision,title:selected.title,mode});close();}}>{tr('Als Anhang hinzufügen')}</button>
+    {!referenceOnly&&<fieldset><legend>{tr('So verwenden')}</legend><label><input type="radio" name="context-mode" checked={mode==='reference'} onChange={()=>setMode('reference')}/>{tr('Verknüpfung: nur solange diese Version verfügbar und freigegeben ist')}</label><label><input type="radio" name="context-mode" checked={mode==='copy'} disabled={selected.truncated&&!completeCopies} onChange={()=>setMode('copy')}/>{tr('Textkopie: den gelesenen Inhalt im Auftrag speichern; Änderungen oder Löschen der Quelle entfernen die Textkopie nicht')}</label></fieldset>}
+    <button type="button" className="primary" disabled={uploading||(maxItems!==null&&value.length>=maxItems)||(!referenceOnly&&mode==='copy'&&selected.truncated&&!completeCopies)} onClick={()=>{add({id:selected.id,kind:selected.kind,revision:selected.revision,title:selected.title,mode:referenceOnly?'reference':mode});close();}}>{tr(referenceOnly?'Quelle auswählen':'Als Anhang hinzufügen')}</button>
    </>}
   </dialog>
  </>;

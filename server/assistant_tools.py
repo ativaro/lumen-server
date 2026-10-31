@@ -22,7 +22,7 @@ from .inbox_organization import Contact
 from .calendar_search import Search as CalendarSearch, Availability as CalendarAvailability
 from .calendar_recurrence import Recurrence as CalendarRecurrence
 from .calendar_shared import EventChange as CalendarChange
-from .project_watch import Watch as ProjectWatch
+from .project_watch import Watch as ProjectWatch, PersonalObservation
 
 router = APIRouter(prefix="/api")
 TOOLS = {}
@@ -570,6 +570,29 @@ def lumen_project_watch_read(task, user, call_id, project_id: UUID):
     project_task_scope(task, project_id)
     from .project_watch import configuration
     return configuration(project_id, user)
+
+
+@tool(private=True)
+def lumen_observations_list(task, user, call_id, offset: Offset = 0):
+    """List the user's proactive goals and project observations. Metadata only, paginate with next_offset. Does not activate or execute anything."""
+    from .project_watch import observations
+    return observations(offset, user)
+
+
+@tool(private=True)
+def lumen_observation_read(task, user, call_id, id: UUID):
+    """Read an existing personal proactive goal and its selected source metadata before proposing an edit. Does not change anything; project observations use lumen_project_watch_read."""
+    from .project_watch import personal_observation
+    return personal_observation(id, user)
+
+
+@tool(private=True)
+def lumen_observation_propose(task, user, call_id, configuration: PersonalObservation, id: UUID | None = None):
+    """Prepare a proactive goal without requiring a project. Discover real source IDs with the available source tools first. For edits read the existing goal and preserve unrequested fields; new goals use revision=0. Set enabled=true in the proposal; this tool never activates observation or authorizes writes. Return review_url so the user can inspect and save. Mail, calendar, selected Inbox tasks, notes and Drive are supported. External MCP sources currently need a project-specific grant."""
+    from uuid import uuid5
+    from .project_watch import personal_preview
+    identity = id or uuid5(UUID(str(user['id'])), 'observation:'+str(call_id))
+    return {**personal_preview(identity, configuration, user), 'review_url':f'/?app=home&observe_proposal={call_id}'}
 
 
 @tool('projects', private=True)

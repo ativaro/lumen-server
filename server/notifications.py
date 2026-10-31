@@ -18,7 +18,7 @@ Kind = Literal['message', 'result', 'question', 'decision', 'suggestion', 'probl
 class Origin(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal[
-        "task", "service_call", "project", "code_run", "file", "note", "inbox_message", "calendar_event"
+        "task", "service_call", "project", "code_run", "file", "note", "inbox_message", "calendar_event", "inbox_task"
     ]
     id: UUID
     item_id: UUID | None = None
@@ -235,7 +235,9 @@ def current_sources(db, rows):
                 raise RuntimeError('Result no longer available')
             validate(db, task)
             routine = db.execute('SELECT project_id FROM routines WHERE id=%s', (task['routine_id'],)).fetchone()
-            row['origin'] = {'kind': 'project', 'id': str(routine['project_id'])}
+            row['origin'] = {'kind': 'project', 'id': str(routine['project_id'])} if routine['project_id'] else {}
+            if not routine['project_id']:
+                row['observation_id'] = str(task['routine_id'])
             row['evidence'] = findings.get(task['id'], [])
             row['source_current'] = True
         except (RuntimeError, HTTPException):

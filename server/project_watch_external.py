@@ -39,7 +39,13 @@ class CalendarWindow(BaseModel):
         return self
 
 
-Selection = Annotated[MailFolder | CalendarWindow | MCPSource, Field(discriminator='kind')]
+class InboxTask(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    kind: Literal['inbox_task']
+    task_id: UUID
+
+
+Selection = Annotated[MailFolder | CalendarWindow | InboxTask | MCPSource, Field(discriminator='kind')]
 selection_type = TypeAdapter(Selection)
 
 
@@ -87,6 +93,24 @@ def message_source(selection, value):
 
 
 def capture(db, user, selection, *, project_id=None, expected=None, previous=None, refresh=True, content=True):
+    if isinstance(selection, InboxTask):
+        from .inbox import task_lock, task_record
+        task_lock(db, user)
+        row = task_record(db, selection.task_id)
+        if row['trashed'] or row['state'] != 'ready':
+            raise HTTPException(409, 'Die beobachtete Aufgabe ist nicht mehr verfügbar.')
+        snapshot = dict(id=identity(selection), task_id=str(row['id']), revision=row['revision'], sha256=row['body_sha256'])
+        if expected is not None and not refresh and snapshot != expected:
+            raise RuntimeError('Die beobachtete Aufgabe wurde geändert.')
+        if not content:
+            return snapshot, []
+        from . import storage
+        with storage.storage_errors(), storage.Objects(storage.target(row['body_target'])).open(row['body_key']) as stream:
+            raw = stream.read(row['body_size'] + 1)
+        if len(raw) != row['body_size'] or hashlib.sha256(raw).hexdigest() != row['body_sha256']:
+            raise HTTPException(503, 'Der Aufgabeninhalt konnte nicht geprüft werden.')
+        body = json.dumps(dict(title=row['title'],body=raw.decode(),done=row['done'],due=row['due']),default=str,ensure_ascii=False)
+        return snapshot, [dict(id=str(row['id']),kind='inbox_task',anchor_id=identity(selection),title=row['title'],revision=row['revision'],body=body)]
     if isinstance(selection, MCPSource):
         from .project_watch_mcp import authorize as authority, read
         row, _ = authority(db, user, project_id, selection.connection_id, (expected or {}).get('connection_revision'))

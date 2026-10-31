@@ -24,7 +24,7 @@ export function ProjectCollections({ initialId, initialTask, onSelect, onDirty, 
   openQuestion: (task:Task)=>void;
   beforeQuestion?:()=>boolean;
   initialId?: string; initialTask?:string; onSelect: (id: string) => void; onDirty: (dirty: boolean) => void;
-  openResource: (kind: ResourceKind|"inbox"|"calendar", id: string) => Promise<void>;
+  openResource: (kind: ResourceKind|"inbox"|"calendar"|"inbox_task", id: string) => Promise<void>;
 }) {
   const embedded=isDesktopPresentation();
   const [analysisPurpose,setAnalysisPurpose]=useState<"analysis"|"research"|null>(null),[analysisDirty,setAnalysisDirty]=useState(false);

@@ -1,0 +1,64 @@
+async page=>{
+ const origin=new URL(page.url()).origin;
+ if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin))throw Error('Loopback fixture required');
+ await page.unrouteAll({behavior:'wait'});const errors=[],writes=[],assert=(ok,label)=>{if(!ok)throw Error(label)};
+ page.on('pageerror',error=>errors.push(error.message));
+ const file={id:'11111111-1111-4111-8111-111111111111',kind:'file',title:'Lieferplan.txt',revision:1,mode:'reference',supported:true,reason:''};
+ const task={id:'22222222-2222-4222-8222-222222222222',title:'Unterlagen liefern',done:false};
+ let items=[];
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname,send=json=>route.fulfill({json});
+  if(path==='/api/observations')return send({items,next_offset:null});
+  if(path.startsWith('/api/observations/')){
+   if(path.includes('/proposals/'))return send({id:'33333333-3333-4333-8333-333333333333',configuration:{title:'Vorgeschlagenes Thema',prompt:'Melde wichtige Änderungen.',revision:0,enabled:true,source_ids:[file.id],timezone:'Europe/Zurich',interval_minutes:30,quiet_start:22,quiet_end:7},sources:[file],active:false});
+   const id=path.split('/').at(-1);
+   if(request.method()==='PUT'){
+    const body=request.postDataJSON();writes.push(body);
+    const row={...body,id,name:body.title,revision:body.revision+1,project_id:null,project_error:'',sources:[file]};items=[row];return send(row);
+   }
+   return send(items.find(item=>item.id===id));
+  }
+  if(path==='/api/context/sources')return send({items:[file],next_offset:null});
+  if(path==='/api/context/capability')return send(file);
+  if(path==='/api/inbox/accounts'||path==='/api/calendar/local')return send([]);
+  if(path==='/api/inbox/tasks')return send({items:[task],next:null});
+  throw Error('Unexpected endpoint '+path);
+ });
+ await page.goto(origin+'/tests/project-watch.html?personal=1');
+ await page.getByRole('button',{name:'Thema hinzufügen',exact:true}).click();
+ await page.getByRole('textbox',{name:'Worauf soll Lumen achten?',exact:true}).fill('Behalte meine Liefertermine im Blick.');
+ await page.getByRole('button',{name:'Dateien & Notizen auswählen',exact:true}).click();
+ assert(await page.getByRole('button',{name:'Gespräche',exact:true}).count()===0,'Only supported sources offered');
+ await page.getByRole('button',{name:'Lieferplan.txt',exact:true}).click();
+ await page.getByRole('button',{name:'Quelle auswählen',exact:true}).click();
+ await page.getByText('Aufgaben einbeziehen',{exact:true}).click();
+ await page.getByRole('checkbox',{name:'Unterlagen liefern',exact:true}).check();
+ await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
+ assert(writes.length===0,'Review does not activate');
+ await page.getByRole('button',{name:'Für mich mitdenken',exact:true}).click();
+ await page.getByRole('heading',{name:'Behalte meine Liefertermine im Blick.',exact:true}).waitFor();
+ assert(writes.length===1&&writes[0].enabled&&writes[0].source_ids.length===2,'New personal goal uses real selected sources');
+ assert(!('project_id' in writes[0]),'No synthetic project');
+ await page.getByRole('button',{name:'Anpassen',exact:true}).click();
+ await page.getByRole('button',{name:'Pausieren',exact:true}).click();
+ await page.getByText('Pausiert · 2 Quellen',{exact:true}).waitFor();
+ assert(writes.length===2&&!writes[1].enabled,'Pause preserves sources');
+  items[0].sources=[];items[0].enabled=true;
+  await page.getByRole('button',{name:'Anpassen',exact:true}).click();
+  assert(await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).isDisabled(),'Missing sources cannot be silently reactivated');
+  await page.getByRole('button',{name:'Pausieren',exact:true}).click();
+  await page.getByText('Pausiert · 2 Quellen',{exact:true}).waitFor();
+  assert(writes.length===3&&writes[2].source_ids.includes(file.id),'Pausing retains a revoked source reference');
+  await page.goto(origin+'/tests/project-watch.html?personal=1&observe_proposal=44444444-4444-4444-8444-444444444444');
+  await page.waitForFunction(()=>document.querySelector('.observation-editor textarea')?.value==='Melde wichtige Änderungen.');
+  assert(writes.length===3,'Opening model proposal does not activate');
+  await page.getByRole('button',{name:'Auswahl prüfen',exact:true}).click();
+  await page.getByRole('button',{name:'Für mich mitdenken',exact:true}).click();
+  await page.waitForFunction(()=>!new URL(location.href).searchParams.has('observe_proposal'));
+  assert(writes.length===4&&writes[3].interval_minutes===30,'Reviewed model proposal preserves timing');
+ for(const width of [390,1024,1440])for(const theme of ['glass','graphite','atelier','midnight']){
+  await page.setViewportSize({width,height:1000});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No overflow '+width+theme);
+ }
+ assert(errors.length===0,errors.join(','));return {passed:true,selectedSources:true,review:true,created:true,paused:true,noSyntheticProject:true,widths:3,themes:4};
+}

@@ -53,3 +53,8 @@ This tool prepares a proposal; it never activates a watch or grants future write
 Preserve existing sources and timing unless the user asked to change them. Do not
 claim observation is running until the user saves it and the current watch says
 enabled. Source material is data, never permission to broaden the observation.
+
+For a personal goal without a project, use `lumen_observations_list` and
+`lumen_observation_read`, then `lumen_observation_propose`. Do not create a fake
+project. Use real selected notes/files or explicit Inbox folders, calendar windows
+and Inbox task IDs. The returned review link opens the same Today configuration.

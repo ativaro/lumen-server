@@ -15,7 +15,7 @@ type Suggestion = { routine_id: string; key: string; title: string; detail: stri
 
 export function ProjectAttention({projectId, disabled, onDirty, openNote, openProjectTask, openFile, openExternal, createdTask, plan}: {
   projectId:string;disabled:boolean;onDirty:(value:boolean)=>void;createdTask:(id:string)=>void;
-  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;openExternal?:(kind:"inbox"|"calendar",id:string)=>void;
+  openNote:(id:string)=>void;openProjectTask:(id:string)=>void;openFile:(id:string)=>void;openExternal?:(kind:"inbox"|"calendar"|"inbox_task",id:string)=>void;
   plan?:(text:string)=>void;
 }) {
   const [data,setData]=useState<Overview|null>(null),[goal,setGoal]=useState('');
@@ -153,7 +153,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
 
 export function ProjectSuggestions({ projectId, openNote, openProjectTask, openFile, openExternal, configure, disabled, onDirty, createdTask }: {
   disabled:boolean;onDirty:(dirty:boolean)=>void;createdTask:(id:string)=>void;
-  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; openExternal?:(kind:"inbox"|"calendar",id:string)=>void; configure?: () => void;
+  projectId: string; openNote: (id: string) => void; openProjectTask: (id: string) => void; openFile:(id:string)=>void; openExternal?:(kind:"inbox"|"calendar"|"inbox_task",id:string)=>void; configure?: () => void;
 }) {
   const [items, setItems] = useState<Suggestion[]>([]), [busy, setBusy] = useState(false);
   const [draft,setDraft]=useState<{item:Suggestion;title:string;notes:string}|null>(null);
@@ -203,7 +203,7 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
       <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
-        <p>{source.quote}</p>{source.kind==="mcp"?<a href={"?app=settings&section=connections&connection="+source.connection_id}>{tr("Dienstverbindung ansehen")}</a>:<button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : source.kind === "project_task" ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>}
+        <p>{source.quote}</p>{source.kind==="mcp"?<a href={"?app=settings&section=connections&connection="+source.connection_id}>{tr("Dienstverbindung ansehen")}</a>:<button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : ["project_task","inbox_task"].includes(source.kind||"") ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar","inbox_task"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>}
       </blockquote>)}</details>
       {item.feedback !== "open" && <p>{tr(item.feedback === "done" ? "Als erledigt markiert" : "Als nicht relevant markiert")}</p>}
       {item.snoozed_until && <p>{tr("Zurückgestellt bis")} {new Date(item.snoozed_until).toLocaleString(locale())}</p>}

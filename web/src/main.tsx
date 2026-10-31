@@ -9,7 +9,7 @@ import { useAccountPreferences } from "./sync-preferences";
 import { VaultPage } from "./vault";
 import { VaultRequestPrompt } from "./vault-request-prompt";
 import { clearCodeDrafts } from "./code-drafts";
-import { NotificationBell, Notifications } from "./notifications";
+import { NotificationBell, Notifications, type NoticeDraft } from "./notifications";
 import { ConversationPage, isConversation } from "./conversation-page";
 import { LumenHalo } from "./lumen-halo";
 import { TaskCenter } from "./task-center";
@@ -664,26 +664,28 @@ function App() {
     }
   };
   const photoNavigation = React.useMemo<{ current: PhotoNavigation | null }>(() => ({ current: null }), [profile?.user.id]);
-  const notificationCenter = (today=false) => (<Notifications today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
+  const discussNotification = async (draft:NoticeDraft,carriedDraft=false) => {
+            if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
+            const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
+            if(!go('conversations',carriedDraft))return false;
+            setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
+            requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
+            return true;
+          };
+  const notificationCenter = (today=false) => (<Notifications openObservation={id=>{const url=new URL(location.href);url.searchParams.set("observation",id);history.replaceState(null,"",url);setJump({id,kind:"observation"});go("home")}} today={today} showAll={()=>go("notifications")} canReply={()=>!(prompt.trim()||attachments.length||unsaved)||confirm(tr('Vorhandenen Gesprächsentwurf durch diese Antwort ersetzen?'))} replied={async id=>{
             const task=await api<Task>('/tasks/'+id);go('conversations',true);setUnsaved(false);setPrompt('');setAttachments([]);setSelected(task);
           }} openTask={async(id)=>{
             const task=await api<Task>('/tasks/'+id);
             if (task.watch_snapshot) go('home');
             else {setPage(isConversation(task)?'conversations':'tasks');setSelected(task);}
-          }} discuss={async draft=>{
-            if((prompt.trim()||attachments.length)&&!confirm(tr('Vorhandenen Gesprächsentwurf durch diese Mitteilung ersetzen?')))return false;
-            const parent=draft.parent_id?await api<Task>('/tasks/'+draft.parent_id):null;
-            if(!go('conversations'))return false;
-            setAttachments([]);setSelected(parent);setPrompt(draft.prompt);
-            requestAnimationFrame(()=>document.querySelector<HTMLTextAreaElement>('.conversation-composer textarea')?.focus());
-            return true;
-          }} openOrigin={async (origin,noticeId)=>{
+          }} discuss={discussNotification} openOrigin={async (origin,noticeId)=>{
             if(origin.kind==='task'){
               const task=await api<Task>('/tasks/'+origin.id);
               if(!go(isConversation(task)?'conversations':'tasks'))return;
               setSelected(task);
             } else if(origin.kind==='code_run'){const run=await api<{entry_id:string;id:string}>('/notifications/'+noticeId+'/run');if(go('code'))setJump({id:run.entry_id,kind:'code',run:run.id});}
             else if(origin.kind==='service_call'){go('settings');}
+            else if(origin.kind==='inbox_task'){if(go('inbox'))setJump({id:origin.id,kind:'inbox_task'});}
             else if(origin.kind==='inbox_message'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind});}
             else if(origin.kind==='calendar_event'){if(go('inbox'))setJump({id:origin.id,kind:origin.kind,task:origin.item_id,occurrence:origin.occurrence});}
             else if(go(({project:'projects',file:'files',note:'note',code_run:'code'} as Record<string,string>)[origin.kind])){
@@ -836,6 +838,10 @@ function App() {
           {page === "home" && (
             <Dashboard
               attention={notificationCenter(true)}
+              onDirty={setUnsaved}
+              focusObservation={jump?.kind==="observation"?jump.id:undefined}
+              plan={text=>void discussNotification({prompt:text,parent_id:null,origin:{}},true)}
+              openProject={id=>{if(go("projects")){setJump({id,kind:"project"});const url=new URL(location.href);url.searchParams.set("watch","1");history.replaceState(null,"",url)}}}
 
               openNote={id => { go("note"); setJump({id, kind: "note"}); }}
               connected={connected}
@@ -1130,9 +1136,9 @@ function App() {
             {(!plannedProjectTask || plannedProjectTask.id) && <ProjectCollections key={referenceRevision} initialId={jump?.kind === "project" ? jump.id : undefined} initialTask={jump?.kind==="project"?jump.task:undefined} onSelect={id => setJump({id,kind:"project"})} onDirty={setUnsaved}
               beforeQuestion={()=>!(prompt.trim()||attachments.length)||confirm(tr("Vorhandenen Gesprächsentwurf durch diese Projektfrage ersetzen?"))}
               openQuestion={task=>{go("conversations",true);setUnsaved(false);setPrompt("");setAttachments([]);setSelected(task);}}
-              openResource={async (kind: ResourceKind|"inbox"|"calendar", id: string) => {
-                if (kind === "inbox" || kind === "calendar") {
-                  if(go("inbox"))setJump({id,kind:kind==="inbox"?"inbox_message":"calendar"});
+              openResource={async (kind: ResourceKind|"inbox"|"calendar"|"inbox_task", id: string) => {
+                if (kind === "inbox" || kind === "calendar" || kind === "inbox_task") {
+                  if(go("inbox"))setJump({id,kind:kind==="inbox"?"inbox_message":kind==="inbox_task"?"inbox_task":"calendar"});
                 } else if (kind === "project_task") {
                   const value = await api<{item:{id:string};project:import("./project-collections").Project}>("/project-collections/resources/project-task/" + id);
                   setPlannedProjectTask({id:value.item.id,project:value.project});

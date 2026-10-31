@@ -134,6 +134,36 @@ def test_model_prepares_watch_for_review_without_activating_it(isolated_database
     assert client.get(path).status_code == 409
 
 
+def test_personal_observation_reuses_watcher_without_creating_a_project(isolated_database, monkeypatch, tmp_path):
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    client, user = account()
+    note = client.post('/api/documents', json=dict(title='Lieferzusage', body='Die Lieferung kommt am Dienstag.', ai_allowed=True)).json()
+    identity = str(uuid4())
+    body = dict(revision=0, enabled=True, title='Lieferungen im Blick', prompt='Melde geänderte Liefertermine.',
+                source_ids=[note['id']], quiet_start=0, quiet_end=0)
+    response = client.put('/api/observations/'+identity, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['project_id'] is None
+    assert client.get('/api/project-collections').json()['items'] == []
+    assert client.get('/api/observations').json()['items'][0]['id'] == identity
+    other, _ = account()
+    assert other.get('/api/observations').json()['items'] == []
+    assert other.put('/api/observations/'+identity, json=body).status_code in (403, 409)
+    own = other.post('/api/documents', json=dict(title='Other',body='Other source',ai_allowed=True)).json()
+    assert other.put('/api/observations/'+identity, json={**body,'source_ids':[own['id']]}).status_code == 404
+    task = due(response.json())[0]
+    def respond(task, context, check, progress):
+        check()
+        assert body['prompt'] in context and note['body'] in context
+        return output(note)
+    monkeypatch.setattr('server.worker.respond', respond)
+    execute(task['id'])
+    rows = client.get('/api/notifications/feed?view=proactive').json()['items']
+    assert len(rows) == 1 and rows[0]['observation_id'] == identity
+    assert rows[0]['evidence'][0]['quote'] == note['body']
+    assert rows[0]['source_current'] is True
+
+
 def test_selected_project_task_uses_same_watch_worker_and_evidence(isolated_database, monkeypatch, tmp_path):
     from server.project_watch import capture
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))

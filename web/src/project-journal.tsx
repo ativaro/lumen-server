@@ -24,11 +24,11 @@ export function ProjectJournal({project,links,hasMore,busy,editable,question,set
   view:JournalView;setView:(value:JournalView)=>void;
   pick:(kind?:ResourceKind)=>void;open:(ref:ProjectReference)=>void;unlink:(ref:ProjectReference)=>void;more:()=>void;
   createdTask:(id:string)=>void;initialTask?:string;onTasksDirty:(value:boolean)=>void;tasksChanged:()=>void;
-  openExternal?:(kind:"inbox"|"calendar",id:string)=>void;
+  openExternal?:(kind:"inbox"|"calendar"|"inbox_task",id:string)=>void;
   members:()=>void;startAnalysis:(purpose:"analysis"|"research")=>void;
 }) {
   const embedded=isDesktopPresentation();
-  useEffect(()=>{if(new URLSearchParams(location.search).has("watch_proposal"))setView("watch")},[project.id]);
+  useEffect(()=>{const params=new URLSearchParams(location.search);if(params.has("watch_proposal")||params.has('watch'))setView("watch")},[project.id]);
   const available=links.filter(r=>r.available);
   const tasks=available.filter(r=>r.kind==='project_task'&&r.resource?.kind==='manual');
   const pending=tasks.filter(r=>!r.resource?.done&&!r.resource?.archived);

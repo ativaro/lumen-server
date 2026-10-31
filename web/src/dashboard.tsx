@@ -1,5 +1,5 @@
 import { tr, locale } from "./i18n";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Camera,
   Headphones,
@@ -24,6 +24,7 @@ import { api } from "./api";
 import { AppIcon } from "./app-icon";
 import { LumenHalo } from "./lumen-halo";
 import "./today.css";
+import {Observations} from './observations';
 
 const appIcons: Record<string, string> = {
   code: "code", photos: "photos", files: "drive", note: "wissen", vault: "vault",
@@ -160,6 +161,10 @@ function Heading({
 
 export function Dashboard({
   attention,
+  plan,
+  onDirty,
+  openProject,
+  focusObservation,
   openNote,
   connected,
   workerReady,
@@ -167,6 +172,10 @@ export function Dashboard({
   children,
 }: {
   attention: ReactNode;
+  plan:(text:string)=>void;
+  onDirty:(value:boolean)=>void;
+  openProject:(id:string)=>void;
+  focusObservation?:string;
   openNote: (id: string) => void;
   connected: boolean;
   workerReady: boolean;
@@ -178,9 +187,14 @@ export function Dashboard({
   const [metrics, setMetrics] = useState<Metrics | null>(null),
     [history, setHistory] = useState<{ time: number; value: number }[]>([]);
   const previous = useRef<Metrics | null>(null);
+  const [section,setSection]=useState(()=>new URLSearchParams(location.search).has('observation')||new URLSearchParams(location.search).has('observe_proposal')?'attention':'today');
+  useEffect(()=>{if(focusObservation)setSection('attention')},[focusObservation]);
+  const [attentionDirty,setAttentionDirty]=useState(false);
+  const attentionChanged=useCallback((value:boolean)=>{setAttentionDirty(value);onDirty(value)},[onDirty]);
+  function showSection(value:string){if(attentionDirty&&!confirm(tr("Ungespeichertes Thema verwerfen?")))return;setAttentionDirty(false);onDirty(false);setSection(value)}
   const [overviewOpen, setOverviewOpen] = useState(false);
   useEffect(() => {
-    if (!overviewOpen) return;
+    if (!overviewOpen || section!=='today') return;
     let active = true;
     const poll = () => {
       api<Device[]>("/devices")
@@ -234,7 +248,7 @@ export function Dashboard({
       active = false;
       clearInterval(timer);
     };
-  }, [overviewOpen]);
+  }, [overviewOpen,section]);
   const backups = (devices ?? [])
     .filter((d) => d.last_backup)
     .sort((a, b) => Date.parse(b.last_backup!) - Date.parse(a.last_backup!));
@@ -250,10 +264,12 @@ export function Dashboard({
   return (
     <>
       <header className="today-heading">
-        <div><span className="eyebrow">{tr("FÜR DICH")}</span><h1>{tr("Heute")}</h1>
+        <div><span className="eyebrow">{tr("FÜR DICH")}</span><h1>{tr(section==='today'?"Heute":"Mitdenken")}</h1>
           <p>{new Date().toLocaleDateString(locale(), {weekday:"long",day:"numeric",month:"long"})}</p></div>
-        <button className="secondary" onClick={()=>go("projects")}>{tr("Mitdenken einstellen")}<ArrowRight size={16}/></button>
+        {section==='today'&&<button className="secondary" onClick={()=>showSection('attention')}>{tr("Mitdenken einstellen")}<ArrowRight size={16}/></button>}
       </header>
+      <nav className="today-tabs" aria-label={tr('Heute-Ansichten')}><button aria-current={section==='today'?'page':undefined} onClick={()=>showSection('today')}>{tr('Übersicht')}</button><button aria-current={section==='attention'?'page':undefined} onClick={()=>showSection('attention')}>{tr('Mitdenken')}</button></nav>
+      {section==='attention'?<Observations initialId={focusObservation} onDirty={attentionChanged} openProject={openProject} plan={plan}/>:<>
       <div className="today-presence"><LumenHalo/><div><strong>{tr("Lumen bleibt für dich dran.")}</strong>
         <p>{tr("Ergebnisse aus deinen freigegebenen Themen. Erlaubte Arbeit läuft auch weiter, wenn du Lumen schließt.")}</p>
         <small>{!connected?tr("Verbindung unterbrochen. Angezeigte Ergebnisse können veraltet sein."):workerReady?tr("Mit deinem Server verbunden"):tr("Der Auftragsdienst ist gerade nicht bereit.")}</small></div></div>
@@ -491,6 +507,7 @@ export function Dashboard({
         </div>
       </div>
       </details>
+      </>}
     </>
   );
 }
