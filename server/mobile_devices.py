@@ -13,7 +13,7 @@ TOOL_AREAS = {
         'lumen_inbox_accounts', 'lumen_inbox_folders', 'lumen_inbox_organized', 'lumen_inbox_read', 'lumen_inbox_attachment_read',
         'lumen_inbox_search', 'lumen_inbox_thread', 'lumen_inbox_recipients', 'lumen_inbox_labels',
         'lumen_inbox_organize', 'lumen_inbox_rule_prepare', 'lumen_inbox_draft',
-        'lumen_inbox_rule_sources','lumen_inbox_rule_templates','lumen_inbox_task_create','lumen_inbox_contacts','lumen_inbox_contact_save','lumen_inbox_contact_archive',
+        'lumen_inbox_rule_sources','lumen_inbox_tasks','lumen_inbox_rule_templates','lumen_inbox_task_create','lumen_inbox_contacts','lumen_inbox_contact_save','lumen_inbox_contact_archive',
     )},
     "lumen_inbox_calendars": ("inbox",),
     "lumen_inbox_calendar_events": ("inbox",),

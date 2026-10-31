@@ -185,7 +185,8 @@ def input_value(db,node,user,*,revisions=None,contents=None):
             result.update(filename=meta['title'],extension=PurePath(meta['title']).suffix.lower().lstrip('.'))
             row=db.execute('SELECT size FROM files WHERE id=%s AND NOT trashed',(UUID(ref['id']),)).fetchone()
             result['size']=row['size'] if row else 0
-        return {**result,'text':contents['text'],'content_signature':contents['signature'],'content_sources':contents['groups'],'source_projects':contents['projects']}
+        sources=[{**g,'count':len(g['items']),'items':[]} if g['kind']=='inbox_tasks' and len(g['items'])>20 else g for g in contents['groups']]
+        return {**result,'text':contents['text'],'content_signature':contents['signature'],'content_sources':sources,'source_projects':contents['projects']}
     if kind=='file':return {**result,**file_value(db,value['ref'])}
     if kind=='project':
         current=project_value(db,value,revisions=revisions)

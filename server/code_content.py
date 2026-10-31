@@ -205,7 +205,8 @@ def resolve(db, blocks, user, *, since=None, until=None, metadata_only=False, de
             for row in chosen:
                 item=dict(kind='inbox_task',id=str(row['id']),title=row['title'],revision=row['revision'],state=row['state'],updated=row['updated'].isoformat(),due=str(row['due']) if row['due'] else None)
                 items.append(item)
-                if not metadata_only:texts.append(json.dumps(item,ensure_ascii=False))
+                if not metadata_only and len(chosen)<=20:texts.append(json.dumps(item,ensure_ascii=False))
+            if not metadata_only and len(chosen)>20:texts.append(json.dumps(dict(kind='inbox_tasks',count=len(chosen),on=today.isoformat(),status='upcoming' if block['scope']=='due' else 'open',instruction='Read the live list with lumen_inbox_tasks and follow next. Read individual content only when needed.'),ensure_ascii=False))
         if kind in ('tasks','changes'):
             rows=tasks(db,user,pid)
             if len(rows)>1000:raise HTTPException(413,'Zu viele Aufgaben. Bitte ein Projekt oder einzelne Aufgaben auswählen.')

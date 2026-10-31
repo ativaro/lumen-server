@@ -122,3 +122,8 @@ Completed tasks disappear from the live selection. With no matching tasks, the
 plan stops before calling the model or notifying. Save the reviewed plan through
 `lumen_inbox_rule_prepare`; it stays paused until its ordinary test and activation.
 Use `/?app=inbox&inbox_task=<id>` to link directly to a task.
+
+Use `lumen_inbox_tasks` for filtered, paginated personal task lists. Follow `next`
+as the next offset, then read needed bodies with `lumen_inbox_read`. Large live
+selections keep a compact starting context; they are not a claim that all task
+bodies were already read.
