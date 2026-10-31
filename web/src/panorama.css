@@ -5,7 +5,7 @@
 .panorama .server-nav .brand .lumen-app-icon { width: 32px; height: 32px; }
 .panorama .server-nav .brand > span:last-child { color: inherit; font-size: 18px; letter-spacing: .2px; }
 .panorama .nav-tools { order: 2; margin-left: auto; flex-shrink: 0; gap: 8px; }
-.panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); min-height: 0; margin: 0; width: 100%; }
+.panorama .main { display: grid; flex: 1; grid-template-columns: 190px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; min-height: 0; margin: 0; width: 100%; }
 .panorama .content { width: 100%; max-width: 1700px; min-width: 0; padding: 26px 28px; margin: 0 auto; }
 /* Collection apps use the browser window; reading and dialog widths stay local. */
 .panorama:not(.embedded-app):is([data-page=files], [data-page=photos], [data-page=vault], [data-page=code], [data-page=backups], [data-page=projects], [data-page=inbox], [data-page=media]) .content { max-width: none; }
@@ -121,7 +121,6 @@
 @media (prefers-reduced-motion: reduce) { .panorama * { scroll-behavior: auto !important; } }
 
 .panorama .main > .statusbar { grid-column: 1 / -1; }
-.panorama.conversations-active .main { grid-template-rows: minmax(0, 1fr) auto; }
 .panorama.settings-active .main { display: grid; }
 @media(max-width:760px) { .panorama.settings-active .main { display:flex; } }
 .panorama-apps, .panorama-rail-footer { flex-shrink: 0; }
