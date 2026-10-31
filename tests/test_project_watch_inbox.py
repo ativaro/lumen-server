@@ -41,6 +41,17 @@ def test_desktop_source_picker_delegates_reads_with_current_device_rights(isolat
     assert web.get(path+'?kind=services').status_code==403
 
 
+def test_mobile_project_picker_retains_inbox_permissions(isolated_database):
+    from test_mobile_scopes import paired_mobile
+    owner,user,mobile,device=paired_mobile()
+    project=collection(owner)['id'];path='/api/projects/'+project+'/watch/source-options'
+    assert mobile.get(path+'?kind=accounts').status_code==200
+    access='/api/devices/'+device+'/data-access';current=owner.get(access).json()
+    owner.put(access,json={'areas':['projects','tasks'],'revision':current['revision']}).raise_for_status()
+    assert mobile.get(path+'?kind=accounts').status_code==403
+    assert mobile.get(path+'?kind=calendars').status_code==403
+
+
 def fixture(monkeypatch,tmp_path):
     monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
     client,user,account=setup(monkeypatch,tmp_path)
