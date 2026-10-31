@@ -23,7 +23,7 @@ function BrowserSession({kind,context,disabled=false}:{kind:'conversation'|'code
   }catch{setError(tr('Die Browseransicht konnte nicht angezeigt werden. Bitte aktualisieren.'));}
  },[view?.image?.data,view?.image?.mimeType]);
  const [url,setUrl]=useState(''),[text,setText]=useState('');
- const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),live=useRef(true);
+ const dialog=useRef<HTMLDialogElement>(null),pending=useRef(false),polling=useRef<Promise<void>|null>(null),live=useRef(true);
  const base='/browsers/'+kind+'/'+context,current=list?.items.find(row=>row.id===id);
  useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
  useEffect(()=>{setList(null);setId('');setView(null);setError('');},[base]);
@@ -38,11 +38,11 @@ function BrowserSession({kind,context,disabled=false}:{kind:'conversation'|'code
  }
  async function action(work:()=>Promise<void>){
   if(pending.current)return;pending.current=true;setBusy(true);setError('');
-  try{await work();await load();}catch(e){if(live.current)setError((e as Error).message);}finally{pending.current=false;if(live.current)setBusy(false);}
+  try{await polling.current?.catch(()=>{});await work();await load();}catch(e){if(live.current)setError((e as Error).message);}finally{pending.current=false;if(live.current)setBusy(false);}
  }
  useEffect(()=>{
   if(!open||disabled)return;let stopped=false,timer:ReturnType<typeof setTimeout>;
-  async function poll(){if(!pending.current&&!document.hidden){pending.current=true;try{await load();}catch(e){if(!stopped)setError((e as Error).message);}finally{pending.current=false;}}if(!stopped)timer=setTimeout(poll,3000);}
+  async function poll(){if(!pending.current&&!polling.current&&!document.hidden){polling.current=load();try{await polling.current;}catch(e){if(!stopped)setError((e as Error).message);}finally{polling.current=null;}}if(!stopped)timer=setTimeout(poll,3000);}
   void poll();return()=>{stopped=true;clearTimeout(timer);};
  },[open,base,id,disabled]);
  async function command(name:string,args:Record<string,unknown>){
