@@ -671,8 +671,8 @@ def user_file(row):
 
 
 def _artifact_binding(db, identity, user, expected=None):
-    # Keep lookup failures isolated from the caller's transaction, as before.
-    with db.transaction(force_rollback=True):
+    # This read changes no role; its savepoint still isolates lookup failures.
+    with db.transaction():
         actor=db.execute('''SELECT current_role role,lumen_uid()::text actor,
             CASE WHEN current_role='lumen_app' AND lumen_uid()=%s
             THEN ARRAY(SELECT id FROM lumen_file_task_bindings(%s)) ELSE '{}'::uuid[] END tasks''',
