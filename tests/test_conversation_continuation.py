@@ -156,7 +156,7 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
     assert len(seen)==3
 
 
-def test_changed_original_revision_requires_a_fresh_conversation_without_rewriting_history(isolated_database,monkeypatch):
+def test_explicit_source_refresh_keeps_conversation_without_rewriting_history(isolated_database,monkeypatch):
     owner,_=account()
     note=owner.post('/api/documents',json=dict(title='Versioned source',body='Before',ai_allowed=True)).json()
     seen=[]
@@ -173,10 +173,10 @@ def test_changed_original_revision_requires_a_fresh_conversation_without_rewriti
     child=owner.post('/api/tasks',json=dict(prompt='Use this updated reference',parent_id=parent['id'],attachments=[{**ref,'revision':2}],idempotency_key=str(uuid4()))).json()
     worker.execute(child['id'])
     saved=owner.get('/api/tasks/'+child['id']).json()
-    assert saved['state']=='failed' and 'neues Gespräch' in saved['error']
-    assert len(seen)==1
-    assert owner.get('/api/tasks/'+parent['id']).json()['attachments'][0]['revision']==1
-    fresh=owner.post('/api/tasks',json=dict(prompt='Read the current source',attachments=[{**ref,'revision':2}],idempotency_key=str(uuid4()))).json()
-    worker.execute(fresh['id'])
-    assert owner.get('/api/tasks/'+fresh['id']).json()['state']=='completed'
+    assert saved['state']=='completed' and saved['conversation_id']==parent['conversation_id']
     assert len(seen)==2 and seen[1][0]['revision']==2
+    assert owner.get('/api/tasks/'+parent['id']).json()['attachments'][0]['revision']==1
+    followup=owner.post('/api/tasks',json=dict(prompt='Continue with that source',parent_id=child['id'],idempotency_key=str(uuid4()))).json()
+    worker.execute(followup['id'])
+    assert owner.get('/api/tasks/'+followup['id']).json()['state']=='completed'
+    assert len(seen)==3 and seen[2][0]['revision']==2

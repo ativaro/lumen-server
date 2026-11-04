@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api")
 class ConversationContextUnavailable(HTTPException):
     def __init__(self, status=409):
         super().__init__(status, 'Frühere Quelle geändert oder nicht mehr freigegeben. '
-                         'Quellen erneut prüfen oder ein neues Gespräch mit aktuellen Quellen beginnen.')
+                         'Die aktuelle Fassung ausdrücklich erneut auswählen; andere Quellenrechte bleiben erforderlich.')
 
 
 class TaskRequest(BaseModel):
@@ -659,7 +659,7 @@ def history(db, identity):
     return (snapshot + rows)[-10:]
 
 
-def conversation_sources(db, task, rows, user):
+def conversation_sources(db, task, rows, user, *, selection=None):
     """Validate inherited source authority in bulk; never expand the model's text context."""
     from . import project_chat
     from .context import validate
@@ -673,6 +673,9 @@ def conversation_sources(db, task, rows, user):
         for ref in row['attachments']:
             refs[(ref['kind'], str(ref['id']), ref['revision'], ref['mode'])] = ref
         context_ids.update(map(str, row['context_ids']))
+    if selection is not None:
+        refs = {(ref['kind'], str(ref['id'])): ref for ref in selection['attachments']}
+        context_ids = set(selection['context_ids'])
     inherited = {**task, 'attachments': list(refs.values()), 'context_ids': list(context_ids)}
     validate(db, inherited['attachments'], destination=task['data_owner'])
     sources(db, inherited['context_ids'], destination=task['data_owner'])
@@ -695,15 +698,83 @@ def conversation_ancestors(db, task, identities):
     if task.get('kind') != 'assistant' or not task.get('conversation_id'):
         return []
     return db.execute("""WITH RECURSIVE chain AS (
-        SELECT id,parent_id FROM tasks WHERE id=ANY(%s::uuid[]) AND conversation_id=%s AND data_owner=%s
-        UNION SELECT t.id,t.parent_id FROM tasks t JOIN chain c ON t.id=c.parent_id
-        WHERE t.conversation_id=%s AND t.data_owner=%s
-    ) SELECT t.id,t.parent_id,t.created,t.attachments,t.context_ids,t.context_sources
+        SELECT id,parent_id,rerun_of FROM tasks WHERE id=ANY(%s::uuid[]) AND conversation_id=%s AND data_owner=%s
+        UNION SELECT t.id,t.parent_id,t.rerun_of FROM chain c
+        CROSS JOIN LATERAL (VALUES (c.parent_id),(c.rerun_of)) edge(id)
+        JOIN tasks t ON t.id=edge.id
+        WHERE t.data_owner=%s
+    ) SELECT t.id,t.parent_id,t.conversation_id,t.kind,t.created,t.attachments,t.context_ids,t.context_sources
       FROM tasks t JOIN chain c ON t.id=c.id ORDER BY t.created,t.id""",
-        (list(identities), task['conversation_id'], task['data_owner'], task['conversation_id'], task['data_owner'])).fetchall()
+        (list(identities), task['conversation_id'], task['data_owner'], task['data_owner'])).fetchall()
 
 
-def conversation_turns(db, task, identities, user, *, current=None):
+def conversation_context(db, task):
+    """An explicit source reselection starts fresh model context, without changing old turns."""
+    rows = conversation_ancestors(db, task, [task['id']])
+    calls = {}
+    keys = {str(identity) for row in rows for identity in row['context_ids']}
+    file_ids = set()
+    for row in rows:
+        for ref in row['attachments']:
+            keys.add('project-source:'+ref['kind']+':'+str(ref['id']))
+            if ref['kind'] == 'note':
+                keys.add(str(ref['id']))
+            elif ref['kind'] == 'file':
+                file_ids.add(str(ref['id']))
+    if keys:
+        for call in db.execute("""SELECT DISTINCT ON (c.task_id,r.key) c.task_id,r.key,r.value
+            FROM assistant_tool_calls c CROSS JOIN LATERAL jsonb_each(c.source_revisions) r
+            WHERE c.task_id=ANY(%s::uuid[]) AND r.key=ANY(%s::text[]) AND jsonb_typeof(r.value)='number'
+            ORDER BY c.task_id,r.key,c.created DESC,c.id DESC""",
+            ([row['id'] for row in rows], list(keys))).fetchall():
+            calls.setdefault(call['task_id'], []).append(call)
+    if file_ids:
+        for call in db.execute("""SELECT DISTINCT ON (task_id,arguments->>'id') task_id,
+            'project-source:file:'||(arguments->>'id') AS key,arguments->'revision' AS value
+            FROM assistant_tool_calls WHERE task_id=ANY(%s::uuid[]) AND name='lumen_files_read'
+            AND arguments->>'id'=ANY(%s::text[]) ORDER BY task_id,arguments->>'id',created DESC,id DESC""",
+            ([row['id'] for row in rows], list(file_ids))).fetchall():
+            calls.setdefault(call['task_id'], []).append(call)
+    known, refs, context_ids = {}, {}, set()
+    start = 0
+    for index, row in enumerate(rows):
+        for ref in row['attachments']:
+            key = (ref['kind'], str(ref['id']))
+            version = (ref['revision'], ref['mode'])
+            previous = refs.get(key)
+            changed = (previous is not None and (previous['revision'], previous['mode']) != version
+                       or any(value != version for value in known.get(key, set())))
+            refs[key] = ref
+            if changed:
+                start = index
+                known = {key: {(value['revision'], value['mode'])} for key, value in refs.items()}
+            known.setdefault(key, set()).add(version)
+        recorded = {str(ref['id']): ref['revision'] for ref in row['context_sources']}
+        for identity in row['context_ids']:
+            identity = str(identity)
+            # Unversioned context selections mean "read current"; their past revision cannot be inferred later.
+            reselected = ('note', identity) in known
+            refs.pop(('note', identity), None)
+            if reselected:
+                start = index
+                known = {key: {(value['revision'], value['mode'])} for key, value in refs.items()}
+            known.setdefault(('note', identity), set()).add((recorded.get(identity), 'reference'))
+        for identity, revision in recorded.items():
+            known.setdefault(('note', identity), set()).add((revision, 'reference'))
+        context_ids.update(map(str, row['context_ids']))
+        for call in calls.get(row['id'], []):
+            key, revision = call['key'], call['value']
+            if key.startswith('project-source:'):
+                _, kind, identity = key.split(':', 2)
+                known.setdefault((kind, identity), set()).add((revision, 'reference'))
+            else:
+                known.setdefault(('note', key), set()).add((revision, 'reference'))
+    return dict(rows=rows[start:], ids={str(row['id']) for row in rows[start:]},
+                boundary=rows[start]['id'] if start else None,
+                attachments=list(refs.values()), context_ids=list(context_ids))
+
+
+def conversation_turns(db, task, identities, user, *, current=None, content=True):
     """Authorize a bounded page under one current conversation and current source grants."""
     from .desktop_app_tasks import lock
 
@@ -716,7 +787,8 @@ def conversation_turns(db, task, identities, user, *, current=None):
         raise HTTPException(404, 'Dieser Beitrag gehört nicht zum aktuellen Gespräch.')
     for row in rows:
         lock(db, row['id'], executing=False)
-    conversation_sources(db, task, rows, user)
+    if content:
+        conversation_sources(db, task, rows, user)
     return rows
 
 

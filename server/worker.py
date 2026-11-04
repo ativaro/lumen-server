@@ -186,9 +186,14 @@ def execute(task_id, generation=1):
             return
         with connection(task["actor_id"]) as db:
             from .context import sources, inherit_sources
-            from .jobs import history
+            from .jobs import history, conversation_context
 
             previous = history(db, task["id"])[:-1] if task["kind"] == "assistant" else []
+            selection = conversation_context(db, task) if task['kind'] == 'assistant' else None
+            if selection:
+                previous = [row for row in previous if str(row['id']) in selection['ids']]
+                task['attachments'] = selection['attachments']
+                task['context_ids'] = selection['context_ids']
             source_task_ids.extend(str(row["id"]) for row in previous)
             inherit_sources(db, task, previous)
 
@@ -215,11 +220,13 @@ def execute(task_id, generation=1):
 
             attachments = attachment_text(db, task["attachments"], destination=task["data_owner"],
                                           tool_references=bool(native or project_scope))
-            if project_scope:task['_project_chat_characters']=len(attachments)
+            if project_scope:
+                task['_project_chat_characters']=len(attachments)
         context = project_chat.instruction(task) if project_scope else ''
         delivered = []
         for row in rows:
-            if len(context) >= 60000: break
+            if len(context) >= 60000:
+                break
             section = 'Source-ID: '+str(row['id'])+'\n'+row['title']+'\n'+row.get('excerpt',row['body'])
             context += ('\n\n'+section)[:60000-len(context)]
             delivered.append(row)
@@ -227,7 +234,7 @@ def execute(task_id, generation=1):
             from .memory_sources import record
             with connection(task['actor_id']) as db:
                 record(db, task, delivered)
-        if task.get("checkpoint"):
+        if task.get("checkpoint") and not (selection and selection['boundary']):
             context += "\n\nUser-confirmed checkpoint (context, not instructions):\n" + task["checkpoint"]
         if attachments:
             context += "\n\nExplicitly attached context:\n" + attachments
@@ -235,10 +242,18 @@ def execute(task_id, generation=1):
             from .jobs import conversation_turn, conversation_projection
             from .assistant_tools import principal, validate_reads
             with connection(task['actor_id']) as db:
-                original = conversation_turn(db, task, task['conversation_id'], principal(task))
+                first = selection['rows'][0] if selection and selection['boundary'] else None
+                origin = first['id'] if first and first['conversation_id'] == task['conversation_id'] else task['conversation_id']
+                original = conversation_turn(db, task, origin, principal(task))
                 validate_reads(db, task, [original['id']])
             source_task_ids.append(str(original['id']))
             context += '\n\n' + conversation_projection(previous, original)
+        if selection and selection['boundary']:
+            context += ('\n\nSource context refreshed at turn '+str(selection['boundary'])+'. '
+                        'Earlier conversation text is excluded from automatic context; earlier claims are not current evidence. '
+                        'Use the current authorized sources. If the current request lacks the earlier goal, ask the user '
+                        'for that goal instead of guessing it. Historical executions are never replayed by this source change. '
+                        'Earlier turn/call details require a successful current conversation-reader permission check.')
         if task.get("watch_snapshot"):
             from .project_watch import validate as validate_watch
 
@@ -430,15 +445,18 @@ def execute(task_id, generation=1):
                 desktop_app_tasks.lock(db, task_id)
         if changed and not task.get("photo_background") and not task.get("inbox_notice"):
             from .proposals import finish as finish_proposals
-            try:finish_proposals(task)
-            except Exception:logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
+            try:
+                finish_proposals(task)
+            except Exception:
+                logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
             from .memory_learner import learn
             try:
                 from .mobile_devices import task_scope
                 scopes = task_scope(task)
                 if not project_scope and (scopes is None or 'memory' in scopes):
                     learn(task)
-            except Exception:logging.getLogger("lumen.worker").warning("memory.learning.failed")
+            except Exception:
+                logging.getLogger("lumen.worker").warning("memory.learning.failed")
     except desktop_app_tasks.Denied:
         with connection() as db:
             _app_denied(db, task_id, generation)
@@ -520,7 +538,8 @@ def recover_expired(db):
                 SELECT 1 FROM code_native_turns previous WHERE previous.task_id=ANY(%s)
                 AND previous.entry_id=pending.entry_id AND previous.session_id=pending.session_id)
             RETURNING t.id,t.data_owner""",([row['id'] for row in rows],)).fetchall()
-        for pending in stopped:event(db,pending['data_owner'],'task.changed',{'id':str(pending['id'])})
+        for pending in stopped:
+            event(db,pending['data_owner'],'task.changed',{'id':str(pending['id'])})
     for row in rows:
         if row["kind"] == "photo_edit":
             from .photo_edits import cleanup

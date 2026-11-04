@@ -15,13 +15,25 @@ workspaces, provider lock-in, parallel memory store, or rewrite of existing data
 - Existing user-confirmed checkpoints and rerun history snapshots retain their
   existing meaning; no automatic summary is written into either field.
 - Source validation follows the existing parent chain beyond the ten-turn prompt
-  window. Every distinct original reference revision remains checked; a later V2
-  attachment cannot silently replace the authority for an earlier V1-derived
-  answer. If an old reference changed or was revoked, continuation stops before
-  model submission and asks for source review or a new conversation with current
-  sources. Historical turns and reference snapshots are not rewritten. This can
-  also reject a reference whose past consumption cannot be proven from retained
-  evidence; the current runtime mode is not evidence of a past model's context.
+  window. An explicitly selected updated reference starts a fresh model-context
+  section in the same conversation. Repeated unversioned `context_ids` selections
+  also mean "read current" and start a new section; their historical revision
+  cannot be inferred from today's document state. Other previously selected
+  sources remain selected and checked, so refreshing A does not reauthorize a
+  revoked B. A selected project can refresh an existing source from the current
+  inventory without widening its stored source selection.
+- Earlier prompts and derived answers are omitted from automatic context after
+  that boundary. Older turn IDs, states and execution metadata remain discoverable;
+  detail reads still validate the original references, revisions and current
+  permissions. An earlier V1-derived answer is never relabelled as V2 evidence.
+  The model is told that a new source section began and must ask for a missing
+  earlier goal instead of inventing or automatically summarizing it.
+- Checkpoints and rerun history snapshots are not rewritten. Their text cannot
+  reintroduce pre-refresh content: checkpoint text is withheld after a source
+  boundary, and quoted snapshot turns are restricted to the retained section.
+  Existing `rerun_of` links preserve the boundary across repeats under the same
+  data owner; model input cannot select another lineage. Without an explicit
+  current selection, stale or revoked provenance still stops model submission.
 - External MCP calls use the existing relay and receipt store. A started receipt
   precedes external execution; a missing or interrupted result remains uncertain
   and must not cause an automatic replay. Retained result content is bounded,
