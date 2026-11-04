@@ -44,6 +44,7 @@ Capability = Literal[
     "approvals",
     "system_read",
     "device_control",
+    "browser",
 ]
 CAPABILITIES = list(get_args(Capability))
 

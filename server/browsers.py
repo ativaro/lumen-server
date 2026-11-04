@@ -10,6 +10,7 @@ from .auth import current_user
 from .content import personal_owner
 from .db import connection
 from .code_runtime_client import client
+from . import desktop_browser
 
 router=APIRouter(prefix='/api/browsers')
 Kind=Literal['conversation','code']
@@ -37,8 +38,14 @@ def authorize(user, kind, identity):
 
 def runtime(user, context, method, suffix='', body=None):
     try:
+        values=desktop_browser.grants(user['id'])
         with client() as http:
+            desktop_browser.sync(http,user['id'],values)
             response=http.request(method,'/browsers/'+str(user['id'])+'/'+context+suffix,json=body,timeout=70)
+        current=desktop_browser.grants(user['id'])
+        if current!=values:
+            with client() as http:desktop_browser.sync(http,user['id'],current)
+            raise HTTPException(409,'Die Desktop-Freigabe wurde geändert. Browserzustand vor weiteren Aktionen prüfen.')
         if not response.is_success:
             raise HTTPException(response.status_code,response.json().get('detail','Browseraktion nicht abgeschlossen.'))
         return response.json()

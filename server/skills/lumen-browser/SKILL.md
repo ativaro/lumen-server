@@ -31,3 +31,5 @@ can complete the same task.
    inactivity, and their isolated profile disappears. Do not export cookies or
    credentials to keep a session alive. The external SSH user's permissions are
    the execution boundary; a browser profile is not an operating-system sandbox.
+
+Bevorzuge einen verbundenen, freigegebenen Lumen Desktop aus der Rechnerliste, sofern der Nutzer keinen anderen Rechner wählt. Eingerichtete SSH-Rechner bleiben auswählbar. Bei Verbindungsverlust zuerst den Zustand klären, niemals eine möglicherweise ausgeführte Aktion auf einem anderen Rechner wiederholen.

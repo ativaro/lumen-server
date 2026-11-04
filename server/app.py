@@ -358,6 +358,8 @@ app.include_router(audio_records_router)
 app.include_router(household_router)
 app.include_router(assistant_tools_router)
 app.include_router(browsers_router)
+from .desktop_browser import router as desktop_browser_router
+app.include_router(desktop_browser_router)
 
 app.include_router(voice_router)
 app.include_router(storage_router)
