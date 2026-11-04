@@ -14,17 +14,17 @@ from . import note_tags
 router = APIRouter(prefix="/api")
 
 
-def access(user, owner, write=False):
-    with connection(user["id"]) as db:
+def access(user, owner, write=False, *, transaction=None):
+    with nullcontext(transaction) if transaction is not None else connection(user["id"]) as db:
         role = db.execute("SELECT lumen_data_role(%s) AS role", (owner,)).fetchone()["role"]
     if not role or (write and role == "reader"):
         raise HTTPException(403, "Dieser Bereich ist nicht freigegeben.")
     return role
 
 
-def personal_owner(user):
+def personal_owner(user, *, transaction=None):
     owner = DataOwner(UUID(str(user["id"])))
-    access(user, owner, True)
+    access(user, owner, True, transaction=transaction)
     return owner
 
 
