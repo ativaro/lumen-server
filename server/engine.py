@@ -26,8 +26,7 @@ from .db import connection
 router = APIRouter(prefix="/api")
 _lock = threading.Lock()
 _processes = {}
-# one setup probe at a time; use per-user slots when concurrent onboarding matters.
-_setup_lock = threading.Lock()
+_setup_users = set()
 NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox", "lumen-browser")
 
 
@@ -392,7 +391,7 @@ def catalogue_models(data):
 
 @router.get("/provider/models")
 def models(user=Depends(current_user)):
-    if not _setup_lock.acquire(blocking=False):
+    if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
         cfg = load_config(user["id"])
@@ -805,13 +804,22 @@ def setup_models(cfg, user_id):
     return rows, cfg["provider"] + "/" + preferred if isinstance(preferred, str) else ""
 
 
+def start_setup(user_id):
+    with _lock:
+        identity = str(user_id)
+        if identity in _setup_users:
+            return False
+        _setup_users.add(identity)
+        return True
+
+
 def finish_setup(user_id, profile="setup"):
     with _lock:
         for key, (proc, _, _, _) in list(_processes.items()):
             if key[:2] == (str(user_id), "account") and key[2].startswith(profile + ":"):
                 _stop_process(proc)
                 del _processes[key]
-    _setup_lock.release()
+        _setup_users.discard(str(user_id))
 
 
 @router.post("/provider/models")
@@ -820,7 +828,7 @@ def preview_models(body: Provider, user=Depends(current_user)):
     cfg = provider_config(body, load_config(user["id"]))
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
-    if not _setup_lock.acquire(blocking=False):
+    if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
         rows, _ = setup_models(cfg, user["id"])
@@ -892,7 +900,7 @@ def setup_provider(body: Provider, user=Depends(current_user)):
     cfg = provider_config(body, load_config(user["id"]))
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
-    if not _setup_lock.acquire(blocking=False):
+    if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
         if cfg["base_url"] and cfg["model"]:

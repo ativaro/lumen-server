@@ -184,7 +184,7 @@ def test_model_preview_uses_draft_credentials_without_saving_or_inference(monkey
     assert seen[-1]["api_key"] == "synthetic-private"
     assert "synthetic-private" not in response.text
     assert e.load_config(user["id"]) == original and stopped == ["preview"]
-    assert not e._setup_lock.locked()
+    assert not e._setup_users
     other, _ = account()
     assert other.get("/api/provider").json()["configured"] is False
     assert client.post(path, json={"provider": "custom", "base_url": "https://unapproved.invalid/v1"}).status_code == 400
@@ -193,4 +193,4 @@ def test_model_preview_uses_draft_credentials_without_saving_or_inference(monkey
     monkeypatch.setattr(e, "setup_models", rejected)
     response = client.post(path, json={"provider": "ollama", "base_url": original["base_url"]})
     assert response.status_code == 502 and "synthetic-private" not in response.text
-    assert e.load_config(user["id"]) == original and not e._setup_lock.locked()
+    assert e.load_config(user["id"]) == original and not e._setup_users

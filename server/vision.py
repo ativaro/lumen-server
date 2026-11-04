@@ -103,9 +103,9 @@ def draft_config(body, previous):
 
 @router.post("/vision/models")
 def models(body: VisionModel, user=Depends(current_user)):
-    from .engine import load_config, setup_models, _setup_lock, finish_setup
+    from .engine import load_config, setup_models, start_setup, finish_setup
     cfg = draft_config(body, load_config(user["id"]))
-    if not _setup_lock.acquire(blocking=False):
+    if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Modellprüfung läuft bereits. Bitte gleich noch einmal versuchen.")
     try:
         return setup_models(cfg, user["id"])[0]
@@ -150,8 +150,8 @@ def save_model(body, user):
 
 @router.put("/vision")
 def configure(body: VisionModel, user=Depends(current_user)):
-    from .engine import _setup_lock, finish_setup
-    if not _setup_lock.acquire(blocking=False):
+    from .engine import start_setup, finish_setup
+    if not start_setup(user["id"]):
         raise HTTPException(429, "Eine Modellprüfung läuft bereits. Bitte gleich noch einmal versuchen.")
     try:
         return save_model(body, user)

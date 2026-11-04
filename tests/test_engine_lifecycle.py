@@ -54,7 +54,7 @@ def engines(monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
     monkeypatch.setenv('LUMEN_OPENCODE_BIN', str(binary))
     monkeypatch.setattr(e, '_processes', {})
-    monkeypatch.setattr(e, '_setup_lock', threading.Lock())
+    monkeypatch.setattr(e, '_setup_users', set())
     monkeypatch.setattr(e, '_lock', threading.Lock())
 
     def spawn(command, **kwargs):
@@ -115,7 +115,7 @@ def test_real_get_then_setup_handlers_keep_only_one_short_lived_child(engines):
     assert len(engines.children) == 2 and engines.maximum == 1
     assert all(p.root.parts[-2:] == ('account', 'setup') for p in engines.children)
     assert all(p.calls == ['terminate', ('wait', 5)] for p in engines.children)
-    assert not e._processes and not e._setup_lock.locked()
+    assert not e._processes and not e._setup_users
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -153,7 +153,7 @@ def test_compatible_catalogue_uses_provider_without_starting_engine(engines, mon
         assert error.value.status_code == 502
     assert calls[0] == ('https://models.example/v1/models', {
         'headers': {'Authorization': 'Bearer synthetic-key'}, 'timeout': 20, 'follow_redirects': False})
-    assert not engines.children and not e._processes and not e._setup_lock.locked()
+    assert not engines.children and not e._processes and not e._setup_users
 
 
 def test_compatible_catalogue_checks_current_origin_grant(engines, monkeypatch):
@@ -162,7 +162,7 @@ def test_compatible_catalogue_checks_current_origin_grant(engines, monkeypatch):
     with pytest.raises(e.HTTPException) as error:
         e.models(user={'id': 'synthetic'})
     assert error.value.status_code == 502
-    assert not engines.children and not e._setup_lock.locked()
+    assert not engines.children and not e._setup_users
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -175,18 +175,18 @@ def test_http_and_parser_errors_reap_catalogue_or_wizard_child(engines, method, 
     response = getattr(client, method)(path, **({'json': {}} if method == 'post' else {}))
     assert response.status_code == 502 and 'private upstream detail' not in response.text
     assert engines.children and not any(p.alive for p in engines.children)
-    assert not e._processes and not e._setup_lock.locked()
+    assert not e._processes and not e._setup_users
 
 
 @pytest.mark.usefixtures('isolated_database')
 def test_busy_catalogue_does_not_start_a_child_or_release_foreign_lock(engines):
-    client, _ = account()
-    assert e._setup_lock.acquire(blocking=False)
+    client, user = account()
+    assert e.start_setup(user['id'])
     try:
         assert client.get('/api/provider/models').status_code == 429
-        assert not engines.children and e._setup_lock.locked()
+        assert not engines.children and bool(e._setup_users)
     finally:
-        e._setup_lock.release()
+        e.finish_setup(user['id'])
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -202,36 +202,36 @@ def test_catalogue_preserves_active_account_and_native_engines(engines):
 
 
 def test_setup_cleanup_waits_then_kills_before_releasing_slot_and_lock(engines):
-    assert e._setup_lock.acquire(blocking=False)
+    assert e.start_setup('synthetic')
     e.engine('synthetic', candidate={})
     key = next(iter(e._processes))
     proc = engines.children[0]
     proc.timeout = True
 
     def still_owned():
-        assert key in e._processes and e._setup_lock.locked()
+        assert key in e._processes and bool(e._setup_users)
 
     proc.before_wait = still_owned
     e.finish_setup('synthetic')
     assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', 5)]
-    assert not proc.alive and not e._processes and not e._setup_lock.locked()
+    assert not proc.alive and not e._processes and not e._setup_users
 
 
 def test_failed_reap_preserves_setup_slot_and_lock(engines):
-    assert e._setup_lock.acquire(blocking=False)
+    assert e.start_setup('synthetic')
     e.engine('synthetic', candidate={})
     key = next(iter(e._processes))
     proc = engines.children[0]
     proc.error = True
     with pytest.raises(RuntimeError, match='reap failure'):
         e.finish_setup('synthetic')
-    assert e._setup_lock.locked() and key in e._processes and proc.alive
+    assert bool(e._setup_users) and key in e._processes and proc.alive
     proc.error = False
     e.finish_setup('synthetic')
 
 
 def test_second_reap_timeout_is_bounded_and_preserves_setup_slot_and_lock(engines):
-    assert e._setup_lock.acquire(blocking=False)
+    assert e.start_setup('synthetic')
     e.engine('synthetic', candidate={})
     key = next(iter(e._processes))
     proc = engines.children[0]
@@ -240,7 +240,7 @@ def test_second_reap_timeout_is_bounded_and_preserves_setup_slot_and_lock(engine
         e.finish_setup('synthetic')
     assert error.value.timeout == 5
     assert proc.calls == ['terminate', ('wait', 5), 'kill', ('wait', 5)]
-    assert e._processes[key][0] is proc and proc.alive and e._setup_lock.locked()
+    assert e._processes[key][0] is proc and proc.alive and bool(e._setup_users)
 
 
 @pytest.mark.usefixtures('isolated_database')
@@ -255,7 +255,7 @@ def test_catalogue_never_reports_success_when_child_cleanup_fails(engines, monke
 
     monkeypatch.setattr(e.subprocess, 'Popen', child)
     assert client.get('/api/provider/models').status_code == 500
-    assert e._processes and e._setup_lock.locked() and engines.children[0].alive
+    assert e._processes and bool(e._setup_users) and engines.children[0].alive
 
 
 @pytest.mark.parametrize('failed', [False, True])
@@ -344,7 +344,7 @@ def test_opt_in_checker_reaps_its_child_on_success_http_failure_or_exit(engines,
 
         def still_owned():
             assert any(row[0] is proc for row in e._processes.values())
-            assert e._setup_lock.locked()
+            assert bool(e._setup_users)
 
         proc.before_wait = still_owned
         return proc
@@ -359,17 +359,92 @@ def test_opt_in_checker_reaps_its_child_on_success_http_failure_or_exit(engines,
     assert len(engines.children) == 1 and not engines.children[0].alive
     assert engines.children[0].calls == ['terminate', ('wait', 5)] + (['kill', ('wait', 5)] if kill else [])
     assert set(e._processes) == {foreign_key} and foreign.alive and not foreign.calls
-    assert not e._setup_lock.locked()
+    assert not e._setup_users
 
 
-def test_opt_in_checker_does_not_release_another_setup_check_lock(engines):
-    assert e._setup_lock.acquire(blocking=False)
+def test_opt_in_checker_does_not_release_another_user_setup_claim(engines):
+    assert e.start_setup('synthetic')
+    try:
+        assert runpy.run_path(str(Path(__file__).parents[1] / 'scripts/check_engine.py'))['verified']
+        assert engines.children and not any(proc.alive for proc in engines.children)
+        assert e._setup_users == {'synthetic'}
+    finally:
+        e.finish_setup('synthetic')
+
+
+def test_opt_in_checker_rejects_same_user_setup_claim(engines, monkeypatch):
+    identity = uuid4()
+    monkeypatch.setattr('uuid.uuid4', lambda: identity)
+    assert e.start_setup(identity)
     try:
         with pytest.raises(SystemExit):
             runpy.run_path(str(Path(__file__).parents[1] / 'scripts/check_engine.py'))
-        assert not engines.children and e._setup_lock.locked()
+        assert not engines.children and e._setup_users == {str(identity)}
     finally:
-        e._setup_lock.release()
+        e.finish_setup(identity)
+
+
+def test_different_users_discover_models_concurrently_and_same_user_stays_busy(engines, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered = threading.Barrier(3)
+    release = threading.Event()
+    cfg = dict(provider='compatible', base_url='https://models.example/v1', api_key='synthetic', model='compatible/model')
+    monkeypatch.setattr(e, 'load_config', lambda _: cfg)
+    monkeypatch.setattr(e, 'provider_origin_allowed', lambda _: True)
+
+    def discover(*args):
+        entered.wait(timeout=5)
+        assert release.wait(timeout=5)
+        return [dict(id='compatible/model')], ''
+
+    monkeypatch.setattr(e, 'setup_models', discover)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(e.models, user={'id': identity}) for identity in ('one', 'two')]
+        try:
+            entered.wait(timeout=5)
+            assert e._setup_users == {'one', 'two'}
+            with pytest.raises(e.HTTPException) as error:
+                e.models(user={'id': 'one'})
+            assert error.value.status_code == 429
+        finally:
+            release.set()
+        assert all(call.result() == [dict(id='compatible/model')] for call in calls)
+    assert not e._setup_users
+
+
+@pytest.mark.parametrize('operation', ['models', 'preview', 'setup'])
+def test_all_provider_entry_points_share_only_the_current_user_claim(engines, monkeypatch, operation):
+    monkeypatch.setattr(e, 'load_config', lambda _: {})
+    assert e.start_setup('current')
+    try:
+        with pytest.raises(e.HTTPException) as error:
+            if operation == 'models':
+                e.models(user={'id': 'current'})
+            elif operation == 'preview':
+                e.preview_models(e.Provider(), user={'id': 'current'})
+            else:
+                e.setup_provider(e.Provider(), user={'id': 'current'})
+        assert error.value.status_code == 429 and e._setup_users == {'current'}
+        assert e.start_setup('other')
+        e.finish_setup('other')
+        assert e._setup_users == {'current'}
+    finally:
+        e.finish_setup('current')
+
+
+def test_failed_cleanup_preserves_only_its_user_claim(engines):
+    assert e.start_setup('synthetic')
+    e.engine('synthetic', candidate={})
+    engines.children[0].error = True
+    with pytest.raises(RuntimeError, match='reap failure'):
+        e.finish_setup('synthetic')
+    assert e._setup_users == {'synthetic'}
+    assert e.start_setup('other')
+    e.finish_setup('other')
+    assert e._setup_users == {'synthetic'}
+    engines.children[0].error = False
+    e.finish_setup('synthetic')
 
 
 def test_image_engine_isolated_from_chat_and_setup_and_uses_stock_provider(engines):
@@ -382,9 +457,9 @@ def test_image_engine_isolated_from_chat_and_setup_and_uses_stock_provider(engin
     assert 'npm' not in cfg['provider']['google'] and cfg['enabled_providers'] == ['google']
     assert cfg['permission'] == {'*': 'deny'} and 'mcp' not in cfg
     assert cfg['provider']['google']['models']['gemini']['modalities']['input'] == ['text', 'image']
-    assert e._setup_lock.acquire(blocking=False)
+    assert e.start_setup('synthetic')
     e.finish_setup('synthetic')
     assert len(e._processes) == 1 and engines.children[1].alive
-    assert e._setup_lock.acquire(blocking=False)
+    assert e.start_setup('synthetic')
     e.finish_setup('synthetic', profile='vision')
-    assert not e._processes and not engines.children[1].alive and not e._setup_lock.locked()
+    assert not e._processes and not engines.children[1].alive and not e._setup_users

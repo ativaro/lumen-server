@@ -1,13 +1,13 @@
 """Exercise pinned OpenCode against a synthetic account, without real user context."""
 
 from uuid import uuid4
-from server.engine import engine, finish_setup, _setup_lock
+from server.engine import engine, finish_setup, start_setup
 import httpx
 import time
 import sys
 
 identity = uuid4()
-if not _setup_lock.acquire(blocking=False):
+if not start_setup(identity):
     sys.exit("NOT VERIFIED: another model connection check is already running.")
 try:
     verified = False
