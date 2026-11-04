@@ -1,12 +1,11 @@
-from server.data_ownership import DataOwner
 """Real lifecycle metadata only: no model thoughts, arguments, output or credentials."""
 from uuid import uuid4
 from unittest.mock import MagicMock
 import json
 
-import pytest
 from psycopg.types.json import Jsonb
 from server import engine
+from server.data_ownership import DataOwner
 from server.db import connection
 from test_auth import account
 
@@ -24,7 +23,8 @@ def test_remote_and_skill_lifecycle_projection_is_bounded_and_has_no_private_par
     assert set(running[0])=={'id','name','state','error','source','created','finished'}
     assert running[0]['source']=='engine' and running[0]['error'] is None
     assert 'Private' not in json.dumps(running)
-    done=engine.native_activity(messages('completed'));assert done[0]['id']==running[0]['id'] and done[0]['state']=='completed'
+    done=engine.native_activity(messages('completed'))
+    assert done[0]['id']==running[0]['id'] and done[0]['state']=='completed'
     assert engine.native_activity(messages('pending'))[0]['state']=='queued'
     assert engine.native_activity(messages('error'))[0]['state']=='failed'
     assert engine.native_activity(messages(tool='skill'))[0]['name']=='skill'
@@ -45,14 +45,19 @@ def test_stored_activity_projection_whitelists_every_field():
 
 
 def test_only_changed_current_generation_tool_lifecycle_emits_existing_event(monkeypatch):
-    event=MagicMock();monkeypatch.setattr('server.content.event',event)
-    db=MagicMock();db.execute.return_value.rowcount=1
-    manager=MagicMock();manager.__enter__.return_value=db
+    event=MagicMock()
+    monkeypatch.setattr('server.content.event',event)
+    db=MagicMock()
+    db.execute.return_value.rowcount=1
+    manager=MagicMock()
+    manager.__enter__.return_value=db
     monkeypatch.setattr(engine,'connection',lambda *_:manager)
     task=dict(id=uuid4(),actor_id=uuid4(),data_owner=DataOwner(uuid4()),generation=1)
-    engine.record_native_trace(task,messages(),'test/model');engine.record_native_trace(task,messages(),'test/model')
+    engine.record_native_trace(task,messages(),'test/model')
+    engine.record_native_trace(task,messages(),'test/model')
     assert event.call_count==1
-    engine.record_native_trace(task,messages('completed'),'test/model');assert event.call_count==2
+    engine.record_native_trace(task,messages('completed'),'test/model')
+    assert event.call_count==2
     assert event.call_args.args[2:] == ('task.changed',{'id':str(task['id'])})
     stored=db.execute.call_args.args[1][0].obj
     assert 'Private' not in json.dumps(stored)
@@ -65,14 +70,17 @@ def test_only_changed_current_generation_tool_lifecycle_emits_existing_event(mon
 
 
 def test_activity_route_merges_real_receipts_and_safe_remote_metadata_under_current_access(isolated_database):
-    owner,user=account();stranger,_=account()
+    owner,user=account()
+    stranger,_=account()
     task=owner.post('/api/tasks',json=dict(prompt='Synthetic lifecycle',idempotency_key=str(uuid4()))).json()
     rows=engine.native_activity(messages())
     with connection() as db:
         db.execute('UPDATE tasks SET engine_trace=%s WHERE id=%s',(Jsonb(dict(activity=rows,learning=dict(activity=rows),reasoning='Private')),task['id']))
         db.execute("INSERT INTO assistant_tool_calls(id,task_id,data_owner,actor_id,name,arguments) VALUES(%s,%s,%s,%s,'lumen_system_status','{}')",(uuid4(),task['id'],DataOwner(user['id']),user['id']))
-    result=owner.get('/api/tasks/'+task['id']+'/tools');assert result.status_code==200
-    public=result.json();assert len(public)==2 and public[0]['name']=='lumen_system_status' and public[1]==rows[0]
+    result=owner.get('/api/tasks/'+task['id']+'/tools')
+    assert result.status_code==200
+    public=result.json()
+    assert len(public)==2 and public[0]['name']=='lumen_system_status' and public[1]==rows[0]
     assert 'Private' not in result.text and 'arguments' not in result.text
     assert stranger.get('/api/tasks/'+task['id']+'/tools').status_code==404
     owner.post('/api/auth/logout',json={})
