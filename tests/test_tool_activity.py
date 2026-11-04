@@ -77,3 +77,26 @@ def test_activity_route_merges_real_receipts_and_safe_remote_metadata_under_curr
     assert stranger.get('/api/tasks/'+task['id']+'/tools').status_code==404
     owner.post('/api/auth/logout',json={})
     assert owner.get('/api/tasks/'+task['id']+'/tools').status_code==401
+
+
+def test_activity_keeps_distinct_remote_observations_without_disclosing_stored_contents(isolated_database):
+    owner, user = account()
+    task = owner.post('/api/tasks', json=dict(prompt='Synthetic evidence', idempotency_key=str(uuid4()))).json()
+    connection_id = uuid4()
+    alias = 'm_' + connection_id.hex[:12] + '_read_counter'
+    rows = engine.native_activity(messages('completed', alias))
+    with connection() as db:
+        db.execute('UPDATE tasks SET engine_trace=%s WHERE id=%s', (Jsonb(dict(activity=rows)), task['id']))
+        db.execute("""INSERT INTO assistant_tool_calls
+            (id,task_id,data_owner,actor_id,name,arguments,state,result,source_revisions,error)
+            VALUES(%s,%s,%s,%s,%s,%s,'failed',%s,%s,%s)""", (
+            uuid4(), task['id'], DataOwner(user['id']), user['id'], 'remote_mcp.' + str(connection_id) + '.read_counter',
+            Jsonb({'secret': 'Private argument'}), Jsonb({'uncertain': True, 'content_cipher': 'Private ciphertext'}),
+            Jsonb({'_remote_mcp': {'id': str(connection_id), 'tool': 'read_counter'}}), 'Private transport error'))
+    result = owner.get('/api/tasks/' + task['id'] + '/tools')
+    assert result.status_code == 200
+    public = result.json()
+    assert len(public) == 2, 'A shared tool name cannot prove that SDK and relay observed the same call'
+    assert public[0]['name'] == alias and public[0]['source'] == 'receipt' and public[0]['uncertain'] is True
+    assert public[1]['name'] == alias and public[1]['source'] == 'engine'
+    assert 'Private' not in result.text and 'content_cipher' not in result.text and 'arguments' not in result.text

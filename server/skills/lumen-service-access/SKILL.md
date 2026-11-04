@@ -59,6 +59,16 @@ available; that separate skill describes the real local tools, not a server rout
 
 ## Diagnose the actual route
 
+When earlier progress or an ID is missing, use `lumen_conversation_read` if it is
+in the current catalogue. Its `turns` and `calls` views page this conversation's
+original turns and execution receipts with `before=next`; `turn` and `call` read
+a returned `id`, continuing with `offset=next_offset`. Read omitted original text
+when corrections or conflicting statements matter. Preserve their chronology and
+uncertainty: an earlier AI answer is not proof that an action happened. Inspect
+the actual receipt and, where possible, the service's current state. A started,
+partial or uncertain call must not be repeated merely to recover its result.
+This reader grants no new source, project, device or service permission.
+
 A missing tool does not prove missing credentials or a missing service. Use the
 engine's reported MCP connection state: `needs_auth` requires authentication,
 `disabled` requires enabling the connection, and `failed`/`unavailable` needs a

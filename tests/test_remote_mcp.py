@@ -148,8 +148,8 @@ def test_metadata_cipher_edit_revision_revoke_and_fixed_operation_separation():
     task = running(owner, user)
     config = remote_mcp.configuration(task)
     alias = "m_" + body["id"].replace("-", "")[:12]
-    assert config == dict(entries={alias:dict(type="remote",url=URL,headers={"Authorization":HEADER},enabled=True,oauth=False)},
-                          refs=[dict(id=body["id"],revision=1,origin="https://remote.test")],ports=[443])
+    assert config == dict(entries={alias:dict(type="remote",url="remote-mcp:"+body["id"],headers={},enabled=True,oauth=False)},
+                          refs=[dict(id=body["id"],revision=1,origin="https://remote.test")],ports=[])
     with connection() as db:
         row = db.execute("SELECT origin,config_cipher FROM service_access WHERE id=%s", (body["id"],)).fetchone()
         assert row["origin"] == "https://remote.test" and URL not in row["config_cipher"] and HEADER not in row["config_cipher"]
@@ -159,7 +159,7 @@ def test_metadata_cipher_edit_revision_revoke_and_fixed_operation_separation():
     assert owner.post("/api/services/mcp",json=edit).status_code == 409
     with pytest.raises(HTTPException):remote_mcp.check(task,config["refs"])
     current = remote_mcp.configuration(task)
-    assert current["entries"][alias]["url"] == URL and current["entries"][alias]["headers"]["Authorization"] == HEADER
+    assert current["entries"][alias]["url"] == "remote-mcp:"+body["id"] and current["entries"][alias]["headers"] == {}
     assert owner.delete("/api/services/"+body["id"]).status_code == 200
     with pytest.raises(HTTPException):remote_mcp.check(task,current["refs"])
     assert remote_mcp.configuration(task) == dict(entries={},refs=[],ports=[])
@@ -181,7 +181,7 @@ def test_http_requires_plaintext_consent_and_current_approved_origin(monkeypatch
     owner, user, body = setup()
     body.update(url="http://plain.test:8123/private?secret=synthetic",allow_plaintext=True)
     save(owner,body);task=running(owner,user);cfg=remote_mcp.configuration(task)
-    assert cfg["ports"] == [8123]
+    assert cfg["ports"] == []
     monkeypatch.setenv("LUMEN_SERVICE_ORIGINS", "https://remote.test")
     with pytest.raises(HTTPException):remote_mcp.check(task,cfg["refs"])
 

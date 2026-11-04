@@ -13,9 +13,9 @@ async page => {
  assert((await activity.innerText()).includes('Lumen arbeitet: 1'),'Running call is labeled as work');
  await page.screenshot({path:'output/playwright/tool-activity/running.png',fullPage:true});
  await page.evaluate(()=>window.activityFixture.complete());
- await page.waitForFunction(()=>document.querySelector('.tool-activity')?.textContent.includes('Ausgeführt: 1'));
+ await page.waitForFunction(()=>document.querySelector('.tool-activity')?.textContent.includes('Von der Engine gemeldet: 1'));
  assert(await activity.locator('li .spin').count()===0,'Completed remote call stops its running indicator');
- assert((await activity.innerText()).includes('Ausgeführt: 1'),'Actual completion is visible');
+ assert((await activity.innerText()).includes('Von der Engine gemeldet: 1')&&!(await activity.innerText()).includes('Ausgeführt: 1'),'Engine observation is distinguished from a durable server receipt');
  await page.screenshot({path:'output/playwright/tool-activity/completed.png',fullPage:true});
  await page.evaluate(()=>window.activityFixture.hold('first'));
  await page.waitForFunction(()=>window.activityFixture.waiting('first'));
@@ -35,6 +35,16 @@ async page => {
  await page.evaluate(()=>window.activityFixture.select('third'));
  await activity.getByText('Use a skill',{exact:false}).first().waitFor();
  assert((await activity.innerText()).includes('Preparing tool call')&&(await activity.innerText()).includes('Preparing: 1'),'English queued activity remains translated after a task switch');
+ await page.evaluate(()=>window.activityFixture.select('evidence'));
+ await activity.getByText('Executed: 1',{exact:false}).first().waitFor();
+ assert((await activity.innerText()).includes('Outcome uncertain: 1'),'Interrupted remote outcome remains explicitly uncertain');
+ assert(!(await activity.innerText()).includes('Failed: 1'),'Uncertain transport outcome is not labeled a proven failure');
+ await activity.locator('.tool-evidence summary').first().click();
+ assert((await activity.innerText()).includes('Server receipt')&&(await activity.innerText()).includes('Tool completed'),'Server evidence is discoverable without showing tool contents');
+ assert(await activity.locator('time').count()===1,'Only actual server timestamps are displayed');
+ await page.setViewportSize({width:390,height:844});
+ assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),'Work steps fit a narrow mobile viewport');
+ await page.screenshot({path:'output/playwright/tool-activity/evidence-mobile.png',fullPage:true});
  assert(errors.length===0,'No browser runtime errors');
  return {passed:true,checks,errors};
 }

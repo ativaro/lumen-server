@@ -203,8 +203,9 @@ def test_real_sdk_to_tls_service_across_mobile_followups_then_end_grant(monkeypa
                 assert Path(binary).is_file()
                 with Path(binary).open("rb") as executable:
                     digest = hashlib.file_digest(executable, "sha256").hexdigest()
+                # Qualified permission build: release/engine-permissions/engine-output/receipt.json.
                 assert digest == (
-                    "4b75f359ac088ea928ec7c3437e598d5ee18a4f214a5d2708480c70902ea4f32")
+                    "f623adf34f0d6f3d288ca279e6d9ad5a8366e9a1008ef2a1661a940a25ece20d")
                 monkeypatch.setenv("LUMEN_OPENCODE_BIN", binary)
                 monkeypatch.setenv("LUMEN_DATA", str(tmp_path / "engine-data"))
                 try:

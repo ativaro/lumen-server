@@ -339,7 +339,7 @@ def configuration(task):
             raise
         rows = db.execute("SELECT * FROM service_access WHERE user_id=%s AND NOT revoked ORDER BY id",
                           (user["id"],)).fetchall()
-    result, ports = dict(entries={}, refs=[], ports=[]), set()
+    result = dict(entries={}, refs=[], ports=[])
     from .vault_mcp import ready
     for row in rows:
         cfg = broker.config(row)
@@ -350,25 +350,21 @@ def configuration(task):
         if row["data_owner"] != task["data_owner"] or alias(row["id"]) in result["entries"]:
             raise HTTPException(409, "Die persönliche Remote-MCP-Zuordnung ist ungültig.")
         ref = dict(id=str(row["id"]), revision=row["revision"], origin=row["origin"])
-        port = checked(row, cfg)
+        checked(row, cfg)
         if cfg.get("vault_ref"):
             if not ready(task, ref):
                 if user.get("_mcp_routine_id"):
                     raise HTTPException(409, "Die Vault-Sitzungsfreigabe dieser Routine ist abgelaufen oder fehlt.")
                 continue
             entry = dict(type="remote", url="vault-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
-        elif user.get("_mcp_code_id") or user.get("_mcp_routine_id") or cfg.get('oauth'):
+        else:
             if cfg.get('oauth') and not cfg.get('oauth_data',{}).get('tokens'):
                 continue
             entry = dict(type="remote", url="remote-mcp:"+str(row["id"]), headers={}, enabled=True, oauth=False)
-        else:
-            ports.add(port)
-            entry = dict(type="remote", url=cfg["url"], headers=cfg["headers"], enabled=True, oauth=False)
         result["entries"][alias(row["id"])] = entry
         result["refs"].append(ref)
     if len(result["refs"]) > LIMIT:
         raise HTTPException(409, "Zu viele aktive Remote-MCP-Verbindungen.")
-    result["ports"] = sorted(ports)
     return result
 
 
@@ -394,10 +390,14 @@ async def forward(request, task, ref, validate):
     def credential():
         validate()
         with connection(task["actor_id"]) as db:
+            user = authority(db, task)
             row = db.execute("SELECT * FROM service_access WHERE id=%s AND user_id=%s", (ref["id"],task["actor_id"])).fetchone()
-            if not row or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]:
+            if (not row or row["revision"] != ref["revision"] or row["origin"] != ref["origin"]
+                    or row["data_owner"] != task["data_owner"]):
                 raise HTTPException(409, "Diese Dienstverbindung wurde inzwischen geändert.")
             cfg = broker.config(row)
+            if not context_allowed(cfg, user):
+                raise HTTPException(403, "Dieser Kontext ist nicht mehr für die MCP-Verbindung freigegeben.")
             checked(row, cfg)
             if cfg.get("vault_ref"):
                 raise HTTPException(403, "Diese Verbindung benötigt den Vault-Connector.")
@@ -406,14 +406,15 @@ async def forward(request, task, ref, validate):
                     task_key=str(task["id"])+":"+str(task["generation"]), secrets=[], oauth=cfg.get('oauth',False))
 
     async def check_live():
-        await run_in_threadpool(validate)
+        await run_in_threadpool(credential)
 
     value = await run_in_threadpool(credential)
     if value.pop('oauth'):
         from .mcp_oauth import headers
         value['headers']=await headers(ref['id'],{'id':task['actor_id']},ref['revision'])
         await check_live()
-    return await relay(request, {**value, "check": check_live})
+    from .remote_mcp_receipts import start
+    return await relay(request, {**value, "check": check_live, "receipt": lambda payload: start(task, ref, payload)})
 
 
 def check(task, refs):

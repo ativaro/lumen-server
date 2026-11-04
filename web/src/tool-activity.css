@@ -8,5 +8,12 @@
 .tool-activity strong { display: block; font-weight: 500; color: inherit; }
 .tool-activity small { display: block; margin-top: .125rem; }
 .tool-activity p { overflow-wrap: anywhere; }
+.tool-activity li > div { min-width: 0; flex: 1; }
+.tool-activity .tool-evidence { margin-top: 8px; }
+.tool-activity .tool-evidence summary { padding: 4px 0; font-size: 12px; display: list-item; }
+.tool-activity .tool-evidence ul { margin: 4px 0; padding: 0; list-style: none; }
+.tool-activity .tool-evidence li { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 0; font-size: 12px; }
+.tool-activity .tool-evidence time { margin-left: auto; white-space: nowrap; }
+.tool-activity .tool-activity-note { margin: 0 16px 12px; font-size: 12px; line-height: 1.6; }
 
 .tool-activity.memory-sources > p { margin: .5rem 1rem .75rem; }

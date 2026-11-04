@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from .db import connection, migrate
 from .content import event
 from .engine import respond
-from .jobs import check_private_sources
+from .jobs import check_private_sources, ConversationContextUnavailable
 from .service_tasks import WaitingForService
 from . import desktop_app_tasks
 
@@ -234,13 +234,13 @@ def execute(task_id, generation=1):
         if attachments:
             context += "\n\nExplicitly attached context:\n" + attachments
         if previous:
-            context += (
-                "\n\nPrevious conversation (quoted context):\n"
-                + "\n\n".join(
-                    "User: " + r["prompt"][:4000] + "\nAssistant: " + (r["result"] or "")[:8000]
-                    for r in previous
-                )[-60000:]
-            )
+            from .jobs import conversation_turn, conversation_projection
+            from .assistant_tools import principal, validate_reads
+            with connection(task['actor_id']) as db:
+                original = conversation_turn(db, task, task['conversation_id'], principal(task))
+                validate_reads(db, task, [original['id']])
+            source_task_ids.append(str(original['id']))
+            context += '\n\n' + conversation_projection(previous, original)
         if task.get("watch_snapshot"):
             from .project_watch import validate as validate_watch
 
@@ -489,11 +489,11 @@ def execute(task_id, generation=1):
             json.dumps({"event": "task.failed", "task_id": str(task_id), "error_type": type(error).__name__})
         )
         # Known user-facing errors only. No provider response bodies, secrets or prompts in logs.
-        message = (
-            str(error)
-            if isinstance(error, RuntimeError)
-            else "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
-        )
+        message = "Verarbeitung fehlgeschlagen. Bitte erneut versuchen."
+        if isinstance(error, ConversationContextUnavailable):
+            message = error.detail
+        elif isinstance(error, RuntimeError):
+            message = str(error)
         with connection() as db:
             failed = db.execute(
                 "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",

@@ -35,7 +35,8 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
         with connection() as db:raw=db.execute('SELECT * FROM tasks WHERE id=%s',(child['id'],)).fetchone()
         assert {r['name'] for r in assistant_tools.catalogue(raw)}=={
             'lumen_project_read','lumen_project_source_read','lumen_project_source_describe',
-            'lumen_project_tasks','lumen_project_task_read','lumen_wait',
+            'lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read',
+            'lumen_project_watch_read','lumen_project_watch_propose',
         }
     history=client.get('/api/tasks/'+child['id']+'/history').json()
     assert history[0]['state']==terminal and history[0]['result']==partial
@@ -156,7 +157,7 @@ def test_web_mobile_desktop_followups_share_sources_and_mobile_grants_remain_liv
     assert len(seen)==3
 
 
-def test_new_explicit_revision_replaces_unread_previous_reference(isolated_database,monkeypatch):
+def test_changed_original_revision_requires_a_fresh_conversation_without_rewriting_history(isolated_database,monkeypatch):
     owner,_=account()
     note=owner.post('/api/documents',json=dict(title='Versioned source',body='Before',ai_allowed=True)).json()
     seen=[]
@@ -172,5 +173,11 @@ def test_new_explicit_revision_replaces_unread_previous_reference(isolated_datab
     owner.patch('/api/documents/'+note['id'],json=dict(revision=1,title=note['title'],body='After',ai_allowed=True)).raise_for_status()
     child=owner.post('/api/tasks',json=dict(prompt='Use this updated reference',parent_id=parent['id'],attachments=[{**ref,'revision':2}],idempotency_key=str(uuid4()))).json()
     worker.execute(child['id'])
-    assert owner.get('/api/tasks/'+child['id']).json()['state']=='completed'
-    assert len(seen[1])==1 and seen[1][0]['revision']==2
+    saved=owner.get('/api/tasks/'+child['id']).json()
+    assert saved['state']=='failed' and 'neues Gespräch' in saved['error']
+    assert len(seen)==1
+    assert owner.get('/api/tasks/'+parent['id']).json()['attachments'][0]['revision']==1
+    fresh=owner.post('/api/tasks',json=dict(prompt='Read the current source',attachments=[{**ref,'revision':2}],idempotency_key=str(uuid4()))).json()
+    worker.execute(fresh['id'])
+    assert owner.get('/api/tasks/'+fresh['id']).json()['state']=='completed'
+    assert len(seen)==2 and seen[1][0]['revision']==2

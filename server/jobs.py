@@ -19,6 +19,12 @@ from .data_ownership import DataOwner
 router = APIRouter(prefix="/api")
 
 
+class ConversationContextUnavailable(HTTPException):
+    def __init__(self, status=409):
+        super().__init__(status, 'Frühere Quelle geändert oder nicht mehr freigegeben. '
+                         'Quellen erneut prüfen oder ein neues Gespräch mit aktuellen Quellen beginnen.')
+
+
 class TaskRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prompt: str = Field(min_length=1, max_length=20000)
@@ -651,6 +657,108 @@ def history(db, identity):
     for row in rows:
         row.pop("history_snapshot")
     return (snapshot + rows)[-10:]
+
+
+def conversation_sources(db, task, rows, user):
+    """Validate inherited source authority in bulk; never expand the model's text context."""
+    from . import project_chat
+    from .context import validate
+    from .memory_sources import validate as validate_context
+    from .mobile_devices import task_sources
+
+    identities = [row['id'] for row in rows]
+    refs = {}
+    context_ids = set()
+    for row in [*rows, task]:
+        for ref in row['attachments']:
+            refs[(ref['kind'], str(ref['id']), ref['revision'], ref['mode'])] = ref
+        context_ids.update(map(str, row['context_ids']))
+    inherited = {**task, 'attachments': list(refs.values()), 'context_ids': list(context_ids)}
+    validate(db, inherited['attachments'], destination=task['data_owner'])
+    sources(db, inherited['context_ids'], destination=task['data_owner'])
+    validate_context(db, identities, destination=task['data_owner'])
+    project_chat.validate(db, task, task_ids=identities)
+    context_ids.update(str(ref['id']) for row in rows for ref in row['context_sources'])
+    task_sources(db, {**inherited, 'context_ids': list(context_ids)})
+    if user.get('device_kind') == 'desktop' and not project_chat.bound(task):
+        from .devices import require
+        kinds = {ref['kind'] for ref in inherited['attachments']}
+        kinds |= {item['kind'] for item in db.execute(
+            'SELECT kind FROM documents WHERE id=ANY(%s::uuid[])', (list(context_ids),)).fetchall()}
+        for kind in kinds:
+            require(user, {'note': 'memory', 'memory': 'memory', 'file': 'artifacts',
+                           'conversation': 'tasks', 'project': 'projects', 'inbox': 'inbox'}[kind])
+
+
+def conversation_ancestors(db, task, identities):
+    """Parent links retain the provenance of answers quoted through later turns."""
+    if task.get('kind') != 'assistant' or not task.get('conversation_id'):
+        return []
+    return db.execute("""WITH RECURSIVE chain AS (
+        SELECT id,parent_id FROM tasks WHERE id=ANY(%s::uuid[]) AND conversation_id=%s AND data_owner=%s
+        UNION SELECT t.id,t.parent_id FROM tasks t JOIN chain c ON t.id=c.parent_id
+        WHERE t.conversation_id=%s AND t.data_owner=%s
+    ) SELECT t.id,t.parent_id,t.created,t.attachments,t.context_ids,t.context_sources
+      FROM tasks t JOIN chain c ON t.id=c.id ORDER BY t.created,t.id""",
+        (list(identities), task['conversation_id'], task['data_owner'], task['conversation_id'], task['data_owner'])).fetchall()
+
+
+def conversation_turns(db, task, identities, user, *, current=None):
+    """Authorize a bounded page under one current conversation and current source grants."""
+    from .desktop_app_tasks import lock
+
+    current = current or conversation_current(db, task)
+    rows = db.execute("""SELECT * FROM tasks WHERE id=ANY(%s::uuid[]) AND kind='assistant'
+        AND NOT dismissed AND conversation_id=%s AND data_owner=%s AND (created,id)<=(%s,%s)
+        ORDER BY created,id""",
+        (list(identities), current['conversation_id'], task['data_owner'], current['created'], current['id'])).fetchall()
+    if current['kind'] != 'assistant' or {str(row['id']) for row in rows} != set(map(str, identities)):
+        raise HTTPException(404, 'Dieser Beitrag gehört nicht zum aktuellen Gespräch.')
+    for row in rows:
+        lock(db, row['id'], executing=False)
+    conversation_sources(db, task, rows, user)
+    return rows
+
+
+def conversation_turn(db, task, identity, user, *, current=None):
+    return conversation_turns(db, task, [identity], user, current=current)[0]
+
+
+def conversation_current(db, task):
+    from .desktop_app_tasks import lock
+
+    row = db.execute('SELECT * FROM tasks WHERE id=%s AND actor_id=%s AND data_owner=%s',
+                     (task['id'], task['actor_id'], task['data_owner'])).fetchone()
+    if (not row or row['generation'] != task['generation']
+            or row['tool_device_id'] != task.get('tool_device_id')):
+        raise HTTPException(403, 'Die gespeicherte Gesprächsfreigabe wurde geändert.')
+    lock(db, row['id'], executing=False)
+    return row
+
+
+def conversation_excerpt(text, limit):
+    text = text or ''
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    return text[:half] + '\n[... omitted; read the original turn ...]\n' + text[-half:]
+
+
+def conversation_projection(previous, original):
+    """Quoted excerpts, not a generated summary that can overwrite corrections or uncertainty."""
+    rows = previous[-3:]
+    sections = ['Previous conversation (quoted context; earlier AI answers are not execution proof). '
+                'Terminal failures and partial answers remain uncertain. '
+                'Use lumen_conversation_read to page older turns and actual execution receipts; '
+                'use view=turn/call with the returned id and next_offset for omitted content.']
+    if original and original['id'] not in {row['id'] for row in rows}:
+        sections.append('Original user request; turn '+str(original['id'])+':\n'
+                        + conversation_excerpt(original['prompt'], 1800))
+    for row in rows:
+        sections.append('Turn '+str(row['id'])+'; state='+row['state']+'\nUser: '
+                        + conversation_excerpt(row['prompt'], 1200)+'\nAssistant: '
+                        + conversation_excerpt(row['result'], 2400))
+    return '\n\n'.join(sections)
 
 
 @router.get("/tasks/{identity}/history")

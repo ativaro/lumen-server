@@ -124,6 +124,10 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
                 }
             },
         }
+        plugin = root / "engine-plugins" / "lumen-continuity.mjs"
+        plugin.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        shutil.copyfile(Path(__file__).with_name("plugins") / plugin.name, plugin)
+        engine_config["plugin"] = [plugin.as_uri()]
         if native:
             # Ordinary Agent Skill discovery; no generated instructions or custom decision schema.
             skill_names = ("lumen-memory-learning",) if native.get("learning") else NATIVE_SKILLS
@@ -698,7 +702,7 @@ def activity_rows(value):
     rows = []
     for row in value[-128:]:
         if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
-                or not re.fullmatch(r"skill|m_[a-f0-9]{12}_[A-Za-z0-9_-]{1,160}", row["name"])
+                or not re.fullmatch(r"skill|m_[a-f0-9]{12}_[A-Za-z0-9_.-]{1,160}", row["name"])
                 or row.get("state") not in ("queued", "started", "completed", "failed")
                 or not isinstance(row.get("id"), str)
                 or not re.fullmatch(r"engine:[a-f0-9]{24}", row["id"])):

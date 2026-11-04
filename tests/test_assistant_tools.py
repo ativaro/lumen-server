@@ -317,11 +317,17 @@ def test_followup_rechecks_tool_sources_before_model(monkeypatch, tmp_path):
     assert not reached
 
 
-def test_empty_server_read_catalogue_uses_real_adapters():
+def test_empty_server_read_catalogue_uses_real_adapters(monkeypatch):
+    # Browser runtime is external; keep its current task/scope checks and stub only that transport.
+    monkeypatch.setattr('server.browsers.runtime', lambda *args: dict(items=[], providers=[]))
     client, user = account()
     preferences=client.get("/api/memory/preferences").json()
     client.put("/api/memory/preferences",json=dict(preferences,enabled=True)).raise_for_status()
-    task = task_for(user)
+    queued = client.post('/api/tasks', json=dict(prompt='Read-only adapter fixture', idempotency_key=str(uuid4()))).json()
+    from server.db import connection
+    with connection() as db:
+        task = db.execute("UPDATE tasks SET state='running',lease_until=now()+interval '60 seconds' WHERE id=%s RETURNING *",
+                          (queued['id'],)).fetchone()
     for row in tools.catalogue(task):
         name = row["name"]
         spec = tools.TOOLS[name]

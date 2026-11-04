@@ -236,6 +236,7 @@ class _Watch:
 class _Resources:
     def __init__(self, grant):
         self.grant, self.client, self.response, self.closed = grant, None, None, False
+        self.receipt = None
 
     async def close(self):
         if self.closed:
@@ -252,11 +253,15 @@ class _Resources:
                         except Exception:
                             pass
             finally:
-                with _lock:
-                    _active[self.grant] -= 1
-                    if not _active[self.grant]:
-                        del _active[self.grant]
-                        _forgotten.discard(self.grant)
+                try:
+                    if self.receipt is not None:
+                        await asyncio.to_thread(self.receipt.finish)
+                finally:
+                    with _lock:
+                        _active[self.grant] -= 1
+                        if not _active[self.grant]:
+                            del _active[self.grant]
+                            _forgotten.discard(self.grant)
 
 
 
@@ -295,16 +300,26 @@ def _not_json(value):
     raise ValueError("Invalid JSON constant")
 
 
+def _unique(items):
+    result = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("Duplicate JSON member")
+        result[key] = value
+    return result
+
+
 def _inspect(raw, known):
     if _reflected(raw, known):
         raise _Reject()
     try:
         raw.decode("utf-8")
-        value = json.loads(raw, object_pairs_hook=list, parse_constant=_not_json)
+        value = json.loads(raw, object_pairs_hook=_unique, parse_constant=_not_json)
     except (ValueError, UnicodeError, RecursionError):
         raise _Reject() from None
     if _reflected(value, known):
         raise _Reject()
+    return value
 
 
 def _event(lines, known, scope):
@@ -327,9 +342,8 @@ def _event(lines, known, scope):
                 raise _Reject()
             line = b"id: " + _handle(scope, upstream_id, "event").encode()
         output.append(line)
-    if data:
-        _inspect(b"\n".join(data), known)
-    return b"\n".join(output) + b"\n\n"
+    value = _inspect(b"\n".join(data), known) if data else None
+    return b"\n".join(output) + b"\n\n", value
 
 
 async def _events(response, watch, known, resources, scope):
@@ -359,8 +373,10 @@ async def _events(response, watch, known, resources, scope):
                 if line:
                     lines.append(line)
                 else:
-                    event = _event(lines, known, scope)
+                    event, value = _event(lines, known, scope)
                     await watch.verify()
+                    if resources.receipt is not None:
+                        await asyncio.to_thread(resources.receipt.accept, value)
                     yield event
                     lines, size = [], 0
             if size + len(buffer) > LIMIT:
@@ -409,19 +425,30 @@ async def relay(request: Request, credential: dict) -> Response:
         if request.method == "POST":
             try:
                 body.decode("utf-8")
-                json.loads(body, parse_constant=_not_json)
+                payload = json.loads(body, object_pairs_hook=_unique, parse_constant=_not_json)
             except (ValueError, UnicodeError, RecursionError):
                 raise _Reject(400) from None
         elif body:
             raise _Reject(400)
         url, host, hostname, parsed = await watch.wait(asyncio.to_thread(_target, credential))
         known = list(credential["secrets"]) + [credential["url"], *credential["headers"].values()]
+        for value in credential["headers"].values():
+            if isinstance(value, str) and (match := re.fullmatch(r"(?i)(?:Bearer|Basic)\s+(.+)", value)):
+                known.append(match[1])
         if parsed.path and parsed.path != "/":
             known.append(parsed.path)
         if parsed.query:
             known.append(parsed.query)
         if len(known) > 128 or any(not isinstance(value, str) or len(value) > 16384 for value in known):
             raise _Reject(400)
+        if request.method == "POST" and credential.get("receipt"):
+            if not isinstance(payload, dict):
+                raise _Reject(400)
+            if payload.get("method") == "tools/call":
+                name = payload.get("params", {}).get("name") if isinstance(payload.get("params"), dict) else None
+                if not isinstance(name, str) or _reflected(name.encode(), known):
+                    raise _Reject(400)
+                resources.receipt = await asyncio.to_thread(credential["receipt"], payload)
         headers["host"] = host
         # Preserve the same system/private CA trust as service_access, without
         # enabling proxy or HTTPX credential/environment discovery.
@@ -499,7 +526,9 @@ async def relay(request: Request, credential: dict) -> Response:
                 break
             if len(result) > LIMIT:
                 raise _Reject()
-        _inspect(bytes(result), known)
+        value = _inspect(bytes(result), known)
+        if resources.receipt is not None:
+            await asyncio.to_thread(resources.receipt.accept, value)
         return Response(bytes(result), status_code=upstream.status_code, headers=response_headers, media_type="application/json")
     except _Reject as exc:
         return _error(exc.status)
