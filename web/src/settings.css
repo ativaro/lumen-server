@@ -466,14 +466,6 @@
   color: var(--muted);
 }
 
-.settings-layout .connection-choice {
-  border-color: var(--line);
-}
-.settings-layout .connection-choice.selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
-}
-
 .settings-layout .sync-preferences-fields { border: 0; margin: 0; padding: 0; min-width: 0; }
 .settings-layout .sync-preferences-fields select { width: min(220px, 100%); }
 .settings-layout .sync-preferences-fields > button { margin-top: 18px; }

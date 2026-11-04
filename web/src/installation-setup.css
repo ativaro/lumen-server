@@ -16,11 +16,6 @@
 .installation-body > footer > div { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
 .installation-setup button { min-height: 44px; }
 .installation-setup .text-button, .installation-auth .text-button { color: var(--accent); }
-.installation-setup .connection-choice { border-color: var(--line); border-radius: var(--radius); }
-.installation-setup .connection-choice.selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, transparent); }
-.installation-setup .connection-choice input { accent-color: var(--accent); }
-.installation-setup .connection-choice strong small { background: var(--soft); color: var(--text); }
-.installation-setup .connection-badge.verified { color: var(--success); border-color: var(--success); }
 .installation-setup [role=alert] { color: var(--danger); background: var(--surface); border-color: var(--danger); }
 .installation-setup .device-workspace > .page-title > div:first-child, .installation-setup .dw-subtitle { display: none; }
 .installation-error { border: 1px solid var(--line); padding: 16px; border-radius: var(--radius); margin-bottom: 16px; }

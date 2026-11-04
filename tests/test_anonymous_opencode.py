@@ -14,8 +14,10 @@ from test_auth import account
 @pytest.mark.parametrize('cfg,model,disabled', [
     ({}, 'opencode/free', True),
     (dict(provider='opencode', model='opencode/free'), None, True),
+    (dict(provider='opencode', api_key='public'), 'opencode/free', True),
     (dict(provider='opencode', api_key='synthetic-paid-key'), 'opencode/free', False),
     (dict(provider='opencode', base_url='https://local.example/v1'), 'opencode/local', False),
+    (dict(provider='opencode', api_key='public', base_url='https://local.example/v1'), 'opencode/local', False),
     (dict(provider='local', base_url='https://local.example/v1'), 'local/model', False),
     (dict(provider='ollama', api_key='synthetic-key', base_url='https://ollama.com/v1'), 'opencode/free', True),
     (dict(provider='other', api_key='synthetic-key'), 'opencode/paid', True),
@@ -27,6 +29,7 @@ def test_only_the_matching_connection_can_enable_opencode(cfg, model, disabled):
 @pytest.mark.parametrize('cfg,model', [
     ({}, None),
     (dict(provider='opencode', model='opencode/free'), None),
+    (dict(provider='opencode', api_key='public', model='opencode/free'), None),
     (dict(provider='opencode', api_key='synthetic-key'), None),
     (dict(provider='ollama', model='ollama/model', api_key='synthetic-key', base_url='https://ollama.com/v1'), 'opencode/free'),
 ])
@@ -58,21 +61,23 @@ def test_paid_opencode_can_still_infer_with_a_zero_cost_model(monkeypatch):
 
 
 @pytest.mark.parametrize('path', ['/api/provider', '/api/provider/models', '/api/provider/setup'])
-def test_anonymous_setup_is_rejected_without_touching_the_existing_connection(isolated_database, monkeypatch, path):
+@pytest.mark.parametrize('api_key', ['', 'public'])
+def test_anonymous_setup_is_rejected_without_touching_the_existing_connection(isolated_database, monkeypatch, path, api_key):
     client, user = account()
     original = dict(provider='opencode', api_key='synthetic-paid-key', model='opencode/paid')
     engine.store_provider(user['id'], original)
     monkeypatch.setattr(engine, 'engine', lambda *args, **kwargs: pytest.fail('Anonymous setup cannot contact the engine'))
-    response = client.post(path, json=dict(provider='opencode', model='opencode/free', clear_key=True))
+    response = client.post(path, json=dict(provider='opencode', model='opencode/free', api_key=api_key, clear_key=True))
     assert response.status_code == 400 and 'deaktiviert' in response.text
     assert engine.load_config(user['id']) == original
 
 
-def test_legacy_anonymous_settings_are_retained_but_not_reported_ready(isolated_database, monkeypatch):
+@pytest.mark.parametrize('api_key', ['', 'public'])
+def test_legacy_anonymous_settings_are_retained_but_not_reported_ready(isolated_database, monkeypatch, api_key):
     from fastapi.testclient import TestClient
     from server.app import app
     client, user = account()
-    legacy = dict(provider='opencode', model='opencode/free', model_name='Old free model', verified_at='old-check')
+    legacy = dict(provider='opencode', api_key=api_key, model='opencode/free', model_name='Old free model', verified_at='old-check')
     engine.store_provider(user['id'], legacy)
     monkeypatch.setattr(engine, 'engine', lambda *args, **kwargs: pytest.fail('No model catalogue for an inactive default'))
     public = client.get('/api/provider').json()
@@ -91,8 +96,9 @@ def test_legacy_anonymous_settings_are_retained_but_not_reported_ready(isolated_
     assert text['state'] == 'not_configured'
 
 
-def test_no_anonymous_probe_or_image_inference_can_start(monkeypatch):
-    cfg = dict(provider='opencode', model='opencode/free')
+@pytest.mark.parametrize('api_key', ['', 'public'])
+def test_no_anonymous_probe_or_image_inference_can_start(monkeypatch, api_key):
+    cfg = dict(provider='opencode', api_key=api_key, model='opencode/free')
     monkeypatch.setattr(engine, 'engine', lambda *args, **kwargs: pytest.fail('No anonymous inference engine'))
     with pytest.raises(RuntimeError, match='deaktiviert'):
         engine.probe_model(cfg, 'synthetic')
