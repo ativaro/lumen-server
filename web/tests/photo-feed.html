@@ -31,7 +31,7 @@ window.fetch=async(input,options={})=>{
 function Harness(){
  const [version,setVersion]=useState(0);
  const navigation=useRef({scope:mode.startsWith('covers')?'collections':mode.startsWith('places')?'places':'library',album:null,place:null,discovery:null,q:'',query:'',detailMode:false,loaded:4,scrollY:0});
- return h(React.Fragment,null,h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
+ return h(React.Fragment,null,h('button',{onClick:()=>{revision++;setVersion(revision);}},'Fixture: reload'),h(Photos,{user:'synthetic',canCreate:true,navigation,serverRevision:version,accessRevision:version,openDrive:()=>{},openTask:()=>{},openProject:()=>{}}));
 }
 createRoot(document.getElementById('root')).render(h(Harness));
 </script></body></html>

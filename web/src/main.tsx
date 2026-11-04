@@ -286,6 +286,7 @@ function App() {
   const [unlockedVault, setUnlockedVault] = useState<string | null>(null);
   const [conversationVersion, setConversationVersion] = useState(0);
   const [photoRevision, setPhotoRevision] = useState(0);
+  const [photoContentRevision, setPhotoContentRevision] = useState(0);
   const [photoReadyUser, setPhotoReadyUser] = useState("");
   const photoReady = useRef("");
   const [taskKind, setTaskKind] = useState("assistant");
@@ -447,6 +448,7 @@ function App() {
     let active = true;
     const controller = new AbortController();
     let photoTimer: ReturnType<typeof setTimeout> | undefined;
+    let photoAccessChanged = false;
     const grantKey = (value: unknown) => Array.isArray(value) && value.every(area => typeof area === "string")
       ? JSON.stringify([...new Set(value)].sort()) : undefined;
     const grants = grantKey(profile.user.capabilities);
@@ -454,7 +456,7 @@ function App() {
     const ended = () => {
       if (!active) return;
       active = false;
-      controller.abort();
+      controller.abort(); clearTimeout(photoTimer);
       setConnected(false); setProfile(null); setCsrf("");
     };
     const updates = refreshQueue(async () => {
@@ -474,9 +476,16 @@ function App() {
         else setConnected(false);
       }
     });
-    const refreshPhotos = () => {
+    const refreshPhotos = (accessChanged = true) => {
+      if (!active) return;
+      photoAccessChanged ||= accessChanged;
       clearTimeout(photoTimer);
-      photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
+      photoTimer = setTimeout(() => {
+        if (!active) return;
+        if (photoAccessChanged) setPhotoRevision(n => n + 1);
+        else setPhotoContentRevision(n => n + 1);
+        photoAccessChanged = false;
+      }, 250);
     };
     // Mobile uses opaque, permission-filtered invalidations, never the global feed.
     const events = new EventSource("/api/mobile/events/stream");
@@ -489,7 +498,7 @@ function App() {
     events.addEventListener("invalidate", message => {
       try {
         const event = JSON.parse((message as MessageEvent).data);
-        if (["photos", "drive"].includes(event.area)) refreshPhotos();
+        if (["photos", "drive"].includes(event.area)) refreshPhotos(!(event.area === "photos" && event.kind === "photos.changed"));
       } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
       updates.request();
     });
@@ -514,10 +523,12 @@ function App() {
     let active = true;
     const controller = new AbortController();
     let events: EventSource;
+    let photoTimer: ReturnType<typeof setTimeout> | undefined;
+    let photoAccessChanged = false;
     const ended = () => {
       if (!active) return;
       active = false;
-      controller.abort(); events.close();
+      controller.abort(); events.close(); clearTimeout(photoTimer);
       updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
       setConnected(false); setProfile(null); setCsrf("");
     };
@@ -557,10 +568,16 @@ function App() {
       events = new EventSource(
         "/api/events/stream?tail=true",
       );
-      let photoTimer: ReturnType<typeof setTimeout> | undefined;
-      const refreshPhotos = () => {
+      const refreshPhotos = (accessChanged = true) => {
+        if (!active) return;
+        photoAccessChanged ||= accessChanged;
         clearTimeout(photoTimer);
-        photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
+        photoTimer = setTimeout(() => {
+          if (!active) return;
+          if (photoAccessChanged) setPhotoRevision(n => n + 1);
+          else setPhotoContentRevision(n => n + 1);
+          photoAccessChanged = false;
+        }, 250);
       };
       events.onmessage = message => {
         try {
@@ -570,7 +587,8 @@ function App() {
             updates.request();
             if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request();
           }
-          if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
+          if (event.kind === "photos.changed") refreshPhotos(false);
+          else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
         } catch { /* A malformed event must not interrupt the existing status polling. */ }
       };
       // Take the first photo snapshot after the live cursor, without discarding its images.
@@ -1065,7 +1083,7 @@ function App() {
             />
           </div>}
           {page === "photos" && <React.Suspense fallback={<p role="status">{tr("Fotos werden geladen …")}</p>}>
-            <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision}
+            <Photos key={profile.user.id} ready={!!desktop || !!mobile || photoReadyUser === profile.user.id} canCreate={canCreate} user={profile.user.id} navigation={photoNavigation} serverRevision={photoRevision + photoContentRevision} accessRevision={photoRevision}
               initialId={jump?.kind === "photo" ? jump.id : new URLSearchParams(location.search).get("photo") ?? undefined}
               openProject={id => { setJump({id, kind: "project"}); setPage("projects"); }}
               openDrive={(id) => { setJump(id ? { id, kind: "file" } : null); setPage("files"); }}

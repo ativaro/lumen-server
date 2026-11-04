@@ -39,7 +39,7 @@ function Check(){
    h('button',{onClick:()=>{generation++;setServerRevision(n=>n+1);}},'Refresh photo data'),
    h('button',{onClick:()=>{denied=true;setServerRevision(n=>n+1);}},'Fail photo refresh'),
    h('output',null,result)),
-  visible?h(Photos,{key:user,user,navigation,initialId,serverRevision,openDrive:leave,openTask:leave,openProject:leave}):h('p',null,'Other app; photo component unmounted'));
+  visible?h(Photos,{key:user,user,navigation,initialId,serverRevision,accessRevision:serverRevision,openDrive:leave,openTask:leave,openProject:leave}):h('p',null,'Other app; photo component unmounted'));
 }
 createRoot(document.getElementById('root')).render(h(Check));
 </script></body></html>
