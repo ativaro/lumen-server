@@ -38,13 +38,24 @@ def lock(db, scope):
 def inputs(db, scope, body, user):
     from .context import ContextRef
     from .devices import require
+    from .project_collections import QuestionSource, question_source_belongs, grant
     if 'device_id' in user:require(user,'projects')
     current(db,scope)
     if body.kind!='assistant' or body.target!='server' or body.context_ids or body.service_ids or body.media_file or body.photo_import_id:
         raise HTTPException(403,'Dieses Gespräch ist auf den Projektkontext begrenzt.')
     for ref in body.attachments:
         if ref.mode!='reference':raise HTTPException(403,'Projektgespräche erlauben nur widerrufbare Quellenverweise.')
-        allowed(db,scope,ContextRef.model_validate(ref).model_dump(mode='json'))
+        value=ContextRef.model_validate(ref).model_dump(mode='json')
+        previous=next((source for source in scope['sources']
+                       if source['id']==str(ref.id) and source['kind']==ref.kind),None)
+        if previous and previous['revision']!=ref.revision:
+            if not question_source_belongs(db,scope['project_id'],QuestionSource(id=ref.id,kind=ref.kind,revision=ref.revision)):
+                raise HTTPException(403,'Diese Quelle gehört nicht mehr zum Projekt.')
+            grant(user,ref.kind)
+            from .context import read as context_read
+            context_read(db,value,metadata_only=True,destination=body.data_owner)
+        else:
+            allowed(db,scope,value)
 
 
 def link_conversation(db, task, project_id):
@@ -91,6 +102,13 @@ def bind(db, task, user, project_id, selected=None, *, purpose='conversation'):
 
 def inherit(db, task, parent, user):
     if not parent['selected']:return bind(db,task,user,parent['project_id'],purpose=parent['metadata'].get('purpose','conversation'))
+    replacements={(ref['kind'],str(ref['id'])):ref for ref in task['attachments']}
+    selected=[{key:source[key] for key in ('id','kind','revision')} for source in parent['sources']]
+    if any((source['kind'],str(source['id'])) in replacements
+           and source['revision']!=replacements[source['kind'],str(source['id'])]['revision'] for source in selected):
+        selected=[{key:replacements.get((source['kind'],str(source['id'])),source)[key]
+                   for key in ('id','kind','revision')} for source in selected]
+        return bind(db,task,user,parent['project_id'],selected=selected,purpose=parent['metadata'].get('purpose','conversation'))
     from .context import read as context_read
     from .devices import require
     from .project_collections import grant
