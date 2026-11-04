@@ -1451,7 +1451,7 @@ def activity(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
         task = get_task(identity, user, transaction=db)
         rows = db.execute(
-            "SELECT id,name,state,created,finished,error,result,source_revisions FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
+            "SELECT id,name,state,created,finished,error,jsonb_build_object('uncertain',result->'uncertain') AS result,source_revisions FROM assistant_tool_calls WHERE task_id=%s ORDER BY created,id",
             (identity,),
         ).fetchall()
         get_task(identity, user, transaction=db)
