@@ -58,7 +58,7 @@ export default function Photos({ ready = true, ...props }: ComponentProps<typeof
       .then(s => { if (!c.signal.aborted) { setLibrary(s); setError(""); } })
       .catch(e => { if (!c.signal.aborted) { setLibrary(null); setError(e.message); } });
     return () => c.abort();
-  }, [ready, props.user, props.serverRevision, reload]);
+  }, [ready, props.user, props.accessRevision, reload]);
   if (!ready) return <p role="status">{tr("Fotos werden geladen …")}</p>;
   if (library?.enabled && library.available) return <PhotosLibrary key={props.user} {...props}/>;
   return <section className="photos"><PageTitle eyebrow="Lumen" title="Photos"/>
@@ -70,10 +70,11 @@ export default function Photos({ ready = true, ...props }: ComponentProps<typeof
   </section>;
 }
 
-function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision = 0, openDrive, openTask, openProject }: {
+function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision = 0, accessRevision, openDrive, openTask, openProject }: {
   canCreate: boolean; user: string; initialId?: string; openDrive: (id?: string) => void; openTask: (task: Task) => void; openProject: (id: string) => void;
   navigation: RefObject<PhotoNavigation | null>;
   serverRevision?: number;
+  accessRevision: number;
 }) {
   const saved = useRef(!initialId || initialId === navigation.current?.initialId ? navigation.current : null).current;
   const restoring = useRef(!!saved);
@@ -86,7 +87,8 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const feedGeneration = useRef(0), metadataGeneration = useRef(0), feedRequest = useRef<AbortController | null>(null);
   const [storedFeed, setFeed] = useState<Feed | null>(null), [storedSelected, setSelected] = useState<Photo | null>(null);
   const [q, setQ] = useState(saved?.q ?? ""), [query, setQuery] = useState(saved?.query ?? ""), [localRevision, setRevision] = useState(0);
-  const revision = localRevision + serverRevision;
+  const [accessRetry, setAccessRetry] = useState(0);
+  const revision = localRevision + serverRevision + accessRetry;
   const [error, setError] = useState(""), [detailError, setDetailError] = useState(""), [imageError, setImageError] = useState(false);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false);
   const [preparedFeed, setPreparedFeed] = useState("");
@@ -105,13 +107,14 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
   const feedContext = JSON.stringify([user, base]);
   const feedIdentity = JSON.stringify([user, base, revision]);
   const currentIdentity = useRef(feedIdentity); currentIdentity.current = feedIdentity;
-  const authorization = JSON.stringify([user, revision]);
+  const authorization = JSON.stringify([user, accessRevision, accessRetry]);
   const thumbnails = useMemo(() => new PhotoThumbnailCache(), [authorization]);
   useLayoutEffect(() => () => thumbnails.clear(), [thumbnails]);
   const currentAuthorization = useRef(authorization); currentAuthorization.current = authorization;
   const deniedAuthorization = useRef("");
   const openedInitialSelection = useRef("");
   const authorized = () => deniedAuthorization.current !== authorization;
+  const reload = () => setAccessRetry(n => n + 1);
   const feed = feedBase.current === feedContext ? storedFeed : null;
   const selected = feedBase.current === feedContext ? storedSelected : null;
   const writable = selected?.can_write === true;
@@ -423,7 +426,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       {!!albums?.items.length && <><span className="photos-nav-label">{tr("Deine Alben")}</span>{albums.items.slice(0,6).map(item => <button key={item.id} className={album?.id === item.id ? "active" : ""} onClick={() => navigate("album", item)} aria-current={album?.id === item.id ? "page" : undefined}><FolderHeart size={18}/><span>{item.title}</span></button>)}</>}
     </nav>
     <div className="photos-content">
-    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user} writable={canCreate} incoming={toLock} moved={id=>{setToLock(items=>items.filter(p=>p.id!==id));setRevision(n=>n+1);}} cancelIncoming={()=>setToLock([])}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos wiederherstellen. Bestehende Dateiverweise werden durch den Papierkorb nicht widerrufen." : ["discover", "people", "motifs", "discovery"].includes(scope) ? "Deine Fotos über Personen, Orte und Motive wiederfinden." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}</p></div>
+    {scope === "locked" ? <Suspense fallback={<p>{tr("Wird geladen …")}</p>}><LockedPhotos user={user} writable={canCreate} incoming={toLock} moved={id=>{setToLock(items=>items.filter(p=>p.id!==id));reload();}} cancelIncoming={()=>setToLock([])}/></Suspense> : <header className="photos-section-title"><div><h2>{heading}</h2><p>{tr(scope === "album" ? "Ein Album ordnet Fotos zu. Die Originale bleiben in Lumen Drive." : scope === "collections" ? "Deine Fotos zusammenstellen und wiederfinden." : scope === "trash" ? "Fotos wiederherstellen. Bestehende Dateiverweise werden durch den Papierkorb nicht widerrufen." : ["discover", "people", "motifs", "discovery"].includes(scope) ? "Deine Fotos über Personen, Orte und Motive wiederfinden." : scope === "places" ? "Fotos nach ihren gespeicherten GPS-Koordinaten. Es werden keine Standorte an Kartendienste gesendet." : "Deine Fotos aus Lumen Drive.")}</p></div>
       {canCreate && scope === "collections" && <button className="primary" onClick={() => showModal("new")}><Plus size={17}/>{tr("Neues Album")}</button>}
       {album?.can_write && scope === "album" && <div className="photos-actions"><button onClick={() => showModal("rename")}>{tr("Umbenennen")}</button><button onClick={() => showModal("delete")}>{tr("Album löschen")}</button></div>}
     </header>}
@@ -459,7 +462,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
       <button type="submit">{tr("Suchen")}</button>
       {!!feed?.items.length&&<button type="button" aria-pressed={selecting} onClick={()=>{setSelected(null);setChosen([]);setSelecting(v=>!v);}}>{tr("Mehrere auswählen")}</button>}
       <button className="photos-detail-toggle" type="button" aria-pressed={detailMode} onClick={() => setDetailMode(value => !value)}><PanelRight size={18}/>{tr("Bilddetails")}</button>
-      <button type="button" aria-label={tr("Neu laden")} onClick={() => setRevision(n => n + 1)}><RefreshCw size={18}/></button>
+      <button type="button" aria-label={tr("Neu laden")} onClick={reload}><RefreshCw size={18}/></button>
     </form>
 
     {selecting&&<PhotoBulk lockPhotos={()=>moveToLocked(chosen)} photos={chosen} trash={scope==="trash"} done={()=>{setChosen([]);setRevision(n=>n+1);}} cancel={setChoosingOff}/>}
@@ -476,7 +479,7 @@ function PhotosLibrary({ canCreate, user, initialId, navigation, serverRevision 
         </button>}/>{feed?.next_cursor && <button className="secondary photos-more" disabled={loading} onClick={more}>{tr(loading ? "Wird geladen …" : "Weitere Fotos laden")}</button>}</div>
       {selected && detailMode && details}
     </div></>}
-    {error && <><p className="error" role="alert">{error}</p>{!authorized() && <button onClick={() => setRevision(n => n + 1)}>{tr("Neu laden")}</button>}</>}
+    {error && <><p className="error" role="alert">{error}</p>{!authorized() && <button onClick={reload}>{tr("Neu laden")}</button>}</>}
     </div></div>
     {selected && !detailMode && <PhotoLightbox photo={selected} list={feed?.items ?? []} source={imageURL} select={setSelected} close={close}
       details={details} actions={<>{organize}{links}{error && <p className="error" role="alert">{error}</p>}{detailError && <p className="error" role="alert">{detailError}</p>}{notice && <p role="status">{notice}</p>}</>} loading={loading} hasMore={!!feed?.next_cursor} more={more}/>}
