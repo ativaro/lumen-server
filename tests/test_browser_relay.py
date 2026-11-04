@@ -8,13 +8,7 @@ from server.browser_relay import Relay
 
 def setup():
     relay=Relay();owner,device,instance=map(str,[uuid4(),uuid4(),uuid4()])
-    # First poll registers the connector; avoid waiting for its empty mailbox.
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(relay.condition,'wait',lambda timeout:None)
-        ticks=iter([0,0,0,16])
-        patch.setattr('server.browser_relay.time.monotonic',lambda:next(ticks))
-        assert relay.poll(owner,device,instance,'grant','Desktop') is None
-    relay.peers[owner,device]['seen']=time.monotonic()
+    assert relay.poll(owner,device,instance,'grant','Desktop') == {'reset':True}
     target=next(iter(relay.providers(owner).values()))
     return relay,owner,device,instance,target
 
@@ -56,4 +50,10 @@ def test_stale_connector_is_not_discoverable():
     relay,owner,device,instance,target=setup()
     relay.peers[owner,device]['seen']-=91
     assert not relay.providers(owner)
+    with pytest.raises(ValueError):relay.peer(owner,target)
+
+
+def test_replaced_runtime_resets_desktop_sessions():
+    relay,owner,device,instance,target=setup()
+    assert relay.poll(owner,device,str(uuid4()),'grant','Desktop')=={'reset':True}
     with pytest.raises(ValueError):relay.peer(owner,target)
