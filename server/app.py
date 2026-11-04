@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from .knowledge_permissions import router as knowledge_permissions_router, bridge as knowledge_context_router
 from .skill_catalog import router as skill_catalog_router
+from .engine_extensions import router as engine_extensions_router
 from .db import migrate
 from .note_collections_sync import router as note_collections_router
 from .storage import router as storage_router, prepare_clients as prepare_storage_clients
@@ -231,6 +232,7 @@ async def boundaries(request: Request, call_next):
 
 
 app.include_router(skill_catalog_router)
+app.include_router(engine_extensions_router)
 app.include_router(installation_router)
 app.include_router(auth_router)
 app.include_router(mobile_renewal_router)
