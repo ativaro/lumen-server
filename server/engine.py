@@ -262,6 +262,7 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
 
 
 def finish_native(task, identity):
+    started = time.monotonic()
     with _lock:
         for key, (proc, _, _, _) in list(_processes.items()):
             if key[2].startswith("native:" + identity + ":"):
@@ -279,6 +280,7 @@ def finish_native(task, identity):
         shutil.rmtree(root)
     except FileNotFoundError:
         pass
+    _record_timing(task, {"native_cleanup": round((time.monotonic() - started) * 1000, 3)})
 
 
 class Provider(BaseModel):
@@ -496,16 +498,49 @@ async def session_response(url, password, session, payload, check, cfg, deadline
                     await asyncio.gather(pending, return_exceptions=True)
 
 
+def _record_timing(task, timing):
+    if not task.get("generation") or task.get("_memory_learning") or task.get("_ephemeral"):
+        return
+    try:
+        from psycopg.types.json import Jsonb
+        with connection(task["actor_id"]) as db:
+            db.execute(
+                "UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{timing_ms}',"
+                "coalesce(engine_trace->'timing_ms','{}'::jsonb)||%s) WHERE id=%s AND generation=%s AND state='running'",
+                (Jsonb(timing), task["id"], task["generation"]),
+            )
+    except Exception:
+        from logging import getLogger
+        getLogger(__name__).warning("engine.timing.failed")
+
+
 def respond(task, context, check, progress=None):
+    started = time.monotonic()
+    timing = {}
+
+    def mark(phase):
+        if phase not in timing:
+            timing[phase] = round((time.monotonic() - started) * 1000, 3)
+
+    try:
+        return _respond(task, context, check, progress, mark)
+    finally:
+        mark("response_cleanup_complete")
+        _record_timing(task, timing)
+
+
+def _respond(task, context, check, progress, mark):
     native = task.get("_native")
     learning = task.get("_memory_learning", False)
     learning_deadline = time.monotonic()+60 if learning else None
     cfg = load_config(task["actor_id"])
+    mark("config_ready")
     model = task.get("model") or cfg.get("model", "")
     if not model:
         raise RuntimeError('Bitte zuerst eine KI-Anbindung einrichten und ein Modell auswählen.')
     require_model_connection(cfg, model)
     url, password = engine(task["actor_id"], **({"native": native} if native else {}))
+    mark("engine_ready")
     with httpx.Client(base_url=url, auth=("opencode", password), timeout=5 if learning else 30) as client:
         if "/" not in model:
             raise RuntimeError("Die Modell-ID muss Anbieter/Modell enthalten.")
@@ -553,6 +588,7 @@ def respond(task, context, check, progress=None):
         )
         response.raise_for_status()
         session = response.json()["id"]
+        mark("session_ready")
         from .persona import load as load_persona, instruction as persona_instruction
 
         with connection(task["actor_id"]) as db:
@@ -620,6 +656,7 @@ def respond(task, context, check, progress=None):
         # Session/provider setup can take time; recheck consent before submitting source text.
         check()
         structured = "format" in payload
+        mark("model_submitted")
         if not structured:
             response = client.post("/session/" + session + "/prompt_async", json=payload)
             response.raise_for_status()
@@ -677,6 +714,8 @@ def respond(task, context, check, progress=None):
                     if text and text != previous and progress:
                         progress(text)
                         previous = text
+                    if text:
+                        mark("first_text")
                     if isinstance(info.get("time"), dict) and info["time"].get("completed"):
                         if native:
                             # StructuredOutput may end with a tool finish; ordinary tool text is not final.
@@ -693,9 +732,11 @@ def respond(task, context, check, progress=None):
                                 raise RuntimeError(
                                     "Das Modell hat kein strukturiertes Ergebnis geliefert."
                                 )
+                            mark("response_complete")
                             return json.dumps(info["structured"], ensure_ascii=False)
                         if not text.strip():
                             raise RuntimeError("Das Modell hat keine Antwort geliefert.")
+                        mark("response_complete")
                         return text
                 time.sleep(1)
             raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
@@ -769,7 +810,7 @@ def record_native_trace(task, messages, model):
     with connection(task["actor_id"]) as db:
         written = db.execute(
             ("UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{learning}',%s) WHERE id=%s AND generation=%s"
-             if learning else "UPDATE tasks SET engine_trace=%s WHERE id=%s AND generation=%s AND state='running'"),
+             if learning else "UPDATE tasks SET engine_trace=coalesce(engine_trace,'{}'::jsonb)||%s WHERE id=%s AND generation=%s AND state='running'"),
             (Jsonb(trace), task["id"], task["generation"]),
         )
         if not learning and written.rowcount == 1 and task.get("_activity", []) != trace["activity"]:
