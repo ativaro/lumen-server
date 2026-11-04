@@ -57,3 +57,20 @@ libseccomp bleibt eine unveränderte Systembibliothek unter LGPL-2.1; deren Lize
 und Quellen werden durch das Debian-Basissystem bereitgestellt.
 
 Historischer VM-Nachweis: Eine frische Ubuntu-26.04-VM (Kernel 7.0.0-34) meldete ABI 8. Dies ist keine erneute Abnahme des aktuellen Account-Kandidaten. [libseccomp-Regelvergleich](https://man7.org/linux/man-pages/man3/seccomp_rule_add.3.html).
+
+## Fähigkeiten anzeigen
+
+Unter Einstellungen → Fähigkeiten & Erweiterungen steht eine nur lesende Übersicht
+von MCP-Verbindungen, zusätzlichen Plugins und Skills. `GET /api/engine/extensions`
+verwendet die vorhandene Kontenidentität; private Dienstzugänge behalten ihre
+Geräteprüfung. Endpunkte, Authentifizierungsheader, Plugin-Optionen und vollständige
+Engine-Konfigurationen werden nicht veröffentlicht. Die bestehenden Skills des
+nativen Lumen-Pfads stammen aus dessen tatsächlicher Skill-Liste. Von OpenCode
+mitgelieferte, aber dort nicht erlaubte Skills sind ausdrücklich so markiert.
+
+Die gewöhnliche isolierte Einrichtungslaufzeit liefert Plugin- und weitere
+Skill-Metadaten, ohne einen Modellauftrag oder eine delegierte Dienstverbindung
+anzulegen. „Eingerichtet“ bedeutet keine live geprüfte oder pauschale
+Werkzeugfreigabe. Bei einem Auslesefehler bleibt die Plugin-Liste unbekannt,
+statt eine falsche leere Liste zu behaupten. Die Übersicht ändert weder
+Konfiguration noch Rechte und bietet keine Installation an.
