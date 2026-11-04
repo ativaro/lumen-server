@@ -2114,8 +2114,14 @@ option {
   white-space: nowrap;
 }
 .connection-badge.verified {
-  color: #91e4c5;
-  border-color: #3a766d;
+  color: var(--success);
+  border-color: var(--success);
+}
+.connection-setup .connection-feedback.healthy {
+  color: var(--success);
+}
+.connection-setup .current-connection .dot:not(.offline) {
+  background: var(--success);
 }
 .current-connection {
   display: flex;
@@ -2130,61 +2136,6 @@ option {
   margin: 0;
   padding: 0;
   min-width: 0;
-}
-.connection-choices {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 15px;
-  margin: 8px 0 25px;
-}
-.connection-choice {
-  position: relative;
-  border: 1px solid #3b5965;
-  border-radius: 12px;
-  padding: 22px;
-  display: flex;
-  flex-direction: row;
-  gap: 17px;
-  cursor: pointer;
-}
-.connection-choice.selected {
-  border-color: #88ded7;
-  background: #21434b;
-}
-.connection-choice input {
-  width: 16px;
-  height: 16px;
-  accent-color: #83e3d9;
-  flex-shrink: 0;
-  margin: 5px 0 0;
-}
-.connection-choice > svg {
-  color: var(--accent);
-  margin-top: 2px;
-}
-.connection-choice > span {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.connection-choice strong {
-  font-size: 16px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-.connection-choice strong small {
-  font-size: 10px;
-  padding: 3px 6px;
-  border-radius: 4px;
-  background: #315650;
-  color: #b7ffe4;
-}
-.connection-choice span span {
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--muted);
 }
 .provider-fields {
   display: grid;
@@ -2236,7 +2187,6 @@ option {
   gap: 10px;
 }
 @media (max-width: 800px) {
-  .connection-choices,
   .provider-fields {
     grid-template-columns: 1fr;
   }
@@ -2253,10 +2203,6 @@ option {
   }
   .connection-advanced summary span {
     display: none;
-  }
-  .connection-choice {
-    padding: 16px;
-    gap: 12px;
   }
   .connection-submit button {
     white-space: normal;

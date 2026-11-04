@@ -49,8 +49,9 @@ def load_config(user_id):
 
 def anonymous_opencode(cfg, model=None):
     provider = (model if model is not None else cfg.get('provider') or cfg.get('model') or '').split('/', 1)[0]
+    key = cfg.get('api_key')
     return provider == 'opencode' and not (
-        cfg.get('provider') == 'opencode' and (cfg.get('api_key') or cfg.get('base_url'))
+        cfg.get('provider') == 'opencode' and ((key and key != 'public') or cfg.get('base_url'))
     )
 
 

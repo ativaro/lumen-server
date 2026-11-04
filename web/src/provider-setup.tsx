@@ -3,10 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
-  KeyRound,
   LoaderCircle,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { api } from "./api";
 import {VisionSetup, type ImageConnection} from "./vision-setup";
@@ -40,10 +38,9 @@ export function ProviderSetup({
         .catch((e) => setError(e.message));
   }, [admin]);
   const [saved, setSaved] = useState<Connection | null>(null),
-    [mode, setMode] = useState("free"),
-    [choice, setChoice] = useState("ollama"),
+    [choice, setChoice] = useState(""),
     [custom, setCustom] = useState("custom"),
-    [base, setBase] = useState("https://ollama.com/v1"),
+    [base, setBase] = useState(""),
     [key, setKey] = useState(""),
     [model, setModel] = useState(""),
     [models, setModels] = useState<Model[]>([]),
@@ -63,20 +60,15 @@ export function ProviderSetup({
       .then((cfg) => {
         if (!active) return;
         setSaved(cfg);
-        onVerified?.(Boolean(cfg.verified_at));
-        setMode(
-          cfg.provider === "opencode" && !cfg.has_key && !cfg.base_url
-            ? "free"
-            : "own",
-        );
+        onVerified?.(Boolean(cfg.configured && cfg.verified_at));
         const known = providers.find(
           (p) => p.id === cfg.provider && p.url === cfg.base_url,
         );
-        setChoice(known?.id ?? "custom");
-        setCustom(cfg.provider);
+        setChoice(known?.id ?? (cfg.provider ? "custom" : ""));
+        setCustom(cfg.provider || "custom");
         setBase(cfg.base_url);
         setModel(cfg.model);
-        void loadModels({ provider: cfg.provider, base_url: cfg.base_url, api_key: "", clear_key: false });
+        if (cfg.configured) void loadModels({ provider: cfg.provider, base_url: cfg.base_url, api_key: "", clear_key: false });
       })
       .catch((e) => {
         if (active) setError(e.message);
@@ -86,11 +78,10 @@ export function ProviderSetup({
       modelRequest.current?.abort();
     };
   }, []);
-  const provider =
-    mode === "free" ? "opencode" : choice === "custom" ? custom : choice;
-  const address = mode === "free" ? "" : base;
+  const provider = choice === "custom" ? custom : choice;
+  const address = base;
+  const verified = Boolean(saved?.configured && saved.verified_at);
   const retained =
-    mode !== "free" &&
     saved?.has_key &&
     provider === saved.provider &&
     address.replace(/\/$/, "") === saved.base_url.replace(/\/$/, "");
@@ -102,8 +93,9 @@ export function ProviderSetup({
     setManualModel(false);
   }
   async function loadModels(body = {
-    provider, base_url: address, api_key: mode === "free" ? "" : key, clear_key: mode === "free",
+    provider, base_url: address, api_key: key, clear_key: false,
   }) {
+    if (!body.provider) return;
     modelRequest.current?.abort();
     const request = new AbortController();
     modelRequest.current = request;
@@ -149,24 +141,24 @@ export function ProviderSetup({
         </div>
         <span
           className={
-            saved?.verified_at
+            verified
               ? "connection-badge verified"
               : "connection-badge"
           }
         >
           <ShieldCheck size={16} />
-          {saved?.verified_at
+          {verified
             ? tr("Antwort geprüft")
             : saved?.configured
               ? tr("Gespeichert")
-              : tr("Noch nicht eingerichtet")}
+              : saved?.provider ? tr("Nicht verbunden") : tr("Noch nicht eingerichtet")}
         </span>
       </div>
-      {saved?.configured && (
+      {saved?.provider && (
         <div className="current-connection">
-          <span className={saved.verified_at ? "dot" : "dot offline"} />
+          <span className={verified ? "dot" : "dot offline"} />
           <span>
-            {tr("Aktuell:")}{" "}
+            {tr(saved.configured ? "Aktuell:" : "Gespeichert")}{!saved.configured && ":"}{" "}
             <strong>
               {providers.find((p) => p.id === saved.provider)?.name ??
                 saved.provider}
@@ -181,6 +173,7 @@ export function ProviderSetup({
           </span>
         </div>
       )}
+      {saved?.provider && !saved.configured && <p role="status">{tr("Verbinde deinen Anbieter, um dieses Modell zu verwenden.")}</p>}
       <form
         onSubmit={async (e) => {
           e.preventDefault();
@@ -194,17 +187,17 @@ export function ProviderSetup({
               "/provider/setup",
               {
                 provider,
-                api_key: mode === "free" ? "" : key,
+                api_key: key,
                 base_url: address,
                 model,
-                clear_key: mode === "free",
+                clear_key: false,
               },
             );
             setKey("");
             setModel(result.model.id);
             const connection = await api<Connection>("/provider");
             setSaved(connection);
-            onVerified?.(Boolean(connection.verified_at));
+            onVerified?.(Boolean(connection.configured && connection.verified_at));
             setMessage(
               tr("Bereit. ") + result.model.name + tr(" hat geantwortet."),
             );
@@ -217,121 +210,52 @@ export function ProviderSetup({
       >
         <fieldset disabled={busy || !saved} className="connection-fields">
           <legend className="sr-only">{tr("KI-Zugang auswählen")}</legend>
-          <div className="connection-choices">
-            <label
-              className={
-                mode === "free"
-                  ? "connection-choice selected"
-                  : "connection-choice"
-              }
-            >
-              <input
-                type="radio"
-                name="connection-mode"
-                value="free"
-                checked={mode === "free"}
-                onChange={() => {
-                  setMode("free");
-                  clearModels();
-                  setModel("");
-                  setKey("");
-                  setMessage("");
-                  setError("");
-                }}
-              />
-              <Sparkles size={25} />
-              <span>
-                <strong>
-                  {tr("Kostenlos starten")}
-                  <small>{tr("Empfohlen")}</small>
-                </strong>
-                <span>
-                  {tr(
-                    "Ohne Schlüssel. Lumen wählt ein kostenloses OpenCode-Modell.",
-                  )}
-                </span>
-              </span>
+          <div className="provider-fields">
+            <label>
+              {tr("Anbieter")}
+              <select
+                aria-label={tr("Anbieter")}
+                value={choice}
+                required
+                onChange={(e) => choose(e.target.value)}
+              >
+                <option value="" disabled>{tr("Anbieter wählen")}</option>
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+                <option value="custom">{tr("Anderer Anbieter")}</option>
+              </select>
             </label>
-            <label
-              className={
-                mode === "own"
-                  ? "connection-choice selected"
-                  : "connection-choice"
-              }
-            >
+            <label>
+              {tr("API-Schlüssel")}
               <input
-                type="radio"
-                name="connection-mode"
-                value="own"
-                checked={mode === "own"}
-                onChange={() => {
-                  setMode("own");
-                  clearModels();
-                  if (choice === "opencode" && !saved?.has_key)
-                    choose("ollama");
-                  setKey("");
-                  setModel("");
-                  setMessage("");
-                  setError("");
-                }}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={key}
+                onChange={(e) => { setKey(e.target.value); clearModels(); }}
+                required={!retained && !address}
+                placeholder={
+                  retained
+                    ? tr("Bereits gespeichert – nur zum Ändern einfügen")
+                    : tr("Schlüssel hier einfügen")
+                }
               />
-              <KeyRound size={25} />
-              <span>
-                <strong>{tr("Eigenen Anbieter verbinden")}</strong>
-                <span>
-                  {tr(
-                    "Du hast bereits einen API-Schlüssel? Verwende deinen Zugang.",
-                  )}
-                </span>
-              </span>
             </label>
-          </div>
-          {mode === "own" && (
-            <div className="provider-fields">
-              <label>
-                {tr("Anbieter")}
-                <select
-                  aria-label={tr("Anbieter")}
-                  value={choice}
-                  onChange={(e) => choose(e.target.value)}
-                >
-                  {providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                  <option value="custom">{tr("Anderer Anbieter")}</option>
-                </select>
-              </label>
-              <label>
-                {tr("API-Schlüssel")}
+            {choice === "custom" && (
+              <label className="full">
+                {tr("API-Adresse · optional")}
                 <input
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={key}
-                  onChange={(e) => { setKey(e.target.value); clearModels(); }}
-                  required={!retained && choice !== "custom"}
-                  placeholder={
-                    retained
-                      ? tr("Bereits gespeichert – nur zum Ändern einfügen")
-                      : tr("Schlüssel hier einfügen")
-                  }
+                  type="url"
+                  value={base}
+                  onChange={(e) => changeAddress(e.target.value)}
+                  placeholder="https://dein-anbieter.example/v1"
                 />
               </label>
-              {choice === "custom" && (
-                <label className="full">
-                  {tr("API-Adresse · optional")}
-                  <input
-                    type="url"
-                    value={base}
-                    onChange={(e) => changeAddress(e.target.value)}
-                    placeholder="https://dein-anbieter.example/v1"
-                  />
-                </label>
-              )}
-            </div>
-          )}
+            )}
+          </div>
           <div className="provider-fields">
             <label className="full">
               {tr("Modell")}
@@ -366,7 +290,7 @@ export function ProviderSetup({
               </small>
             </label>
             <div className="full">
-              <button type="button" className="secondary" disabled={modelsLoading}
+              <button type="button" className="secondary" disabled={modelsLoading || !provider}
                 onClick={() => void loadModels()}>
                 {modelsLoading ? tr("Modelle werden geladen …") : tr("Modelle laden")}
               </button>
@@ -374,7 +298,7 @@ export function ProviderSetup({
             </div>
           </div>
           <div className="connection-submit">
-            <button className="primary" type="submit">
+            <button className="primary" type="submit" disabled={!provider}>
               {busy ? (
                 <LoaderCircle className="spin" size={18} />
               ) : (
@@ -382,15 +306,11 @@ export function ProviderSetup({
               )}{" "}
               {busy
                 ? tr("Lumen richtet die Verbindung ein …")
-                : mode === "free"
-                  ? tr("Kostenlos starten")
-                  : tr("Auswahl übernehmen und testen")}
+                : tr("Auswahl übernehmen und testen")}
             </button>
             <p>
               {tr("Eine kurze Testanfrage ohne deine Inhalte.")}{" "}
-              {mode === "free"
-                ? tr("Die Verfügbarkeit hängt vom Anbieter ab.")
-                : tr("Es gelten die Kosten deines Anbieters.")}
+              {tr("Es gelten die Kosten deines Anbieters.")}
             </p>
           </div>
           <details className="connection-advanced">
@@ -400,7 +320,7 @@ export function ProviderSetup({
               <span>{tr("Eigene Anbindung")}</span>
             </summary>
             <div className="provider-fields">
-              {mode === "own" && choice === "custom" && (
+              {choice === "custom" && (
                 <label>
                   {tr("Anbieter-Kennung")}
                   <input
@@ -416,7 +336,7 @@ export function ProviderSetup({
                   />
                 </label>
               )}
-              {mode === "own" && choice !== "custom" && (
+              {choice !== "custom" && (
                 <label className="full">
                   {tr("Eigene API-Adresse · optional")}
                   <input
