@@ -98,8 +98,13 @@ def binding(task, check, *, learning=None, provider=None):
             validate()
             learning_calls[key]=(name, deepcopy(arguments), result)
             return result
-        if name not in {row["name"] for row in assistant_tools.catalogue(task)}:
+        spec = assistant_tools.TOOLS.get(name)
+        if spec is None:
             raise RuntimeError("Werkzeug ist für diesen nativen Ablauf nicht freigegeben.")
+        try:
+            assistant_tools.permitted(task, spec, assistant_tools.principal(task))
+        except HTTPException:
+            raise RuntimeError("Werkzeug ist für diesen nativen Ablauf nicht freigegeben.") from None
         call_id = uuid5(identity, json.dumps(request_id))
         rows = assistant_tools.history(task)
         for row in rows:

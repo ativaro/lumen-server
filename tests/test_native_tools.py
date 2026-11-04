@@ -74,6 +74,23 @@ def test_native_uses_entire_current_authorized_catalogue_and_real_system_adapter
     assert receipts[0]["state"] == "completed"
 
 
+def test_native_dispatch_checks_the_chosen_tool_without_rebuilding_schemas(isolated_database, monkeypatch):
+    client, user = account()
+    task = running(client, user)
+    with native_tools.binding(task, lambda: None) as native:
+        names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
+        assert "lumen_system_status" in names
+
+        def discovery_not_needed(*args, **kwargs):
+            raise AssertionError("Dispatch must not generate every tool schema again")
+
+        monkeypatch.setattr(assistant_tools, "catalogue", discovery_not_needed)
+        result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
+        assert not result.get("isError")
+    receipts = assistant_tools.history(task)
+    assert len(receipts) == 1 and receipts[0]["state"] == "completed"
+
+
 @pytest.mark.parametrize("name", ["lumen_code_file_write", "lumen_project_source_read", "lumen_unknown"])
 def test_native_rejects_unlisted_scope_or_unknown_tools_before_execution(isolated_database, name):
     client, user = account()
