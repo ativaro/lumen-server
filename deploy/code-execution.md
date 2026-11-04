@@ -259,7 +259,7 @@ identischer Aufrufkennung nicht wiederholt.
 
 Unter **Lumen Desktop → Serververbindung → Browsersteuerung auf diesem Desktop**
 einmal einschalten. Die Einrichtung lädt das fest gepinnte Playwright MCP und
-Chromium. Node.js (ab 18), npm und bubblewrap müssen installiert sein.
+Chromium. Node.js (ab 20), npm und bubblewrap müssen installiert sein.
 Die bestehenden Geräteschlüssel bleiben der einzige Verbindungszugang. Ein
 zusätzlicher Serverport oder SSH-Zugang auf diesem Desktop ist nicht erforderlich.
 Der verbundene Desktop erscheint vor eingerichteten SSH-Browserrechnern in der
