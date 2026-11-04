@@ -99,7 +99,7 @@ def monitor(account_id, user, pref, now):
             task_lock(db, user)
             stored = db.execute("SELECT revision,payload FROM inbox_preferences FOR SHARE").fetchone()
             current = Preferences(**stored["payload"], revision=stored["revision"])
-            if current.notify_mail:
+            if current.notify_mail and current.mail_notice_mode=="all":
                 notify(
                     db,
                     user,
@@ -122,7 +122,7 @@ def monitor(account_id, user, pref, now):
                     (account_id, ids),
                 ).fetchall()
                 for row in replied:
-                    if current.notify_followup:
+                    if current.notify_followup and not current.notify_mail:
                         notify(
                             db,
                             user,
@@ -134,6 +134,20 @@ def monitor(account_id, user, pref, now):
                             {"kind": "inbox_message", "id": str(row["id"])},
                             "message",
                         )
+        if current.notify_mail and current.mail_notice_mode=='relevant':
+            from .inbox_analysis import create, Analysis
+            try:
+                create(UUID(str(item['reference_id'])),
+                       Analysis(operation_id=uuid5(UUID(str(item['reference_id'])), 'auto-notice'),purpose='summary'),
+                       user,automatic=True)
+            except Exception as error:
+                from fastapi import HTTPException
+                if not isinstance(error,HTTPException) or error.status_code!=429:
+                    with connection(user['id']) as db:
+                        task_lock(db,user)
+                        notice_problem(db,user,current,now,account_id)
+                # Keep the cursor before this message so a busy queue cannot drop it.
+                break
         if current.auto_analyze:
             from .inbox_analysis import create, Analysis
 
@@ -154,6 +168,46 @@ def monitor(account_id, user, pref, now):
             "UPDATE inbox_account_processing SET monitored_at=%s,last_error='' WHERE account_id=%s",
             (now, account_id),
         )
+
+
+def notice_problem(db,user,pref,now,account_id):
+    current=db.execute('SELECT revision,payload FROM inbox_preferences FOR SHARE').fetchone()
+    if not current or current['revision']!=pref.revision or not current['payload'].get('notify_mail') or current['payload'].get('mail_notice_mode')!='relevant':return
+    notify(db,user,pref,now,'Lumen kann neue Mails gerade nicht einordnen',
+           'Die Mails bleiben in Inbox verfügbar. Prüfe die KI-Anbindung und die Einstellungen für Mailhinweise.',
+           'inbox:notice-problem:'+str(account_id),None,'problem')
+
+
+def analysis_notices(user,pref,now):
+    from .inbox_analysis import guard, parse_notice
+    from fastapi import HTTPException
+    with connection(user['id']) as db:
+        task_lock(db,user)
+        results=db.execute("""SELECT a.*,t.result,t.state,m.account_id FROM inbox_mail_analyses a
+            JOIN tasks t ON t.id=a.task_id JOIN inbox_message_states m ON m.id=a.message_id
+            WHERE a.automatic AND NOT a.notified AND t.state IN ('completed','failed','cancelled')
+            ORDER BY a.created LIMIT 50 FOR UPDATE OF a""").fetchall()
+        for row in results:
+            try:
+                with db.transaction():
+                    guard(db,row['task_id'],user=user,executing=True)
+                    if row['purpose']=='summary':
+                        try:
+                            if row['state']!='completed':raise ValueError('Mailprüfung fehlgeschlagen.')
+                            value=parse_notice(row['result'])
+                        except (ValueError,TypeError):
+                            notice_problem(db,user,pref,now,row['account_id'])
+                        else:
+                            if value.notify:
+                                notify(db,user,pref,now,value.title.strip(),value.summary.strip(),
+                                       'inbox:mail:'+str(row['message_id']),
+                                       {'kind':'inbox_message','id':str(row['message_id'])},'message')
+                    elif row['state']=='completed' and not (pref.notify_mail and pref.mail_notice_mode=='relevant'):
+                        notify(db,user,pref,now,'Lumen hat nächste Schritte vorbereitet',(row['result'] or '')[:2000],
+                               'inbox:analysis:'+str(row['id']),{'kind':'inbox_message','id':str(row['message_id'])},'suggestion')
+            except HTTPException as error:
+                if error.status_code not in (403,404,409):raise
+            db.execute('UPDATE inbox_mail_analyses SET notified=true WHERE id=%s',(row['id'],))
 
 
 def reminders(user, pref, now):
@@ -223,27 +277,8 @@ def process(now=None):
                             (account["id"], user["id"]),
                         )
             reminders(user, pref, now)
-            if pref.auto_analyze:
-                from .inbox_analysis import guard
-
-                with connection(user["id"]) as db:
-                    task_lock(db, user)
-                    results = db.execute("""SELECT a.*,t.result FROM inbox_mail_analyses a JOIN tasks t ON t.id=a.task_id
-                        WHERE a.automatic AND NOT a.notified AND t.state='completed' ORDER BY a.created LIMIT 50 FOR UPDATE OF a""").fetchall()
-                    for row in results:
-                        guard(db, row["task_id"], user=user, executing=True)
-                        notify(
-                            db,
-                            user,
-                            pref,
-                            now,
-                            "Lumen hat nächste Schritte vorbereitet",
-                            (row["result"] or "")[:2000],
-                            "inbox:analysis:" + str(row["id"]),
-                            {"kind": "inbox_message", "id": str(row["message_id"])},
-                            "suggestion",
-                        )
-                        db.execute("UPDATE inbox_mail_analyses SET notified=true WHERE id=%s", (row["id"],))
+            if pref.auto_analyze or (pref.notify_mail and pref.mail_notice_mode=='relevant'):
+                analysis_notices(user,pref,now)
         finally:
             with connection(user["id"]) as db:
                 db.execute(

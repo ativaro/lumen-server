@@ -4,10 +4,10 @@ import { api } from "./api";
 import { tr } from "./i18n";
 
 export type SavedMailSearch={name:string;account_id:string;filters:Record<string,string|boolean|null>};
-export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
+export type InboxPreferencesValue = {shortcuts?:boolean;auto_next?:boolean;saved_searches?:SavedMailSearch[]; recipient_groups?:{name:string;emails:string[]}[];templates?:{name:string;body:string}[];revision: number; notify_mail: boolean; mail_notice_mode?: "all"|"relevant"; notify_calendar: boolean; notify_followup: boolean; auto_analyze: boolean; load_images: boolean; quiet_start: string; quiet_end: string; quiet_enabled: boolean; timezone: string; poll_minutes: number; week_start: "monday" | "sunday"; default_account: string | null };
 type Section='reading'|'notices'|'lumen'|'library';
 const sections:[Section,string,typeof Bell][]=[['reading','Lesen & Schreiben',BookOpen],['notices','Hinweise & Ruhezeiten',Bell],['lumen','Lumen',Sparkles],['library','Vorlagen & Suchen',FileText]];
-const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',quiet_start:'Beginn der Ruhezeit',quiet_end:'Ende der Ruhezeit',quiet_enabled:'Ruhezeit',timezone:'Zeitzone',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto'};
+const names:Record<string,string>={shortcuts:'Tastenkürzel',auto_next:'Weiterblättern',saved_searches:'Gespeicherte Suchen',templates:'Textvorlagen',notify_mail:'Neue Nachrichten',mail_notice_mode:'Auswahl der Mailhinweise',notify_calendar:'Terminerinnerungen',notify_followup:'Wiedervorlagen',auto_analyze:'Automatische Lumen-Prüfung',load_images:'Externe Bilder',quiet_start:'Beginn der Ruhezeit',quiet_end:'Ende der Ruhezeit',quiet_enabled:'Ruhezeit',timezone:'Zeitzone',poll_minutes:'Post abrufen',week_start:'Wochenbeginn',default_account:'Standardkonto'};
 
 export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;title:string;address:string}[];onDirty:(dirty:boolean)=>void;assist?:(prompt:string)=>void}) {
  const [value,setValue]=useState<InboxPreferencesValue|null>(null),[saved,setSaved]=useState(''),[section,setSection]=useState<Section>('reading');
@@ -56,7 +56,8 @@ export function InboxPreferences({accounts,onDirty,assist}:{accounts:{id:string;
     </>}
     {section==='notices'&&<>
      <div className="li-preference-heading"><h3>{tr('Hinweise & Ruhezeiten')}</h3><p>{tr('Wähle, wofür Lumen dich aufmerksam machen soll.')}</p></div>
-     {toggle('notify_mail','Neue Nachrichten','Ein Hinweis in Lumen Notification, wenn neue Post eintrifft.')}
+     {toggle('notify_mail','Neue Nachrichten','Lumen Notification meldet neue Post nach deiner Auswahl.')}
+     {value.notify_mail&&<label>{tr('Welche Mails melden?')}<select aria-label={tr('Welche Mails melden?')} value={value.mail_notice_mode||'all'} onChange={e=>change({mail_notice_mode:e.target.value as 'all'|'relevant'})}><option value="all">{tr('Alle neuen Mails')}</option><option value="relevant">{tr('Persönliche und wichtige Mails · mit Zusammenfassung')}</option></select><small>{tr('Lumen prüft neue Mailtexte mit deiner gewählten KI-Anbindung. Bei einem Cloud-Anbieter werden sie dorthin übertragen. Newsletter und Werbung bleiben still; deine Mails bleiben in Inbox erhalten.')}</small></label>}
      {toggle('notify_calendar','An Termine erinnern','Erinnerungen aus deinen Lumen-Kalendern.')}
      {toggle('notify_followup','Wiedervorlagen und Antworten','Hinweise zu fälligen Wiedervorlagen und eingetroffenen Antworten.')}
      <p className="muted">{tr('Ob Hinweise zusätzlich als Push auf deinem Handy erscheinen, stellst du unter Lumen Notification ein.')}</p>
