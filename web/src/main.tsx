@@ -366,10 +366,11 @@ function App() {
     if(!previous)return;
     try {
       const fresh=rows.find(task=>task.id===previous.id) ?? await api<Task>("/tasks/"+previous.id,undefined,undefined,signal);
-      if(!signal?.aborted)setSelected(current=>current?.id===previous.id?fresh:current);
+      if(!signal?.aborted)setSelected(current=>current===previous?fresh:current);
     } catch(e) {
       if(!signal?.aborted&&[403,404].includes((e as {status:number}).status)) {
-        setSelected(current=>current?.id===previous.id?null:current);
+        if(selectedRef.current!==previous)return;
+        setSelected(current=>current===previous?null:current);
         setError(tr("Dieser Auftrag ist nicht mehr verfügbar oder freigegeben."));
       } else throw e;
     }
@@ -488,7 +489,7 @@ function App() {
     events.addEventListener("invalidate", message => {
       try {
         const event = JSON.parse((message as MessageEvent).data);
-        if (["photos", "drive", "tasks"].includes(event.area)) refreshPhotos();
+        if (["photos", "drive"].includes(event.area)) refreshPhotos();
       } catch { /* Invalid frames cannot grant access; ordinary reads still check it. */ }
       updates.request();
     });
@@ -512,42 +513,48 @@ function App() {
     }
     let active = true;
     const controller = new AbortController();
+    let events: EventSource;
+    const ended = () => {
+      if (!active) return;
+      active = false;
+      controller.abort(); events.close();
+      updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
+      setConnected(false); setProfile(null); setCsrf("");
+    };
+    const failed = (e: {status?: number}) => {
+      if (!active) return;
+      if (e.status === 401) ended();
+      else setConnected(false);
+    };
+    // The visible answer must not wait for the task list, health, or profile reads.
+    const selectionUpdates = refreshQueue(() => refreshSelection([], controller.signal).catch(failed));
     const updates = refreshQueue(() => {
-      const requests = [
-        taskListVisible ? api<Task[]>(
+      if (!taskListVisible) return Promise.resolve();
+      return api<Task[]>(
           "/tasks?include_dismissed=true&limit=" +
             taskLimit,
           undefined, undefined, controller.signal,
-        ) : Promise.resolve([] as Task[]),
-        api<{ worker: boolean }>("/health", undefined, undefined, controller.signal),
-        api<Profile>("/me", undefined, undefined, controller.signal),
-      ] as const;
-      return Promise.all(requests)
-        .then(async ([rows, health, updatedProfile]) => {
-          if (active) {
-            setConnected(true);
+        ).then(rows => { if (active) setTasks(rows); }).catch(failed);
+    });
+    const statusUpdates = refreshQueue(() => {
+      const requests = [
+        api<{ worker: boolean }>("/health", undefined, undefined, controller.signal)
+          .then(health => { if (active) setWorkerReady(health.worker); })
+          .catch(e => { failed(e); throw e; }),
+        api<Profile>("/me", undefined, undefined, controller.signal)
+          .then(updatedProfile => {
+            if (!active) return;
+            if (updatedProfile.user.id !== profile.user.id) { ended(); return; }
             setProfile(updatedProfile);
-            setWorkerReady(health.worker);
-            if (taskListVisible) setTasks(rows);
-            await refreshSelection(rows,controller.signal);
-          }
-        })
-        .catch((e) => {
-          if (active) {
-            if (e.status === 401) {
-              setProfile(null);
-              setCsrf("");
-              return;
-            }
-            setConnected(false);
-          }
-        })
+          }).catch(e => { failed(e); throw e; }),
+      ];
+      return Promise.all(requests).then(() => { if (active) setConnected(true); }).catch(failed)
         // A failed request must not release the queue while its siblings still run.
         .finally(() => Promise.allSettled(requests));
     });
     if (profile) {
-      updates.request();
-      const events = new EventSource(
+      updates.request(); selectionUpdates.request(); statusUpdates.request();
+      events = new EventSource(
         "/api/events/stream?tail=true",
       );
       let photoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -556,10 +563,14 @@ function App() {
         photoTimer = setTimeout(() => { if (active) setPhotoRevision(n => n + 1); }, 250);
       };
       events.onmessage = message => {
-        updates.request();
         try {
           const event = JSON.parse(message.data);
-          if (typeof event.kind === "string" && (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "task.completed")) refreshPhotos();
+          if (typeof event.kind !== "string") return;
+          if (event.kind.startsWith("task.")) {
+            updates.request();
+            if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request();
+          }
+          if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
         } catch { /* A malformed event must not interrupt the existing status polling. */ }
       };
       // Take the first photo snapshot after the live cursor, without discarding its images.
@@ -569,19 +580,16 @@ function App() {
         setPhotoReadyUser(profile.user.id);
       };
       events.onopen = () => {
+        updates.request(); selectionUpdates.request(); statusUpdates.request();
         if (photoReady.current === profile.user.id) refreshPhotos();
         else initialPhotos();
       };
       events.onerror = initialPhotos;
-      events.addEventListener("revoked", () => {
-        events.close();
-        refreshPhotos();
-        updates.request();
-      });
-      const timer = setInterval(updates.request, 4000);
+      events.addEventListener("revoked", ended);
+      const timer = setInterval(() => { updates.request(); selectionUpdates.request(); statusUpdates.request(); }, 4000);
       return () => {
         active = false;
-        updates.dispose();
+        updates.dispose(); selectionUpdates.dispose(); statusUpdates.dispose();
         controller.abort();
         clearInterval(timer);
         clearTimeout(photoTimer);
