@@ -1,3 +1,8 @@
+FROM node:24.18.0-bookworm@sha256:5711a0d445a1af54af9589066c646df387d1831a608226f4cd694fc59e745059 AS engine-sdk
+WORKDIR /sdk
+COPY deploy/engine-sdk/package.json deploy/engine-sdk/package-lock.json ./
+RUN npm ci --ignore-scripts --omit=dev --no-audit --no-fund && chmod -R a-w /sdk
+
 FROM python:3.14.7-slim-bookworm@sha256:82bc3c539b8813ada9d68c63b40158fa002f7f33de9bf3312a3dfdc0620dff56 AS engine-build
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY deploy/engine /engine-inputs
@@ -49,6 +54,7 @@ COPY requirements.lock requirements-hashed.txt ./
 COPY deploy/compose_qt_runtime.py /tmp/compose_qt_runtime.py
 RUN pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements-hashed.txt && LUMEN_BUILD_QT_COMPACT=1 python /tmp/compose_qt_runtime.py && rm /tmp/compose_qt_runtime.py
 COPY --from=engine-build /engine-output/opencode /usr/local/bin/opencode
+COPY --from=engine-sdk /sdk /usr/local/lib/lumen-engine-sdk
 COPY --from=engine-build /engine-output/*.txt /engine-output/*.json /engine-output/*.gz /engine-output/*.patch /app/licenses/opencode/build/
 RUN useradd --uid 10001 --create-home lumen && mkdir /data /service-keys && chown lumen:lumen /data /service-keys && chmod 700 /service-keys
 COPY --from=photo-ai-build /opt/photo-ai /opt/photo-ai

@@ -35,6 +35,14 @@ The recipe runs both permission test files before building; their hashes and
 the patch hash are recorded with the output. This prevents omitted optional
 grep/glob arguments from breaking permission-list responses.
 
+The API image also builds `../engine-sdk/package-lock.json` with the pinned Node
+image and `npm ci --ignore-scripts`. The OpenCode plugin SDK1.18.34 tree is read-only
+under `/usr/local/lib/lumen-engine-sdk`. Each private engine profile receives the
+two package manifests and a link to that tree. The unmodified continuity plugin
+therefore loads without an npm installation during task startup. Missing or
+invalid packaged dependencies reject startup. Existing generated dependency
+caches are replaced; other profile configuration and authentication remain.
+
 Historical qualification included native redirect rejection, paginated discovery
 after session404 recovery, and offline pagination-cache/scope checks. The
 per-run evidence belongs to the qualified release; there is no

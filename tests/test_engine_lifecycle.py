@@ -47,7 +47,7 @@ class Process:
 
 
 @pytest.fixture
-def engines(monkeypatch, tmp_path):
+def engines(monkeypatch, tmp_path, engine_sdk):
     state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, configs=[], requests=[])
     binary = tmp_path / 'synthetic-engine'
     binary.touch()

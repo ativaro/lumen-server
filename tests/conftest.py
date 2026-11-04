@@ -14,6 +14,23 @@ os.environ["LUMEN_COOKIE_SECURE"] = "false"
 
 
 @pytest.fixture
+def engine_sdk(monkeypatch, tmp_path):
+    import json
+    import shutil
+    from server import engine
+
+    sdk = tmp_path / 'engine-sdk'
+    plugin = sdk / 'node_modules/@opencode-ai/plugin'
+    (plugin / 'dist').mkdir(parents=True)
+    (plugin / 'package.json').write_text(json.dumps({'version': '1.18.34'}))
+    (plugin / 'dist/index.js').write_text('export {};\n')
+    for name in ('package.json', 'package-lock.json'):
+        shutil.copyfile(Path(__file__).parents[1] / 'deploy/engine-sdk' / name, sdk / name)
+    monkeypatch.setattr(engine, 'ENGINE_SDK', sdk)
+    return sdk
+
+
+@pytest.fixture
 def isolated_database(monkeypatch):
     """Disposable database for clock/global scheduler tests; no existing test state touched."""
     from uuid import uuid4

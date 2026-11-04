@@ -16,7 +16,7 @@ SKILLS = ["lumen-memory", "lumen-audio", "lumen-service-access", "lumen-document
 
 
 @pytest.fixture
-def process(monkeypatch, tmp_path):
+def process(monkeypatch, tmp_path, engine_sdk):
     binary = tmp_path / "synthetic-opencode"
     binary.touch()
     children = []
