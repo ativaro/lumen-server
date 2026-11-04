@@ -263,7 +263,7 @@ def test_uncertain_write_stops_connection_and_later_binding(isolated_database, m
     assert len(client.get(f"/api/tasks/{task['id']}/proposals").json()) == 1
 
 
-def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, isolated_database):
+def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, isolated_database, engine_sdk):
     from server import engine
 
     client, user = account()
