@@ -10,13 +10,18 @@ from uuid import UUID
 from mcp.client.stdio import StdioServerParameters
 
 try:
-    from . import code_ssh, code_stdio
+    from . import code_ssh, code_stdio, browser_relay
 except ImportError:
-    import code_ssh, code_stdio
+    import code_ssh, code_stdio, browser_relay
 
+
+relay = browser_relay.Relay()
 
 def providers(owner):
-    return {key: value for key, value in code_ssh.targets(owner).items() if value.get('browser')}
+    return {**relay.providers(owner), **{key: value for key, value in code_ssh.targets(owner).items() if value.get('browser')}}
+
+def send(transport, method, params):
+    return transport['send'](method, params) if 'send' in transport else code_stdio.send(transport, method, params)
 
 
 def public(item):
@@ -36,7 +41,7 @@ class Sessions:
         with self.lock:
             items = [public(item) for (user, _), item in self.items.items()
                      if user == owner and item['context'] == context]
-        return dict(items=items, providers=[dict(id=key, title=value['title'])
+        return dict(items=items, providers=[dict(id=key, title=value['title'], kind='desktop' if value.get('desktop') else 'ssh')
                                           for key, value in providers(owner).items()])
 
     def current(self, owner, identity, context):
@@ -72,11 +77,14 @@ class Sessions:
             claim=object();self.starting[key]=claim
         transport=None
         try:
-            parameters = StdioServerParameters(command='ssh', args=code_ssh.arguments(target) + [
-                shlex.join(target['browser']['command'])],
-                env=dict(PATH='/usr/bin:/bin', HOME='/nonexistent', LANG='C.UTF-8'))
-            transport = code_stdio.connect(parameters)
-            tools = code_stdio.send(transport, 'tools/list', {})['tools']
+            if target.get('desktop'):
+                transport = relay.connect(owner, target, identity)
+            else:
+                parameters = StdioServerParameters(command='ssh', args=code_ssh.arguments(target) + [
+                    shlex.join(target['browser']['command'])],
+                    env=dict(PATH='/usr/bin:/bin', HOME='/nonexistent', LANG='C.UTF-8'))
+                transport = code_stdio.connect(parameters)
+            tools = send(transport, 'tools/list', {})['tools']
             names = {tool['name'] for tool in tools}
             if not {'browser_navigate', 'browser_snapshot', 'browser_take_screenshot', 'browser_tabs'} <= names:
                 raise ValueError('Dieser Dienst bietet keine vollständigen Browserwerkzeuge an.')
@@ -138,7 +146,7 @@ class Sessions:
                 if len(item['calls']) >= 2048:
                     raise ValueError('Die Browsersitzung hat ihre Aktionsgrenze erreicht. Bitte neu starten.')
                 item['calls'][key] = (digest, 'Ausgang der Browseraktion unbekannt.')
-            result = code_stdio.send(item, method, params)
+            result = send(item, method, params)
             if self.current(owner, identity, context) is not item:
                 raise ValueError('Diese Browsersitzung wurde beendet.')
             if not human or not readonly:

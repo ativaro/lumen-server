@@ -253,3 +253,27 @@ Sitzungen; bloßes Anzeigen verlängert sie nicht. Es gelten höchstens drei
 Sitzungen pro Konto und zwölf insgesamt. Ein geänderter/widerrufener SSH-Zugang
 beendet zugehörige Sitzungen. Eine unbekannt ausgegangene Aktion wird unter
 identischer Aufrufkennung nicht wiederholt.
+
+
+### Browser auf einem verbundenen Lumen Desktop
+
+Unter **Lumen Desktop → Serververbindung → Browsersteuerung auf diesem Desktop**
+einmal einschalten. Die Einrichtung lädt das fest gepinnte Playwright MCP und
+Chromium. Node.js (ab 18), npm und bubblewrap müssen installiert sein.
+Die bestehenden Geräteschlüssel bleiben der einzige Verbindungszugang. Ein
+zusätzlicher Serverport oder SSH-Zugang auf diesem Desktop ist nicht erforderlich.
+Der verbundene Desktop erscheint vor eingerichteten SSH-Browserrechnern in der
+Auswahl. Die Auswahl gilt für eine Sitzung; Verbindungsabbruch wechselt den Rechner
+nicht und wiederholt keine unbestätigte Aktion.
+
+Die Freigabe ist lokal abschaltbar und als Gerätefähigkeit `browser` widerrufbar.
+Der Connector meldet sich ausgehend über `/bridge/browser/poll` und antwortet über
+`/bridge/browser/reply`. Die Laufzeit hält nur flüchtige, kontogebundene Mailboxen;
+Geräterechte werden beim Auftrag und bei der Antwort erneut geprüft. Alte
+Verbindungen und Sitzungen sind nach Neustarts ungültig. Es gibt keine Datenmigration.
+
+Auf Desktop läuft jede Sitzung in bubblewrap mit frischem `/tmp`, leerem Home,
+bereinigter Umgebung und nur lesbarer Laufzeit/Systembibliotheken. Persönliche
+Browserprofile, Dateien, SSH-Agent und Desktop-Sockets werden nicht eingebunden.
+Netzzugriff bleibt für Browseraufgaben verfügbar. Die Browseransicht mit manueller
+Übernahme ist dieselbe wie beim SSH-Rechner. Der Chromium-Sandbox bleibt aktiv.

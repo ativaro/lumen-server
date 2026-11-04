@@ -391,6 +391,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(raw)))
+        if self.close_connection:self.send_header('Connection','close')
         self.end_headers()
         self.wfile.write(raw)
 
@@ -440,6 +441,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, dict(detail='Projektlaufzeit nicht freigegeben.'))
         url = urllib.parse.urlsplit(self.path)
         parts = url.path.strip('/').split('/')
+        if parts and parts[0]=='browser-desktops':
+            try:
+                owner=str(UUID(parts[1]))
+                body=json.loads(b''.join(self.chunks()) or b'{}')
+                relay=browser_runtime.relay
+                if len(parts)==2 and self.command=='POST':
+                    relay.grants(owner,body['grants']);return self.json(200,{})
+                device=str(UUID(parts[2]));instance=str(UUID(body['instance']))
+                if len(parts)==4 and parts[3]=='poll' and self.command=='POST':
+                    return self.json(200,relay.poll(owner,device,instance,body['grant'],body['title']))
+                if len(parts)==4 and parts[3]=='reply' and self.command=='POST':
+                    relay.reply(owner,device,instance,str(UUID(body['id'])),body['result'])
+                    return self.json(200,{})
+                raise HTTPException(404,'Desktop-Browseranfrage nicht gefunden.')
+            except ValueError as error:raise HTTPException(409,str(error)) from None
         if parts and parts[0]=='browsers':
             try:
                 if len(parts)<3:raise HTTPException(404,'Browsersitzung nicht gefunden.')
