@@ -47,6 +47,7 @@ class Relay:
                 peer = dict(instance=instance, grant=grant, title=title, seen=time.monotonic(), queue=deque())
                 self.peers[key] = peer
                 self.condition.notify_all()
+                return {'reset':True}
             if peer.get('polling'):raise ValueError('Dieser Desktop wartet bereits auf Browseraufgaben.')
             peer['seen'] = time.monotonic()
             peer['polling'] = True
