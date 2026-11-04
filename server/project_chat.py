@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 from .db import connection
 
 READ_TOOL = 'lumen_project_source_read'
-ALLOWED_TOOLS = {'lumen_project_read', READ_TOOL, 'lumen_project_source_describe', 'lumen_project_tasks', 'lumen_project_task_read', 'lumen_wait'}
+ALLOWED_TOOLS = {'lumen_conversation_read', 'lumen_project_read', READ_TOOL, 'lumen_project_source_describe', 'lumen_project_tasks', 'lumen_project_task_read', 'lumen_wait'}
 
 
 def lookup(db, identity):
@@ -186,8 +186,10 @@ def validate(db, task, row=None, *, task_ids=()):
     identities=list(dict.fromkeys([str(task['id']),*(str(identity) for identity in task_ids)]))
     turns=db.execute('SELECT id,attachments FROM tasks WHERE id=ANY(%s::uuid[])',(identities,)).fetchall()
     if len(turns)!=len(identities):raise HTTPException(403,'Ein verwendeter Gesprächsbeitrag ist nicht mehr freigegeben.')
+    contexts={str(value['task_id']):value for value in db.execute(
+        'SELECT * FROM project_chat_contexts WHERE task_id=ANY(%s::uuid[])',(identities,)).fetchall()}
     for turn in turns:
-        prior=lookup(db,turn['id'])
+        prior=contexts.get(str(turn['id']))
         if not prior or prior['project_id']!=scope['project_id']:raise HTTPException(403,'Der Gesprächsverlauf gehört nicht zu diesem Projekt.')
         for ref in turn['attachments']:
             if ref['mode']!='reference':raise HTTPException(403,'Projektgespräche erlauben nur widerrufbare Quellenverweise.')

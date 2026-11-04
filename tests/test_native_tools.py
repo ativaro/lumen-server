@@ -115,7 +115,8 @@ def test_native_project_catalogue_keeps_stored_project_boundary(isolated_databas
     with native_tools.binding(task, lambda: None) as native:
         names = {row["name"] for row in rpc(native, "tools/list").json()["result"]["tools"]}
         assert names == {"lumen_project_read", "lumen_project_source_read", "lumen_project_source_describe",
-                         "lumen_project_tasks", "lumen_project_task_read", "lumen_wait"}
+                         "lumen_project_tasks", "lumen_project_task_read", "lumen_wait", "lumen_conversation_read",
+                         "lumen_project_watch_read", "lumen_project_watch_propose"}
         result = rpc(native, "tools/call", dict(name="lumen_system_status", arguments={}), 2).json()["result"]
         assert result["isError"]
     assert assistant_tools.history(task) == []

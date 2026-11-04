@@ -9,11 +9,15 @@ import "../src/style.css";
 import "../src/appearance.css";
 import "../src/panorama.css";
 
-type Step = { id: string; name: string; state: string; error: null; source: string };
+type Step = { id: string; name: string; state: string; error: null; source: string; uncertain?: boolean; created?: string };
 const rows: Record<string, Step[]> = {
   first: [{id:"engine:"+"1".repeat(24),name:"m_0123456789ab_read_counter",state:"started",error:null,source:"engine"}],
   second: [{id:"engine:"+"2".repeat(24),name:"m_0123456789ab_write_counter",state:"started",error:null,source:"engine"}],
   third: [{id:"engine:"+"3".repeat(24),name:"skill",state:"queued",error:null,source:"engine"}],
+  evidence: [
+    {id:"receipt-1",name:"m_0123456789ab_read_counter",state:"completed",error:null,source:"receipt",created:"2026-11-04T12:00:00Z"},
+    {id:"receipt-2",name:"m_0123456789ab_write_counter",state:"failed",error:null,source:"receipt",uncertain:true},
+  ],
 };
 const held = new Set<string>(), pending = new Map<string, (() => void)[]>();
 let select: (id: string) => void = () => {};

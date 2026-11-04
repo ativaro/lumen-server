@@ -49,6 +49,7 @@ TOOL_AREAS = {
     "lumen_weather_places": ("tasks",),
     "lumen_weather_forecast": ("tasks",),
     "lumen_tasks_list": ("tasks",),
+    "lumen_conversation_read": ("tasks",),
     "lumen_notes_search": ("notes",),
     "lumen_notes_read": ("notes",),
     "lumen_notes_propose_edit": ("notes",),

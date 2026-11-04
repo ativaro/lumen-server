@@ -285,7 +285,7 @@ class Projects:
             configuration = {**configuration, 'permission': {**configuration.get('permission', {}),
                 'external_directory': 'deny'}}
             configuration['shell'] = '/runner/code_shell.py'
-            configuration['plugin'] = []
+            configuration['plugin'] = [(Path(__file__).with_name('plugins') / 'lumen-continuity.mjs').as_uri()]
             execution=self.execution(repo)
             if not execution['available'] or mode=='plan':configuration['permission']['bash']='deny'
             environment = {'OPENCODE_CONFIG_CONTENT': json.dumps(configuration),

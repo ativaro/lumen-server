@@ -295,9 +295,12 @@ def authorized(identity, token):
                 AND lease_until>clock_timestamp() AND (id::text||':'||generation::text)=ANY(%s)""",
                 (owner, list(candidates))).fetchall()
         forget_tasks(grant['nonce'], candidates-{str(t['id'])+':'+str(t['generation']) for t in active})
+    from .remote_mcp_receipts import start
+    ref = dict(id=str(identity), revision=row['revision'], origin=row['origin'])
     return {**grant, 'headers':{'Authorization':'Bearer '+grant['token_secret']},
             'secrets':[grant['token_secret'],grant['url']], 'grant_id':grant['nonce'],
-            'task_key':str(task_id)+':'+str(value['generation']), 'allow_plaintext':False}
+            'task_key':str(task_id)+':'+str(value['generation']), 'allow_plaintext':False,
+            'receipt':lambda payload: start(task, ref, payload)}
 
 
 @router.api_route('/api/internal/vault-mcp/{identity}', methods=['HEAD','GET','POST','DELETE'])

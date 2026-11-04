@@ -216,6 +216,13 @@ def test_sse_buffers_split_secret_event_and_rejects_it_before_any_yield(h):
     assert h.feeds[0].closed
 
 
+@pytest.mark.parametrize("scheme", ["Bearer", "Basic"])
+def test_stored_authorization_token_is_private_without_explicit_secret_list(h, scheme):
+    h.handler = lambda _: h.response({"result": "server-only"})
+    response = asyncio.run(h.relay(secrets=[], headers={"Authorization": scheme + " server-only"}))
+    assert response.status_code == 502 and b"server-only" not in response.body
+
+
 @pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf"])
 def test_legacy_endpoint_event_is_rejected_explicitly(h, prefix):
     h.handler = lambda _: h.response(media="text/event-stream", chunks=[prefix + b"event: endpoint\ndata: \"/private-service/session\"\n\n"])

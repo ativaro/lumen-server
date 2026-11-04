@@ -1,4 +1,13 @@
 {
+  "Belege und Laufzeitmeldungen": "Receipts and runtime observations",
+  "Gesprächsverlauf lesen": "Read conversation history",
+  "Von der Engine gemeldet": "Reported by the engine",
+  "Ausführungsbelege": "Execution evidence",
+  "Laufzeitmeldung": "Runtime observation",
+  "Serverbeleg": "Server receipt",
+  "Werkzeug abgeschlossen": "Tool completed",
+  "Ergebnis unklar": "Outcome uncertain",
+  "Werkzeugstatus und Ausführungsbelege. Das Gesamtergebnis steht im Gespräch.": "Tool status and execution evidence. The overall result is in the conversation.",
   "Bild nicht verfügbar – erneut laden": "Image unavailable – retry",
   "Nachrichteninhalt": "Message body",
   "Lumen prüft die Datei mit verfügbaren Werkzeugen.": "Lumen inspects the file with the available tools.",
