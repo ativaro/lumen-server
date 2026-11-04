@@ -100,3 +100,18 @@ def test_activity_keeps_distinct_remote_observations_without_disclosing_stored_c
     assert public[0]['name'] == alias and public[0]['source'] == 'receipt' and public[0]['uncertain'] is True
     assert public[1]['name'] == alias and public[1]['source'] == 'engine'
     assert 'Private' not in result.text and 'content_cipher' not in result.text and 'arguments' not in result.text
+
+
+def test_activity_retains_local_uncertain_outcome_without_returning_tool_result(isolated_database):
+    owner, user = account()
+    task = owner.post('/api/tasks', json=dict(prompt='Synthetic local evidence', idempotency_key=str(uuid4()))).json()
+    with connection() as db:
+        db.execute("""INSERT INTO assistant_tool_calls
+            (id,task_id,data_owner,actor_id,name,arguments,state,result)
+            VALUES(%s,%s,%s,%s,'lumen_notes_create','{}','failed',%s)""", (
+            uuid4(), task['id'], DataOwner(user['id']), user['id'],
+            Jsonb({'uncertain': True, 'private_result': 'Private local content'})))
+    result = owner.get('/api/tasks/' + task['id'] + '/tools')
+    assert result.status_code == 200
+    assert result.json()[0]['source'] == 'receipt' and result.json()[0]['uncertain'] is True
+    assert 'Private local content' not in result.text and 'private_result' not in result.text
