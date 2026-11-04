@@ -175,7 +175,7 @@ def permitted(task, spec, user):
         from .content import personal_owner
         from .context import ensure_audience
         with connection(user["id"]) as db:
-            ensure_audience(db, [personal_owner(user)], task["data_owner"])
+            ensure_audience(db, [personal_owner(user, transaction=db)], task["data_owner"])
 
 
 def catalogue(task):
