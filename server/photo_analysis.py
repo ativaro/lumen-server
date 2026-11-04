@@ -9,6 +9,7 @@ import tempfile
 import time
 from uuid import uuid4
 from psycopg.types.json import Jsonb
+from .content import event
 from .photos import original
 from .photo_formats import SQL_MIMES
 from .files import open_content
@@ -180,3 +181,4 @@ def publish(db, task, data):
         "INSERT INTO photo_analysis(file_id,data_owner,model,categories) VALUES(%s,%s,%s,%s)",
         (row["id"], task["data_owner"], VERSION, Jsonb(data["categories"])),
     )
+    event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})

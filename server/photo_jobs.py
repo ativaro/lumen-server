@@ -12,6 +12,7 @@ import tempfile
 import time
 from uuid import UUID, uuid5
 from psycopg.types.json import Jsonb
+from .content import event
 from .db import connection
 from .files import check_quota, open_content
 from .photos import binary, original
@@ -298,6 +299,7 @@ def publish(db, task, processed):
             "UPDATE photos SET width=%s,height=%s,metadata=%s,processor_version=%s,processed_at=now() WHERE file_id=%s",
             (data["width"], data["height"], Jsonb(data), VERSION, row["id"]),
         )
+        event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})
         return
     check_quota(db, task["data_owner"], sum(map(len, images.values())))
     destination = target(category="photos")
@@ -338,6 +340,7 @@ def publish(db, task, processed):
             VERSION,
         ),
     )
+    event(db, task["data_owner"], "photos.changed", {"id": str(row["id"])})
 
 
 def cleanup(identity):

@@ -1,4 +1,4 @@
-"""Discover reads only current, visible originals in the requested workspace."""
+"""Discover reads only current, visible originals within the authorized owner scope."""
 
 from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException
