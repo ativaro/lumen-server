@@ -176,7 +176,7 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
 
   async function load(signal?: AbortSignal) {
     const root = "?";
-    const profile = await api<Profile>("/me", undefined, undefined, signal);
+    const profileRequest = api<Profile>("/me", undefined, undefined, signal);
     async function inventory() {
       const collected: FileRow[] = []; let dirs: FolderRow[] = [], after: string | null = null;
       do {
@@ -186,11 +186,12 @@ export function Files({ initialId, initialFolder, openReader, openPhotos, discus
       return {collected, dirs};
     }
     const requests = [
+      profileRequest,
       inventory(),
       api<{used: number; limit: number; files: number; application: number}>("/files-storage" + root, undefined, undefined, signal),
-      !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal) : Promise.resolve({libraries: []}),
+      profileRequest.then(profile => !profile.user.capabilities || profile.user.capabilities.includes("photos") ? api<{libraries: PhotoLibrary[]}>("/photos/settings" + root, undefined, undefined, signal) : {libraries: []}),
     ] as const;
-    const [{collected, dirs}, stored, library] = await Promise.all(requests).finally(() => Promise.allSettled(requests));
+    const [profile, {collected, dirs}, stored, library] = await Promise.all(requests).finally(() => Promise.allSettled(requests));
     const active = collected.filter(f => !f.trashed), deleted = collected.filter(f => f.trashed);
     const counts = new Map<string, number>();
     for (const file of active) if (file.folder_id !== null) counts.set(file.folder_id, (counts.get(file.folder_id) ?? 0) + 1);
