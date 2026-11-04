@@ -2,6 +2,14 @@
 
 Quellvertrag vom 13.10.2026; keine Aussage über den Stand einer laufenden Installation.
 
+Seit 04.11.2026 sind anonyme OpenCode-Inferenzen und deren automatische Modellwahl
+deaktiviert. Eingerichtete Zugänge, OpenCode mit eigenem Schlüssel und explizite
+freigegebene Anbieteradressen bleiben erhalten. Das ändert keine gespeicherten
+Verbindungsdaten. Engine-, Skill- und Plugin-Metadaten benötigen keine KI-Anbindung;
+`python -m scripts.check_engine` prüft ausschließlich diese Engine-Metadaten und
+ist kein Inferenznachweis. Explizite Liveprüfungen verwenden den vorhandenen
+`scripts.check_engine_live`-Prüfweg mit eigener Adresse und Modellwahl.
+
 `server/engine.py` startet OpenCode 1.18.34 kontogebunden unter
 `engines/<user>/account`, mit eigenem HOME, Konfiguration, Cache, temporären Dateien
 und Basic-Auth-Schlüssel. Die Prozesskennung enthält Konto und Konfigurationshash;

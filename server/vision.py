@@ -24,15 +24,19 @@ def image_config(cfg):
 
 
 def public_config(cfg):
+    from .engine import anonymous_opencode
     return {**{key: cfg.get(key, "") for key in ("provider", "base_url", "model")},
-            "has_key": bool(cfg.get("api_key")), "configured": bool(cfg.get("model"))}
+            "has_key": bool(cfg.get("api_key")), "configured": bool(cfg.get("model")) and not anonymous_opencode(cfg)}
 
 
 def infer(cfg, image, question, *, user_id, check=lambda: None):
-    from .engine import engine, assistant_messages, session_response, provider_origin_allowed
+    from .engine import (engine, assistant_messages, session_response, provider_origin_allowed,
+                         anonymous_opencode, ANONYMOUS_OPENCODE_DISABLED)
     model = cfg.get("model", "")
     if not cfg.get("provider") or not model.startswith(cfg["provider"] + "/") or model == cfg["provider"] + "/":
         raise HTTPException(422, "Bitte unter Einstellungen → KI-Anbindung ein Bildmodell einrichten. Das Gesprächsmodell bleibt unverändert.")
+    if anonymous_opencode(cfg, model):
+        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
     if cfg.get("base_url") and not provider_origin_allowed(cfg["base_url"]):
         raise HTTPException(403, "Die Adresse des Bildmodells ist nicht mehr freigegeben. Einstellungen → KI-Anbindung prüfen.")
     try:

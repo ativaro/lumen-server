@@ -19,7 +19,7 @@ def test_setup_saves_only_after_a_response_and_keeps_old_connection_on_error(mon
     monkeypatch.setattr(e, "setup_models", lambda *args: ([free], free["id"]))
     attempted = []
     monkeypatch.setattr(e, "probe_model", lambda cfg, *args: attempted.append(dict(cfg)))
-    response = client.post(path, json={"clear_key": True})
+    response = client.post(path, json={"api_key": "synthetic-paid-key", "clear_key": True})
     assert response.status_code == 200
     saved = e.load_config(user["id"])
     assert saved["model"] == free["id"] and saved["verified_at"]
@@ -29,10 +29,10 @@ def test_setup_saves_only_after_a_response_and_keeps_old_connection_on_error(mon
         raise httpx.ConnectError("private upstream detail")
 
     monkeypatch.setattr(e, "probe_model", rejected)
-    response = client.post(path, json={"clear_key": True})
+    response = client.post(path, json={"api_key": "synthetic-paid-key", "clear_key": True})
     assert response.status_code == 502 and "private upstream detail" not in response.text
     assert e.load_config(user["id"]) == saved
-    assert client.post(path, json={"model": "paid", "clear_key": True}).status_code == 400
+    assert client.post(path, json={"model": "paid", "api_key": "synthetic-paid-key", "clear_key": True}).status_code == 400
     other, _ = account()
     assert other.get("/api/provider").json()["configured"] is False
 
@@ -52,8 +52,8 @@ def test_secret_is_retained_only_for_the_same_origin_and_can_be_cleared():
     assert e.provider_config(e.Provider(provider="ollama", model="chat"), {})["model"] == "ollama/chat"
 
 
-def test_model_discovery_handles_null_and_never_uses_paid_anonymous_models(monkeypatch):
-    cfg = {"provider": "opencode", "api_key": "", "model": "", "base_url": ""}
+def test_authenticated_model_discovery_keeps_zero_cost_models_and_handles_null(monkeypatch):
+    cfg = {"provider": "opencode", "api_key": "synthetic-paid-key", "model": "", "base_url": ""}
     monkeypatch.setattr(e, "engine", lambda *args, **kwargs: ("http://engine", "test"))
     data = {
         "providers": [
@@ -75,7 +75,7 @@ def test_model_discovery_handles_null_and_never_uses_paid_anonymous_models(monke
         ),
     )
     rows, default = e.setup_models(cfg, "u")
-    assert [row["id"] for row in rows] == ["opencode/free"] and default == ""
+    assert [row["id"] for row in rows] == ["opencode/paid", "opencode/free"] and default == ""
     data["providers"] = None
     with pytest.raises(ValueError):
         e.setup_models(cfg, "u")
@@ -127,7 +127,7 @@ def test_probe_requires_a_real_text_answer_and_cleans_session(monkeypatch):
     monkeypatch.setattr(
         e.httpx, "Client", lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs)
     )
-    cfg = {"provider": "opencode", "model": "opencode/free"}
+    cfg = {"provider": "opencode", "model": "opencode/free", "api_key": "synthetic-paid-key"}
     e.probe_model(cfg, "u")
     rejected[0] = True
     with pytest.raises(RuntimeError, match="Testanfrage abgelehnt") as error:
