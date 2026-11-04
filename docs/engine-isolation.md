@@ -18,6 +18,13 @@ eine neue Engine-Sitzung. Native Läufe verwenden zusätzlich ein eigenes Profil
 unter `native/<lauf-id>`, das beim Laufende entfernt wird. Es gibt keine globale
 Arbeitsbereichsauswahl. Alte Profilverzeichnisse bleiben bei der Umstellung erhalten.
 
+Die benötigten Plugin-SDK-Abhängigkeiten werden beim Image-Build mit
+`deploy/engine-sdk/package-lock.json` und `npm ci --ignore-scripts` installiert.
+Das unveränderliche SDK unter `/usr/local/lib/lumen-engine-sdk` wird aus jedem
+privaten Profil nur lesend verknüpft; Authentifizierung und Sitzungen bleiben im
+jeweiligen Profil. Fehlende oder unpassende SDK-Dateien verhindern den Start.
+Eine Laufzeitinstallation aus der Paket-Registry findet damit nicht statt.
+
 Ein frischer, einthreadiger
 Launcher aktiviert vor `exec` Landlock und libseccomp. Keine Fallback-Ausführung
 mit weitergehenden Rechten. Voraussetzung: x86_64/aarch64, Landlock ABI ≥ 6
@@ -54,6 +61,11 @@ MCP-Katalog freigegeben. Beliebige Shell-/Dateisystemwerkzeuge bleiben gesperrt;
 Auftrags-, Geräte- und Quellenrechte werden im Server geprüft. Höchstens vier Prozesse
 je API-/Worker-Prozess; beim nächsten Zugriff werden zehn Minuten ungenutzte
 Instanzen beendet. Container begrenzen CPU, Speicher und PID-Anzahl.
+
+Start und bestätigter Prozessabbau warten außerhalb der gemeinsamen
+Verwaltungssperre. Startende und noch nicht beendete Prozesse belegen weiterhin
+einen der vier Plätze; derselbe Prozessschlüssel startet höchstens einmal.
+`engine_trace.timing_ms` enthält Inhalts-freie Phasenzeiten des Antwortpfads.
 
 Prüfwege: `pytest tests/test_sandbox.py tests/test_native_pipes.py` führt reale Kernel-Negativtests in einem
 Kindprozess durch. `python -m scripts.check_engine_isolation` startet zwei echte
