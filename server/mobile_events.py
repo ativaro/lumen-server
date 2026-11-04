@@ -9,7 +9,7 @@ REPLAY_LIMIT = 200
 KINDS = {
     'document.changed', 'document.deleted', 'collection.renamed',
     'knowledge.permission_changed', 'file.created', 'file.changed', 'file.removed',
-    'folder.created', 'folder.changed', 'photos.settings', 'project.changed',
+    'folder.created', 'folder.changed', 'photos.settings', 'photos.changed', 'project.changed',
     'task.created', 'task.changed', 'task.completed', 'task.rerun',
     'task.artifact_unavailable', 'task.handoff',
 }
@@ -36,6 +36,9 @@ def resource(db, row, user):
         found = db.execute('SELECT purpose,lumen_photo_contains(data_owner,folder_id) AS photo FROM files WHERE id=%s', (identity,)).fetchone()
         if found:
             area = file_area(found)
+    elif kind == 'photos.changed' and identity and 'photos' in user['capabilities']:
+        if db.execute("SELECT 1 FROM files WHERE id=%s AND purpose='user' AND current AND NOT trashed AND lumen_photo_contains(data_owner,folder_id)", (identity,)).fetchone():
+            area = 'photos'
     elif kind.startswith('folder.') and identity:
         found = db.execute('SELECT lumen_photo_contains(data_owner,id) AS photo FROM file_folders WHERE id=%s', (identity,)).fetchone()
         if found:

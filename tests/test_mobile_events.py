@@ -230,3 +230,38 @@ def test_file_purpose_grants_and_expired_session_fail_closed(monkeypatch, tmp_pa
     with pytest.raises(HTTPException) as failure:
         batch(signed_in, initial['cursor'], session_hash=token_hash)
     assert failure.value.status_code == 401
+
+
+def test_photo_content_events_require_current_photo_grant_library_and_original(monkeypatch, tmp_path):
+    from photo_fixtures import private_owner
+    from test_photos import upload
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    owner, user, mobile, identity = paired_mobile()
+    stranger, other = account()
+    photo = upload(owner, private_owner(user))
+    foreign = upload(stranger, private_owner(other))
+    scopes(owner, identity, ['photos'])
+    initial = frames(mobile)
+    own_event = event(user, 'photos.changed', {'id': photo['id'], 'kind': 'note', 'area': 'drive', 'title': 'Never send'})
+    event(user, 'photos.changed', {'id': foreign['id'], 'kind': 'photo'})
+    updates = [r['data'] for r in frames(mobile, initial['cursor'], initial['revision'])['frames'] if r['event'] == 'invalidate']
+    assert updates == [dict(id=own_event, kind='photos.changed', resource_id=photo['id'], area='photos')]
+    scopes(owner, identity, ['drive'])
+    initial = frames(mobile)
+    event(user, 'photos.changed', {'id': photo['id'], 'area': 'drive'})
+    assert not [r for r in frames(mobile, initial['cursor'], initial['revision'])['frames'] if r['event'] == 'invalidate']
+    scopes(owner, identity, ['photos'])
+    for column, denied, restored in [('trashed', True, False), ('current', False, True),
+                                     ('purpose', 'photo_preview', 'user'), ('folder_id', None, photo['folder_id'])]:
+        initial = frames(mobile)
+        event(user, 'photos.changed', {'id': photo['id']})
+        with connection() as db:
+            db.execute(f'UPDATE files SET {column}=%s WHERE id=%s', (denied, photo['id']))
+        assert not [r for r in frames(mobile, initial['cursor'], initial['revision'])['frames'] if r['event'] == 'invalidate'], column
+        with connection() as db:
+            db.execute(f'UPDATE files SET {column}=%s WHERE id=%s', (restored, photo['id']))
+    initial = frames(mobile)
+    event(user, 'photos.changed', {'id': photo['id']})
+    with connection() as db:
+        db.execute('UPDATE photo_libraries SET enabled=false WHERE data_owner=%s', (private_owner(user),))
+    assert not [r for r in frames(mobile, initial['cursor'], initial['revision'])['frames'] if r['event'] == 'invalidate']
