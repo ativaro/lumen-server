@@ -42,11 +42,11 @@ def test_response_records_public_phase_times_without_changing_answer(monkeypatch
 
     monkeypatch.setattr(engine.httpx, 'Client', lambda **kw: client_type(transport=httpx.MockTransport(reply), **kw))
     task = dict(id='fixture-task', actor_id='fixture-user', generation=1, title='Private title',
-                prompt='Private prompt', _native={})
+                prompt='Private prompt', _native={'id': 'fixture'})
     assert engine.respond(task, 'Private source', lambda: None) == 'Private answer'
     assert len(timing_writes) == 1
     timings = timing_writes[0]
-    phases = ['config_ready', 'engine_ready', 'session_ready', 'model_submitted', 'first_text',
+    phases = ['config_ready', 'engine_ready', 'mcp_ready', 'skills_ready', 'session_ready', 'model_submitted', 'first_text',
               'response_complete', 'response_cleanup_complete']
     assert set(timings) == set(phases)
     assert [timings[name] for name in phases] == sorted(timings.values())

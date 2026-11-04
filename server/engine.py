@@ -636,6 +636,7 @@ def _respond(task, context, check, progress, mark):
             response = client.get("/mcp")
             response.raise_for_status()
             statuses = response.json()
+            mark("mcp_ready")
 
             def connected(name):
                 return isinstance(statuses, dict) and isinstance(statuses.get(name), dict) and statuses[name].get("status") == "connected"
@@ -656,6 +657,7 @@ def _respond(task, context, check, progress, mark):
             response.raise_for_status()
             if set(skill_names) - {skill.get("name") for skill in response.json()}:
                 raise RuntimeError("Die Engine hat einen freigegebenen Lumen-Skill nicht erkannt.")
+            mark("skills_ready")
         if task.get("_service_protocol") or task.get('_structured_schema') or (task.get("routine_id") and not task.get("project_run")):
             # This built-in only returns validated data; it performs no external action.
             permissions.append({"permission": "StructuredOutput", "pattern": "*", "action": "allow"})
