@@ -55,7 +55,7 @@ def test_native_uses_entire_current_authorized_catalogue_and_real_system_adapter
 
     client, user = account()
     task = running(client, user)
-    expected = [{key: row[key] for key in ("name", "description", "inputSchema")}
+    expected = [{"name": row["name"], "description": row["description"], "inputSchema": native_tools._tool_schema(row["inputSchema"])}
                 for row in assistant_tools.catalogue(task)]
     with native_tools.binding(task, lambda: None) as native:
         listing = rpc(native, "tools/list").json()["result"]["tools"]

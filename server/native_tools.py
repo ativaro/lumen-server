@@ -21,6 +21,19 @@ import uvicorn
 from . import assistant_tools
 
 
+def _tool_schema(value):
+    """Omit display titles from MCP schemas, preserving literal argument data."""
+    if isinstance(value, list):
+        return [_tool_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: item if key in {"default", "const", "enum", "examples"} else _tool_schema(item)
+        for key, item in value.items()
+        if not (key == "title" and isinstance(item, str))
+    }
+
+
 def source_content(name, result):
     if name == 'lumen_browser_call' and isinstance(result,dict):
         visible={key:value for key,value in result.items() if key!='content'}
@@ -119,7 +132,7 @@ def binding(task, check, *, learning=None, provider=None):
         await anyio.to_thread.run_sync(validate)
         return types.ListToolsResult(
             tools=[
-                types.Tool(name=row["name"], description=row["description"], inputSchema=row["inputSchema"])
+                types.Tool(name=row["name"], description=row["description"], inputSchema=_tool_schema(row["inputSchema"]))
                 for row in rows
             ]
         )
