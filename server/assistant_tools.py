@@ -1456,7 +1456,8 @@ def activity(identity: UUID, user=Depends(current_user)):
         ).fetchall()
         get_task(identity, user, transaction=db)
         evidence = [remote_public(row) if is_remote(row) else
-                    {key: row[key] for key in ('id', 'name', 'state', 'created', 'finished', 'error')} | {'source': 'receipt'}
+                    {key: row[key] for key in ('id', 'name', 'state', 'created', 'finished', 'error')} |
+                    {'source': 'receipt', 'uncertain': bool(isinstance(row['result'], dict) and row['result'].get('uncertain'))}
                     for row in rows]
         trace = task.get("engine_trace")
         observed = activity_rows(trace.get("activity") if isinstance(trace, dict) else None)
