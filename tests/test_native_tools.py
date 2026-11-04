@@ -272,7 +272,7 @@ def test_native_failed_start_removes_process_and_profile(monkeypatch, tmp_path, 
     binary.touch()
     monkeypatch.setenv("LUMEN_DATA", str(tmp_path))
     monkeypatch.setenv("LUMEN_OPENCODE_BIN", str(binary))
-    monkeypatch.setattr(engine, "load_config", lambda _: {})
+    monkeypatch.setattr(engine, "load_config", lambda _: dict(provider="fixture", model="fixture/model"))
 
     class Failed:
         def poll(self):
