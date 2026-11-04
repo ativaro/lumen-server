@@ -3,10 +3,12 @@
 .extension-toolbar p { margin:0; max-width:65ch; color:var(--muted); }
 .extension-toolbar button { flex-shrink:0; }
 .extension-tabs { display:flex; flex-wrap:wrap; gap:8px; margin:24px 0 16px; }
-.extension-tabs button { gap:8px; }
-.extension-tabs button[aria-pressed="true"] { background:var(--surface); color:var(--text); border-color:var(--accent); }
+.extension-inventory .extension-tabs button { gap:8px; padding:8px 12px; min-height:40px; border:1px solid var(--line); border-radius:8px; }
+.extension-inventory .extension-tabs button[aria-pressed="true"] { background:var(--accent); color:var(--soft); border-color:var(--accent); }
+.extension-inventory .extension-tabs button[aria-pressed="true"] span { color:inherit; }
 .extension-tabs span { font-size:12px; color:var(--muted); }
-.extension-search { display:flex; align-items:center; gap:12px; margin:16px 0; }
+.extension-inventory .extension-search { display:flex; flex-direction:row; align-items:center; gap:12px; margin:16px 0; }
+.extension-search svg { flex-shrink:0; }
 .extension-search input { min-width:0; flex:1; }
 .extension-list { min-width:0; }
 .extension-row { border-bottom:1px solid var(--line); padding:16px 0; }
