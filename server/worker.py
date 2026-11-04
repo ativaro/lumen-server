@@ -95,6 +95,8 @@ def execute(task_id, generation=1):
                 )
             if task:
                 desktop_app_tasks.worker_lock(db, task_id)
+                task['inbox_notice'] = task['kind']=='text_transform' and bool(db.execute(
+                    "SELECT 1 FROM inbox_mail_analyses WHERE task_id=%s AND automatic AND purpose='summary'",(task_id,)).fetchone())
     except desktop_app_tasks.Denied:
         with connection() as db:
             _app_denied(db, task_id, generation)
@@ -378,7 +380,7 @@ def execute(task_id, generation=1):
                 artifact = None
                 try:
                     with db.transaction():
-                        if not task.get("photo_background"):
+                        if not task.get("photo_background") and not task.get("inbox_notice"):
                             artifact = result_artifact(db, task, result, audio=audio)
                 except HTTPException as error:
                     # A chat answer is already in PostgreSQL; its extra file is optional.
@@ -389,6 +391,8 @@ def execute(task_id, generation=1):
                     })
                     logging.getLogger("lumen.worker").warning("task.artifact_unavailable task_id=%s", task_id)
                 db.execute("UPDATE tasks SET artifact_id=%s WHERE id=%s", (artifact, task_id))
+            if changed and task.get('inbox_notice'):
+                db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
             if task.get("routine_id") and changed:
                 fingerprint = hashlib.sha256(result.encode()).hexdigest()
                 previous = db.execute(
@@ -424,7 +428,7 @@ def execute(task_id, generation=1):
             if changed:
                 event(db, task["data_owner"], "task.completed", {"id": str(task_id)})
                 desktop_app_tasks.lock(db, task_id)
-        if changed and not task.get("photo_background"):
+        if changed and not task.get("photo_background") and not task.get("inbox_notice"):
             from .proposals import finish as finish_proposals
             try:finish_proposals(task)
             except Exception:logging.getLogger("lumen.worker").warning("proposals.automatic.failed")
@@ -467,7 +471,9 @@ def execute(task_id, generation=1):
                 "UPDATE tasks SET state='failed',error=%s,updated=now() WHERE id=%s AND state='running' AND generation=%s RETURNING id",
                 (message[:300], task_id, generation),
             ).fetchone()
-            if failed and not task.get("photo_background"):
+            if failed and task.get('inbox_notice'):
+                db.execute('UPDATE tasks SET dismissed=true,lease_until=NULL WHERE id=%s',(task_id,))
+            if failed and not task.get("photo_background") and not task.get("inbox_notice"):
                 from .notifications import publish
                 publish(db, task['actor_id'], task['data_owner'], 'Lumen konnte den Auftrag nicht abschließen',
                         message[:300], kind='problem', key='task-problem:' + str(task_id), task_id=task_id,

@@ -117,6 +117,7 @@ class Preferences(BaseModel):
     recipient_groups: list[RecipientGroup]=Field(default_factory=list,max_length=30)
     templates: list[MailTemplate]=Field(default_factory=list,max_length=30)
     notify_mail: bool = Field(default=False,description="Hinweise über neue Mails; steuert weder Empfang noch Abruf.")
+    mail_notice_mode: Literal["all", "relevant"] = Field(default="all",description="all meldet jede neue Mail ohne Inhaltsprüfung. relevant lässt die gewählte KI-Anbindung Mailtexte auf persönliche oder wichtige Inhalte prüfen und meldet nur diese mit einer kurzen Zusammenfassung. Newsletter und Werbung bleiben still. Gilt nur bei notify_mail=true und regelmäßigem Abruf.")
     notify_calendar: bool = Field(default=False,description="Terminerinnerungen in Lumen Notification.")
     notify_followup: bool = Field(default=False,description="Hinweise zu Wiedervorlagen und eingetroffenen Antworten.")
     shortcuts: bool = False
