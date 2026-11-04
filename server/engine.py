@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 import os
@@ -26,6 +27,7 @@ from .db import connection
 router = APIRouter(prefix="/api")
 _lock = threading.Lock()
 _processes = {}
+_pending = {}
 _setup_users = set()
 NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox", "lumen-browser")
 ANONYMOUS_OPENCODE_DISABLED = (
@@ -69,6 +71,52 @@ def _stop_process(proc):
         proc.wait(timeout=5)
 
 
+@dataclasses.dataclass
+class _Transition:
+    done: threading.Event = dataclasses.field(default_factory=threading.Event)
+    cancelled: bool = False
+    error: BaseException | None = None
+
+
+def _retire(predicate):
+    selected = []
+    with _lock:
+        for key in _processes.keys() | _pending.keys():
+            if not predicate(key):
+                continue
+            pending = _pending.get(key)
+            if pending:
+                pending.cancelled = True
+                selected.append((key, pending, None))
+            else:
+                pending = _pending[key] = _Transition()
+                proc, _, password, used = _processes[key]
+                # A failed reap must keep its slot without making that engine reusable.
+                _processes[key] = (proc, None, password, used)
+                selected.append((key, pending, proc))
+    failure = None
+    for key, pending, proc in selected:
+        if proc is None:
+            pending.done.wait()
+            with _lock:
+                if pending.error and key in _processes:
+                    failure = failure or pending.error
+            continue
+        try:
+            _stop_process(proc)
+            with _lock:
+                del _processes[key]
+        except BaseException as error:
+            pending.error = error
+            failure = failure or error
+        finally:
+            with _lock:
+                del _pending[key]
+                pending.done.set()
+    if failure:
+        raise failure
+
+
 def engine(user_id, *, candidate=None, native=None, profile="setup"):
     if profile not in ("setup", "vision"):
         raise ValueError("Invalid engine profile")
@@ -84,27 +132,47 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
         ("native:" + native["id"] + ":" if native else profile + ":" if candidate is not None else "")
         + hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest(),
     )
-    with _lock:
-        for old_key, (old_proc, _, _, used) in list(_processes.items()):
-            if (
-                old_key[:2] == key[:2]
-                and not old_key[2].startswith("native:")
-                and not native
-                and old_key[2].rpartition(":")[0] == key[2].rpartition(":")[0]
-                and old_key != key
-            ):
-                _stop_process(old_proc)
-                del _processes[old_key]
-        for old_key, (old_proc, _, _, used) in list(_processes.items()):
-            if old_proc.poll() is not None or time.monotonic() - used > 600:
-                _stop_process(old_proc)
-                del _processes[old_key]
-        cached = _processes.get(key)
-        if cached and cached[0].poll() is None:
-            _processes[key] = (*cached[:3], time.monotonic())
-            return cached[1], cached[2]
-        if len(_processes) >= 4:
-            raise RuntimeError("Die verfügbaren Engine-Plätze sind belegt. Bitte später erneut versuchen.")
+    def stale(old_key):
+        old = _processes.get(old_key)
+        return (
+            old_key[:2] == key[:2]
+            and not old_key[2].startswith("native:") and not native
+            and old_key[2].rpartition(":")[0] == key[2].rpartition(":")[0] and old_key != key
+        ) or (old is not None and old_key not in _pending
+              and ((old_key == key and old[1] is None)
+                   or old[0].poll() is not None or time.monotonic() - old[3] > 600))
+
+    _retire(stale)
+    while True:
+        with _lock:
+            pending = _pending.get(key)
+            if pending is None:
+                cached = _processes.get(key)
+                if cached and cached[0].poll() is None:
+                    _processes[key] = (*cached[:3], time.monotonic())
+                    return cached[1], cached[2]
+                if len(_processes.keys() | _pending.keys()) >= 4:
+                    raise RuntimeError("Die verfügbaren Engine-Plätze sind belegt. Bitte später erneut versuchen.")
+                pending = _pending[key] = _Transition()
+                break
+        while not pending.done.wait(0.1):
+            if native and native.get("check"):
+                native["check"]()
+        if pending.error:
+            raise pending.error
+
+    def validate():
+        if pending.cancelled:
+            raise RuntimeError("Die Modellanbindung oder Engine-Freigabe wurde geändert. Bitte erneut versuchen.")
+        if native and native.get("check"):
+            native["check"]()
+        if candidate is None and load_config(user_id) != config:
+            raise RuntimeError("Die Modellanbindung wurde geändert. Bitte erneut versuchen.")
+        if config.get("base_url") and not provider_origin_allowed(config["base_url"]):
+            raise RuntimeError("Diese Anbieteradresse ist nicht mehr von der Serververwaltung freigegeben.")
+
+    proc = None
+    try:
         binary = os.getenv("LUMEN_OPENCODE_BIN") or shutil.which("opencode")
         if not binary or not Path(binary).is_file():
             raise RuntimeError("Die KI-Engine ist noch nicht eingerichtet.")
@@ -222,8 +290,7 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
             "OPENCODE_SERVER_PASSWORD": password,
             "OPENCODE_DISABLE_AUTOUPDATE": "true",
         }
-        if native and native.get("check"):
-            native["check"]()
+        validate()
         proc = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("sandbox.py")), str(root), binary, str(port)]
             + ([str(native["port"])] if native else [])
@@ -236,12 +303,11 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
         )
         url = f"http://127.0.0.1:{port}"
         # Retain the startup slot too until cleanup confirms the child's exit.
-        _processes[key] = (proc, url, password, time.monotonic())
+        with _lock:
+            _processes[key] = (proc, url, password, time.monotonic())
         for _ in range(100):
             status = proc.poll()
             if status is not None:
-                _stop_process(proc)
-                del _processes[key]
                 if status == 126:
                     raise RuntimeError(
                         "Die Engine-Isolation benötigt Linux mit Landlock ABI 6 und libseccomp. "
@@ -251,23 +317,41 @@ def engine(user_id, *, candidate=None, native=None, profile="setup"):
             try:
                 r = httpx.get(url + "/global/health", auth=("opencode", password), timeout=1)
                 if r.is_success:
-                    _processes[key] = (proc, url, password, time.monotonic())
+                    validate()
+                    with _lock:
+                        if pending.cancelled:
+                            raise RuntimeError("Die Engine-Freigabe wurde geändert. Bitte erneut versuchen.")
+                        _processes[key] = (proc, url, password, time.monotonic())
                     return url, password
             except httpx.HTTPError:
                 pass
+            if pending.cancelled:
+                raise RuntimeError("Die Engine-Freigabe wurde geändert. Bitte erneut versuchen.")
             time.sleep(0.1)
-        _stop_process(proc)
-        del _processes[key]
         raise RuntimeError("Die KI-Engine antwortet nicht rechtzeitig.")
+    except BaseException as error:
+        pending.error = error
+        if proc is not None:
+            try:
+                _stop_process(proc)
+            except BaseException as cleanup_error:
+                pending.error = cleanup_error
+                with _lock:
+                    _processes[key] = (proc, None, password, time.monotonic())
+                raise
+            with _lock:
+                _processes.pop(key, None)
+        raise
+    finally:
+        with _lock:
+            del _pending[key]
+            pending.done.set()
 
 
 def finish_native(task, identity):
     started = time.monotonic()
-    with _lock:
-        for key, (proc, _, _, _) in list(_processes.items()):
-            if key[2].startswith("native:" + identity + ":"):
-                _stop_process(proc)
-                del _processes[key]
+    _retire(lambda key: key[:2] == (str(task["actor_id"]), "account")
+            and key[2].startswith("native:" + identity + ":"))
     root = (
         Path(os.getenv("LUMEN_DATA", ".runtime/data")).resolve()
         / "engines"
@@ -364,11 +448,7 @@ def store_provider(user_id, cfg):
         elif not db.execute("INSERT INTO providers(user_id,config_cipher) VALUES (%s,%s) ON CONFLICT(user_id) DO NOTHING", (user_id, encrypted)).rowcount:
             raise HTTPException(409, "Die KI-Anbindung wurde inzwischen geändert. Bitte neu laden.")
     # Other processes observe the new config hash at their next task.
-    with _lock:
-        for key, (proc, _, _, _) in list(_processes.items()):
-            if key[0] == str(user_id):
-                _stop_process(proc)
-                del _processes[key]
+    _retire(lambda key: key[0] == str(user_id))
 
 
 @router.post("/provider")
@@ -865,11 +945,8 @@ def start_setup(user_id):
 
 
 def finish_setup(user_id, profile="setup"):
+    _retire(lambda key: key[:2] == (str(user_id), "account") and key[2].startswith(profile + ":"))
     with _lock:
-        for key, (proc, _, _, _) in list(_processes.items()):
-            if key[:2] == (str(user_id), "account") and key[2].startswith(profile + ":"):
-                _stop_process(proc)
-                del _processes[key]
         _setup_users.discard(str(user_id))
 
 
