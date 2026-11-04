@@ -28,6 +28,10 @@ _lock = threading.Lock()
 _processes = {}
 _setup_users = set()
 NATIVE_SKILLS = ("lumen-memory", "lumen-audio", "lumen-service-access", "lumen-project-tasks", "lumen-documents", "lumen-inbox", "lumen-browser")
+ANONYMOUS_OPENCODE_DISABLED = (
+    'Der anonyme OpenCode-Zugang ist derzeit deaktiviert. '
+    'Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.'
+)
 
 
 def cipher():
@@ -41,6 +45,18 @@ def load_config(user_id):
     with connection() as db:
         row = db.execute("SELECT config_cipher FROM providers WHERE user_id=%s", (user_id,)).fetchone()
     return json.loads(cipher().decrypt(row["config_cipher"].encode())) if row else {}
+
+
+def anonymous_opencode(cfg, model=None):
+    provider = (model if model is not None else cfg.get('provider') or cfg.get('model') or '').split('/', 1)[0]
+    return provider == 'opencode' and not (
+        cfg.get('provider') == 'opencode' and (cfg.get('api_key') or cfg.get('base_url'))
+    )
+
+
+def require_model_connection(cfg, model=None):
+    if anonymous_opencode(cfg, model):
+        raise RuntimeError(ANONYMOUS_OPENCODE_DISABLED)
 
 
 def _stop_process(proc):
@@ -277,14 +293,14 @@ def provider(user=Depends(current_user)):
     from .vision import image_config, public_config
     cfg = load_config(user["id"])
     return {
-        "provider": cfg.get("provider", "opencode"),
+        "provider": cfg.get("provider", ""),
         "model": cfg.get("model", ""),
         "vision": public_config(image_config(cfg)),
         "has_key": bool(cfg.get("api_key")),
         "base_url": cfg.get("base_url", ""),
         "model_name": cfg.get("model_name", ""),
         "verified_at": cfg.get("verified_at"),
-        "configured": bool(cfg.get("provider")),
+        "configured": bool(cfg.get("provider")) and not anonymous_opencode(cfg),
     }
 
 
@@ -355,6 +371,8 @@ def store_provider(user_id, cfg):
 @router.post("/provider")
 def save_provider(body: Provider, user=Depends(current_user)):
     cfg = provider_config(body, load_config(user["id"]))
+    if anonymous_opencode(cfg):
+        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
     if cfg["base_url"] and not cfg["model"]:
         raise HTTPException(400, "Bitte ein Modell auswählen oder die einfache Einrichtung verwenden.")
     store_provider(user["id"], cfg)
@@ -395,6 +413,8 @@ def models(user=Depends(current_user)):
         raise HTTPException(429, "Eine Verbindung wird gerade geprüft. Bitte versuche es gleich noch einmal.")
     try:
         cfg = load_config(user["id"])
+        if not cfg or anonymous_opencode(cfg):
+            return []
         if cfg.get("base_url"):
             if not provider_origin_allowed(cfg["base_url"]):
                 raise RuntimeError("Diese Anbieteradresse ist nicht mehr freigegeben.")
@@ -402,7 +422,7 @@ def models(user=Depends(current_user)):
         url, password = engine(user["id"], candidate=cfg)
         response = httpx.get(url + "/config/providers", auth=("opencode", password), timeout=20)
         response.raise_for_status()
-        return catalogue_models(response.json())
+        return [row for row in catalogue_models(response.json()) if not anonymous_opencode(cfg, row['id'])]
     except (RuntimeError, httpx.HTTPError, ValueError, TypeError, KeyError):
         raise HTTPException(
             502, "Modelle nicht verfügbar. Engine und Anbindung in Einstellungen prüfen."
@@ -479,23 +499,13 @@ def respond(task, context, check, progress=None):
     native = task.get("_native")
     learning = task.get("_memory_learning", False)
     learning_deadline = time.monotonic()+60 if learning else None
-    url, password = engine(task["actor_id"], **({"native": native} if native else {}))
     cfg = load_config(task["actor_id"])
     model = task.get("model") or cfg.get("model", "")
+    if not model:
+        raise RuntimeError('Bitte zuerst eine KI-Anbindung einrichten und ein Modell auswählen.')
+    require_model_connection(cfg, model)
+    url, password = engine(task["actor_id"], **({"native": native} if native else {}))
     with httpx.Client(base_url=url, auth=("opencode", password), timeout=5 if learning else 30) as client:
-        if not model:
-            response = client.get("/config/providers")
-            response.raise_for_status()
-            catalogue = response.json()
-            choices = [
-                m["id"] for m in catalogue_models(catalogue) if m["provider"] == "opencode" and m["free"]
-            ]
-            if not choices:
-                raise RuntimeError("Bitte zuerst ein verfügbares Modell auswählen.")
-            if cfg.get("provider", "opencode") != "opencode":
-                raise RuntimeError("Bitte ein Modell deines gewählten Anbieters auswählen.")
-            preferred = "opencode/" + ((catalogue.get("default") or {}).get("opencode") or "")
-            model = preferred if preferred in choices else choices[0]
         if "/" not in model:
             raise RuntimeError("Die Modell-ID muss Anbieter/Modell enthalten.")
         provider, model_id = model.split("/", 1)
@@ -769,6 +779,7 @@ def record_native_trace(task, messages, model):
 
 def setup_models(cfg, user_id):
     """Use the provider's model list for compatible APIs, OpenCode's catalogue otherwise."""
+    require_model_connection(cfg)
     if cfg["base_url"]:
         response = httpx.get(
             cfg["base_url"] + "/models",
@@ -797,8 +808,6 @@ def setup_models(cfg, user_id):
     response.raise_for_status()
     data = response.json()
     rows = [m for m in catalogue_models(data) if m["provider"] == cfg["provider"]]
-    if cfg["provider"] == "opencode" and not cfg["api_key"]:
-        rows = [m for m in rows if m["free"]]
     defaults = data.get("default")
     preferred = defaults.get(cfg["provider"]) if isinstance(defaults, dict) else None
     return rows, cfg["provider"] + "/" + preferred if isinstance(preferred, str) else ""
@@ -826,6 +835,8 @@ def finish_setup(user_id, profile="setup"):
 def preview_models(body: Provider, user=Depends(current_user)):
     """List models for a draft connection without testing inference or saving it."""
     cfg = provider_config(body, load_config(user["id"]))
+    if anonymous_opencode(cfg):
+        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
     if not start_setup(user["id"]):
@@ -844,6 +855,7 @@ def preview_models(body: Provider, user=Depends(current_user)):
 
 def probe_model(cfg, user_id):
     """One explicit, context-free test request; never uploads notes or files."""
+    require_model_connection(cfg)
     url, password = engine(user_id, candidate=cfg)
     with httpx.Client(base_url=url, auth=("opencode", password), timeout=20) as client:
         response = client.post(
@@ -875,10 +887,6 @@ def probe_model(cfg, user_id):
                 response.raise_for_status()
                 for info, text in assistant_messages(response.json()):
                     if info.get("error"):
-                        if cfg["provider"] == "opencode" and not cfg.get("api_key"):
-                            raise RuntimeError(
-                                "Der kostenlose OpenCode-Zugang hat die Testanfrage abgelehnt. Versuche es später erneut oder verbinde einen eigenen Anbieter. Deine bisherige Verbindung bleibt erhalten."
-                            )
                         raise RuntimeError(
                             "Der Anbieter hat die Testanfrage abgelehnt. Prüfe Schlüssel, Modellzugriff und Kontingent. Deine bisherige Verbindung bleibt erhalten."
                         )
@@ -898,6 +906,8 @@ def probe_model(cfg, user_id):
 @router.post("/provider/setup")
 def setup_provider(body: Provider, user=Depends(current_user)):
     cfg = provider_config(body, load_config(user["id"]))
+    if anonymous_opencode(cfg):
+        raise HTTPException(400, ANONYMOUS_OPENCODE_DISABLED)
     if cfg["provider"] != "opencode" and not cfg["api_key"] and not cfg["base_url"]:
         raise HTTPException(400, "Bitte den API-Schlüssel deines Anbieters einfügen.")
     if not start_setup(user["id"]):

@@ -22,13 +22,10 @@ def test_native_skill_correction_and_fresh_recall(live_engine, monkeypatch, tmp_
     client, user, _ = live_engine
     if os.getenv("LUMEN_LIVE_PROVIDER_CONFIG"):
         cfg = json.loads(os.environ["LUMEN_LIVE_PROVIDER_CONFIG"])
+        engine.require_model_connection(cfg)
         origin = urlsplit(cfg["base_url"])
         monkeypatch.setenv("LUMEN_PROVIDER_ORIGINS", f"{origin.scheme}://{origin.netloc}")
         engine.store_provider(user["id"], cfg)
-    elif os.getenv("LUMEN_LIVE_NATIVE_MODEL"):
-        model = os.environ["LUMEN_LIVE_NATIVE_MODEL"]
-        assert model.startswith("opencode/")
-        engine.store_provider(user["id"], dict(provider="opencode", model=model, api_key="", base_url=""))
     monkeypatch.setenv("LUMEN_NATIVE_MEMORY_TOOLS", "true")
     # Native skill loading uses the engine's ordinary ripgrep dependency.
     monkeypatch.setenv("PATH", "/usr/bin:/bin")

@@ -12,7 +12,7 @@ STORES = dict(drive=('data',), photos=('photos',), notes=('app_data',), projects
 
 def diagnose(app: App, user):
     from .devices import require
-    from .engine import load_config
+    from .engine import load_config, anonymous_opencode
     if 'device_id' in user:
         require(user, AREAS[app])
     checks = [dict(component='session', state='ready', evidence='authenticated_current_caller')]
@@ -36,7 +36,7 @@ def diagnose(app: App, user):
                                last_checked_at=row['checked_at'] if row else None))
     if app not in ('drive', 'photos', 'vault'):
         cfg = load_config(user['id'])
-        checks.append(dict(component='text_engine', state='configured' if cfg.get('model') else 'not_configured',
+        checks.append(dict(component='text_engine', state='configured' if cfg.get('model') and not anonymous_opencode(cfg) else 'not_configured',
                            evidence='account_configuration_only', inference='not_tested'))
     if app == 'audio':
         from . import speech, voice

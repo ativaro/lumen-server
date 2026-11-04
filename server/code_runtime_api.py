@@ -105,13 +105,13 @@ def check_execution(identity: UUID, body: Execution, user=Depends(principal)):
 
 @router.get('/{identity}/runtime/models')
 def project_models(identity: UUID, user=Depends(principal)):
-    from .engine import load_config, models
+    from .engine import load_config, models, anonymous_opencode
     with authorized(identity,user,lock=False):pass
     config=load_config(user['id'])
-    provider=config.get('provider') or (config.get('model') or 'opencode/').split('/',1)[0]
+    provider=config.get('provider') or (config.get('model') or '').split('/',1)[0]
     items=[row for row in models(user=user) if row['id'].split('/',1)[0]==provider]
     with authorized(identity,user,lock=False):
-        return {'selected':config.get('model',''),'provider':provider,'items':items}
+        return {'selected':'' if anonymous_opencode(config) else config.get('model',''),'provider':provider,'items':items}
 
 
 class Fork(BaseModel):

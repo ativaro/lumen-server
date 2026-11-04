@@ -53,11 +53,11 @@ def context_file(identity: UUID, body: TextFile, user=Depends(device_user)):
 
 @router.get("/models")
 def models(user=Depends(device_user)):
-    from .engine import models as catalogue, load_config
+    from .engine import models as catalogue, load_config, anonymous_opencode
 
     require(user, "tasks")
     cfg = load_config(user["id"])
-    return {"selected": cfg.get("model", ""), "items": catalogue(user=user)}
+    return {"selected": '' if anonymous_opencode(cfg) else cfg.get("model", ""), "items": catalogue(user=user)}
 
 
 @router.get("/tasks/{identity}/approvals")

@@ -165,7 +165,7 @@ class EngineCancellationTests(unittest.TestCase):
             n
             for n in ast.parse(path.read_text()).body
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and n.name in ("respond", "assistant_messages", "session_response")
+            and n.name in ("respond", "assistant_messages", "session_response", "anonymous_opencode", "require_model_connection")
         ]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "server/engine.py", "exec"), self.namespace)
 

@@ -28,7 +28,8 @@ def processing(user=Depends(current_user)):
         models = engine.models(user=user)
         result = {
             'transcription': {key: transcription[key] for key in ('ready', 'model', 'local')},
-            'generation': {'provider': config.get('provider', 'opencode'), 'model': config.get('model', '')},
+            'generation': {'provider': config.get('provider', ''),
+                           'model': '' if engine.anonymous_opencode(config) else config.get('model', '')},
             'models': [{key: model[key] for key in ('id', 'name', 'provider')} for model in models],
         }
         authorize(db, user)

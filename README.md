@@ -183,7 +183,7 @@ Der Start von Lumen System wird am Desktop bestätigt. Statusabfragen richten si
 
 ### Lumen Einstellungen – KI, Speicher und Freigaben
 
-Richte deinen KI-Anbieter ein, teste eine Modellverbindung und wähle die passende Nutzung. Zugangsschlüssel werden verschlüsselt gespeichert. Ein als kostenlos angebotenes Modell ist nicht dauerhaft garantiert verfügbar; ein eigener Anbieter kann Kosten berechnen.
+Richte deinen KI-Anbieter ein, teste eine Modellverbindung und wähle die passende Nutzung. Zugangsschlüssel werden verschlüsselt gespeichert. Der anonyme OpenCode-Startzugang ist derzeit deaktiviert. OpenCode mit eigenem Schlüssel sowie andere eingerichtete Anbieter und freigegebene eigene Anbieteradressen bleiben nutzbar; deren Kosten richten sich nach dem gewählten Zugang.
 
 Die Speicherverwaltung verbindet freigegebene Datenträger, NAS-Ziele oder S3-kompatiblen Speicher mit den jeweiligen Datenklassen. Der Assistent hilft beim Einordnen und Prüfen; ein KI-Vorschlag ersetzt keine erfolgreiche Verbindungsprüfung. Externe Ziele werden vom Betreiber zuerst bereitgestellt. Ein fehlendes optionales Ziel wird nicht still durch einen neuen lokalen Datenbestand ersetzt. [Speicher einrichten](docs/storage.md).
 

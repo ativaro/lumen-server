@@ -48,7 +48,7 @@ class Process:
 
 @pytest.fixture
 def engines(monkeypatch, tmp_path):
-    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, configs=[])
+    state = SimpleNamespace(children=[], maximum=0, failure=None, health=200, configs=[], requests=[])
     binary = tmp_path / 'synthetic-engine'
     binary.touch()
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
@@ -67,6 +67,7 @@ def engines(monkeypatch, tmp_path):
         return child
 
     def response(request):
+        state.requests.append((request.method, request.url.path))
         if request.url.path == '/global/health':
             return httpx.Response(state.health)
         if request.url.path == '/config/providers':
@@ -105,6 +106,7 @@ def engines(monkeypatch, tmp_path):
 @pytest.mark.usefixtures('isolated_database')
 def test_real_get_then_setup_handlers_keep_only_one_short_lived_child(engines):
     client, user = account()
+    e.store_provider(user['id'], dict(provider='opencode', api_key='synthetic-paid-key'))
     response = client.get('/api/provider/models')
     assert response.status_code == 200
     assert {row['id'] for row in response.json()} == {'opencode/free', 'opencode/paid', 'other/paid'}
@@ -120,7 +122,8 @@ def test_real_get_then_setup_handlers_keep_only_one_short_lived_child(engines):
 
 @pytest.mark.usefixtures('isolated_database')
 def test_full_catalogue_remains_available_to_bridge_and_task_validation(engines):
-    client, _ = account()
+    client, user = account()
+    e.store_provider(user['id'], dict(provider='opencode', api_key='synthetic-paid-key'))
     device = client.post('/api/devices', json={'name': 'Synthetic', 'capabilities': ['tasks']}).json()
     native = TestClient(app, headers={'Authorization': 'Bearer ' + device['token']})
     response = native.get('/bridge/models')
@@ -170,7 +173,8 @@ def test_compatible_catalogue_checks_current_origin_grant(engines, monkeypatch):
                                        ('post', '/api/provider/setup')])
 @pytest.mark.parametrize('failure', ['http', 'json'])
 def test_http_and_parser_errors_reap_catalogue_or_wizard_child(engines, method, path, failure):
-    client, _ = account()
+    client, user = account()
+    e.store_provider(user['id'], dict(provider='opencode', api_key='synthetic-paid-key'))
     engines.failure = failure
     response = getattr(client, method)(path, **({'json': {}} if method == 'post' else {}))
     assert response.status_code == 502 and 'private upstream detail' not in response.text
@@ -192,6 +196,7 @@ def test_busy_catalogue_does_not_start_a_child_or_release_foreign_lock(engines):
 @pytest.mark.usefixtures('isolated_database')
 def test_catalogue_preserves_active_account_and_native_engines(engines):
     client, user = account()
+    e.store_provider(user['id'], dict(provider='opencode', api_key='synthetic-paid-key'))
     prefix = (str(user['id']), 'account')
     active = [Process('account'), Process('native')]
     for suffix, proc in zip(['ordinary', 'native:synthetic:hash'], active):
@@ -245,7 +250,8 @@ def test_second_reap_timeout_is_bounded_and_preserves_setup_slot_and_lock(engine
 
 @pytest.mark.usefixtures('isolated_database')
 def test_catalogue_never_reports_success_when_child_cleanup_fails(engines, monkeypatch):
-    client, _ = account()
+    client, user = account()
+    e.store_provider(user['id'], dict(provider='opencode', api_key='synthetic-paid-key'))
     spawn = e.subprocess.Popen
 
     def child(*args, **kwargs):
@@ -326,6 +332,15 @@ def test_opt_in_checker_calls_match_current_engine_signatures_without_execution(
     for call in calls:
         inspect.signature(functions[call.func.id]).bind(
             *[None for arg in call.args], **{kw.arg: None for kw in call.keywords if kw.arg})
+
+
+def test_default_checker_reads_metadata_without_starting_a_model(engines, capsys):
+    path = Path(__file__).parents[1] / 'scripts/check_engine.py'
+    assert runpy.run_path(str(path))['verified']
+    assert ('GET', '/config/providers') in engines.requests
+    assert all(method == 'GET' for method, _ in engines.requests)
+    assert 'Inference was not tested' in capsys.readouterr().out
+    assert not e._processes and not e._setup_users
 
 
 @pytest.mark.parametrize('outcome,kill', [('success', False), ('success', True),
@@ -415,7 +430,7 @@ def test_different_users_discover_models_concurrently_and_same_user_stays_busy(e
 
 @pytest.mark.parametrize('operation', ['models', 'preview', 'setup'])
 def test_all_provider_entry_points_share_only_the_current_user_claim(engines, monkeypatch, operation):
-    monkeypatch.setattr(e, 'load_config', lambda _: {})
+    monkeypatch.setattr(e, 'load_config', lambda _: dict(provider='opencode', api_key='synthetic-paid-key'))
     assert e.start_setup('current')
     try:
         with pytest.raises(e.HTTPException) as error:
