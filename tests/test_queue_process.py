@@ -179,6 +179,34 @@ asyncio.run(worker.main())
     log=(tmp_path/'worker.log').open('w')
     process=subprocess.Popen([sys.executable,'-c',code,str(marker),str(slow),goals[0]['id']],cwd=Path(__file__).parents[1],env=os.environ.copy(),stdout=log,stderr=log)
     samples={};duplicate_ticks=0
+    browser_runner=os.getenv('LUMEN_PRESENCE_UI_RUNNER')
+    browser_process=None;api_server=None;api_thread=None;mount=None;browser_results={}
+    if browser_runner:
+        import socket,threading,uvicorn
+        from starlette.routing import Mount
+        from starlette.staticfiles import StaticFiles
+        from server.app import app
+        sock=socket.socket();sock.bind(('127.0.0.1',0));origin='http://127.0.0.1:'+str(sock.getsockname()[1])
+        monkeypatch.setenv('LUMEN_ORIGIN',origin);client.headers['Origin']=origin
+        mount=Mount('/',app=StaticFiles(directory=Path(__file__).parents[1]/'web/dist',html=True));app.router.routes.append(mount)
+        api_server=uvicorn.Server(uvicorn.Config(app,log_level='error',lifespan='off'))
+        api_thread=threading.Thread(target=lambda:api_server.run(sockets=[sock]),daemon=True);api_thread.start()
+        wait_for(lambda:api_server.started)
+    def start_browser(phase):
+        nonlocal browser_process
+        if not browser_runner:return
+        configuration=tmp_path/'browser-account.json'
+        configuration.write_text(json.dumps(dict(server=origin,email=user['email'],password='a sufficiently long test phrase',scope='isolated-db',goal_id=goals[-1]['id'],phase=phase)))
+        configuration.chmod(0o600)
+        label='presence-pr11-ui'+str(int(time.time()*1000000))
+        browser_results[phase]={'receipt':str(Path(browser_runner).parent/(label+'.json'))}
+        browser_process=subprocess.Popen(['node',browser_runner,label],env={**os.environ,'LUMEN_PRESENCE_UI_FIXTURE':str(configuration)},cwd=Path(__file__).parents[1],stdout=log,stderr=log)
+    def finish_browser(phase):
+        if not browser_runner:return
+        assert browser_process.wait(timeout=60)==0, (tmp_path/'worker.log').read_text()[-2000:]
+        report=json.loads(Path(browser_results[phase]['receipt']).read_text())
+        assert report['passed'] and report['cleanup'],report.get('error')
+        browser_results[phase].update(warm_p95_ms=report['warm_p95_ms'],cold_p95_ms=report['cold_p95_ms'])
     def measure(count, loaded=False):
         nonlocal duplicate_ticks
         result=[]
@@ -206,12 +234,16 @@ asyncio.run(worker.main())
     try:
         # Warm the actual process before the frozen samples.
         measure(2)
+        start_browser('quiet')
         samples['quiet']=measure(30)
+        finish_browser('quiet')
         with connection() as db:
             db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
         routines.tick()
         wait_for(slow.exists,15)
+        start_browser('loaded')
         samples['loaded']=measure(30,True)
+        finish_browser('loaded')
         while duplicate_ticks<100:
             with connection() as db:
                 db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
@@ -222,11 +254,24 @@ asyncio.run(worker.main())
         p95={k:sorted(v)[28] for k,v in samples.items()}
         report={'scope':'Actual PostgreSQL queue and worker; model-entry time; deterministic 50ms model; explicit 20ms dispatch checks remove poll-phase noise in both arms',
                 'topics':20,'due':5,'slow_source_seconds':5,'duplicate_ticks':duplicate_ticks,'model_jobs':5,
-                'samples_ms':samples,'p95_ms':p95,'method':'nearest rank, n=30 per arm','source_delay_actually_started':slow.exists()}
+                'samples_ms':samples,'p95_ms':p95,'method':'nearest rank, n=30 per arm','source_delay_actually_started':slow.exists(),'browser':browser_results}
+        if browser_runner:
+            offset=(time.time()-time.monotonic())*1000
+            started=float(slow.read_text())*1000+offset
+            ui=json.loads(Path(browser_results['loaded']['receipt']).read_text())
+            overlap=sum(started<=value<started+5000 for value in ui['warm_started_at_ms']+ui['cold_started_at_ms'])
+            report['browser_operations_during_slow_source']=overlap
+            assert overlap>0,'Browser did not overlap the controlled background delay'
         (tmp_path/'presence-load.json').write_text(json.dumps(report,indent=2))
         print('PRESENCE_LOAD '+json.dumps(report),flush=True)
         assert p95['loaded']<=p95['quiet']*1.1+100
     finally:
+        if browser_process and browser_process.poll() is None:
+            browser_process.terminate();browser_process.wait(timeout=10)
+        (tmp_path/'browser-account.json').unlink(missing_ok=True)
+        if api_server:
+            api_server.should_exit=True;api_thread.join(timeout=10)
+            app.router.routes.remove(mount);sock.close()
         process.terminate()
         try:process.wait(timeout=15)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
