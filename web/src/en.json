@@ -1,4 +1,7 @@
 {
+  "Anmeldung bestätigen": "Confirm sign-in",
+  "Mit der Bestätigung erlaubst du Lumen, den Anbieterzugang verschlüsselt auf diesem Server zu speichern. Der Serverbetreiber kann ihn entschlüsseln.": "Confirming allows Lumen to store the provider credentials encrypted on this server. The server operator can decrypt them.",
+  "In dieser Sitzung ist keine Anmeldung zur Bestätigung offen. Falls du die Anmeldung in der Lumen-App gestartet hast, öffne dort Inbox → Konten.": "There is no sign-in awaiting confirmation in this session. If you started in the Lumen app, open Inbox → Accounts there.",
   "Weitere Dateien": "More files",
   "Neue Projektdateien": "New project files",
   "Eine neue Datei im Projekt": "One new file in the project",

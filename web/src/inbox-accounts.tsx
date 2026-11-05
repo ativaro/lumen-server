@@ -3,7 +3,7 @@ import { ArrowLeft, AtSign, CalendarDays, Plus, RefreshCw, Settings2 } from "luc
 import { api } from "./api";
 import { tr } from "./i18n";
 import { InboxConnect } from "./inbox-connect";
-import { InboxOAuth } from "./inbox-oauth";
+import { InboxOAuth, OAuthConfirmation, type Flow } from "./inbox-oauth";
 import type { InboxScope } from "./inbox-chat";
 
 export type AccountOptions = { sender_name?: string; signature?: string; archive_folder?: string | null; trash_folder?: string | null; sent_folder?: string | null; drafts_folder?: string | null; spam_folder?: string | null };
@@ -22,7 +22,27 @@ export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty, on
   const [targetProtocol, setTargetProtocol] = useState("imap");
   useEffect(()=>onContext(pane==="mail"&&form.revision?{area:"accounts",resource:form.id,title:form.title}:{area:"accounts"}),[pane,form.id,form.revision,onContext]);
   useEffect(() => { onDirty(pane === "mail" || pane === "caldav"); return () => onDirty(false); }, [pane, onDirty]);
-  async function connected(notice?:string) { await refresh(); await load(); close(); setNotice(notice||tr("Konto verbunden.")); }
+  const [ready,setReady]=useState<Flow[]>([]),[readyError,setReadyError]=useState(""),[reviewed,setReviewed]=useState(false);
+  const returned=new URLSearchParams(location.search).get("oauth")==="review";
+  useEffect(()=>{
+    if(pane!==null)return;
+    let stopped=false,request:AbortController|undefined;
+    async function check(){
+      if(document.hidden)return;
+      request?.abort();const current=new AbortController();request=current;
+      try{
+        const flows=await api<Flow[]>("/inbox/oauth/ready",undefined,undefined,current.signal);
+        if(!current.signal.aborted&&!stopped){setReady(flows);setReviewed(true);setReadyError("");}
+      }catch(e){if(!current.signal.aborted&&!stopped){setReady([]);setReadyError((e as Error).message);}}
+    }
+    void check();window.addEventListener("focus",check);document.addEventListener("visibilitychange",check);
+    return()=>{stopped=true;request?.abort();window.removeEventListener("focus",check);document.removeEventListener("visibilitychange",check);};
+  },[pane]);
+  async function connected(notice?:string) {
+    close();setNotice(notice||tr("Konto verbunden."));
+    if(returned){const url=new URL(location.href);url.searchParams.delete("oauth");history.replaceState(history.state,"",url);}
+    try{await refresh();await load();}catch(e){setError((e as Error).message);}
+  }
   async function load() { const [t, c] = await Promise.all([api<Target[]>("/inbox/targets"), api<CalendarAccount[]>("/calendar/accounts")]); setTargets(t); setCalendars(c); }
   async function run(fn: () => Promise<void>) { if (busy) return; setBusy(true); setError(""); setNotice(""); try { await fn(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } }
   useEffect(() => { void run(load); }, []);
@@ -65,6 +85,14 @@ export function InboxAccounts({ accounts, refresh, admin, canCreate, onDirty, on
         <label>{tr("Hostname")}<input name="host" required /></label><label>{tr("Port")}<input name="port" type="number" min={1} max={65535} required defaultValue={993} /></label><label>{tr("Protokoll")}<select name="protocol" value={targetProtocol} onChange={e => setTargetProtocol(e.target.value)}><option value="imap">IMAP</option><option value="smtp">SMTP</option><option value="caldav">CalDAV · HTTPS</option></select></label><label>TLS<select name="tls" disabled={targetProtocol === "caldav"}><option value="ssl">TLS</option><option value="starttls">STARTTLS</option></select></label><button className="primary">{tr("Server erlauben")}</button></fieldset></form>
       {targets.map(t => <div className="li-row" key={t.id}><div><strong>{t.host}:{t.port}</strong><p>{t.protocol.toUpperCase()} · {t.tls.toUpperCase()}</p></div><button disabled={busy} onClick={() => { if (confirm(tr("Diesen Mailserver für alle Konten sperren?"))) void run(async () => { await api("/inbox/targets/" + t.id, undefined, "DELETE"); await load(); }); }}>{tr("Sperren")}</button></div>)}
     </section> : <>
+      {readyError&&<p role="alert" className="error">{readyError}</p>}
+      {ready.map(flow=><section className="li-form-section li-notice" key={flow.id}>
+        <h3>{tr("Anmeldung bestätigen")}</h3>
+        <OAuthConfirmation flow={flow} onCancel={()=>setReady(rows=>rows.filter(r=>r.id!==flow.id))} accountTitle={flow.calendar_id?calendars.find(c=>c.id===flow.calendar_id)?.title:accounts.find(a=>a.id===flow.account_id)?.title}
+          onConnected={async()=>{setReady(rows=>rows.filter(r=>r.id!==flow.id));await connected();}}/>
+      </section>)}
+      {returned&&reviewed&&!ready.length&&!notice&&!readyError&&<p className="li-notice" role="status">{tr("In dieser Sitzung ist keine Anmeldung zur Bestätigung offen. Falls du die Anmeldung in der Lumen-App gestartet hast, öffne dort Inbox → Konten.")}</p>}
+
       <div className="li-pagehead"><div><h2>{tr("Konten")}</h2><p>{tr("Post und Kalender. Jedes Konto behält seine eigene Identität.")}</p></div><button className="primary" disabled={busy || !canCreate} onClick={() => setPane("choose")}><Plus size={16} />{tr("Konto hinzufügen")}</button></div>
       {accounts.map(a => <div className="li-row" key={a.id}><span className="li-avatar"><AtSign size={18} /></span><div><strong>{a.title}</strong><p>{a.address}</p><small>{tr(a.connection_error ? "Verbindung prüfen" : a.checked_at ? "Verbindung geprüft" : "Noch nicht geprüft")} · {a.auth_provider === "google" ? "Google" : a.auth_provider === "microsoft" ? "Microsoft" : "IMAP / SMTP"}</small></div><div className="li-row-actions"><button disabled={busy} onClick={() => void run(() => edit(a))}>{tr("Verwalten")}</button><button disabled={busy} onClick={() => void run(async () => { const result = await api<{ imap: boolean; smtp: boolean }>("/inbox/accounts/" + a.id + "/check", {}); await refresh(); setNotice(tr(result.imap && result.smtp ? "IMAP und SMTP sind erreichbar. Es wurde keine Mail gesendet." : a.auth_provider ? "Die Mailverbindung ist unvollständig. Prüfe die Anmeldung unter Verwalten und erlaube beim Anbieter den Postfachzugriff." : "Die Verbindung ist unvollständig. Prüfe Server, Benutzername und App-Passwort.")); })}><RefreshCw size={16} />{tr("Verbindung prüfen")}</button><button disabled={busy} onClick={() => setRemoving({ kind: "mail", id: a.id, title: a.title })}>{tr("Entfernen")}</button></div></div>)}
       {calendars.map(c => <div className="li-row" key={c.id}><span className="li-avatar"><CalendarDays size={18} /></span><div><strong>{c.title}</strong><p>{c.provider?c.provider+" · "+c.address:"CalDAV · "+targets.find(t => t.id === c.target_id)?.host}</p><small>{tr(c.connection_error?"Verbindung prüfen":c.checked_at?"Verbindung geprüft":"Noch nicht geprüft")}</small></div><div className="li-row-actions"><button disabled={busy} onClick={()=>void run(async()=>{await api("/calendar/accounts/"+c.id+"/sync",{});await load();setNotice(tr("Kalender abgeglichen."));})}>{tr("Abgleichen")}</button><button disabled={busy} onClick={()=>void run(()=>editCalendar(c))}>{tr("Verwalten")}</button><button disabled={busy} onClick={()=>void run(async()=>{const result=await api<{connected:boolean}>("/calendar/accounts/"+c.id+"/check",{});await load();setNotice(tr(result.connected?"Kalenderverbindung geprüft. Kein Termin wurde verändert.":"Kalenderzugang prüfen."));})}>{tr("Verbindung prüfen")}</button><button disabled={busy} onClick={() => setRemoving({ kind: "calendar", id: c.id, title: c.title })}>{tr("Entfernen")}</button></div></div>)}

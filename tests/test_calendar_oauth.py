@@ -27,7 +27,7 @@ def test_calendar_consent_is_separate_from_mail_and_reconnect_is_scoped(provider
     scope = params["scope"][0]
     assert "calendar.events" in scope if name == "google" else "Calendars.ReadWrite" in scope
     assert "mail.google.com" not in scope and "IMAP.AccessAsUser" not in scope
-    assert finish_callback(browser, params, name).status_code == 200
+    assert finish_callback(browser, params, name).status_code == 303
     path = "/api/inbox/oauth/flows/" + flow["id"]
     result = client.post(path + "/confirm", json=dict(title="Calendar only", store_credentials=True))
     assert result.status_code == 200, result.text

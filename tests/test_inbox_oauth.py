@@ -85,7 +85,7 @@ def begin(client, state, name="google", account_id=None):
 def finish_callback(browser, params, name="google"):
     return browser.get(
         "/api/inbox/oauth/callback/" + name,
-        params={"state": params["state"][0], "code": "synthetic-single-use-code"},
+        params={"state": params["state"][0], "code": "synthetic-single-use-code"}, follow_redirects=False,
     )
 
 
@@ -100,7 +100,7 @@ def test_provider_account_confirmation_identity_reconnect_and_duplicate(provider
         client.post(url + "/confirm", json={"title": "Nordlicht", "store_credentials": True}).status_code
         == 409
     )
-    assert finish_callback(browser, params, name).status_code == 200
+    assert finish_callback(browser, params, name).status_code == 303
     calls = len(provider["calls"])
     assert finish_callback(browser, params, name).status_code == 200
     assert len(provider["calls"]) == calls
@@ -313,3 +313,44 @@ def test_microsoft_personal_mailbox_has_its_documented_smtp_server(provider):
         ).fetchone()
     assert target["host"] == "smtp-mail.outlook.com"
     assert oauth.access_token(response.json()["id"], user["id"], "microsoft", target) == "synthetic-access"
+
+
+def test_ready_return_is_private_to_starting_session_until_confirmation(provider):
+    client,user=account()
+    other,_=account()
+    flow,browser,params=begin(client,provider)
+    callback=browser.get('/api/inbox/oauth/callback/google',params={'state':params['state'][0],'code':'synthetic-code'},follow_redirects=False)
+    assert callback.status_code==303
+    assert callback.headers['location']=='/?app=inbox&area=accounts&oauth=review'
+    assert callback.headers['referrer-policy']=='no-referrer'
+    assert callback.headers['cache-control']=='no-store'
+    # Neither the provider callback nor opening the landing page authorizes storage.
+    assert client.get('/api/inbox/accounts').json()==[]
+    ready=client.get('/api/inbox/oauth/ready')
+    assert ready.status_code==200 and ready.headers['cache-control']=='no-store'
+    assert [(r['id'],r['address'],r['purpose']) for r in ready.json()]==[(flow['id'],'alex@example.test','mail')]
+    assert 'synthetic-' not in ready.text
+    assert other.get('/api/inbox/oauth/ready').json()==[]
+    from server.identity import new_session
+    with connection() as db:token,_=new_session(db,user['id'])
+    another=TestClient(app);another.cookies.set('lumen_session',token)
+    assert another.get('/api/inbox/oauth/ready').json()==[]
+    status=client.post('/api/inbox/oauth/flows/'+flow['id']+'/confirm',json={'title':'Postfach','store_credentials':True})
+    assert status.status_code==200
+    assert client.get('/api/inbox/oauth/ready').json()==[]
+
+
+def test_native_return_points_back_to_paired_inbox(provider):
+    from test_desktop_inbox import connect
+    owner,user=account()
+    _,app_session=connect(owner,user)
+    flow,browser,params=begin(app_session,provider)
+    callback=finish_callback(browser,params)
+    assert callback.status_code==303 and callback.headers['location']=='/api/inbox/oauth/returned'
+    landing=browser.get(callback.headers['location'])
+    assert 'Schließe diesen Browser-Tab' in landing.text and 'alex@' not in landing.text
+    assert owner.get('/api/inbox/oauth/ready').json()==[]
+    result=app_session.get('/api/inbox/oauth/ready')
+    assert result.status_code==200 and result.json()[0]['id']==flow['id']
+    app_session.post('/api/inbox/oauth/flows/'+flow['id']+'/cancel',json={}).raise_for_status()
+    assert app_session.get('/api/inbox/oauth/ready').json()==[]

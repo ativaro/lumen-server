@@ -9,6 +9,7 @@ ROUTES = {
         "/api/tasks/{identity}/tools",
         "/api/tasks/{identity}/proposals",
         "/api/inbox/oauth/providers",
+        "/api/inbox/oauth/ready",
         "/api/inbox/oauth/flows/{identity}",
         "/api/inbox/destinations",
         "/api/inbox/projects",

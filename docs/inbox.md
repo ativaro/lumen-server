@@ -97,7 +97,12 @@ Passworteingabe. Ein Google-App-Passwort ist nur als ausdrücklich gewählte
 Alternative möglich, sofern der Google-Account es unterstützt. Microsoft/Outlook hat keinen Basic-Auth-Ersatzweg.
 Eine fehlende Anbieterregistrierung muss weiterhin vom Serverbetreiber eingerichtet
 werden; diese Änderung registriert keine externe Anwendung und hinterlegt keine
-neuen Client-Secrets. Eingebettete Clients behalten den expliziten Browser-Link.
+neuen Client-Secrets. Nach erfolgreicher Anbieteranmeldung öffnet der Browser direkt
+**Inbox → Konten** zur Bestätigung der erkannten Adresse. Am Desktop oder Handy
+wechselt man vom externen Browser in das ursprüngliche Lumen-Fenster zurück.
+Dort sind offene Bestätigungen auch nach dem Neuladen unter **Konten** sichtbar.
+Nur die Lumen-Sitzung, in der die Anmeldung gestartet wurde, kann sie anzeigen
+oder abschließen. Die Frist beträgt zehn Minuten ab Start.
 
 Verbindungseinstellungen, Signatur und Spezialordner bestehender Konten sind
 eingeklappt. Bestehende Werte und Zugangsdaten werden dadurch nicht verändert.

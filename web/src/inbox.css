@@ -321,3 +321,6 @@
 .li-personal-tasks[data-editing=true]>.inbox-toolbar{display:none}
 @media(min-width:601px){.inbox-app .li-personal-tasks .inbox-reading{position:sticky;top:24px;max-height:calc(100dvh - 48px);min-height:min(460px,calc(100dvh - 48px));overflow:auto}}
 @media(max-width:600px){.inbox-app .li-personal-tasks[data-detail=true]>.inbox-toolbar,.inbox-app .li-personal-tasks[data-detail=true]>.li-task-presets,.inbox-app .li-personal-tasks[data-detail=true]>.inbox-columns>.inbox-list{display:none}.inbox-app .li-personal-tasks[data-detail=false]>.inbox-columns>.inbox-reading{display:none}.inbox-app .li-personal-tasks[data-detail=true]>.inbox-columns{margin-top:0}}
+
+.inbox-app .li-oauth-review{display:grid;gap:12px;max-width:72ch}
+.inbox-app .li-oauth-review :is(h4,p){margin:0;overflow-wrap:anywhere}

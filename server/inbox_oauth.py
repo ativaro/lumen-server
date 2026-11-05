@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import httpx
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import current_user
@@ -278,7 +278,7 @@ def start(provider: Provider, body: Begin, user=Depends(current_user)):
                 digest(state),
                 body.account_id,
                 row["revision"] if row else None,
-                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client,"purpose":body.purpose,**({'calendar_id':str(body.calendar_id) if body.calendar_id else None,'calendar_revision':calendar['revision'] if calendar else None} if body.purpose=='calendar' else {})}),
+                encrypt({"verifier": verifier, "nonce": nonce, "client_id": client,"purpose":body.purpose,"app_return":bool(user.get("device_id")),**({'calendar_id':str(body.calendar_id) if body.calendar_id else None,'calendar_revision':calendar['revision'] if calendar else None} if body.purpose=='calendar' else {})}),
             ),
         )
     return {"id": identity, "launch_url": callback_url(provider).split("/callback/")[0] + "/launch/" + state}
@@ -327,7 +327,6 @@ def callback(provider: Provider, request: Request):
     query = request.query_params
     request.scope["query_string"] = b""  # Uvicorn access logs must not retain authorization codes.
     state, code = query.get("state", ""), query.get("code", "")
-    ok = False
     failure = "Anmeldung nicht abgeschlossen. Kehre zu Lumen Inbox zurück und starte sie erneut."
     if re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
         with connection() as db:
@@ -375,7 +374,9 @@ def callback(provider: Provider, request: Request):
                         "UPDATE inbox_oauth_flows SET state='ready',config_cipher=%s WHERE id=%s",
                         (encrypt(credentials), row["id"]),
                     )
-                    ok = True
+                    # Navigate only after verification; both destinations contain no OAuth parameters.
+                    destination = "/api/inbox/oauth/returned" if cfg.get('app_return') else RETURN_TO_INBOX
+                    return RedirectResponse(destination, status_code=303, headers=RETURN_HEADERS)
                 except Exception as error:
                     if isinstance(error, IncompleteMailConsent):
                         failure = 'Kalenderzugriff fehlt. Kalenderverbindung erneut starten und die Kalenderfreigabe beim Anbieter prüfen.' if purpose=='calendar' else "Kontaktzugriff fehlt. Starte die Kontaktverbindung erneut und erlaube den Lesezugriff auf Google-Kontakte." if purpose=='contacts' else "Postfachzugriff fehlt. Starte die Anmeldung in Lumen Inbox erneut und erlaube beim Anbieter den Zugriff auf deine E-Mails."
@@ -383,17 +384,27 @@ def callback(provider: Provider, request: Request):
                         "UPDATE inbox_oauth_flows SET state='failed',config_cipher='' WHERE id=%s",
                         (row["id"],),
                     )
-    message = (
-        "Anmeldung bestätigt. Kehre zu Lumen Inbox zurück und bestätige dort das Konto."
-        if ok
-        else failure
-    )
+    return return_page(failure)
+
+
+RETURN_TO_INBOX = "/?app=inbox&area=accounts&oauth=review"
+RETURN_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+
+
+def return_page(message):
     return HTMLResponse(
-        "<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Lumen Inbox</title><h1>Lumen Inbox</h1><p>"
-        + message
-        + "</p></html>",
-        headers={"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
+        "<!doctype html><html lang=de><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Lumen Inbox</title><main><h1>Lumen Inbox</h1><p>" + message +
+        "</p><p>In der Desktop- oder Mobil-App öffne Lumen Inbox → Konten.</p>"
+        '<a href="/?app=inbox&amp;area=accounts&amp;oauth=review">Lumen Inbox im Browser öffnen</a></main></html>',
+        headers={**RETURN_HEADERS, "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"},
     )
+
+
+@router.get("/returned")
+def returned():
+    return return_page("Der Anbieter hat die Anmeldung bestätigt. Schließe diesen Browser-Tab. "
+                       "In deiner Lumen-App steht unter Konten die Bestätigung für die erkannte Adresse bereit.")
 
 
 def own_flow(db, identity, user):
@@ -410,18 +421,31 @@ def own_flow(db, identity, user):
     return row
 
 
+def flow_status(row):
+    cfg = decrypt(row['config_cipher']) if row['state'] in ('ready','complete') and row['config_cipher'] else {}
+    return {
+        "id": row["id"], "provider": row["provider"], "state": row["state"], "account_id": row["account_id"],
+        **({'purpose':cfg.get('purpose','mail'),'calendar_id':cfg.get('calendar_id')} if cfg else {}),
+        "address": cfg["address"] if row["state"] == "ready" else "",
+    }
+
+
+@router.get("/ready")
+def ready(user=Depends(current_user)):
+    from .inbox import task_lock
+    from fastapi.encoders import jsonable_encoder
+    with connection(user["id"]) as db:
+        task_lock(db, user)
+        rows = db.execute("""SELECT * FROM inbox_oauth_flows WHERE user_id=%s AND requester_session=%s
+            AND state='ready' AND expires>now() ORDER BY created DESC,id""",
+            (user['id'],digest(user['csrf']))).fetchall()
+        return JSONResponse(jsonable_encoder([flow_status(row) for row in rows]),headers=RETURN_HEADERS)
+
+
 @router.get("/flows/{identity}")
 def status(identity: UUID, user=Depends(current_user)):
     with connection(user["id"]) as db:
-        row = own_flow(db, identity, user)
-        return {
-            "id": identity,
-            "provider": row["provider"],
-            "state": row["state"],
-            "account_id": row["account_id"],
-            **({'purpose':decrypt(row['config_cipher']).get('purpose','mail'),'calendar_id':decrypt(row['config_cipher']).get('calendar_id')} if row['state'] in ('ready','complete') and row['config_cipher'] else {}),
-            "address": decrypt(row["config_cipher"])["address"] if row["state"] == "ready" else "",
-        }
+        return flow_status(own_flow(db,identity,user))
 
 
 class Confirm(BaseModel):
