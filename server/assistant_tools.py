@@ -22,7 +22,7 @@ from .inbox_organization import Contact
 from .calendar_search import Search as CalendarSearch, Availability as CalendarAvailability
 from .calendar_recurrence import Recurrence as CalendarRecurrence
 from .calendar_shared import EventChange as CalendarChange
-from .project_watch import Watch as ProjectWatch, PersonalObservation
+from .project_watch import Watch as ProjectWatch, PersonalObservation, ReviewTime
 
 router = APIRouter(prefix="/api")
 TOOLS = {}
@@ -746,6 +746,23 @@ def lumen_observation_propose(task, user, call_id, configuration: PersonalObserv
     from .project_watch import personal_preview
     identity = id or uuid5(UUID(str(user['id'])), 'observation:'+str(call_id))
     return {**personal_preview(identity, configuration, user), 'review_url':f'/?app=home&observe_proposal={call_id}'}
+
+
+@tool(private=True, writes=True)
+def lumen_observation_control(task, user, call_id, id: UUID, revision: Annotated[int, Field(ge=1)],
+                              action: Literal['schedule', 'pause'], next_review_at: ReviewTime | None = None):
+    """Set a requested timed review or pause an existing personal observation. Read its current ID/revision first. schedule requires an active, already authorized observation and a future ISO datetime with timezone; pause takes no datetime. This never creates/enables an observation or changes sources/grants. A timed review does not suppress earlier relevant source changes. Confirm only the saved receipt and effective_review_at (quiet hours apply). Receipts describe that write, not perpetual current state: read again after changes or an uncertain outcome. A completed finding is not a paused observation."""
+    from .project_watch import control
+    return control(task, user, revision, action, next_review_at, identity=id)
+
+
+@tool('projects', private=True, writes=True)
+def lumen_project_watch_control(task, user, call_id, project_id: UUID, revision: Annotated[int, Field(ge=1)],
+                                action: Literal['schedule', 'pause'], next_review_at: ReviewTime | None = None):
+    """Set a requested timed review or pause the existing project observation. Read lumen_project_watch_read first. schedule requires an active existing grant and a future timezone-explicit datetime; pause takes no datetime. Never activates or changes sources/grants. Earlier source changes remain eligible; quiet hours affect effective_review_at. Confirm only the returned saved receipt, re-read after changes/uncertain writes. To finish an individual finding use its feedback instead of pausing the project."""
+    project_task_scope(task, project_id)
+    from .project_watch import control
+    return control(task, user, revision, action, next_review_at, project_id=project_id)
 
 
 @tool('projects', private=True)
@@ -1493,6 +1510,9 @@ def activity(identity: UUID, user=Depends(current_user)):
 
 def checked_sources(db, row, destination, *, user=None):
     from .context import sources
+    from .project_watch import check_control_receipt
+
+    check_control_receipt(db, row, user)
 
     current = sources(db, row["sources"], destination=destination)
     revisions = row.get("source_revisions", {})

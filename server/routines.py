@@ -223,7 +223,7 @@ def next_time(r, now):
     if r.get("watch_project"):
         periodic = now + timedelta(minutes=r["interval_minutes"])
         review = r.get('next_review_at')
-        return min(periodic, review) if review and review > now else periodic
+        return min(periodic, max(now, review)) if review else periodic
     if r["trigger"] == "schedule":
         return croniter(r["cron"], now.astimezone(ZoneInfo(r["timezone"]))).get_next(datetime)
     if r["trigger"] != "interval":

@@ -46,6 +46,26 @@ workspaces, provider lock-in, parallel memory store, or rewrite of existing data
   compaction hook only for the in-session gap it actually closes; do not load
   arbitrary project plugins or replace the selected model/provider.
 
+## Durable follow-through
+
+An observation proposal is a completed `assistant_tool_calls` proposal receipt,
+not an active grant. An active follow-up is the existing owned `routines` row
+with `watch_project`, `enabled`, its revision, selected sources, goal, timezone
+and `next_review_at`. `next_run` is the scheduler's next probe, not a guarantee
+that model work has completed. Quiet hours can move the effective review time.
+A paused observation has `enabled=false`; completing a `routine_findings` item
+does not pause its observation. Failed/started tool receipts remain failed or
+uncertain; an assistant sentence does not replace persistence evidence.
+
+The observation control tools can schedule or pause an existing grant. They
+cannot create, enable, change sources or grant preparation permissions. Revision
+CAS cancels publication by older evaluations. Source checks before the saved
+time cannot erase that pending review; enqueue consumes it exactly once.
+The ordinary task/receipt path is shared by Web, Mobile and paired Desktop.
+After lost acknowledgement, read the existing observation rather than repeat a
+write. A receipt records the completed mutation, not perpetual current state.
+No new table, migration, plugin scheduler or parallel client implementation.
+
 ## Acceptance
 
 Exercise a conversation longer than ten turns, source correction and revocation,

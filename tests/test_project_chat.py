@@ -55,7 +55,7 @@ def test_direct_question_keeps_scope_on_followup_reopen_and_project_conversation
     assert first['project_context']['id']==p['id'] and first['attachments']==[]
     assert any(row['kind']=='conversation' and row['resource_id']==first['conversation_id'] for row in client.get(root).json()['links'])
     task=raw(first['id']);names={row['name'] for row in tools.catalogue(task)}
-    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_conversation_read'}
+    assert names=={'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control','lumen_conversation_read'}
     listing=tools.invoke(task,'lumen_project_read',dict(project_id=p['id']),uuid4())
     assert listing['sources'][0]['id']==note['id'] and 'body' not in str(listing)
     source=listing['sources'][0]
@@ -230,7 +230,7 @@ def test_worker_native_tools_keep_project_boundary_and_no_global_retrieval(isola
         assert 'Only this project' in context
         native = task['_native']
         names = {row['name'] for row in rpc(native,'tools/list').json()['result']['tools']}
-        assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_conversation_read'}
+        assert names == {'lumen_project_read','lumen_project_source_read','lumen_project_source_describe','lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control','lumen_conversation_read'}
         for name,args in [('lumen_project_read',dict(project_id=p['id'])),('lumen_project_source_read',dict(id=note['id'],kind='note',revision=1))]:
             result=rpc(native,'tools/call',dict(name=name,arguments=args),identity=name).json()['result']
             assert not result.get('isError'),result

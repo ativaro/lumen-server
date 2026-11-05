@@ -3,11 +3,11 @@
 import json
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -20,6 +20,16 @@ from . import project_watch_external as external
 
 router = APIRouter()
 MAX_EVALUATION_ATTEMPTS = 3
+
+
+def future_review(value):
+    now = datetime.now(timezone.utc)
+    if value.tzinfo is None or not now + timedelta(minutes=1) <= value <= now + timedelta(days=366):
+        raise ValueError('Next review needs an explicit timezone and must be between one minute and one year ahead.')
+    return value
+
+
+ReviewTime = Annotated[datetime, AfterValidator(future_review)]
 
 
 class Preparation(BaseModel):
@@ -82,7 +92,7 @@ def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)
         require(user, 'tasks')
     with connection(user['id']) as db:
         rows = db.execute('''SELECT id,name,prompt,enabled,revision,source_ids,timezone,
-            interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation
+            interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation,next_review_at,next_run
             FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET %s''', (user['id'],offset)).fetchall()
         return {'items':rows[:50], 'next_offset':offset+50 if len(rows)>50 else None}
 
@@ -112,16 +122,21 @@ def personal_sources(db, body, user):
     return selected_sources(db, None, body, user)
 
 
-def source_device_access(db, body, user):
+def source_device_access(db, body, user, *, lock=False):
     if body.enabled and user and user.get('device_id'):
         from .devices import require
+        def check(area):
+            require(user, area)
+            if lock:
+                fence = 'lumen_lock_mobile' if user.get('device_kind') == 'mobile' else 'lumen_lock_desktop_device'
+                db.execute('SELECT ' + fence + '(%s,%s)', (user['device_id'], area))
         for source in body.source_ids:
             if isinstance(source, UUID):
                 kind = db.execute('SELECT kind FROM documents WHERE id=%s', (source,)).fetchone()
                 project_task = None if kind else db.execute("SELECT 1 FROM project_items WHERE id=%s AND kind='manual'",(source,)).fetchone()
-                require(user, ('notes' if user.get('device_kind')=='mobile' else 'memory') if kind else 'projects' if project_task else 'drive')
+                check(('notes' if user.get('device_kind')=='mobile' else 'memory') if kind else 'projects' if project_task else 'drive')
             else:
-                require(user, 'services' if isinstance(source, external.MCPSource) else 'inbox')
+                check('services' if isinstance(source, external.MCPSource) else 'inbox')
 
 
 def personal_preview(identity, body, user, *, transaction=None):
@@ -193,6 +208,78 @@ def owned(db, project_id, lock=False):
         "SELECT * FROM routines WHERE project_id=%s AND watch_project AND user_id=lumen_uid()" + (" FOR UPDATE" if lock else ""),
         (project_id,),
     ).fetchone()
+
+
+def control_access(db, user, *, identity=None, project_id=None, sources=False, lock=False):
+    row = db.execute('''SELECT * FROM routines WHERE user_id=%s AND watch_project
+        AND ((%s::uuid IS NULL AND id=%s AND project_id IS NULL) OR project_id=%s)'''
+        + (' FOR UPDATE' if lock else ''), (user['id'], project_id, identity, project_id)).fetchone()
+    if not row:
+        raise HTTPException(404, 'Beobachtung nicht gefunden.')
+    if project_id is not None:
+        collection(db, project_id, write=True)
+    if sources:
+        body = Observation(**{key:row[key] for key in ('revision','source_ids','preparation','prompt')}, enabled=True)
+        source_device_access(db, body, user, lock=lock)
+        preparation_access(user, body)
+        try:
+            capture(db, project_id, external.local_ids(row['source_ids']), content=False, goal=row['prompt'])
+            for selected in external.selections(row['source_ids']):
+                if isinstance(selected, external.InboxTask):
+                    external.capture(db, user, selected, content=False)
+                elif isinstance(selected, external.MCPSource):
+                    from .project_watch_mcp import authorize
+                    authorize(db, user, project_id, selected.connection_id, lock=lock)
+                else:
+                    external.authorize(db, user, selected)
+        except RuntimeError as error:
+            raise HTTPException(409, str(error)) from None
+    return row
+
+
+def control(task, user, revision, action, next_review_at=None, *, identity=None, project_id=None):
+    """Change timing or pause an existing grant; never create, enable or widen it."""
+    from .routines import quiet_until
+    from .service_tasks import guard
+    from .desktop_app_tasks import lock as lock_task
+    from psycopg.errors import InsufficientPrivilege
+    if (action == 'schedule') != (next_review_at is not None):
+        raise HTTPException(422, 'Eine Wiedervorlage benötigt einen Zeitpunkt; Pausieren keinen.')
+    try:
+        with connection(user['id']) as db:
+            if user.get('device_id'):
+                fence = 'lumen_lock_mobile' if user.get('device_kind') == 'mobile' else 'lumen_lock_desktop_device'
+                for area in (('tasks', 'projects') if project_id else ('tasks',)):
+                    db.execute('SELECT ' + fence + '(%s,%s)', (user['device_id'], area))
+            lock_task(db, task['id'])
+            current = guard(db, task['id'], user, task['generation'], ('running',))
+            if current['tool_device_id'] != user.get('device_id'):
+                raise HTTPException(403, 'Die Gerätefreigabe des Auftrags wurde geändert.')
+            row = control_access(db, user, identity=identity, project_id=project_id, lock=True)
+            if row['revision'] != revision:
+                raise HTTPException(409, 'Die Beobachtung wurde inzwischen geändert. Bitte neu lesen.')
+            if action == 'schedule':
+                if not row['enabled']:
+                    raise HTTPException(409, 'Die Beobachtung ist pausiert. Eine Wiedervorlage aktiviert sie nicht.')
+                lock_sources(db, {'context_ids':[]}, row)
+                control_access(db, user, identity=identity, project_id=project_id, sources=True, lock=True)
+            saved = db.execute('''UPDATE routines SET enabled=%s,next_review_at=%s,
+                next_run=CASE WHEN %s::timestamptz IS NULL THEN next_run ELSE LEAST(next_run,%s) END,
+                revision=revision+1 WHERE id=%s RETURNING *''',
+                (action == 'schedule', next_review_at, next_review_at, next_review_at, row['id'])).fetchone()
+            return dict(id=saved['id'], revision=saved['revision'], state='active' if saved['enabled'] else 'paused',
+                        next_review_at=saved['next_review_at'], timezone=saved['timezone'],
+                        effective_review_at=(quiet_until(saved, next_review_at) or next_review_at) if next_review_at else None,
+                        receipt=True, url=f'/?app=projects&project={project_id}' if project_id else f'/?app=home&observation={saved["id"]}')
+    except InsufficientPrivilege:
+        raise HTTPException(403, 'Die Gerätefreigabe für diese Beobachtung wurde entzogen.') from None
+
+
+def check_control_receipt(db, receipt, user):
+    if receipt['name'] not in ('lumen_observation_control', 'lumen_project_watch_control') or receipt['state'] != 'completed':
+        return
+    args = receipt['arguments']
+    control_access(db, user, identity=args.get('id'), project_id=args.get('project_id'), sources=args['action'] == 'schedule')
 
 
 def capture(db, project_id, source_ids, *, content=True, previous=None, expected=None, refresh=True, goal=None):
@@ -607,16 +694,7 @@ class Evaluation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     summary: str = Field(max_length=16000)
     findings: list[Suggestion] = Field(max_length=5)
-    next_review_at: datetime | None = None
-
-    @field_validator('next_review_at')
-    @classmethod
-    def future_review(cls, value):
-        if value is not None:
-            now = datetime.now(timezone.utc)
-            if value.tzinfo is None or not now + timedelta(minutes=1) <= value <= now + timedelta(days=366):
-                raise ValueError('Next review needs an explicit timezone and must be between one minute and one year ahead.')
-        return value
+    next_review_at: ReviewTime | None = None
 
 
 def instruction(*, preparing=False):
@@ -692,7 +770,7 @@ def record(db, task, evaluation):
     validate(db, task, refresh=True)
     from .routines import next_time, quiet_until
     now = datetime.now(timezone.utc)
-    current = db.execute('UPDATE routines SET next_review_at=%s WHERE id=%s RETURNING *',
+    current = db.execute('UPDATE routines SET next_review_at=COALESCE(next_review_at,%s) WHERE id=%s RETURNING *',
                          (evaluation.next_review_at, task['routine_id'])).fetchone()
     next_run = next_time(current, now)
     db.execute('UPDATE routines SET next_run=%s WHERE id=%s',

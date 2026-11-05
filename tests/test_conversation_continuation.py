@@ -36,7 +36,7 @@ def test_terminal_parent_keeps_history_scope_idempotency_and_single_child(isolat
         assert {r['name'] for r in assistant_tools.catalogue(raw)}=={
             'lumen_project_read','lumen_project_source_read','lumen_project_source_describe',
             'lumen_project_tasks','lumen_project_task_read','lumen_wait','lumen_conversation_read',
-            'lumen_project_watch_read','lumen_project_watch_propose',
+            'lumen_project_watch_read','lumen_project_watch_propose','lumen_project_watch_control',
         }
     history=client.get('/api/tasks/'+child['id']+'/history').json()
     assert history[0]['state']==terminal and history[0]['result']==partial

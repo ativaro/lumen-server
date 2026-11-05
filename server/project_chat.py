@@ -6,7 +6,7 @@ from psycopg.types.json import Jsonb
 from .db import connection
 
 READ_TOOL = 'lumen_project_source_read'
-ALLOWED_TOOLS = {'lumen_conversation_read', 'lumen_project_read', READ_TOOL, 'lumen_project_source_describe', 'lumen_project_tasks', 'lumen_project_task_read', 'lumen_wait', 'lumen_project_watch_read', 'lumen_project_watch_propose'}
+ALLOWED_TOOLS = {'lumen_conversation_read', 'lumen_project_read', READ_TOOL, 'lumen_project_source_describe', 'lumen_project_tasks', 'lumen_project_task_read', 'lumen_wait', 'lumen_project_watch_read', 'lumen_project_watch_propose', 'lumen_project_watch_control'}
 
 
 def lookup(db, identity):
