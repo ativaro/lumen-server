@@ -159,8 +159,37 @@ def test_mail_calendar_followups_keep_one_task_and_clear_cancelled_finding(isola
     execute(due(routine)[0]['id'])
     with connection(user['id']) as db:
         assert db.execute("SELECT count(*) n FROM events WHERE project_id=%s AND kind='project.suggestion-task'",(project,)).fetchone()['n']==1
+    count = len(due(routine))
+    assert len(due(routine)) == count  # Redelivery of the unchanged mailbox is not new work.
+    with connection() as db:
+        db.execute("UPDATE routines SET next_review_at=now()-interval '1 second' WHERE id=%s", (routine['id'],))
+    execute(due(routine)[0]['id'])
+    current = client.get('/api/projects/'+project+'/suggestions').json()
+    assert len(current) == 1 and transfer(current[0]) == dict(id=first['id'], created=False)
     client.delete(url+'/events/'+event['id']+'?revision='+str(event['revision'])).raise_for_status()
     messages.append(dict(messages[0],uid=3,message_id='<cancelled@example.test>',body='Die Abstimmung wurde abgesagt.'))
     monkeypatch.setattr('server.worker.respond',lambda *args:json.dumps(dict(summary='Abgesagt, keine Vorbereitung nötig.',findings=[])))
     execute(due(routine)[0]['id'])
     assert client.get('/api/projects/'+project+'/suggestions').json()==[]
+
+
+def test_similar_mail_subjects_keep_distinct_source_bound_findings(isolated_database, monkeypatch, tmp_path):
+    client, user, account, project, messages, calls, routine = fixture(monkeypatch, tmp_path)
+    messages.append(dict(messages[0], uid=2, message_id='<independent@example.test>', body='Ein anderer Vertrag: Frist am 30. November.'))
+    def answer(task, context, check, progress):
+        check()
+        sources = [s for s in json.loads(context)['sources'] if s['kind']=='inbox']
+        assert len(sources)==2 and len({s['title'] for s in sources})==1
+        return json.dumps(dict(summary='Zwei unabhängige Fristen.', findings=[dict(
+            key=s['anchor_id']+':'+s['id'], title='Frist prüfen', detail='Eigenständiger Vertrag.', next_step='Vertrag prüfen.',
+            evidence=[dict(kind='inbox', id=s['id'], revision=s['revision'], quote=json.loads(s['body'])['body'])]) for s in sources]))
+    monkeypatch.setattr('server.worker.respond', answer)
+    execute(due(routine)[0]['id'])
+    findings = client.get('/api/projects/'+project+'/suggestions').json()
+    assert len(findings)==2 and len({row['key'] for row in findings})==2
+    assert len({row['evidence'][0]['id'] for row in findings})==2
+    messages.reverse()
+    jobs = due(routine)
+    if len(jobs)>1:execute(jobs[0]['id'])
+    refreshed = client.get('/api/projects/'+project+'/suggestions').json()
+    assert {row['key'] for row in refreshed} == {row['key'] for row in findings}
