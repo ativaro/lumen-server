@@ -182,6 +182,9 @@ def test_review_reports_quiet_hours_and_cancels_old_evaluation(isolated_database
     execute(old['id'])
     current = client.get('/api/projects/'+project+'/watch').json()['routine']
     assert current['next_review_at'] == requested.isoformat() and current['revision'] == result['revision']
+    assert current['effective_review_at'] == result['effective_review_at']
+    listed = next(row for row in client.get('/api/observations').json()['items'] if row['id'] == saved['id'])
+    assert listed['effective_review_at'] == result['effective_review_at']
     assert client.get('/api/notifications/feed?view=proactive').json()['items'] == []
 
 

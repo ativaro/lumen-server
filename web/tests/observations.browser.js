@@ -5,10 +5,10 @@ async page=>{
  page.on('pageerror',error=>errors.push(error.message));
  const file={id:'11111111-1111-4111-8111-111111111111',kind:'file',title:'Lieferplan.txt',revision:1,mode:'reference',supported:true,reason:''};
  const task={id:'22222222-2222-4222-8222-222222222222',title:'Unterlagen liefern',done:false};
- let items=[];
+ let items=[],outsidePage=false;
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname,send=json=>route.fulfill({json});
-  if(path==='/api/observations')return send({items,next_offset:null});
+  if(path==='/api/observations')return send({items:outsidePage?[]:items,next_offset:null});
   if(path.startsWith('/api/observations/')){
    if(path.includes('/proposals/'))return send({id:'33333333-3333-4333-8333-333333333333',configuration:{title:'Vorgeschlagenes Thema',prompt:'Melde wichtige Änderungen.',revision:0,enabled:true,source_ids:[file.id],timezone:'Europe/Zurich',interval_minutes:30,quiet_start:22,quiet_end:7},sources:[file],active:false});
    const id=path.split('/').at(-1);
@@ -43,7 +43,15 @@ async page=>{
  assert(writes.length===1&&writes[0].enabled&&writes[0].source_ids.length===2,'New personal goal uses real selected sources');
  assert(writes[0].preparation.note_collection==='Vorbereitung','Selected preparation grant persisted');
  assert(!('project_id' in writes[0]),'No synthetic project');
- await page.getByRole('button',{name:'Anpassen',exact:true}).click();
+ items[0].next_review_at='2026-11-06T22:00:00+00:00';items[0].effective_review_at='2026-11-07T06:00:00+00:00';
+ outsidePage=true;
+ await page.goto(origin+'/tests/project-watch.html?personal=1&observation='+items[0].id);
+ await page.getByText('Prüfung nach der Ruhezeit',{exact:false}).waitFor();
+ assert(await page.locator('time').getAttribute('datetime')===items[0].effective_review_at,'Display actual review after quiet hours');
+ assert(await page.getByRole('heading',{name:'Dein Thema',exact:true}).evaluate(e=>e===document.activeElement),'Editor receives focus for deep link');
+ assert(await page.getByRole('textbox',{name:'Worauf soll Lumen achten?',exact:true}).inputValue()===items[0].prompt,'Direct link opens a theme outside the first page');
+ outsidePage=false;
+
  await page.getByRole('button',{name:'Pausieren',exact:true}).click();
  await page.getByText('Pausiert · 2 Quellen',{exact:true}).waitFor();
  assert(writes.length===2&&!writes[1].enabled,'Pause preserves sources');
@@ -64,5 +72,5 @@ async page=>{
   await page.setViewportSize({width,height:1000});await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No overflow '+width+theme);
  }
- assert(errors.length===0,errors.join(','));return {passed:true,selectedSources:true,review:true,created:true,paused:true,noSyntheticProject:true,widths:3,themes:4};
+ assert(errors.length===0,errors.join(','));return {passed:true,selectedSources:true,review:true,created:true,paused:true,noSyntheticProject:true,widths:3,themes:4,scheduledReview:true,paginatedDeepLink:true};
 }

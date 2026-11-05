@@ -85,6 +85,12 @@ def source_options(project_id: UUID, kind: Literal['accounts','folders','calenda
         return inbox.folders(account_id,reader)
 
 
+def public(row):
+    from .routines import public as routine_public, quiet_until
+    review = row.get('next_review_at') if row['enabled'] else None
+    return {**routine_public(row), 'effective_review_at': (quiet_until(row, review) or review) if review else None}
+
+
 @router.get('/api/observations')
 def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)):
     if user.get('device_id'):
@@ -94,7 +100,7 @@ def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)
         rows = db.execute('''SELECT id,name,prompt,enabled,revision,source_ids,timezone,
             interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation,next_review_at,next_run
             FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET %s''', (user['id'],offset)).fetchall()
-        return {'items':rows[:50], 'next_offset':offset+50 if len(rows)>50 else None}
+        return {'items':[public(row) for row in rows[:50]], 'next_offset':offset+50 if len(rows)>50 else None}
 
 
 @router.get('/api/observations/{identity}')
@@ -113,7 +119,7 @@ def personal_observation(identity: UUID, user=Depends(current_user)):
         sources = db.execute('''SELECT id,title,'note' AS kind,revision FROM documents WHERE id=ANY(%s::uuid[]) AND NOT deleted AND ai_allowed
             UNION ALL SELECT a.id,f.name AS title,'file' AS kind,f.version AS revision FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner
             WHERE a.id=ANY(%s::uuid[]) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user' ''', (ids,ids)).fetchall()
-        return {**{k:v for k,v in row.items() if k not in ('data_owner','owner_user_id','owner_project_id')}, 'sources':sources}
+        return {**public(row), 'sources':sources}
 
 
 def personal_sources(db, body, user):
@@ -201,7 +207,7 @@ def configure_personal(identity: UUID, body: PersonalObservation, user=Depends(c
             preparation=%s,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *''',
             (body.title.strip(),body.prompt.strip(),body.enabled,Jsonb(source_ids),body.timezone,body.interval_minutes,
              body.quiet_start,body.quiet_end,Jsonb(body.preparation.model_dump()),identity)).fetchone()
-        return {k:v for k,v in row.items() if k not in ('data_owner','owner_user_id','owner_project_id')}
+        return public(row)
 
 def owned(db, project_id, lock=False):
     return db.execute(
@@ -414,7 +420,7 @@ def configuration(project_id: UUID, user=Depends(current_user)):
             else None
         )
         project = db.execute('SELECT goal,revision FROM project_items WHERE id=%s AND project_id=%s', (project_id, project_id)).fetchone()
-        return dict(routine={k: v for k, v in row.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")} if row else None,
+        return dict(routine=public(row) if row else None,
                     latest=latest, goal=project['goal'] if project else '', project_revision=project['revision'] if project else 0)
 
 
@@ -531,7 +537,7 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
                 row["id"],
             ),
         ).fetchone()
-        return {k: v for k, v in saved.items() if k not in ("data_owner", "owner_user_id", "owner_project_id")}
+        return public(saved)
 
 
 def source_event(db, routine):

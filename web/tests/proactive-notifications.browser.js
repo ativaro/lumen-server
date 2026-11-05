@@ -62,6 +62,7 @@ async page => {
   await page.locator('.settings-mobile-navigation').click();
   await main.getByRole('button',{name:'Allgemein',exact:true}).click();
   const title=main.getByRole('heading',{name:'Allgemein',exact:true});
+  await page.waitForFunction(()=>document.querySelector('.settings-heading h1')===document.activeElement);
   assert(await title.evaluate(e=>e===document.activeElement),'Selecting a setting moves focus to its heading');
   assert(!await page.locator('.settings-sidebar').isVisible(),'Selecting a setting closes mobile navigation');
   await page.locator('.settings-mobile-navigation').click();

@@ -3,11 +3,12 @@ import { api } from "./api";
 import { locale, tr } from "./i18n";
 import type {Overview} from './projects';
 import "./project-watch.css";
+import {WatchStatus,type WatchTiming} from "./watch-status";
 import {WatchPreparation,type Preparation} from "./watch-preparation";
 import {WatchExternalSources,type ExternalSource} from "./project-watch-sources";
 
 type Source = { id: string; title: string; ai_allowed?: boolean; kind?: "note" | "project_task" | "file" };
-type Routine = { id: string; revision: number; enabled: boolean; source_ids: (string|ExternalSource)[];
+type Routine = WatchTiming & { id: string; revision: number; enabled: boolean; source_ids: (string|ExternalSource)[];
   preparation?:Preparation; prompt: string; interval_minutes:number; timezone: string; quiet_start: number; quiet_end: number; project_error: string };
 type WatchState = { routine: Routine | null; latest: { state: string; error: string | null } | null };
 type Suggestion = { routine_id: string; key: string; title: string; detail: string; next_step: string;
@@ -114,6 +115,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
     {error && <p className="error" role="alert">{error} <button disabled={busy} onClick={() => {
       if (!dirty || confirm(tr("Ungespeicherte Änderungen verwerfen?"))) setReload(v => v + 1);
     }}>{tr("Neu laden")}</button></p>}
+    {state?.routine&&<WatchStatus value={state.routine} compact/>}
     {state?.routine?.project_error && <p role="alert" className="error">{tr(state.routine.project_error)}</p>}
     {state?.latest?.error && <p role="status">{tr(state.latest.error)}</p>}
     {!goal.trim() && <p>{tr("Speichere zuerst ein Projektziel.")}</p>}
@@ -204,7 +206,7 @@ export function ProjectSuggestions({ projectId, openNote, openProjectTask, openF
     {!shown.length && <p role="status">{tr(loaded ? "Gerade liegt kein aktueller Vorschlag vor." : "Wird geladen …")}</p>}
     <div className="watch-cards">{shown.map(item => <article key={item.key} className="watch-card">
       <h3>{item.title}</h3><strong>{tr("Warum jetzt?")}</strong><p>{item.detail}</p>
-      <strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p>
+      {item.next_step&&<><strong>{tr("Nächster Schritt")}</strong><p>{item.next_step}</p></>}
       <details><summary>{tr("Quellenbelege")}</summary>{item.evidence.map((source, i) => <blockquote key={i}>
         <p>{source.quote}</p>{source.kind==="mcp"?<a href={"?app=settings&section=connections&connection="+source.connection_id}>{tr("Dienstverbindung ansehen")}</a>:<button className="text-button" onClick={() => source.kind === "inbox" || source.kind === "calendar" || source.kind === "inbox_task" ? openExternal?.(source.kind,source.id) : source.kind === "project_task" ? openProjectTask(source.id) : source.kind === 'file' ? openFile(source.id) : openNote(source.id)}>{tr(source.kind === "inbox" ? "Nachricht öffnen" : source.kind === "calendar" ? "Kalender öffnen" : ["project_task","inbox_task"].includes(source.kind||"") ? "Aufgabe öffnen" : source.kind === 'file' ? 'Datei öffnen' : "Notiz öffnen")}{!["inbox","calendar","inbox_task"].includes(source.kind||"")&&<> · {tr("Fassung")} {source.revision}</>}</button>}
       </blockquote>)}</details>

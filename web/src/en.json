@@ -5573,5 +5573,12 @@
   "Anbieter wählen": "Choose a provider",
   "Nicht verbunden": "Not connected",
   "Verbinde deinen Anbieter, um dieses Modell zu verwenden.": "Connect your provider to use this model.",
-  "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.": "Anonymous OpenCode access is currently disabled. Set up your own AI connection with a key or an approved provider address."
+  "Der anonyme OpenCode-Zugang ist derzeit deaktiviert. Bitte eine eigene KI-Anbindung mit Schlüssel oder freigegebener Anbieteradresse einrichten.": "Anonymous OpenCode access is currently disabled. Set up your own AI connection with a key or an approved provider address.",
+  "Lumen bleibt dran": "Lumen is following up",
+  "Keine automatische Prüfung geplant.": "No automatic review is scheduled.",
+  "Nächste Prüfung": "Next review",
+  "Lumen prüft relevante Änderungen. Noch kein fester Folgetermin.": "Lumen checks relevant changes. No fixed follow-up is scheduled yet.",
+  "Keine Ruhezeit": "No quiet hours",
+  "Ruhezeit": "Quiet hours",
+  "Prüfung nach der Ruhezeit": "Review after quiet hours"
 }
