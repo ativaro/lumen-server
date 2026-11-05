@@ -51,6 +51,25 @@ def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, m
     stale = client.get('/api/notifications/'+str(rows[0]['id'])).json()
     assert stale['source_current'] is False and text not in stale['body']
 
+    def finish(row, context, check, progress):
+        check()
+        selected_source, = json.loads(context)['sources']
+        assert selected_source['id'] == task['id']
+        assert selected_source['revision'] == task['revision'] + 1
+        assert json.loads(selected_source['body'])['done'] is True
+        return json.dumps({'summary':'Zusagen erledigt.', 'findings':[]})
+    monkeypatch.setattr('server.worker.respond', finish)
+    followup = due(response.json())[0]
+    assert followup['id'] != run['id']
+    execute(followup['id'])
+    assert client.get('/api/tasks/'+str(followup['id'])).json()['state'] == 'completed'
+    assert client.get('/api/notifications/feed?view=proactive').json()['items'] == []
+    closed = client.get('/api/notifications/'+str(rows[0]['id'])).json()
+    assert closed['resolved'] and not closed['push_pending']
+    assert [t['id'] for t in due(response.json())] == [followup['id'], run['id']]
+    with connection(user['id']) as db:
+        assert db.execute('SELECT count(*) AS n FROM inbox_tasks').fetchone()['n'] == 1
+
 
 def test_personal_model_proposal_is_reviewed_without_creating_a_goal(isolated_database, monkeypatch, tmp_path):
     monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
