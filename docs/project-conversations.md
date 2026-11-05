@@ -70,3 +70,18 @@ neuen API-/Worker-Binaries verfügbar sein. Ein Rückweg darf gespeicherte Bindu
 nicht durch Löschen der Tabelle oder Weiterbetrieb alter unbeschränkter Worker
 zu allgemeinen Chats machen. Der Integrationsoperator plant Sicherung und
 Rücknahme des abgestimmten gesamten Standes; keine automatische Abwärtsmigration.
+
+## Neue Dateien im Gespräch
+
+Beim Öffnen eines abgeschlossenen Projektgesprächs vergleicht der Server die aktuell sichtbaren
+Dateiversionen mit dem Anfangsstand des Gesprächs. Direkte Zuordnungen und Dateien in verknüpften
+Drive-Unterordnern zählen. Das Angebot lädt ausschließlich Metadaten. „Später“ klappt den Hinweis
+zusammen, „Überspringen“ gilt für diese Version. „Jetzt einbeziehen“ sendet einen regulären
+Folgebeitrag mit den angezeigten Quellenverweisen (bis zu 20 pro Beitrag). Ein eigener Entwurf
+kann dabei als Frage gesendet werden. Ein angenommener Verweis ist noch kein Lesebeleg.
+
+In offenen Projektgesprächen kann das Modell bei einer ausdrücklich passenden Nutzerfrage eine
+neue Datei mit dem normalen Lesewerkzeug öffnen. Dafür muss es den zugehörigen Wortlaut aus
+der aktuellen Frage angeben. Bei einer festen Quellenauswahl erweitert nur die bestätigte
+Auswahl im Client den Umfang. Ein Projektinventar oder eine reine Metadatenantwort zählt
+nicht als Inhaltslektüre. Der Verlauf bleibt an die bestehenden Rechte und Revisionsprüfungen gebunden.

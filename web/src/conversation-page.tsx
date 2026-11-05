@@ -11,14 +11,18 @@ import { TaskChanges } from "./proposals";
 import { SaveToFiles } from "./save-to-files";
 import "./conversations.css";
 import { BrowserControl } from "./browser-control";
+import { ProjectFileUpdates } from "./project-file-updates";
 import { LearnSolution } from "./learn-solution";
 
 export function isConversation(task: Task) {
   return task.kind === "assistant" && !task.project_item_id && !task.routine_id && !task.watch_snapshot;
 }
 
-export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false }: {
+export function ConversationPage({ selected, select, diagnose, writable, canCreate = writable, refresh, savedTool, children, projectOnly=false, fileUpdatesVisible=true, draft='', fileAnswer }: {
   projectOnly?: boolean;
+  fileUpdatesVisible?:boolean;
+  draft?:string;
+  fileAnswer?:(task:Task,sent:string)=>void;
   selected: Task | null;
   select: (task: Task | null) => void;
   diagnose: (task: Task) => void;
@@ -140,6 +144,7 @@ export function ConversationPage({ selected, select, diagnose, writable, canCrea
         </div>
         {newerBelow && <button className="conversation-latest" onClick={goToLatest} aria-label={tr("Zur neuesten Nachricht")}><ArrowDown size={16}/>{tr("Zur neuesten Nachricht")}</button>}
         </div>
+        {fileUpdatesVisible && writable && !active && selected?.project_context && <ProjectFileUpdates key={selected.id} task={selected} select={fileAnswer??select} draft={draft} embedded={projectOnly}/>}
         {writable && <div className="conversation-composer">{typeof children === "function" ? children({ active, stopping, stop }) : children}</div>}
         {!writable && <p className="muted">{tr("Du hast hier Leserechte.")}</p>}
       </section>

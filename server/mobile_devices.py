@@ -254,6 +254,9 @@ def authorize(request, user):
     if method == 'POST' and path == '/api/translate':
         area(user, 'tasks')
         required = 'translate'
+    if path=='/api/project-collections/{identity}/conversations/{turn_id}/file-updates':
+        area(user,'tasks')
+        required='projects'
     if path.startswith('/api/project-collections/{project_id}/tasks'):
         required='projects'
     if not required:

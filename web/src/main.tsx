@@ -587,6 +587,7 @@ function App() {
             updates.request();
             if (event.payload?.id === selectedRef.current?.id) selectionUpdates.request();
           }
+          if (event.kind === "project.changed" || /^(file|folder)\./.test(event.kind) || event.kind === "drive.share_changed") window.dispatchEvent(new Event("lumen-project-files"));
           if (event.kind === "photos.changed") refreshPhotos(false);
           else if (event.kind.startsWith("file.") || event.kind.startsWith("folder.") || event.kind === "photos.settings" || event.kind === "drive.share_changed") refreshPhotos();
         } catch { /* A malformed event must not interrupt the existing status polling. */ }
@@ -598,6 +599,7 @@ function App() {
         setPhotoReadyUser(profile.user.id);
       };
       events.onopen = () => {
+        window.dispatchEvent(new Event('lumen-project-files'));
         updates.request(); selectionUpdates.request(); statusUpdates.request();
         if (photoReady.current === profile.user.id) refreshPhotos();
         else initialPhotos();
@@ -905,6 +907,9 @@ function App() {
               key={profile.user.id}
 
               selected={selected}
+              fileUpdatesVisible={page === 'conversations'}
+              draft={prompt}
+              fileAnswer={(next,sent)=>{setSelected(next);setPrompt(current=>current.trim()===sent?'':current);}}
               select={task => task?.id === selected?.id ? setSelected(current => current?.id === task?.id ? task : current) : openConversation(task)}
               diagnose={(task) => { go("tasks"); setSelected(task); }}
               writable={selected ? selected.can_write === true : canCreate}

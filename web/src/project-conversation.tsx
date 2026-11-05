@@ -33,7 +33,7 @@ export function ProjectConversation({task,changed,close,dirty}:{task:Task;change
   return <section className="lpj-chat" aria-label={tr('Projektgespräch')}>
     <button className="lpc-back" disabled={busy} onClick={()=>{if(!prompt.trim()||confirm(tr('Ungespeicherte Änderungen verwerfen?')))close();}}><ArrowLeft size={17}/>{tr('Zurück zum Projektjournal')}</button>
     <p className="muted">{tr(task.project_context?.purpose==='analysis'?'Analyse':task.project_context?.purpose==='research'?'Recherche':'Projektgespräch')}: {task.project_context?.title}</p>
-    <ConversationPage selected={task} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
+    <ConversationPage selected={task} draft={prompt} fileAnswer={(next,sent)=>{changed(next);setPrompt(current=>current.trim()===sent?'':current);}} select={next=>{if(next)changed(next);}} diagnose={()=>{}} writable={task.can_write===true} canCreate={false} refresh={async()=>{}} savedTool={()=>{}} projectOnly>
       {({stopping,stop}) =>
       <form className="lpj-composer" onSubmit={e=>{e.preventDefault();void send();}}>
         <label className="sr-only" htmlFor="project-followup">{tr('Frage zum Projekt')}</label>

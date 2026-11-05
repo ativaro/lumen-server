@@ -684,6 +684,59 @@ def question_source_belongs(db,project_id,ref,*,historical=False):
     return False
 
 
+class FileChoiceRef(BaseModel):
+    id: UUID
+    revision: int = Field(ge=1)
+
+
+class FileChoice(BaseModel):
+    action: Literal['later','skip']
+    files: list[FileChoiceRef] = Field(min_length=1, max_length=5000)
+
+
+def chat_file_offers(db, identity, turn_id, user, decision=None):
+    from . import project_app_access, project_chat
+    from .project_chat_updates import files_since_start, pending, decide
+    from .jobs import get_task
+    from .content import access
+    task = get_task(turn_id,user,transaction=db)
+    scope = project_chat.lookup(db,turn_id)
+    if not scope or scope['project_id']!=identity or task['actor_id']!=user['id']:
+        raise HTTPException(404,'Projektgespräch nicht gefunden.')
+    project_chat.current(db,scope)
+    if decision:
+        access(user,task['data_owner'],True,transaction=db)
+        project_chat.lock(db,scope)
+        locked = db.execute('SELECT state FROM tasks WHERE id=%s FOR UPDATE',(turn_id,)).fetchone()
+        if locked['state'] not in ('completed','cancelled','failed','interrupted'):
+            raise HTTPException(409,'Bitte den laufenden Gesprächsbeitrag abwarten.')
+        if db.execute('SELECT 1 FROM tasks WHERE parent_id=%s',(turn_id,)).fetchone():
+            raise HTTPException(409,'Bitte den letzten Gesprächsbeitrag öffnen.')
+    with project_app_access.request(db,user) as actor:
+        files = pending(files_since_start(db,task,identity,actor))
+        if decision:
+            wanted = {(str(ref.id),ref.revision) for ref in decision.files}
+            selected = [f for f in files if (f['id'],f['revision']) in wanted]
+            if len(selected)!=len(wanted):
+                raise HTTPException(409,'Die angebotenen Dateien haben sich geändert. Bitte erneut prüfen.')
+            decide(db,task,actor,selected,decision.action)
+            files = [f for f in files if (f['id'],f['revision']) not in wanted] if decision.action=='skip' else [
+                dict(f,choice='later') if (f['id'],f['revision']) in wanted else f for f in files]
+    return {'files':[dict(id=f['id'],revision=f['revision'],title=f['title'],deferred=f['choice']=='later') for f in files]}
+
+
+@router.get('/{identity}/conversations/{turn_id}/file-updates')
+def chat_files(identity: UUID, turn_id: UUID, user=Depends(current_user)):
+    with connection(user['id']) as db:
+        return chat_file_offers(db,identity,turn_id,user)
+
+
+@router.post('/{identity}/conversations/{turn_id}/file-updates')
+def chat_files_choice(identity: UUID, turn_id: UUID, body: FileChoice, user=Depends(current_user)):
+    with connection(user['id']) as db:
+        return chat_file_offers(db,identity,turn_id,user,body)
+
+
 @router.post("/{identity}/questions")
 def ask_question(identity: UUID, body: Question, user=Depends(current_user)):
     from .context import ContextRef

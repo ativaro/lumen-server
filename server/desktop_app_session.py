@@ -310,6 +310,8 @@ def authorize(request, user):
     if app == "projects" and path.startswith("/api/project-collections/{project_id}/tasks"):
         return  # Project-task handlers lock this app, project and optional Code capabilities.
     if app == "projects" and (request.method, path) in {
+        ("GET", "/api/project-collections/{identity}/conversations/{turn_id}/file-updates"),
+        ("POST", "/api/project-collections/{identity}/conversations/{turn_id}/file-updates"),
         ("POST", "/api/project-collections/{identity}/questions"),
         ("POST", "/api/project-collections/{identity}/capture"),
         ("POST", "/api/tasks"),
