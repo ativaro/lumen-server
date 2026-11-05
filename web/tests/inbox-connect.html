@@ -23,6 +23,6 @@ window.fetch=async(input,init={})=>{
  if(path==='/api/inbox/oauth/flows/synthetic-flow')return Response.json({id:'synthetic-flow',state:connected?'complete':'ready',address:'synthetic@outlook.com',account_id:null,provider:'microsoft'});
  throw Error('Unhandled fixture API '+method+' '+path);
 };
-function Check(){const [rows,setRows]=useState([...accounts]);return React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement('section',{className:'inbox-app'},React.createElement(InboxAccounts,{accounts:rows,refresh:async()=>setRows([...accounts]),admin,canCreate:true,onDirty:()=>{}}))));}
+function Check(){const [rows,setRows]=useState([...accounts]);return React.createElement('div',{className:'shell panorama embedded-app','data-page':'inbox'},React.createElement('main',{className:'content'},React.createElement('section',{className:'inbox-app'},React.createElement(InboxAccounts,{accounts:rows,refresh:async()=>setRows([...accounts]),admin,canCreate:true,onDirty:()=>{},onContext:()=>{}}))));}
 createRoot(document.getElementById('root')).render(React.createElement(Check));
 </script></body></html>
