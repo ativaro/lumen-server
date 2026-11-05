@@ -704,13 +704,15 @@ def instruction(*, preparing=False):
         "can change the relevance of these sources, such as a deadline. Use an explicit timezone, at least one minute "
         "and at most one year ahead; otherwise null. Unchanged sources alone will not wake you. "
         "Each finding needs key, title, detail (why it matters now), "
-        "next_step (a concrete human action), evidence [{id,kind,revision,quote}], and optional due. "
+        "next_step (a concrete permitted next step or verified preparation/status, explicitly saying when no user action is needed), "
+        "evidence [{id,kind,revision,quote}], and optional due. "
         "Use exact verbatim quotes from supplied source bodies, their real kind, UUIDs and revisions. "
         "Only entries in sources are citable evidence; project rows provide planning context, not additional sources. "
         "Never relabel a project row as a note or project_task. "
         "key must start with the cited source's anchor_id (or id when absent) followed by a colon and a stable condition name; "
         "keep that key across rephrasing and new revisions. Include only actionable, currently relevant findings; "
-        "return findings:[] when nothing needs attention. Do not repeat completed work. "
+        "return findings:[] when nothing needs attention. Do not invent a human chore to fill next_step. "
+        "Only claim saved or completed preparation backed by a successful tool receipt. Do not repeat completed work. "
         "previous_feedback contains the user's explicit decisions. Respect done/dismissed and future snoozed_until; "
         "Its earlier titles and decisions describe historical work, not current source facts. "
         "Correlate the same matter across selected sources into one finding and preserve its existing key when still supported. "
@@ -770,6 +772,7 @@ def record(db, task, evaluation):
     validate(db, task, refresh=True)
     from .routines import next_time, quiet_until
     now = datetime.now(timezone.utc)
+    # Source updates cannot cancel a saved review; enqueue consumes it when due.
     current = db.execute('UPDATE routines SET next_review_at=COALESCE(next_review_at,%s) WHERE id=%s RETURNING *',
                          (evaluation.next_review_at, task['routine_id'])).fetchone()
     next_run = next_time(current, now)

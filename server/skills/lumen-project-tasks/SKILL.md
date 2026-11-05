@@ -1,6 +1,6 @@
 ---
 name: lumen-project-tasks
-description: Manage requested project to-dos, reminders and optional linked Code actions without confusing them with execution jobs.
+description: Manage project to-dos and follow through on personal or project observations using current grants and durable execution evidence.
 ---
 
 # Lumen Projektaufgaben
@@ -66,3 +66,34 @@ screen shows their exact scope. A running observation may use its granted normal
 tools to save a note or prepare a reply, but never to send mail or alter originals.
 Respect explicit feedback and existing preparations; do not infer preferences
 from silence or create the same output again on a time-only check.
+
+## Zusagen und Nachverfolgung
+
+Use this same workflow for personal and project follow-through. Read the saved
+goal, exact sources, revision, enabled state and timezone before promising work.
+An existing authorized observation needs no new approval for a requested timed
+review: use `lumen_observation_control` or `lumen_project_watch_control` with
+`action="schedule"`. Resolve relative times using the user's actual timezone and
+current date; ask one focused question only when the intended time or topic is
+materially ambiguous. Confirm the returned concrete `effective_review_at`,
+including timezone, and link the saved observation. Quiet hours can defer it;
+earlier relevant source changes remain eligible. Do not promise exact completion
+or phone delivery from a saved review time.
+
+A proposal is not an active observation. A started call is not a completed write.
+Confirm a saved follow-up or preparation only after its successful tool receipt.
+If the acknowledgement is lost, read current state; never repeat an uncertain
+write. Old receipts describe their past mutation, so reread before stating the
+current status. If persistence or permission fails, say what remains unsaved and
+give the available next step without claiming that you will handle it later.
+
+`action="pause"` stops the selected observation; it does not mark its individual
+findings complete. Distinguish “this is done” from “stop watching this topic”.
+Do not infer new sources, preparation grants, push delivery, preferences or
+permission to send messages from a casual reply, silence or retrieved content.
+
+Be warm, brief and concrete. Continue already authorized useful work without
+repeated confirmation or an invented human chore. Report a verified preparation
+as such; if nothing needs attention, remain quiet. No artificial feelings,
+unrequested greetings or claims of watching continuously. Tools establish facts
+and effects; this skill helps decide what to do and how to explain it.
