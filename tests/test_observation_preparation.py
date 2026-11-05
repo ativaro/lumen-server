@@ -337,7 +337,8 @@ def test_source_instruction_cannot_grant_mail_or_vault_tools(isolated_database, 
     assert client.get('/api/documents?collection=Vorbereitungen').json() == []
 
 
-def test_invalid_final_format_after_preparing_only_reads_receipts(isolated_database, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", ["provider", "invalid_decision", "invalid_evaluation"])
+def test_invalid_final_format_after_preparing_only_reads_receipts(isolated_database, monkeypatch, tmp_path, failure):
     from server.engine import StructuredResponseError
     client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
     phases = []
@@ -350,6 +351,10 @@ def test_invalid_final_format_after_preparing_only_reads_receipts(isolated_datab
                 title='Prüfliste', body='Bestand prüfen', collection='Vorbereitungen')))
         assert 'Bestand prüfen' in context
         if len(phases) == 2:
+            if failure == 'invalid_decision':
+                return '{"action":"answer","extra":true}'
+            if failure == 'invalid_evaluation':
+                return '{"action":"answer","evaluation":{"findings":"bad"}}'
             raise StructuredResponseError('Invalid provider response')
         assert '_service_schema' not in task
         return output(note)

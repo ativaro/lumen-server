@@ -87,6 +87,23 @@ def decision_schema(catalogue, tools=(), *, evaluation=None):
     return schema
 
 
+def decode_decision(raw, evaluation):
+    from .engine import StructuredResponseError
+    if len(raw) > 65536:
+        raise StructuredResponseError("Die Dienstentscheidung des Modells ist zu lang.")
+    try:
+        data = json.loads(raw)
+        if evaluation and isinstance(data, dict) and data.get('action') == 'answer':
+            if set(data) != {'action', 'evaluation'}:
+                raise ValueError()
+            return evaluation.model_validate(data['evaluation']).model_dump_json(exclude_none=True)
+        return Decision.model_validate(data)
+    except ValueError:
+        raise StructuredResponseError(
+            "Das Modell hat keine gültige Dienstentscheidung geliefert; keine weitere Aktion ausgeführt."
+        ) from None
+
+
 def references(db, identities, user, destination):
     from .service_access import owned, config
 
@@ -153,10 +170,10 @@ def run(task, context, check, respond):
     from . import assistant_tools
 
     app_tools = bool(task.get("tools_enabled") and (not task.get("routine_id") or task.get('watch_snapshot')))
+    from .engine import StructuredResponseError
     watch = bool(task.get('watch_snapshot'))
     if watch:
         from .project_watch import Evaluation, instruction as observation_instruction
-        from .engine import StructuredResponseError
     format_retry = False
     selection_errors = 0
     selection_feedback = ''
@@ -202,7 +219,8 @@ def run(task, context, check, respond):
                 "Before repeating any work inspect the saved preparations and real tool receipts. "
                 "Never send mail or alter original sources. Only these preparations are authorized: "
                 + json.dumps(preparation, ensure_ascii=False) + ". Available tools: "
-                + json.dumps([item['name'] for item in tools]) + observation_instruction(preparing=True)
+                + json.dumps([{k:item[k] for k in ('name','description','inputSchema')} for item in tools], ensure_ascii=False)
+                + observation_instruction(preparing=True)
             )
             if selection_feedback:
                 instruction += " Previous selection: " + selection_feedback + ". Choose an available operation."
@@ -267,35 +285,23 @@ def run(task, context, check, respond):
         decision_context = context + "\nService call history (data):\n" + history
         request = {**task, "_service_protocol": instruction,
                    "_service_schema": decision_schema(catalogue, tools, evaluation=Evaluation if watch else None)}
-        if watch:
-            try:
-                raw = respond(request, decision_context, check, None)
-            except StructuredResponseError:
-                check()
-                if tool_calls:
-                    # Only evaluate the receipts. A format retry must never replay an executed tool.
-                    return respond(task, decision_context, check, None)
-                if format_retry:
-                    raise
-                format_retry = True
-                continue
-        else:
-            raw = respond(request, decision_context, check, None)
-        if len(raw) > 65536:
-            raise RuntimeError("Die Dienstentscheidung des Modells ist zu lang.")
         try:
-            data = json.loads(raw)
-            if watch and isinstance(data, dict) and data.get('action') == 'answer':
-                if set(data) != {'action', 'evaluation'}:
-                    raise ValueError()
-                check()
-                return Evaluation.model_validate(data['evaluation']).model_dump_json(exclude_none=True)
-            choice = Decision.model_validate(data)
-        except ValueError:
-            raise RuntimeError(
-                "Das Modell hat keine gültige Dienstentscheidung geliefert; keine weitere Aktion ausgeführt."
-            ) from None
+            raw = respond(request, decision_context, check, None)
+            choice = decode_decision(raw, Evaluation if watch else None)
+        except StructuredResponseError:
+            if not watch:
+                raise
+            check()
+            if tool_calls:
+                # Finish with the actual receipts; this model call has no write tools.
+                return respond(task, decision_context, check, None)
+            if format_retry:
+                raise
+            format_retry = True
+            continue
         check()
+        if isinstance(choice, str):
+            return choice
         if choice.action == "answer":
             if not choice.text.strip():
                 raise RuntimeError("Das Modell hat keine Antwort geliefert.")
