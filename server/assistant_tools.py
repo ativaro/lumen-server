@@ -186,11 +186,15 @@ def catalogue(task):
             permitted(task, spec, user)
         except HTTPException:
             continue
+        schema = spec["model"].model_json_schema()
+        if task.get('watch_snapshot') and name == 'lumen_notes_create':
+            target = user['_observation_permissions']['note_collection']
+            schema['properties']['collection'].update(const=target, default=target)
         result.append(
             dict(
                 name=name,
                 description=inspect.getdoc(spec["fn"]),
-                inputSchema=spec["model"].model_json_schema(),
+                inputSchema=schema,
                 writes=spec["writes"],
             )
         )
@@ -1007,6 +1011,7 @@ def lumen_notes_create(task, user, call_id, title: Title, body: Text,
     from .content import Document, store_document, personal_owner
     from .observation_tools import operation
     identity = operation(task, 'lumen_notes_create', call_id, transaction=user.get('_observation_db'))
+    collection = user.get('_observation_note_collection', collection)
     target = Document(operation_id=identity, data_owner=personal_owner(user), title=title, body=body,
                       collection=collection, ai_allowed=True)
     with (nullcontext(user['_observation_db']) if '_observation_db' in user else connection(user['id'])) as db:

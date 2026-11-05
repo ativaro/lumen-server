@@ -27,11 +27,12 @@ def test_watch_answer_schema_uses_a_typed_evaluation():
     assert not validate({'action': 'answer', 'evaluation': {'findings': ['falsch']}})
 
 
-def test_observation_creates_real_note_with_bounded_permission(isolated_database,monkeypatch,tmp_path):
+@pytest.mark.parametrize("supply_collection", [False, True])
+def test_observation_creates_real_note_with_bounded_permission(isolated_database,monkeypatch,tmp_path,supply_collection):
     client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
     task=due(routine)[0]
     decisions=iter([
-        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober. Zuerst Einbau absprechen.',collection='Vorbereitungen')),
+        dict(action='tool',tool='lumen_notes_create',arguments=dict(title='Terminvorbereitung',body='Lieferung am 20. Oktober. Zuerst Einbau absprechen.',**({'collection':'Vorbereitungen'} if supply_collection else {}))),
         dict(action='answer',evaluation=json.loads(output(note))),
     ])
     monkeypatch.setattr(worker,'respond',lambda *args:json.dumps(next(decisions)))
@@ -70,8 +71,10 @@ def test_observation_cannot_write_after_authority_changes(isolated_database,monk
 def test_observation_tool_catalogue_has_no_ungranted_writes(isolated_database,monkeypatch,tmp_path):
     client,user,project_id,project,note,routine=prepared_watch(monkeypatch,tmp_path)
     task=due(routine)[0]
-    names={tool['name'] for tool in assistant_tools.catalogue(task)}
-    assert names=={'lumen_notes_create'}
+    tool, = assistant_tools.catalogue(task)
+    assert tool['name'] == 'lumen_notes_create'
+    collection = tool['inputSchema']['properties']['collection']
+    assert collection['const'] == collection['default'] == 'Vorbereitungen'
 
 
 def test_background_tool_guidance_matches_its_actual_catalogue(isolated_database, monkeypatch, tmp_path):

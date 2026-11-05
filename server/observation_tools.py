@@ -48,7 +48,7 @@ def invocation(task, name, arguments):
         validate(db, task, refresh=True)
         grant = row['preparation']
         if name == 'lumen_notes_create':
-            if grant.get('note_collection') is None or arguments.get('collection', '') != grant['note_collection']:
+            if grant.get('note_collection') is None or arguments.get('collection', grant['note_collection']) != grant['note_collection']:
                 raise HTTPException(403, 'Die gewählte Notizsammlung ist für dieses Thema nicht freigegeben.')
         elif name == 'lumen_inbox_draft':
             accounts = {str(s['account_id']):s for s in row['source_ids'] if isinstance(s,dict) and s.get('kind')=='inbox'}
@@ -60,7 +60,10 @@ def invocation(task, name, arguments):
                 raise HTTPException(403, 'Dieser Mailentwurf gehört nicht zu den ausgewählten Nachrichten.')
         else:
             raise HTTPException(403, 'Dieses Werkzeug ist für das Thema nicht freigegeben.')
-        yield {'_observation_db':db}
+        context = {'_observation_db':db}
+        if name == 'lumen_notes_create':
+            context['_observation_note_collection'] = grant['note_collection']
+        yield context
 
 
 def preparation_revision(db, task):
