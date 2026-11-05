@@ -102,3 +102,38 @@ def test_feed_searches_older_owned_messages_and_pages_updated_incidents():
     assert other.get('/api/notifications/'+str(old)).status_code==404
     assert not other.get('/api/notifications/feed').json()['items']
     assert owner.get('/api/notifications/feed?cursor=bad').status_code==422
+
+
+def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_client(isolated_database, monkeypatch, tmp_path):
+    import json
+    from datetime import datetime, timedelta, timezone
+    import pytest
+    from fastapi import HTTPException
+    from server import assistant_tools, worker
+    from test_native_tools import running
+    from test_observation_preparation import prepared_watch
+    from test_project_watch import due, output
+    client, user, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(dict(action='answer', text=output(note))))
+    worker.execute(due(routine)[0]['id'])
+    notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
+    chat = running(client, user)
+    def change(revision, **fields):
+        return assistant_tools.invoke(chat, 'lumen_notification_state', dict(identity=notice['id'], revision=revision, **fields), uuid4())
+    def finding():
+        with connection(user['id']) as db:
+            return db.execute('SELECT feedback,snoozed_until FROM routine_findings WHERE routine_id=%s AND active', (routine['id'],)).fetchone()
+    read = change(notice['state_revision'], read=True)
+    assert finding()['feedback'] == 'open' and not read['resolved']
+    tomorrow = (datetime.now(timezone.utc)+timedelta(days=1)).replace(microsecond=0).isoformat()
+    later = change(read['state_revision'], snoozed_until=tomorrow)
+    assert finding()['snoozed_until'] == datetime.fromisoformat(tomorrow)
+    with pytest.raises(HTTPException, match='409'):
+        change(read['state_revision'], resolved=True)
+    done = change(later['state_revision'], resolved=True)
+    assert finding()['feedback'] == 'done' and finding()['snoozed_until'] is None
+    assert done['resolved']
+    replay = change(later['state_revision'], resolved=True)
+    assert replay['state_revision'] == done['state_revision']
+    with connection(user['id']) as db:
+        assert db.execute('SELECT enabled FROM routines WHERE id=%s', (routine['id'],)).fetchone()['enabled']
