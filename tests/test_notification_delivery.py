@@ -69,3 +69,18 @@ def test_reminder_uses_its_due_time_and_legacy_proactive_switch_matches_delivery
         assert pending['push_pending'] and pending['push_after']==due_time
     owner.put('/api/notifications/preferences',json={'revision':config['revision'],'proactive_push':False}).raise_for_status()
     assert owner.get('/api/notifications/delivery').json()['modes']['suggestion']=='inbox'
+
+
+def test_saved_quiet_window_survives_clock_changes_and_process_reconstruction():
+    from server.routines import quiet_until
+    for stamp, end, expected in [
+        ('2027-03-28T00:30:00+00:00', 2, '2027-03-28T01:00:00+00:00'),
+        ('2026-10-25T00:30:00+00:00', 3, '2026-10-25T02:00:00+00:00'),
+        ('2026-10-25T01:30:00+00:00', 3, '2026-10-25T02:00:00+00:00'),
+    ]:
+        now=datetime.fromisoformat(stamp)
+        saved=Delivery(revision=1,timezone='Europe/Zurich',quiet_from=22,quiet_until=end,modes={'question':'immediate'})
+        restored=Delivery.model_validate_json(saved.model_dump_json())
+        assert due(restored,'question',now)[1]==datetime.fromisoformat(expected)
+        routine={'timezone':restored.timezone,'quiet_start':restored.quiet_from,'quiet_end':restored.quiet_until}
+        assert quiet_until(routine,now).astimezone(timezone.utc)==datetime.fromisoformat(expected)

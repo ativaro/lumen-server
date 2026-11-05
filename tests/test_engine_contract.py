@@ -397,3 +397,33 @@ def test_native_routine_preserves_structured_findings_after_service_tools(monkey
         assert Evaluation.model_validate_json(engine.respond(task, '', lambda: None)).summary == 'Service checked'
     else:
         with pytest.raises(RuntimeError, match='strukturiertes Ergebnis'):engine.respond(task, '', lambda: None)
+
+
+@pytest.mark.parametrize('name,status,expected', [
+    ('StructuredOutputError', None, 'kein gültiges strukturiertes Ergebnis'),
+    ('ProviderAuthError', 401, 'HTTP 401'),
+    ('APIError', 429, 'HTTP 429'),
+    ('SECRET_SENTINEL', None, 'ProviderError'),
+])
+def test_provider_error_is_safe_and_format_failure_does_not_blame_credentials(monkeypatch, name, status, expected):
+    from server import engine
+    monkeypatch.setattr(engine, 'engine', lambda *args: ('http://engine', 'synthetic'))
+    monkeypatch.setattr(engine, 'load_config', lambda *args: {'model': 'fixture/model'})
+    monkeypatch.setattr(engine, 'connection', MagicMock())
+    client_type, async_type = httpx.Client, httpx.AsyncClient
+    def reply(request):
+        if request.url.path == '/session':
+            return httpx.Response(200, json={'id': 'fixture-session'})
+        if request.url.path.endswith('/abort'):
+            return httpx.Response(200, json=True)
+        return httpx.Response(200, json={'info': {'role': 'assistant', 'error': {
+            'name': name, 'data': {'statusCode': status, 'message': 'SECRET_SENTINEL'},
+        }}, 'parts': []})
+    monkeypatch.setattr(engine.httpx, 'Client', lambda **kw: client_type(transport=httpx.MockTransport(reply), **kw))
+    monkeypatch.setattr(engine.httpx, 'AsyncClient', lambda **kw: async_type(transport=httpx.MockTransport(reply), **kw))
+    with pytest.raises(RuntimeError) as error:
+        engine.respond(dict(id='fixture-task', actor_id='fixture-user', title='Test', prompt='Check', routine_id='fixture'), '', lambda: None)
+    assert expected in str(error.value)
+    assert 'SECRET_SENTINEL' not in str(error.value)
+    if name == 'StructuredOutputError':
+        assert 'Kontingent' not in str(error.value) and 'Anbindung' not in str(error.value)

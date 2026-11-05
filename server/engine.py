@@ -822,6 +822,11 @@ def _respond(task, context, check, progress, mark):
                         label = error_name if error_name in safe_names else "ProviderError"
                         if isinstance(code, int):
                             label += f" HTTP {code}"
+                        if error_name == "StructuredOutputError":
+                            raise RuntimeError(
+                                "Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. "
+                                "Diese Prüfung ist nicht abgeschlossen."
+                            )
                         raise RuntimeError(
                             f"Modellanbieter: {label}. Anbindung oder Kontingent in Einstellungen prüfen."
                         )
