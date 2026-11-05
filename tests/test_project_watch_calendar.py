@@ -81,3 +81,39 @@ def test_duplicate_calendar_intervals_are_not_ambiguous():
     source=dict(kind='calendar',calendar_id=str(uuid4()),start='2026-10-01',end='2026-11-01')
     with pytest.raises(RuntimeError,match='je Kalender'):
         selections([source,{**source,'end':'2026-11-02'}])
+
+
+def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_database, monkeypatch):
+    from fastapi import HTTPException
+    from server import calendar_shared
+    client, project, url, event, routine = fixture()
+    unavailable = False
+    real_read = calendar_shared.read_events
+    def calendar(*args, **kwargs):
+        if unavailable:
+            raise HTTPException(503, 'Transient calendar test failure')
+        return real_read(*args, **kwargs)
+    monkeypatch.setattr(calendar_shared, 'read_events', calendar)
+    contexts = []
+    def answer(task, context, check, progress):
+        check()
+        contexts.append(context)
+        return json.dumps({'summary':'Kein Handlungsbedarf', 'findings':[]})
+    monkeypatch.setattr('server.worker.respond', answer)
+    initial = due(routine)[0]
+    execute(initial['id'])
+    unavailable = True
+    assert [t['id'] for t in due(routine)] == [initial['id']]
+    watch = client.get('/api/projects/'+project+'/watch').json()['routine']
+    assert watch['enabled'] and 'vorübergehend' in watch['project_error']
+    assert len(contexts) == 1
+    unavailable = False
+    updated = {key:event[key] for key in event_body()}
+    updated.update(title='Termin nach Wiederherstellung', revision=event['revision'])
+    client.put(url+'/events/'+event['id'],json=updated).raise_for_status()
+    tasks = due(routine)
+    assert len(tasks) == 2
+    execute(tasks[0]['id'])
+    assert client.get('/api/tasks/'+str(tasks[0]['id'])).json()['state'] == 'completed'
+    assert len(contexts) == 2 and updated['title'] in contexts[-1]
+    assert not client.get('/api/projects/'+project+'/watch').json()['routine']['project_error']

@@ -276,3 +276,65 @@ asyncio.run(worker.main())
         try:process.wait(timeout=15)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
         log.close()
+
+
+def test_observation_worker_restart_after_preparation_delivers_once(isolated_database, tmp_path, monkeypatch):
+    from test_project_watch import due, output
+    from test_observation_preparation import prepared_watch
+
+    client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    first = due(routine)[0]
+    marker = tmp_path / 'note-committed'
+    # Crash after the note commit but before the evaluation and notification commit.
+    code = """
+import asyncio, json, sys, time
+from pathlib import Path
+from server import worker
+marker = Path(sys.argv[1])
+def respond(task, context, check, progress):
+    check()
+    if sys.argv[2] == 'recover':
+        observed = json.loads(context.split('\\nService call history (data):', 1)[0])
+        assert observed['existing_preparations_current'] and len(observed['existing_preparations']) == 1
+        return json.dumps({'action':'answer','text':sys.argv[3]})
+    if 'Vorbereitung vor Neustart' in context:
+        marker.touch()
+        while True:
+            time.sleep(1)
+    return json.dumps({'action':'tool','tool':'lumen_notes_create','arguments':{
+        'title':'Vorbereitung vor Neustart','body':'Liefertermin prüfen.','collection':'Vorbereitungen'}})
+worker.respond = respond
+asyncio.run(worker.main())
+"""
+    def start(phase):
+        return subprocess.Popen([sys.executable, '-c', code, str(marker), phase, output(note)],
+            cwd=Path(__file__).parents[1], env=os.environ.copy(), stdout=subprocess.DEVNULL, stderr=log)
+
+    with (tmp_path/'worker.log').open('w') as log:
+        process = start('prepare')
+        try:
+            wait_for(marker.exists)
+            original = client.get('/api/documents?collection=Vorbereitungen').json()
+            assert len(original) == 1
+            assert not client.get('/api/notifications/feed?view=proactive').json()['items']
+            process.kill()
+            process.wait(timeout=5)
+            with connection() as db:
+                db.execute("UPDATE tasks SET lease_until=now()-interval '1 second' WHERE id=%s", (first['id'],))
+                db.execute("UPDATE routines SET next_run=now() WHERE id=%s", (routine['id'],))
+            process = start('recover')
+            def completed_retry():
+                with connection() as db:
+                    return db.execute("SELECT id FROM tasks WHERE routine_id=%s AND state='completed'", (routine['id'],)).fetchone()
+            wait_for(completed_retry, 30)
+            tasks = due(routine)
+            assert [t['state'] for t in tasks] == ['completed', 'interrupted']
+            notes = client.get('/api/documents?collection=Vorbereitungen').json()
+            assert [n['id'] for n in notes] == [original[0]['id']]
+            notices = client.get('/api/notifications/feed?view=proactive').json()['items']
+            assert len(notices) == 1 and notices[0]['task_id'] == str(tasks[0]['id'])
+            assert [n['id'] for n in notices[0]['prepared']] == [original[0]['id']]
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)

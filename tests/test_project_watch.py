@@ -596,3 +596,48 @@ def test_pausing_watch_does_not_lock_project_while_waiting_for_scheduler(isolate
         response = pause.result(timeout=5)
     assert response.status_code == 200, response.text
     assert response.json()['enabled'] is False
+
+
+def test_other_project_change_does_not_start_a_review(isolated_database, monkeypatch):
+    from test_projects import create
+    client, _, project, _, note, routine = setup_watch()
+    other = collection(client, 'Weiteres Projekt')['id']
+    root = client.get(f'/api/projects/{other}').json()['project']
+    contexts = []
+    def answer(task, context, check, progress):
+        check()
+        contexts.append(context)
+        return output(note)
+    monkeypatch.setattr('server.worker.respond', answer)
+    initial = due(routine)[0]
+    execute(initial['id'])
+    meeting = create(client, other, root['id'], 'Termin im anderen Projekt', kind='manual')
+    save(client, other, meeting, due='2026-11-12').raise_for_status()
+    assert [r['id'] for r in due(routine)] == [initial['id']]
+    assert len(contexts) == 1 and 'Termin im anderen Projekt' not in contexts[0]
+    assert len(client.get(f'/api/projects/{project}/suggestions').json()) == 1
+
+
+def test_equal_note_titles_cannot_cross_account_boundaries(isolated_database, monkeypatch):
+    client, _, project, _, note, routine = setup_watch()
+    stranger, _ = account()
+    hidden = stranger.post('/api/documents', json={
+        'title': note['title'], 'body': 'Nur das andere Konto kennt diese Zeichenfolge.', 'ai_allowed': True,
+    }).json()
+    seen = []
+    def answer(task, context, check, progress):
+        check()
+        seen.append(json.loads(context)['sources'])
+        return output(note)
+    monkeypatch.setattr('server.worker.respond', answer)
+    first = due(routine)[0]
+    execute(first['id'])
+    detail = client.get('/api/tasks/'+str(first['id'])).json()
+    assert detail['state'] == 'completed'
+    assert len(seen) == 1 and [s['id'] for s in seen[0]] == [note['id']]
+    assert hidden['body'] not in json.dumps(seen, ensure_ascii=False)
+    assert client.get('/api/documents/'+hidden['id']).status_code in (403, 404)
+    stranger.patch('/api/documents/'+hidden['id'], json={**hidden, 'body':'Anderes Konto wurde geändert.'}).raise_for_status()
+    assert [row['id'] for row in due(routine)] == [first['id']]
+    suggestion = client.get(f'/api/projects/{project}/suggestions').json()[0]
+    assert [e['id'] for e in suggestion['evidence']] == [note['id']]

@@ -65,8 +65,9 @@ def fixture(monkeypatch,tmp_path):
     calls=[]
     def read(target,cfg,before=None,uid=None,validity=None,attachment=None,folder='INBOX',listing=False,**kwargs):
         calls.append(dict(uid=uid,folder=folder))
-        if uid is not None:return dict(next(m for m in messages if m['uid']==uid))
-        return dict(messages=[{k:v for k,v in m.items() if k not in ('body','truncated')} for m in reversed(messages)],validity='7',before=None)
+        selected = [m for m in messages if m['folder'] == folder]
+        if uid is not None:return dict(next(m for m in selected if m['uid']==uid))
+        return dict(messages=[{k:v for k,v in m.items() if k not in ('body','truncated')} for m in reversed(selected)],validity='7',before=None)
     monkeypatch.setattr(mail_transport,'inbox',read)
     monkeypatch.setattr(mail_transport,'send',lambda *a,**k: (_ for _ in ()).throw(AssertionError('Unexpected SMTP write')))
     selection=dict(kind='inbox',account_id=account['id'],folder='INBOX')
@@ -82,6 +83,9 @@ def test_inbox_change_same_content_and_revocation(isolated_database,monkeypatch,
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert len(due(routine))==1
+    messages.append(dict(messages[0], folder='Archiv', message_id='<other@test.invalid>', body='Private Änderung im Archiv.'))
+    assert len(due(routine)) == 1
+    assert all(call['folder'] == 'INBOX' for call in calls)
     messages[0]['unread']=False
     assert len(due(routine))==1
     messages.append(dict(messages[0],uid=2,message_id='<two@example.test>',body='Die Frist wurde auf den 30. November verschoben.'))
