@@ -1,6 +1,7 @@
 .project-watch, .project-suggestions { min-width: 0; overflow-wrap: anywhere; }
 .watch-status { min-width: 0; margin: 12px 0; overflow-wrap: anywhere; }
 .watch-status p { margin: 4px 0; }
+.watch-status small { display: block; }
 .observations h2[tabindex="-1"]:focus { outline: none; }
 .project-attention { display: grid; gap: 24px; min-width: 0; }
 .project-watch > p, .project-suggestions > p { color: var(--muted); }

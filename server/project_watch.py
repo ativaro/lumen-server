@@ -15,6 +15,7 @@ from .content import personal_owner
 from .project_collections import project as collection
 from .db import connection
 from .findings import Finding
+from .routines import budget_status
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import project_watch_external as external
 
@@ -85,10 +86,12 @@ def source_options(project_id: UUID, kind: Literal['accounts','folders','calenda
         return inbox.folders(account_id,reader)
 
 
-def public(row):
+def public(row, budget=None):
     from .routines import public as routine_public, quiet_until
     review = row.get('next_review_at') if row['enabled'] else None
-    return {**routine_public(row), 'effective_review_at': (quiet_until(row, review) or review) if review else None}
+    if review and budget and budget['resumes_at']:
+        review = max(review, budget['resumes_at'])
+    return {**routine_public(row), 'budget':budget, 'effective_review_at': (quiet_until(row, review) or review) if review else None}
 
 
 @router.get('/api/observations')
@@ -100,7 +103,8 @@ def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)
         rows = db.execute('''SELECT id,name,prompt,enabled,revision,source_ids,timezone,
             interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation,next_review_at,next_run
             FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET %s''', (user['id'],offset)).fetchall()
-        return {'items':[public(row) for row in rows[:50]], 'next_offset':offset+50 if len(rows)>50 else None}
+        budget = budget_status(db, user['id'])
+        return {'items':[public(row, budget) for row in rows[:50]], 'next_offset':offset+50 if len(rows)>50 else None}
 
 
 @router.get('/api/observations/{identity}')
@@ -119,7 +123,7 @@ def personal_observation(identity: UUID, user=Depends(current_user)):
         sources = db.execute('''SELECT id,title,'note' AS kind,revision FROM documents WHERE id=ANY(%s::uuid[]) AND NOT deleted AND ai_allowed
             UNION ALL SELECT a.id,f.name AS title,'file' AS kind,f.version AS revision FROM files a JOIN files f ON a.family=f.family AND a.data_owner=f.data_owner
             WHERE a.id=ANY(%s::uuid[]) AND f.current AND NOT a.trashed AND NOT f.trashed AND f.purpose='user' ''', (ids,ids)).fetchall()
-        return {**public(row), 'sources':sources}
+        return {**public(row, budget_status(db, user['id'])), 'sources':sources}
 
 
 def personal_sources(db, body, user):
@@ -207,7 +211,7 @@ def configure_personal(identity: UUID, body: PersonalObservation, user=Depends(c
             preparation=%s,next_run=now(),next_review_at=NULL,last_event=0,project_error='' WHERE id=%s RETURNING *''',
             (body.title.strip(),body.prompt.strip(),body.enabled,Jsonb(source_ids),body.timezone,body.interval_minutes,
              body.quiet_start,body.quiet_end,Jsonb(body.preparation.model_dump()),identity)).fetchone()
-        return public(row)
+        return public(row, budget_status(db, user['id']))
 
 def owned(db, project_id, lock=False):
     return db.execute(
@@ -280,9 +284,11 @@ def control(task, user, revision, action, next_review_at=None, *, identity=None,
                 base = preparation_revision(db, dict(actor_id=user['id'], routine_id=row['id'], routine_revision=revision))
                 event(db, personal_owner(user, transaction=db), 'observation.rescheduled',
                       dict(id=str(row['id']), revision=saved['revision'], preparation_revision=base))
-            return dict(id=saved['id'], revision=saved['revision'], state='active' if saved['enabled'] else 'paused',
+            budget = budget_status(db, user['id'])
+            effective = max(next_review_at, budget['resumes_at']) if next_review_at and budget['resumes_at'] else next_review_at
+            return dict(budget=budget, id=saved['id'], revision=saved['revision'], state='active' if saved['enabled'] else 'paused',
                         next_review_at=saved['next_review_at'], timezone=saved['timezone'],
-                        effective_review_at=(quiet_until(saved, next_review_at) or next_review_at) if next_review_at else None,
+                        effective_review_at=(quiet_until(saved, effective) or effective) if effective else None,
                         receipt=True, url=f'/?app=projects&project={project_id}' if project_id else f'/?app=home&observation={saved["id"]}')
     except InsufficientPrivilege:
         raise HTTPException(403, 'Die Gerätefreigabe für diese Beobachtung wurde entzogen.') from None
@@ -420,7 +426,7 @@ def configuration(project_id: UUID, user=Depends(current_user)):
             else None
         )
         project = db.execute('SELECT goal,revision FROM project_items WHERE id=%s AND project_id=%s', (project_id, project_id)).fetchone()
-        return dict(routine=public(row) if row else None,
+        return dict(routine=public(row, budget_status(db, user['id'])) if row else None,
                     latest=latest, goal=project['goal'] if project else '', project_revision=project['revision'] if project else 0)
 
 
@@ -537,7 +543,7 @@ def configure(project_id: UUID, body: Watch, user=Depends(current_user)):
                 row["id"],
             ),
         ).fetchone()
-        return public(saved)
+        return public(saved, budget_status(db, user['id']))
 
 
 def source_event(db, routine):
@@ -604,7 +610,7 @@ def probe(routine_id, revision):
             snapshot, _, sources = capture(scoped, routine['project_id'], routine['source_ids'], content=False, goal=routine['prompt'])
     except (RuntimeError, HTTPException) as error:
         failed = error
-    from .routines import quiet_until, DAILY_BUDGET
+    from .routines import quiet_until
     with connection() as db:
         # Serialize only publication with the scheduler, never the external read.
         db.execute('SELECT pg_advisory_xact_lock(86249003)')
@@ -624,8 +630,10 @@ def probe(routine_id, revision):
         db.execute("UPDATE routines SET project_error='' WHERE id=%s", (routine_id,))
         if quiet_until(current, datetime.now(timezone.utc)):
             return
-        if db.execute("SELECT count(*) n FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL AND created>now()-interval '24 hours'",
-                      (current['user_id'],)).fetchone()['n'] >= DAILY_BUDGET:
+        budget = budget_status(db, current['user_id'])
+        if not budget['remaining']:
+            resume = quiet_until(current, budget['resumes_at']) or budget['resumes_at']
+            db.execute('UPDATE routines SET next_run=%s WHERE id=%s', (resume, routine_id))
             return
         if db.execute("SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (routine_id,)).fetchone():
             return

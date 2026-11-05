@@ -214,6 +214,13 @@ def preview(body: Routine, user=Depends(current_user)):
     }
 
 
+def budget_status(db, user_id):
+    rows = db.execute("""SELECT created FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL
+        AND created>now()-interval '24 hours' ORDER BY created DESC LIMIT %s""", (user_id, DAILY_BUDGET)).fetchall()
+    return dict(limit=DAILY_BUDGET, remaining=DAILY_BUDGET-len(rows),
+                resumes_at=rows[-1]['created']+timedelta(hours=24) if len(rows)==DAILY_BUDGET else None)
+
+
 def next_time(r, now):
     clock=(r.get('code_plan') or {}).get('clock')
     if clock:
@@ -263,11 +270,7 @@ def tick(now=None):
             entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
             if any(e['archived'] for e in entries):
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s',(r['id'],));continue
-            # fixed 24 automated runs/user/day ceiling; expose budgets when multi-tenant quotas are introduced.
-            count = db.execute(
-                "SELECT count(*) AS n FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL AND created>now()-interval '24 hours'",
-                (r["user_id"],),
-            ).fetchone()["n"]
+            budget = budget_status(db, r['user_id'])
             # A busy collection must restore the due time and newly acquired project lock together.
             try:
                 with db.transaction():
@@ -276,7 +279,9 @@ def tick(now=None):
                     if wake:
                         db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
                         continue
-                    if count >= DAILY_BUDGET:
+                    if not budget['remaining']:
+                        resume = quiet_until(r, budget['resumes_at']) or budget['resumes_at']
+                        db.execute('UPDATE routines SET next_run=%s WHERE id=%s', (resume, r['id']))
                         continue
                     if db.execute(
                         "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)

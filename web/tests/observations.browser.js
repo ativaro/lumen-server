@@ -50,6 +50,10 @@ async page=>{
  assert(await page.locator('time').getAttribute('datetime')===items[0].effective_review_at,'Display actual review after quiet hours');
  assert(await page.getByRole('heading',{name:'Dein Thema',exact:true}).evaluate(e=>e===document.activeElement),'Editor receives focus for deep link');
  assert(await page.getByRole('textbox',{name:'Worauf soll Lumen achten?',exact:true}).inputValue()===items[0].prompt,'Direct link opens a theme outside the first page');
+ items[0].budget={limit:24,remaining:0,resumes_at:'2026-11-08T06:00:00+00:00'};
+ await page.reload();await page.getByText('Wartet auf Tagesbudget',{exact:true}).waitFor();
+ assert(await page.locator('time').getAttribute('datetime')===items[0].budget.resumes_at,'Budget pause shows actual rolling reset');
+ assert(await page.getByText('0 / 24 automatische Prüfungen verfügbar · letzte 24 Stunden',{exact:true}).isVisible(),'Remaining budget visible');
  outsidePage=false;
 
  await page.getByRole('button',{name:'Pausieren',exact:true}).click();

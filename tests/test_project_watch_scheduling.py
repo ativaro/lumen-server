@@ -262,3 +262,36 @@ def test_review_time_requires_bounded_explicit_timezone():
                   (datetime.now(timezone.utc)+timedelta(days=400)).isoformat()]:
         with pytest.raises(RuntimeError):
             parse(json.dumps(dict(summary='Nothing changed',findings=[],next_review_at=value)),[])
+
+
+def test_exhausted_rolling_budget_is_visible_and_does_not_consume_saved_review(isolated_database):
+    from server.routines import DAILY_BUDGET
+    from test_project_watch import setup_watch,due
+    client,user,project,_,_,routine=setup_watch()
+    first=due(routine)[0]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='completed',created=now()-interval '2 hours' WHERE id=%s",(first['id'],))
+        for _ in range(DAILY_BUDGET-1):
+            db.execute("INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,state,routine_id,created) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id,now()-interval '1 hour' FROM tasks WHERE id=%s",(first['id'],))
+        review=datetime.now(timezone.utc)-timedelta(seconds=2)
+        db.execute('UPDATE routines SET next_run=%s,next_review_at=%s WHERE id=%s',(review,review,routine['id']))
+    tick()
+    current=client.get('/api/projects/'+project+'/watch').json()['routine']
+    assert current['budget']['remaining']==0
+    resume=datetime.fromisoformat(current['budget']['resumes_at'])
+    assert datetime.now(timezone.utc)+timedelta(hours=21)<resume<datetime.now(timezone.utc)+timedelta(hours=23)
+    assert datetime.fromisoformat(current['effective_review_at'])>=resume
+    assert datetime.fromisoformat(current['next_review_at'])==review
+    assert datetime.fromisoformat(current['next_run'])>=resume
+    assert client.get('/api/observations').json()['items'][0]['budget']==current['budget']
+    with connection() as db:
+        assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==DAILY_BUDGET
+
+    # Only the expired run frees one slot; the saved review can then proceed once.
+    with connection() as db:
+        db.execute("UPDATE tasks SET created=now()-interval '24 hours 1 second' WHERE id=%s",(first['id'],))
+        db.execute('UPDATE routines SET next_run=now() WHERE id=%s',(routine['id'],))
+    tick()
+    with connection() as db:
+        rows=db.execute('SELECT state FROM tasks WHERE actor_id=%s',(user['id'],)).fetchall()
+        assert len(rows)==DAILY_BUDGET+1 and sum(r['state']=='queued' for r in rows)==1

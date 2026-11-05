@@ -5580,5 +5580,9 @@
   "Lumen prüft relevante Änderungen. Noch kein fester Folgetermin.": "Lumen checks relevant changes. No fixed follow-up is scheduled yet.",
   "Keine Ruhezeit": "No quiet hours",
   "Ruhezeit": "Quiet hours",
-  "Prüfung nach der Ruhezeit": "Review after quiet hours"
+  "Prüfung nach der Ruhezeit": "Review after quiet hours",
+  "Wartet auf Tagesbudget": "Waiting for daily budget",
+  "Das Tagesbudget für automatische Prüfungen ist erreicht.": "The daily budget for automatic checks has been reached.",
+  "Weitere Prüfungen frühestens ab": "Checks can resume no earlier than",
+  "automatische Prüfungen verfügbar · letzte 24 Stunden": "automatic checks available · last 24 hours"
 }
