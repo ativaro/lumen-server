@@ -1,5 +1,6 @@
 import { NoteCapture } from "./note-capture";
 import { NoteConnections } from "./note-connections";
+import { NoteColumns } from "./note-columns";
 import { NoteEditor } from "./note-editor";
 import { noteSummary } from "./note-rich-document";
 import { NoteTagsEditor } from "./note-tags-editor";
@@ -202,6 +203,9 @@ export function Documents({
       setDirty(false);
       await load();
     });
+  const savedNote = dirty && kind === "note" && doc ? docs.find(item => item.id === doc.id) : undefined;
+  const permissionPending = savedNote && doc && (savedNote.ai_override !== doc.ai_override || savedNote.collection !== doc.collection);
+  const Columns = kind === "note" ? NoteColumns : "div";
   const shared = doc && (kind === "note" ? doc.ai_allowed : doc.confirmed);
   return (
     <>
@@ -215,8 +219,9 @@ export function Documents({
           {kind === "note" && collection && canEditCollection && <KnowledgePermissions key={(collectionDoc?.id ?? "personal") + collection}
             documentId={collectionDoc?.id} collection={collection} disabled={busy || dirty}
             changed={() => { setDoc(null); load(); }} />}
-      <div className="knowledge-workspace" data-lumen-notes-busy={kind === "note" && busy}>
+      <Columns className="knowledge-workspace" data-lumen-notes-busy={kind === "note" && busy}>
         <nav
+          id={kind === "note" ? "notes-navigation-pane" : undefined}
           className={"knowledge-navigation" + (collectionsOpen ? " is-open" : "")}
           aria-label={tr("Bereiche und Sammlungen")}
         >
@@ -345,7 +350,7 @@ export function Documents({
                 setCollection(renamed.name);
                 await load();
               });
-            }}>{tr("Sammlung dieser Notiz umbenennen oder verschieben")}</button>
+            }}>{tr("Sammlung umbenennen oder verschieben")}</button>
           )}
           {kind === "note" &&
             collection &&
@@ -373,6 +378,7 @@ export function Documents({
           </div>
         </nav>
         <section
+          id={kind === "note" ? "notes-list-pane" : undefined}
           className="knowledge-notes"
           aria-label={kind === "note" ? tr("Notizliste") : tr("Erinnerungen")}
         >
@@ -444,7 +450,7 @@ export function Documents({
               >
                 <span>
                   <strong>{d.title}</strong>
-                  <small>{(summaries.get(d.id) ?? "").slice(0, 75) || tr("Noch ohne Inhalt")}</small>
+                  <small className="knowledge-preview">{(summaries.get(d.id) ?? "").slice(0, kind === "note" ? 180 : 75) || tr("Noch ohne Inhalt")}</small>
                   {kind === "note" && !!d.tags?.length && <small className="note-tags" aria-label={tr("Tags")}>{d.tags.map(tag => "#" + tag).join(" · ")}</small>}
                   <small>
                     {kind === "memory" ? (d.confirmed ? tr("Für Lumen freigegeben") : tr("Noch nicht für Lumen freigegeben")) :
@@ -505,13 +511,17 @@ export function Documents({
                   ? tr("Für Lumen freigegeben")
                   : tr("Für Lumen gesperrt")}
               </button>}
-              {kind === "note" && <select aria-label={tr("KI-Freigabe dieser Notiz")}
-                disabled={readOnly || busy} value={doc.ai_override === null ? "inherit" : String(doc.ai_override)}
-                onChange={e => { setDoc({...doc, ai_override: e.target.value === "inherit" ? null : e.target.value === "true"}); setDirty(true); }}>
-                <option value="inherit">{tr("Sammlungsregel verwenden")}</option>
-                <option value="true">{tr("Einzeln freigegeben")}</option>
-                <option value="false">{tr("Einzeln gesperrt")}</option>
-              </select>}
+              {kind === "note" && <label className="note-ai-permission">
+                <span>{tr("KI-Zugriff auf diese Notiz")}</span>
+                <select aria-label={tr("KI-Zugriff auf diese Notiz")} disabled={readOnly || busy} value={doc.ai_override == null ? "inherit" : String(doc.ai_override)}
+                  aria-describedby="note-ai-status" onChange={e => {
+                    setDoc({...doc, ai_override: e.target.value === "inherit" ? null : e.target.value === "true"}); setDirty(true);
+                  }}>
+                  <option value="inherit">{tr("Regel der Sammlung übernehmen")}</option>
+                  <option value="true">{tr("Lesen für diese Notiz erlauben")}</option>
+                  <option value="false">{tr("Lesen für diese Notiz sperren")}</option>
+                </select>
+              </label>}
               <details
                 className="knowledge-more"
                 name={kind === "note" ? "note-header-actions" : undefined}
@@ -585,6 +595,11 @@ export function Documents({
                 </div>
               </details>
             </div>
+            {kind === "note" && <small id="note-ai-status" className="note-ai-status">
+              {tr(doc.ai_allowed ? "Gespeichert: Lumen darf diese Notiz als Kontext an das KI-Modell geben." :
+                "Gespeichert: Der Inhalt dieser Notiz ist für den KI-Kontext gesperrt.")}
+              {permissionPending && " " + tr("Neue Auswahl mit „Speichern“ übernehmen.")}
+            </small>}
             <input
               aria-label={tr("Notiztitel")}
               className="title-input"
@@ -666,7 +681,7 @@ export function Documents({
             }
           />
         )}
-      </div>
+      </Columns>
     </>
   );
 }

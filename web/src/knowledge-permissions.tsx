@@ -22,10 +22,10 @@ export function KnowledgePermissions({documentId, collection, disabled, changed}
   const inherited = [...rules].filter(r => r.allowed !== null && collection.startsWith(r.collection + "/"))
     .sort((a,b) => b.collection.length-a.collection.length)[0];
   return <details className="knowledge-consent">
-    <summary><ShieldCheck size={16}/>{tr("Sammlungsfreigabe")} · {collection}</summary>
-    <p>{tr("Lumen darf freigegebene Notizen als KI-Kontext verwenden. Dies gilt für bestehende und neue Notizen einschließlich Untersammlungen. Einzelne Notizen können ausgeschlossen werden.")}</p>
-    <label>{tr("Auf Lumen Server")}
-      <select aria-label={tr("Sammlungsfreigabe")} disabled={disabled || busy || !ready}
+    <summary><ShieldCheck size={16}/>{tr("Lumen-Zugriff auf die Sammlung")} · {collection}</summary>
+    <p>{tr("Diese Regel gilt für vorhandene und neue Notizen in dieser Sammlung. Untersammlungen übernehmen sie, bis sie eine eigene Regel haben. Die Einstellung an einer einzelnen Notiz hat Vorrang.")}</p>
+    <label>{tr("Notizen als KI-Kontext verwenden")}
+      <select aria-label={tr("Lumen-Zugriff auf die Sammlung")} disabled={disabled || busy || !ready}
         value={own?.allowed == null ? "inherit" : String(own.allowed)} onChange={async e => {
           const allowed = e.target.value === "inherit" ? null : e.target.value === "true";
           setBusy(true); setError("");
@@ -36,9 +36,9 @@ export function KnowledgePermissions({documentId, collection, disabled, changed}
           } catch (e) { setError((e as Error).message); }
           finally { setBusy(false); }
         }}>
-        <option value="inherit">{tr(inherited?.allowed ? "Von übergeordneter Sammlung: freigegeben" : "Keine eigene Freigabe")}</option>
-        <option value="true">{tr("Für Lumen freigeben")}</option>
-        <option value="false">{tr("Für Lumen sperren")}</option>
+        <option value="inherit">{tr(!ready ? "Regel übernehmen" : inherited?.allowed ? "Erben · Lesen erlaubt" : "Erben · Lesen gesperrt")}</option>
+        <option value="true">{tr("Lesen für diese Sammlung erlauben")}</option>
+        <option value="false">{tr("Lesen für diese Sammlung sperren")}</option>
       </select>
     </label>
     {own?.allowed === true && <label className="knowledge-consent-toggle"><input type="checkbox" checked={own.edit_notes} disabled={disabled || busy || !ready}
@@ -52,7 +52,7 @@ export function KnowledgePermissions({documentId, collection, disabled, changed}
         finally {setBusy(false);}
       }}/>{tr("Notizänderungen automatisch übernehmen")}</label>}
     {own?.edit_notes && <small>{tr("Lumen darf bestehende freigegebene Notizen hier überarbeiten. Änderungen erscheinen im Auftrag und lassen sich rückgängig machen. Löschen bleibt ausgeschlossen.")}</small>}
-    <small>{tr("Einzelfreigaben bleiben erhalten. Der Notizabgleich erteilt keine KI-Freigabe auf anderen Geräten.")}</small>
+    <small>{tr("Diese Freigabe steuert den KI-Zugriff auf Lumen Server. Der Zugriff anderer Personen wird separat geregelt.")}</small>
     {error && <p role="alert" className="error">{error}</p>}
   </details>;
 }
