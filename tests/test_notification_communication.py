@@ -114,7 +114,7 @@ def test_conversation_feedback_reuses_current_finding_state_and_rejects_stale_cl
     from test_observation_preparation import prepared_watch
     from test_project_watch import due, output
     client, user, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
-    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(dict(action='answer', text=output(note))))
+    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(dict(action='answer', evaluation=json.loads(output(note)))))
     worker.execute(due(routine)[0]['id'])
     notice = client.get('/api/notifications/feed?view=proactive').json()['items'][0]
     chat = running(client, user)

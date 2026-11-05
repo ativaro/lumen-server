@@ -358,11 +358,18 @@ def execute(task_id, generation=1):
             )
         elif native:
             result = native_tools.run(task, context, check, progress)
+        elif task.get('watch_snapshot') and observed.get('sources_changed'):
+            from .project_watch import review_change
+            result, reason = review_change(task, observed, watch_sources, check, respond)
+            if reason and task.get('tools_enabled'):
+                from .service_tasks import run
+                observed['reviewed_change'] = json.loads(result)
+                observed['new_preparation_reason'] = reason
+                result = run(task, json.dumps(observed, ensure_ascii=False, default=str), check, respond)
         elif task.get("service_refs") or (
             task.get("tools_enabled") and task["kind"] == "assistant" and (not task.get("routine_id") or task.get('watch_snapshot'))
         ):
             from .service_tasks import run
-
             result = run(task, context, check, respond)
         else:
             result = respond(task, context, check, None if task.get("routine_id") else progress)

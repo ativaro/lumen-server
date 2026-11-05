@@ -296,7 +296,7 @@ def respond(task, context, check, progress):
     if sys.argv[2] == 'recover':
         observed = json.loads(context.split('\\nService call history (data):', 1)[0])
         assert observed['existing_preparations_current'] and len(observed['existing_preparations']) == 1
-        return json.dumps({'action':'answer','text':sys.argv[3]})
+        return json.dumps({'action':'answer','evaluation':json.loads(sys.argv[3])})
     if 'Vorbereitung vor Neustart' in context:
         marker.touch()
         while True:

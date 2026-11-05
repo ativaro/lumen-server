@@ -11,7 +11,7 @@ from server.db import connection
 from server.worker import execute
 from test_remote_mcp import setup, save, isolated as isolated
 from test_projects import collection, save as save_project
-from test_project_watch import due
+from test_project_watch import controlled_watch_model, due
 from test_vault_mcp_transport import Harness
 
 
@@ -57,14 +57,14 @@ def test_selected_mcp_read_changes_and_revocation(monkeypatch, service_name):
     response=client.put('/api/projects/'+project+'/watch',json=dict(revision=0,project_revision=root['revision'],enabled=True,source_ids=[selector],quiet_start=0,quiet_end=0))
     assert response.status_code==200,response.text
     routine=response.json()
-    monkeypatch.setattr('server.worker.respond',lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])))
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Nichts zu tun',findings=[])), attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
     task=due(routine)[0];execute(task['id']);assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert len(due(routine))==1
     state['value']='abweichend'
     def answer(task,context,check,progress):
         check();source=next(s for s in json.loads(context)['sources'] if s['kind']=='mcp')
         return json.dumps(dict(summary='Abweichung',findings=[dict(key=source['anchor_id']+':status',title='Abweichung',detail='Sollwert prüfen.',next_step='Quelle ansehen.',evidence=[dict(kind='mcp',id=source['id'],revision=source['revision'],quote='abweichend')])]))
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der aktuelle Zustand weicht vom Sollwert ab.'))
     task=due(routine)[0];execute(task['id']);assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert client.get('/api/projects/'+project+'/suggestions').json()[0]['evidence'][0]['kind']=='mcp'
     client.delete('/api/services/'+saved['id']).raise_for_status()

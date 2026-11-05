@@ -57,7 +57,8 @@ def test_selected_inbox_task_uses_real_body_and_current_revision(inbox_target, m
         assert selected_source['id'] == task['id']
         assert selected_source['revision'] == task['revision'] + 1
         assert json.loads(selected_source['body'])['done'] is True
-        return json.dumps({'summary':'Zusagen erledigt.', 'findings':[]})
+        return json.dumps({'summary':'Zusagen erledigt.', 'findings':[],
+                           'new_attention_reason':None, 'new_preparation_reason':None})
     monkeypatch.setattr('server.worker.respond', finish)
     followup = due(response.json())[0]
     assert followup['id'] != run['id']

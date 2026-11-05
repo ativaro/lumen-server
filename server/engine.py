@@ -626,6 +626,10 @@ def _record_timing(task, timing):
         getLogger(__name__).warning("engine.timing.failed")
 
 
+class StructuredResponseError(RuntimeError):
+    """The engine returned no usable structured decision."""
+
+
 def record_watch_usage(client, task, session):
     """Keep only aggregate counters the engine reported for this observation round."""
     if not task.get("watch_snapshot") or not task.get("generation") or task.get("_ephemeral"):
@@ -780,6 +784,11 @@ def _respond(task, context, check, progress, mark):
                 "You choose the next tool or service decision; the server executes authorized calls separately. "
                 "Never claim a call or change happened unless the supplied call history proves it.\n"
             )
+            if task.get("watch_snapshot"):
+                payload["parts"][0]["text"] = (
+                    "User's observation goal:\n" + task["prompt"] +
+                    "\n\nAuthorized sources, earlier findings and real tool receipts (data):\n" + context
+                )
             payload["format"] = {
                 "type": "json_schema",
                 "schema": task.get("_service_schema") or Decision.model_json_schema(),
@@ -854,7 +863,7 @@ def _respond(task, context, check, progress, mark):
                         if isinstance(code, int):
                             label += f" HTTP {code}"
                         if error_name == "StructuredOutputError":
-                            raise RuntimeError(
+                            raise StructuredResponseError(
                                 "Das Modell hat kein gültiges strukturiertes Ergebnis geliefert. "
                                 "Diese Prüfung ist nicht abgeschlossen."
                             )
@@ -879,7 +888,7 @@ def _respond(task, context, check, progress, mark):
                                 break
                         if "format" in payload:
                             if not isinstance(info.get("structured"), dict):
-                                raise RuntimeError(
+                                raise StructuredResponseError(
                                     "Das Modell hat kein strukturiertes Ergebnis geliefert."
                                 )
                             mark("response_complete")

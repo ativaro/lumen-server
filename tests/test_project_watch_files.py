@@ -3,7 +3,7 @@ import pytest
 
 from server.worker import execute
 from test_auth import account
-from test_project_watch import setup_watch, due
+from test_project_watch import controlled_watch_model, setup_watch, due
 
 
 def upload(client, body, previous=None):
@@ -26,7 +26,7 @@ def test_file_versions_compare_contents_skip_rename_and_stop_on_trash(isolated_d
     response=configure(client,project,root,routine,original)
     assert response.status_code==200,response.text
     routine=response.json()
-    monkeypatch.setattr('server.worker.respond',lambda task,context,*args: json.dumps({'summary':context,'findings':[]}))
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda task,context,*args: json.dumps({'summary':context,'findings':[]}), attention='Der Preis hat sich erhöht.'))
     first=due(routine)[0];execute(first['id'])
     assert client.get('/api/tasks/'+str(first['id'])).json()['state']=='completed'
     renamed=client.patch('/api/files/'+original['id'],json=dict(name='renamed.txt',folder_id=None,revision=original['revision'],trashed=False)).json()
@@ -40,7 +40,7 @@ def test_file_versions_compare_contents_skip_rename_and_stop_on_trash(isolated_d
             key=original['id']+':fee',title='Preis erhöht',detail='10 auf 25 CHF.',next_step='Preis prüfen.',
             evidence=[dict(kind='file',id=original['id'],revision=original['version'],quote='Fee: 10 CHF.'),
                       dict(kind='file',id=changed['id'],revision=changed['version'],quote='Fee: 25 CHF.')])]))
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der Preis hat sich erhöht.'))
     second=due(routine)[0];execute(second['id'])
     assert client.get('/api/tasks/'+str(second['id'])).json()['state']=='completed'
     finding=client.get(f'/api/projects/{project}/suggestions').json()[0]

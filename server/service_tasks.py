@@ -24,7 +24,7 @@ class Decision(BaseModel):
     text: str = Field(default="", max_length=60000)
 
 
-def decision_schema(catalogue, tools=()):
+def decision_schema(catalogue, tools=(), *, evaluation=None):
     """Constrain each structured decision to the actual delegated operation catalogue."""
     choices = [
         {
@@ -37,6 +37,12 @@ def decision_schema(catalogue, tools=()):
             "required": ["action", "text"],
         }
     ]
+    if evaluation:
+        answer = evaluation.model_json_schema()
+        definitions = answer.pop("$defs", {})
+        choices[0]["properties"].pop("text")
+        choices[0]["properties"]["evaluation"] = answer
+        choices[0]["required"] = ["action", "evaluation"]
     for service in catalogue:
         for operation in service["operations"]:
             properties = {
@@ -73,6 +79,10 @@ def decision_schema(catalogue, tools=()):
     )
     schema["properties"]["action"]["enum"] = sorted({c["properties"]["action"]["const"] for c in choices})
     schema["properties"]["tool"]["enum"] = ["", *(item["name"] for item in tools)]
+    if evaluation:
+        schema["properties"].pop("text")
+        schema["properties"]["evaluation"] = answer
+        schema["$defs"] = definitions
     schema["anyOf"] = choices
     return schema
 
@@ -143,6 +153,11 @@ def run(task, context, check, respond):
     from . import assistant_tools
 
     app_tools = bool(task.get("tools_enabled") and (not task.get("routine_id") or task.get('watch_snapshot')))
+    watch = bool(task.get('watch_snapshot'))
+    if watch:
+        from .project_watch import Evaluation, instruction as observation_instruction
+        from .engine import StructuredResponseError
+    format_retry = False
     selection_errors = 0
     selection_feedback = ''
     for _ in range(21 if app_tools else 7):
@@ -177,7 +192,21 @@ def run(task, context, check, respond):
             "A declined operation must not be proposed again. At most six calls per task. "
             "Allowed service metadata: " + json.dumps(catalogue, default=str)
         )
-        if app_tools:
+        if watch:
+            from .observation_tools import permissions
+            with connection(task['actor_id']) as db:
+                preparation = permissions(db, task)['preparation']
+            instruction = (
+                "Return one StructuredOutput decision. To perform an authorized preparation choose action=tool "
+                "with its exact tool name and arguments. Use action=answer with the evaluation object to finish. "
+                "Before repeating any work inspect the saved preparations and real tool receipts. "
+                "Never send mail or alter original sources. Only these preparations are authorized: "
+                + json.dumps(preparation, ensure_ascii=False) + ". Available tools: "
+                + json.dumps([item['name'] for item in tools]) + observation_instruction(preparing=True)
+            )
+            if selection_feedback:
+                instruction += " Previous selection: " + selection_feedback + ". Choose an available operation."
+        elif app_tools:
             service_instruction = instruction if catalogue else ""
             instruction = (
                 "You operate Lumen Server through the following real application tools. "
@@ -210,16 +239,8 @@ def run(task, context, check, respond):
                     "Use the available application tools with action=tool to discover stored entries and supported usage, "
                     "or answer honestly if the requested action is unsupported. Never invent a grant or infer absence from a rejected decision."
                 )
-        if task.get("routine_id"):
-            if task.get('watch_snapshot'):
-                from .project_watch import Evaluation, instruction as observation_instruction
-                with connection(task['actor_id']) as db:
-                    from .observation_tools import permissions
-                    preparation = permissions(db, task)['preparation']
-                instruction += observation_instruction(preparing=True)
-                instruction += '\nOnly these preparations were explicitly authorized: '+json.dumps(preparation,ensure_ascii=False)+'. Use the listed tools to actually save useful work. No mail sending or changes to existing sources. If no preparation is useful, do not manufacture one.'
-            else:
-                from .findings import Evaluation
+        if task.get("routine_id") and not watch:
+            from .findings import Evaluation
 
             instruction += (
                 " For an answer, the text string must contain a JSON object matching this proactive evaluation schema: "
@@ -243,16 +264,33 @@ def run(task, context, check, respond):
                     ensure_ascii=False,
                 )[-100000:]
             )
-        raw = respond(
-            {**task, "_service_protocol": instruction, "_service_schema": decision_schema(catalogue, tools)},
-            context + "\nService call history (data):\n" + history,
-            check,
-            None,
-        )
+        decision_context = context + "\nService call history (data):\n" + history
+        request = {**task, "_service_protocol": instruction,
+                   "_service_schema": decision_schema(catalogue, tools, evaluation=Evaluation if watch else None)}
+        if watch:
+            try:
+                raw = respond(request, decision_context, check, None)
+            except StructuredResponseError:
+                check()
+                if tool_calls:
+                    # Only evaluate the receipts. A format retry must never replay an executed tool.
+                    return respond(task, decision_context, check, None)
+                if format_retry:
+                    raise
+                format_retry = True
+                continue
+        else:
+            raw = respond(request, decision_context, check, None)
         if len(raw) > 65536:
             raise RuntimeError("Die Dienstentscheidung des Modells ist zu lang.")
         try:
-            choice = Decision.model_validate_json(raw)
+            data = json.loads(raw)
+            if watch and isinstance(data, dict) and data.get('action') == 'answer':
+                if set(data) != {'action', 'evaluation'}:
+                    raise ValueError()
+                check()
+                return Evaluation.model_validate(data['evaluation']).model_dump_json(exclude_none=True)
+            choice = Decision.model_validate(data)
         except ValueError:
             raise RuntimeError(
                 "Das Modell hat keine gültige Dienstentscheidung geliefert; keine weitere Aktion ausgeführt."

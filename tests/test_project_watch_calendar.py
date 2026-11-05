@@ -5,7 +5,7 @@ from server.worker import execute
 from test_auth import account
 from test_calendar_sharing import event_body
 from test_projects import collection, save
-from test_project_watch import due
+from test_project_watch import controlled_watch_model, due
 
 
 def fixture():
@@ -25,7 +25,7 @@ def fixture():
 
 def test_calendar_updates_removal_and_archival(isolated_database,monkeypatch):
     client,project,url,event,routine=fixture()
-    monkeypatch.setattr('server.worker.respond',lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])))
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(lambda *a:json.dumps(dict(summary='Kein Handlungsbedarf',findings=[])), attention='Der Termin wurde verschoben.'))
     execute(due(routine)[0]['id'])
     assert len(due(routine))==1
     payload=event_body();payload.update({k:event[k] for k in payload});payload['title']='Termin verschoben'
@@ -37,7 +37,7 @@ def test_calendar_updates_removal_and_archival(isolated_database,monkeypatch):
         return json.dumps(dict(summary='Termin prüfen',findings=[dict(key=source['anchor_id']+':schedule',
             title='Terminänderung',detail='Kalenderstand geändert.',next_step='Plan prüfen.',
             evidence=[dict(id=source['id'],kind='calendar',revision=source['revision'],quote=quote)])]))
-    monkeypatch.setattr('server.worker.respond',answer)
+    monkeypatch.setattr('server.worker.respond',controlled_watch_model(answer, attention='Der Termin wurde verschoben.'))
     task=due(routine)[0];execute(task['id'])
     assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
     assert client.get('/api/projects/'+project+'/suggestions').json()[0]['evidence'][0]['kind']=='calendar'
@@ -99,7 +99,7 @@ def test_temporary_calendar_outage_keeps_the_watch_and_recovers(isolated_databas
         check()
         contexts.append(context)
         return json.dumps({'summary':'Kein Handlungsbedarf', 'findings':[]})
-    monkeypatch.setattr('server.worker.respond', answer)
+    monkeypatch.setattr('server.worker.respond', controlled_watch_model(answer, attention=None))
     initial = due(routine)[0]
     execute(initial['id'])
     unavailable = True

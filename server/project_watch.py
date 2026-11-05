@@ -2,12 +2,13 @@
 
 import json
 from contextlib import nullcontext
+from difflib import SequenceMatcher
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator
 from psycopg.types.json import Jsonb
 
 from .auth import current_user
@@ -402,9 +403,11 @@ def validate(db, task, *, content=False, refresh=False):
         raise RuntimeError("Projektprüfung nicht mehr verfügbar.")
     previous = None
     if content:
+        from .observation_tools import preparation_revision
         row = db.execute("""SELECT watch_snapshot FROM tasks WHERE routine_id=%s AND state='completed'
+            AND routine_revision BETWEEN %s AND %s
             AND created<(SELECT created FROM tasks WHERE id=%s) ORDER BY created DESC LIMIT 1""",
-            (task['routine_id'], task['id'])).fetchone()
+            (task['routine_id'], preparation_revision(db, task), task['routine_revision'], task['id'])).fetchone()
         previous = row['watch_snapshot'] if row else None
     snapshot, context, sources = capture(db, routine["project_id"], routine["source_ids"],
                                          content=content, previous=previous, expected=task['watch_snapshot'], refresh=refresh, goal=routine['prompt'])
@@ -412,6 +415,37 @@ def validate(db, task, *, content=False, refresh=False):
         raise RuntimeError(
             "Quellen oder Projekt wurden inzwischen geändert. Die nächste Prüfung verwendet die neue Fassung."
         )
+    if content and previous and previous != snapshot:
+        # Compare only revisions this observation already processed, within its current grant.
+        observed = json.loads(context)
+        observed['sources_changed'] = True
+        current = {n['id']: n['revision'] for n in snapshot['notes']}
+        changed = [n for n in previous.get('notes', []) if n['id'] in current and n['revision'] != current[n['id']]]
+        if changed:
+            versions = db.execute("""SELECT v.document_id AS id,v.revision,left(v.body,3000) AS old_body,
+                left(d.body,3000) AS current_body,(length(v.body)>3000 OR length(d.body)>3000) AS truncated
+                FROM jsonb_to_recordset(%s) AS prior(id uuid,revision int)
+                JOIN note_versions v ON (v.document_id,v.revision)=(prior.id,prior.revision)
+                JOIN documents d ON d.id=v.document_id AND d.ai_allowed AND NOT d.deleted
+                ORDER BY v.document_id""", (Jsonb(changed),)).fetchall()
+            space = min(12000, max(0,60000 - len(context) - 200))
+            observed['note_changes'] = []
+            for version in versions:
+                # Describe differences using only current text. Deleted words stay out of model context.
+                old, new = version['old_body'].split(), version['current_body'].split()
+                additions, removed = [], 0
+                for tag, a, b, start, end in SequenceMatcher(None, old, new).get_opcodes():
+                    if tag != 'equal':
+                        removed += b - a
+                        if end > start:
+                            additions.append(' '.join(new[start:end]))
+                change = dict(id=str(version['id']), previous_revision=version['revision'],
+                              current_additions=additions, removed_words=removed, truncated=version['truncated'])
+                size = len(json.dumps(change, ensure_ascii=False)) + 2
+                if size <= space:
+                    observed['note_changes'].append(change)
+                    space -= size
+        context = json.dumps(observed, ensure_ascii=False, default=str)
     return context, sources
 
 
@@ -738,16 +772,61 @@ class Evaluation(BaseModel):
     next_review_at: ReviewTime | None = None
 
 
+class ChangeReview(Evaluation):
+    new_attention_reason: str | None = Field(max_length=1000, description=(
+        "Which newly changed fact warrants interrupting the user under this goal? "
+        "Return null if no new attention is warranted. Existing still relevant findings may remain active."
+    ))
+    new_preparation_reason: str | None = Field(max_length=1000, description=(
+        "What changed that makes new private work necessary for the user's goal? "
+        "Return null when existing work suffices or when there is no useful authorized preparation."
+    ))
+
+
+def review_change(task, observed, sources, check, respond):
+    from .engine import StructuredResponseError
+    prompt = (task['prompt'] + instruction() +
+        "\nCompare the current facts with the previously seen sources and feedback, relative to the user's goal. "
+        "Source revisions alone do not make something actionable. Preserve still relevant existing findings "
+        "under their stable keys. For a new finding identify what changed for the user. "
+        "note_changes highlights additions from the currently authorized note; a removed-word count is not evidence of what was removed. "
+        "Only request new preparation when the user's objective requires additional work. "
+        "If nothing actionable remains, return empty findings and a null preparation reason.")
+    context = json.dumps(observed, ensure_ascii=False, default=str)
+    request = dict(task, prompt=prompt, _structured_schema=ChangeReview.model_json_schema())
+    for attempt in range(2):
+        try:
+            check()
+            decision = ChangeReview.model_validate_json(respond(request, context, check, None))
+            if not (decision.new_attention_reason or '').strip():
+                active = {item['key'] for item in observed['previous_feedback'] if item['active']}
+                decision.findings = [item for item in decision.findings if item.key in active]
+            result = decision.model_dump_json(exclude={'new_preparation_reason','new_attention_reason'})
+            parse(result, sources)
+            return result, (decision.new_preparation_reason or '').strip() if decision.findings else None
+        except (StructuredResponseError, ValidationError, InvalidEvidence):
+            if attempt:
+                raise
+            request['prompt'] += " Use the required schema and cite only exact current evidence."
+
+
+class InvalidEvidence(RuntimeError):
+    pass
+
+
 def instruction(*, preparing=False):
     return (
         "\nThis is an opt-in observation. Evaluate the supplied goal and plan against the selected sources. "
-        "Return JSON with summary, findings and optional next_review_at. Schedule the next review only when time itself "
+        + ("For the final answer put summary, findings and optional next_review_at inside evaluation. "
+           if preparing else "Return JSON with summary, findings and optional next_review_at. ")
+        + "Schedule the next review only when time itself "
         "can change the relevance of these sources, such as a deadline. Use an explicit timezone, at least one minute "
         "and at most one year ahead; otherwise null. Unchanged sources alone will not wake you. "
         "Each finding needs key, title, detail (why it matters now), "
         "next_step (a concrete permitted next step or verified preparation/status, explicitly saying when no user action is needed), "
         "evidence [{id,kind,revision,quote}], and optional due. "
         "Use exact verbatim quotes from supplied source bodies, their real kind, UUIDs and revisions. "
+        "Note changes are comparison data, not additional citable sources. "
         "Only entries in sources are citable evidence; project rows provide planning context, not additional sources. "
         "Never relabel a project row as a note or project_task. "
         "key must start with the cited source's anchor_id (or id when absent) followed by a colon and a stable condition name; "
@@ -786,7 +865,7 @@ def parse(text, sources):
                     raise ValueError()
         return result
     except (ValueError, TypeError):
-        raise RuntimeError(
+        raise InvalidEvidence(
             "Die Projektprüfung enthält keine gültigen Quellenbelege. Es wurde kein Vorschlag veröffentlicht."
         ) from None
 
