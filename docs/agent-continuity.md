@@ -64,6 +64,11 @@ time cannot erase that pending review; enqueue consumes it exactly once.
 The ordinary task/receipt path is shared by Web, Mobile and paired Desktop.
 After lost acknowledgement, read the existing observation rather than repeat a
 write. A receipt records the completed mutation, not perpetual current state.
+Timing-only control writes also commit an `observation.rescheduled` event with
+the preparation's original revision. Existing notes/drafts and their operation
+identities remain reusable across those revisions, even after lost acknowledgement.
+A source, instruction, grant or activation edit starts a new revision boundary;
+no historical tasks or receipts are rewritten. Current access is still checked.
 No new table, migration, plugin scheduler or parallel client implementation.
 
 ## Acceptance

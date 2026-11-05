@@ -81,6 +81,42 @@ def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monke
         assert receipt['result']['created'] is False
 
 
+@pytest.mark.parametrize('timing_changes', [1, 2])
+def test_timing_changes_reuse_the_saved_preparation(isolated_database, monkeypatch, tmp_path, timing_changes):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from test_native_tools import running
+    client, user, project, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    preparation = dict(action='tool', tool='lumen_notes_create', arguments=dict(
+        title='Gesicherte Vorbereitung', body='Lieferung am 20. Oktober.', collection='Vorbereitungen'))
+    turns = iter([preparation, dict(action='answer', text=output(note))])
+    monkeypatch.setattr(worker, 'respond', lambda *args: json.dumps(next(turns)))
+    worker.execute(due(routine)[0]['id'])
+    saved = client.get('/api/documents?collection=Vorbereitungen').json()[0]
+    chat = running(client, user)
+    revision = routine['revision']
+    for _ in range(timing_changes):
+        receipt = assistant_tools.invoke(chat, 'lumen_project_watch_control', dict(
+            project_id=project, revision=revision, action='schedule',
+            next_review_at=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()), uuid4())
+        revision = receipt['revision']
+    with connection() as db:
+        db.execute('UPDATE routines SET next_review_at=now()-interval \'1 second\' WHERE id=%s', (routine['id'],))
+    observed = []
+    turns = iter([preparation, dict(action='answer', text=output(note))])
+    def repeat(task, context, check, progress):
+        observed.append(json.loads(context.split('\nService call history (data):',1)[0]))
+        return json.dumps(next(turns))
+    monkeypatch.setattr(worker, 'respond', repeat)
+    followup = due(routine)[0]
+    worker.execute(followup['id'])
+    assert client.get('/api/tasks/'+str(followup['id'])).json()['state'] == 'completed'
+    notes = client.get('/api/documents?collection=Vorbereitungen').json()
+    assert len(notes) == 1 and notes[0]['id'] == saved['id']
+    assert observed[0]['existing_preparations'][0]['id'] == saved['id']
+    assert observed[0]['existing_preparations_current']
+
+
 @pytest.mark.parametrize('repeat_tool', [False, True])
 def test_retry_knows_preparation_saved_before_the_previous_failure(isolated_database, monkeypatch, tmp_path, repeat_tool):
     client, user, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
@@ -157,6 +193,12 @@ def test_changed_source_selection_omits_previous_private_details(isolated_databa
     other=client.post('/api/documents',json=dict(title='Andere Quelle',body='Eine unabhängige neue Beobachtung.',ai_allowed=True)).json()
     changed=client.put('/api/projects/'+project+'/watch',json=dict(revision=routine['revision'],project_revision=root['revision'],enabled=True,
         source_ids=[other['id']],quiet_start=0,quiet_end=0,preparation=dict(note_collection='Vorbereitungen'))).json()
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from test_native_tools import running
+    assistant_tools.invoke(running(client, user), 'lumen_project_watch_control', dict(
+        project_id=project, revision=changed['revision'], action='schedule',
+        next_review_at=(datetime.now(timezone.utc)+timedelta(days=1)).isoformat()), uuid4())
     seen=[]
     def answer(task,context,check,progress):
         check();value=json.loads(context.split('\nService call history (data):',1)[0]);seen.append(value)

@@ -243,7 +243,7 @@ def current_sources(db, rows, user=None):
     if not identities:
         return rows
     tasks = {row['id']: row for row in db.execute(
-        'SELECT id,routine_id,routine_revision,context_ids,watch_snapshot FROM tasks WHERE id=ANY(%s::uuid[])',
+        'SELECT id,actor_id,routine_id,routine_revision,context_ids,watch_snapshot FROM tasks WHERE id=ANY(%s::uuid[])',
         (identities,),
     ).fetchall()}
     findings = {}

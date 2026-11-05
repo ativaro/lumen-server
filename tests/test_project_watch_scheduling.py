@@ -9,6 +9,28 @@ from test_project_watch_calendar import fixture
 
 
 @pytest.mark.parametrize('external', [False, True])
+def test_one_hundred_unchanged_ticks_do_not_create_model_jobs(isolated_database, monkeypatch, tmp_path, external):
+    from test_project_watch import setup_watch, due, output
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    if external:
+        _, _, _, _, routine = fixture()
+        result = '{"summary":"Keine Handlung nötig.","findings":[]}'
+    else:
+        _, _, _, _, note, routine = setup_watch()
+        result = output(note)
+    calls = []
+    def answer(*args):
+        calls.append(True)
+        return result
+    monkeypatch.setattr(worker, 'respond', answer)
+    worker.execute(due(routine)[0]['id'])
+    # Force each tick due, including external probes, instead of skipping future next_run.
+    for _ in range(100):
+        assert len(due(routine)) == 1
+    assert calls == [True]
+
+
+@pytest.mark.parametrize('external', [False, True])
 @pytest.mark.parametrize('interrupted', [False, True])
 def test_unchanged_sources_recover_after_failed_or_interrupted_check(isolated_database, monkeypatch, tmp_path, external, interrupted):
     from test_project_watch import setup_watch, due, output

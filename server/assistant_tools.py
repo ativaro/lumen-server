@@ -1005,7 +1005,7 @@ def lumen_notes_create(task, user, call_id, title: Title, body: Text,
     from contextlib import nullcontext
     from .content import Document, store_document, personal_owner
     from .observation_tools import operation
-    identity = operation(task, 'lumen_notes_create', call_id)
+    identity = operation(task, 'lumen_notes_create', call_id, transaction=user.get('_observation_db'))
     target = Document(operation_id=identity, data_owner=personal_owner(user), title=title, body=body,
                       collection=collection, ai_allowed=True)
     with (nullcontext(user['_observation_db']) if '_observation_db' in user else connection(user['id'])) as db:
@@ -1745,7 +1745,7 @@ def lumen_inbox_draft(
 
     if account_id not in {row["id"] for row in accounts(user=user)}:
         raise HTTPException(404, "Mailkonto nicht gefunden.")
-    identity = operation(task, 'lumen_inbox_draft', call_id, source_id)
+    identity = operation(task, 'lumen_inbox_draft', call_id, source_id, transaction=user.get('_observation_db'))
     transaction = user.get('_observation_db')
     existed = bool(transaction and transaction.execute('SELECT 1 FROM mail_drafts WHERE id=%s',(identity,)).fetchone())
     value = save(Draft(id=identity, account_id=account_id, recipients=recipients, cc=cc or [], bcc=bcc or [],

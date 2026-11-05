@@ -1,11 +1,12 @@
 """Saved observation permissions around normal application tools."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from uuid import UUID, uuid5
 
 from fastapi import HTTPException
 from .db import connection
+from .data_ownership import DataOwner
 
 
 def permissions(db, task):
@@ -62,23 +63,33 @@ def invocation(task, name, arguments):
         yield {'_observation_db':db}
 
 
-def operation(task, name, call_id, source=None):
+def preparation_revision(db, task):
+    row = db.execute('''SELECT payload->>'preparation_revision' AS revision FROM events
+        WHERE data_owner=%s AND kind='observation.rescheduled'
+        AND payload->>'id'=%s AND payload->>'revision'=%s ORDER BY id DESC LIMIT 1''',
+        (DataOwner(UUID(str(task['actor_id']))), str(task['routine_id']), str(task['routine_revision']))).fetchone()
+    return int(row['revision']) if row else task['routine_revision']
+
+
+def operation(task, name, call_id, source=None, *, transaction=None):
     if not task.get('watch_snapshot'):
         return call_id
     fingerprint = hashlib.sha256(json.dumps(task['watch_snapshot'],sort_keys=True).encode()).hexdigest()
     # One preparation per tool/source/version, also when a timed review repeats.
-    return uuid5(UUID(str(task['routine_id'])), f"{task['routine_revision']}:{name}:{source}:{fingerprint}")
+    with (nullcontext(transaction) if transaction is not None else connection(task['actor_id'])) as db:
+        revision = preparation_revision(db, task)
+    return uuid5(UUID(str(task['routine_id'])), f"{revision}:{name}:{source}:{fingerprint}")
 
 
 def previous_preparation(db, task):
     return db.execute('''SELECT t.id,t.watch_snapshot FROM tasks t
-        WHERE t.routine_id=%s AND t.routine_revision=%s AND t.id<>%s
+        WHERE t.routine_id=%s AND t.routine_revision BETWEEN %s AND %s AND t.id<>%s
         AND t.created<=(SELECT created FROM tasks WHERE id=%s)
         AND t.state IN ('completed','failed','interrupted') AND EXISTS(
             SELECT 1 FROM assistant_tool_calls c WHERE c.task_id=t.id AND c.state='completed'
             AND c.name IN ('lumen_notes_create','lumen_inbox_draft'))
         ORDER BY t.created DESC,t.id DESC LIMIT 1''',
-        (task['routine_id'], task['routine_revision'], task['id'], task['id'])).fetchone()
+        (task['routine_id'], preparation_revision(db, task), task['routine_revision'], task['id'], task['id'])).fetchone()
 
 
 def results(db, task_id, user=None):

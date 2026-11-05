@@ -87,14 +87,18 @@ def test_followup_rejects_stale_revoked_foreign_and_paused_without_widening_auth
         assert row['source_ids'] == saved['source_ids'] and row['preparation'] == saved['preparation']
 
 
-def test_failed_followup_write_never_returns_a_success_receipt(isolated_database, monkeypatch):
+@pytest.mark.parametrize('failure_at', ['server.project_watch.control', 'server.content.event'])
+def test_failed_followup_write_never_returns_a_success_receipt(isolated_database, monkeypatch, failure_at):
     from server.worker import execute
     monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS', 'false')
     client, user = account()
     saved, _ = observation(client)
+    from server.content import event
     def fail(*args, **kwargs):
+        if failure_at == 'server.content.event' and args[2] != 'observation.rescheduled':
+            return event(*args, **kwargs)
         raise RuntimeError('Synthetic storage failure')
-    monkeypatch.setattr('server.project_watch.control', fail)
+    monkeypatch.setattr(failure_at, fail)
     decisions = iter([dict(action='tool',tool='lumen_observation_control',arguments=schedule(saved)),
                       dict(action='answer',text='Das Speichern ist fehlgeschlagen.')])
     monkeypatch.setattr('server.worker.respond', lambda *args:json.dumps(next(decisions)))
@@ -125,6 +129,10 @@ def test_lost_ack_is_uncertain_but_readback_prevents_a_second_write(isolated_dat
         assistant_tools.history(task)
     current = client.get('/api/observations/'+saved['id']).json()
     assert current['revision'] == saved['revision']+1 and current['next_review_at'] == args['next_review_at']
+    from server.observation_tools import preparation_revision
+    with connection(user['id']) as db:
+        assert preparation_revision(db, dict(actor_id=user['id'], routine_id=saved['id'],
+            routine_revision=current['revision'])) == saved['revision']
     monkeypatch.setattr(project_watch, 'control', original)
     with pytest.raises(HTTPException, match='409'):
         assistant_tools.invoke(running(client,user), 'lumen_observation_control', args, uuid4())

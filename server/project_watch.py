@@ -267,6 +267,13 @@ def control(task, user, revision, action, next_review_at=None, *, identity=None,
                 next_run=CASE WHEN %s::timestamptz IS NULL THEN next_run ELSE LEAST(next_run,%s) END,
                 revision=revision+1 WHERE id=%s RETURNING *''',
                 (action == 'schedule', next_review_at, next_review_at, next_review_at, row['id'])).fetchone()
+            if action == 'schedule':
+                from .content import event
+                from .observation_tools import preparation_revision
+                # Commit timing-only continuity with the write, even if its acknowledgement is lost.
+                base = preparation_revision(db, dict(actor_id=user['id'], routine_id=row['id'], routine_revision=revision))
+                event(db, personal_owner(user, transaction=db), 'observation.rescheduled',
+                      dict(id=str(row['id']), revision=saved['revision'], preparation_revision=base))
             return dict(id=saved['id'], revision=saved['revision'], state='active' if saved['enabled'] else 'paused',
                         next_review_at=saved['next_review_at'], timezone=saved['timezone'],
                         effective_review_at=(quiet_until(saved, next_review_at) or next_review_at) if next_review_at else None,
