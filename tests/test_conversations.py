@@ -101,3 +101,19 @@ def test_conversations_keep_identity_title_and_separate_histories(monkeypatch, t
     assert "Topic A" in contexts["Continue A"] and "Topic B" not in contexts["Continue A"]
     assert "Topic B" in contexts["Continue B"] and "Topic A" not in contexts["Continue B"]
     assert "Topic A" not in contexts["Topic B"]
+
+
+def test_selected_note_context_identifies_kind_revision_and_reader(monkeypatch, tmp_path):
+    from server.worker import execute
+    monkeypatch.setenv('LUMEN_DATA', str(tmp_path))
+    contexts = []
+    monkeypatch.setattr('server.native_tools.run', lambda task, context, *args: contexts.append(context) or 'Source received')
+    client, _ = account()
+    note = client.post('/api/documents', json=dict(title='Selected source', body='Seven modules for Mara', ai_allowed=True)).json()
+    job = client.post('/api/tasks', json=dict(prompt='Use the selected source', context_ids=[note['id']], idempotency_key=str(uuid4()))).json()
+    execute(job['id'])
+    assert client.get('/api/tasks/'+job['id']).json()['state'] == 'completed'
+    assert len(contexts) == 1
+    assert f"Source-ID: {note['id']}" in contexts[0]
+    assert f"Source-kind: note; revision: {note['revision']}; reader: lumen_notes_read" in contexts[0]
+    assert note['body'] in contexts[0]

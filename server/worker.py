@@ -228,7 +228,9 @@ def execute(task_id, generation=1):
         for row in rows:
             if len(context) >= 60000:
                 break
-            section = 'Source-ID: '+str(row['id'])+'\n'+row['title']+'\n'+row.get('excerpt',row['body'])
+            reader = 'lumen_notes_read' if row['kind'] == 'note' else 'lumen_memory_read'
+            section = (f"Source-ID: {row['id']}\nSource-kind: {row['kind']}; revision: {row['revision']}; reader: {reader}\n"
+                       + row['title']+'\n'+row.get('excerpt',row['body']))
             context += ('\n\n'+section)[:60000-len(context)]
             delivered.append(row)
         if task['kind'] == 'assistant':

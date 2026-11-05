@@ -86,3 +86,5 @@ Use the existing Panorama work-step surface, local test runners and release
 operator. Qualify on staging before promotion; preserve image rollback and the
 existing acceptance record. An unavailable provider or untested platform remains
 an explicit qualification limit, never an inferred pass.
+
+Selected Notes and memory context carries its source kind, revision and matching read tool beside the stable ID. Drive-file tools must not be inferred from an untyped source ID.
