@@ -61,6 +61,39 @@ def test_observation_tool_catalogue_has_no_ungranted_writes(isolated_database,mo
     assert names=={'lumen_notes_create'}
 
 
+def test_background_tool_guidance_matches_its_actual_catalogue(isolated_database, monkeypatch, tmp_path):
+    client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    def answer(task, *args):
+        import re
+        assert set(re.findall(r'\blumen_[a-z_]+\b',task['_service_protocol']))=={'lumen_notes_create'}
+        return json.dumps(dict(action='answer', text=output(note)))
+    monkeypatch.setattr(worker, 'respond', answer)
+    task=due(routine)[0];worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']=='completed'
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_unavailable_tool_gets_bounded_feedback_without_execution(isolated_database, monkeypatch, tmp_path, recover):
+    client, _, _, _, note, routine = prepared_watch(monkeypatch, tmp_path)
+    rounds=[]
+    def answer(task, *args):
+        rounds.append(task['_service_protocol'])
+        if len(rounds)==1 or not recover:
+            return json.dumps(dict(action='tool',tool='lumen_inbox_send',arguments={}))
+        assert 'tool_not_available' in rounds[-1]
+        if len(rounds)==2:
+            return json.dumps(dict(action='tool',tool='lumen_notes_create',arguments=dict(
+                title='Vorbereitung',body='Lieferung am 20. Oktober.',collection='Vorbereitungen')))
+        return json.dumps(dict(action='answer',text=output(note)))
+    monkeypatch.setattr(worker,'respond',answer)
+    task=due(routine)[0];worker.execute(task['id'])
+    assert client.get('/api/tasks/'+str(task['id'])).json()['state']==('completed' if recover else 'failed')
+    assert len(rounds)==3
+    calls=client.get('/api/tasks/'+str(task['id'])+'/tools').json()
+    assert all(c['name']=='lumen_notes_create' for c in calls)
+    assert len(client.get('/api/documents?collection=Vorbereitungen').json())==int(recover)
+
+
 def test_preparation_survives_lost_ack_without_duplicate(isolated_database,monkeypatch,tmp_path):
     from server.observation_tools import operation
     from server.content import Document, personal_owner, store_document

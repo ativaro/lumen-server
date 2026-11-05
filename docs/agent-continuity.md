@@ -69,6 +69,9 @@ the preparation's original revision. Existing notes/drafts and their operation
 identities remain reusable across those revisions, even after lost acknowledgement.
 A source, instruction, grant or activation edit starts a new revision boundary;
 no historical tasks or receipts are rewritten. Current access is still checked.
+The structured decision loop advertises only its current tools. An unavailable
+tool/service selection receives at most two non-executing correction rounds;
+this never retries an executed or uncertain write or grants another capability.
 No new table, migration, plugin scheduler or parallel client implementation.
 
 ## Acceptance
