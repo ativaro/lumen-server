@@ -143,7 +143,7 @@ export function ProjectWatch({ projectId, projectRevision, goal, notes, tasks, f
         <label>{tr("Ruhezeit bis")}<input type="number" min={0} max={23} value={quiet[1]} onChange={e => { setQuiet([quiet[0], Number(e.target.value)]); setDirty(true); }} /></label>
         <label>{tr("Zeitzone")}<input value={zone} maxLength={80} onChange={e => { setZone(e.target.value); setDirty(true); }} /></label>
       </div>
-      <small>{tr("Gleiche Stunden schalten die Ruhezeit aus. Höchstens 24 automatische Läufe pro Tag über alle Routinen.")}</small>
+      <small>{tr("Gleiche Stunden schalten die Ruhezeit aus.")}</small>
       </details>
       {reviewed&&<section className="watch-review" aria-label={tr('Beobachtung prüfen')}><h4>{tr('So bleibt Lumen für dich dran')}</h4><p>{prompt}</p><p className="muted">{tr('Gewählte Quellen')}: {selected.map(id=>sources.find(source=>source.id===id)?.title||tr('Nicht verfügbar')).join(', ')}{external.length>0&&` · ${external.length} ${tr('weitere Quellen')}`}</p><p className="muted">{tr('Prüft Änderungen und bereitet Hinweise vor. Es werden keine Mails versendet oder Termine geändert.')}</p></section>}
       <div className="watch-actions">

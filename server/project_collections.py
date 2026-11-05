@@ -112,8 +112,9 @@ def public(row):
 
 
 def changed(db, identity, payload):
+    from .automation_policy import event_payload
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("project:" + str(identity),))
-    db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.changed',%s)", (identity, Jsonb(payload)))
+    db.execute("INSERT INTO events(project_id,kind,payload) VALUES(%s,'project.changed',%s)", (identity, Jsonb(event_payload(payload))))
 
 
 def file_link_resource(db, identity):

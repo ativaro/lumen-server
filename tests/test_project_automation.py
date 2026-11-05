@@ -291,7 +291,12 @@ def test_project_skip_gates_keep_existing_advance_policy(isolated_database, gate
         assert response.status_code == 200, response.text
     else:
         tasks = []
-        for _ in range(24 if gate == 'daily_limit' else 1):
+        limit = 1
+        if gate == 'daily_limit':
+            settings=client.put('/api/automation-budget',json={'daily_limit':8,'revision':0})
+            settings.raise_for_status()
+            limit=settings.json()['limit']
+        for _ in range(limit):
             response = client.post('/api/tasks', json={'prompt': 'Synthetic quota fixture',
                                                        'idempotency_key': uuid4().hex})
             assert response.status_code == 200, response.text
@@ -314,7 +319,13 @@ def test_project_skip_gates_keep_existing_advance_policy(isolated_database, gate
                            '(SELECT count(*) FROM outbox) outbox,(SELECT count(*) FROM project_runs) runs').fetchone()
     assert before == after
     assert current['enabled'] and current['revision'] == original['revision']
-    assert current['next_run'] == (quiet_until(original, now) if gate == 'quiet' else now + timedelta(minutes=60))
+    if gate == 'daily_limit':
+        budget=client.get('/api/automation-budget').json()
+        assert budget['remaining']==0
+        resume=datetime.fromisoformat(budget['resumes_at'])
+        assert current['next_run']==(quiet_until(original,resume) or resume)
+    else:
+        assert current['next_run'] == (quiet_until(original, now) if gate == 'quiet' else now + timedelta(minutes=60))
     if gate in ('idle', 'dependency'):
         assert current['project_error'] and current['project_error'] != original['project_error']
     else:

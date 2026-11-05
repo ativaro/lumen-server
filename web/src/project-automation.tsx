@@ -87,7 +87,6 @@ export function ProjectAutomation({
       <small>
         {tr("Beim Aktivieren wird dein Lumen-Zugang verwendet. Änderungen pausieren die Automation.")}
       </small>
-      <small>{tr("Höchstens 24 automatische Läufe pro Tag für dein Konto.")}</small>
     </section>
   );
 }

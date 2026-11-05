@@ -10,9 +10,11 @@ from .auth import current_user
 from .content import access, personal_owner
 from .db import connection
 from .jobs import check_private_sources
+from . import automation_policy as policy
+from .automation_policy import budget_status
 
 router = APIRouter(prefix="/api")
-DAILY_BUDGET = 24
+
 
 
 class Routine(BaseModel):
@@ -125,7 +127,7 @@ def enable(identity: UUID, body: Enabled, user=Depends(current_user)):
         next_run = next_time(r, datetime.now(timezone.utc))
         if body.enabled and (r.get('code_plan') or {}).get('clock',{}).get('kind')=='once' and next_run is None:raise HTTPException(422,'Bitte eine zukünftige Startzeit wählen.')
         db.execute(
-            "UPDATE routines SET enabled=%s,next_run=%s,revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=%s",
+            "UPDATE routines SET enabled=%s,next_run=%s,project_error='',revision=revision+1,last_event=(SELECT COALESCE(max(id),0) FROM events) WHERE id=%s",
             (body.enabled, next_run, identity),
         )
     return {"ok": True}
@@ -196,6 +198,7 @@ def preview(body: Routine, user=Depends(current_user)):
         from .service_tasks import references
 
         service_refs = references(db, body.service_ids, user, storage)
+        budget = budget_status(db, user["id"])
     row = body.model_dump()
     now = datetime.now(timezone.utc)
     dates = []
@@ -208,17 +211,44 @@ def preview(body: Routine, user=Depends(current_user)):
         "kind": body.kind,
         "writes": False,
         "service_refs": service_refs,
-        "daily_budget": DAILY_BUDGET,
+        "daily_budget": budget["limit"] if body.kind == "assistant" else None,
         "max_parallel": 1,
         "location": "server",
     }
 
 
-def budget_status(db, user_id):
-    rows = db.execute("""SELECT created FROM tasks WHERE actor_id=%s AND routine_id IS NOT NULL
-        AND created>now()-interval '24 hours' ORDER BY created DESC LIMIT %s""", (user_id, DAILY_BUDGET)).fetchall()
-    return dict(limit=DAILY_BUDGET, remaining=DAILY_BUDGET-len(rows),
-                resumes_at=rows[-1]['created']+timedelta(hours=24) if len(rows)==DAILY_BUDGET else None)
+class AutomaticBudget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    daily_limit: int = Field(ge=1, le=policy.MAX_MODEL_LIMIT)
+    revision: int = Field(ge=0)
+
+
+@router.get("/automation-budget")
+def read_budget(user=Depends(current_user)):
+    from .mobile_devices import lock
+    with connection(user["id"]) as db:
+        lock(db, user, "tasks")
+        return budget_status(db, user["id"])
+
+
+@router.put("/automation-budget")
+def set_budget(body: AutomaticBudget, user=Depends(current_user)):
+    from .mobile_devices import lock
+    with connection(user["id"]) as db:
+        lock(db, user, "tasks")
+        current = budget_status(db, user["id"], lock=True)
+        if body.daily_limit > current["max_limit"]:
+            raise HTTPException(422, "Das KI-Budget überschreitet die Grenze dieses Servers.")
+        if current["revision"] != body.revision:
+            raise HTTPException(409, "Das KI-Budget wurde inzwischen geändert. Bitte neu laden.")
+        db.execute("""INSERT INTO automatic_model_preferences(user_id,daily_limit) VALUES(%s,%s)
+            ON CONFLICT(user_id) DO UPDATE SET daily_limit=excluded.daily_limit,
+            revision=automatic_model_preferences.revision+1""", (user["id"],body.daily_limit))
+        if body.daily_limit > current["daily_limit"]:
+            db.execute("UPDATE code_block_runs SET value=value-'model_wait_until',revision=revision+1,updated=now() WHERE id IN (SELECT id FROM code_block_runs WHERE owner_id=%s AND value ? 'model_wait_until' FOR UPDATE SKIP LOCKED)", (user["id"],))
+            db.execute("""UPDATE routines SET next_run=now() WHERE id IN (SELECT id FROM routines WHERE user_id=%s AND enabled
+                AND next_run IN (%s,%s) FOR UPDATE SKIP LOCKED)""", (user["id"], current["resumes_at"], current["priority_resumes_at"]))
+        return budget_status(db, user["id"])
 
 
 def next_time(r, now):
@@ -270,7 +300,6 @@ def tick(now=None):
             entries=db.execute("SELECT archived FROM code_library WHERE owner_id=%s AND definition->>'routine_id'=%s ORDER BY id FOR UPDATE",(r['user_id'],str(r['id']))).fetchall()
             if any(e['archived'] for e in entries):
                 db.execute('UPDATE routines SET enabled=false,revision=revision+1 WHERE id=%s',(r['id'],));continue
-            budget = budget_status(db, r['user_id'])
             # A busy collection must restore the due time and newly acquired project lock together.
             try:
                 with db.transaction():
@@ -279,10 +308,6 @@ def tick(now=None):
                     if wake:
                         db.execute("UPDATE routines SET next_run=%s WHERE id=%s", (wake, r["id"]))
                         continue
-                    if not budget['remaining']:
-                        resume = quiet_until(r, budget['resumes_at']) or budget['resumes_at']
-                        db.execute('UPDATE routines SET next_run=%s WHERE id=%s', (resume, r['id']))
-                        continue
                     if db.execute(
                         "SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (r["id"],)
                     ).fetchone():
@@ -290,7 +315,11 @@ def tick(now=None):
                     if r["project_item_id"]:
                         from .project_automation import dispatch
 
-                        dispatch(db, r, now)
+                        budget = budget_status(db, r['user_id'], lock=True)
+                        if budget['remaining']:
+                            dispatch(db, r, now)
+                        else:
+                            policy.defer(db, r, budget, now)
                         continue
                     if r["watch_project"]:
                         from .project_watch import dispatch
@@ -303,7 +332,24 @@ def tick(now=None):
                     ).fetchone()["n"]
                     if r["trigger"] not in ("interval", "schedule") and latest <= r["last_event"]:
                         continue
-                    db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, r["id"]))
+                    if r["trigger"] in ("document.changed","file.created"):
+                        resume = policy.burst_resume(db,r["id"],now)
+                        if resume:
+                            db.execute("UPDATE routines SET next_run=%s,project_error=%s WHERE id=%s",
+                                       (quiet_until(r,resume) or resume,policy.BURST_REASON,r["id"]))
+                            continue
+                    parent = policy.event_origin(db, latest) if r["trigger"] in ("document.changed","file.created") else []
+                    try:
+                        origin = policy.next_origin(parent, r["user_id"], r["id"])
+                    except policy.FeedbackLoop as error:
+                        policy.pause(db,r,str(error))
+                        continue
+                    if r["kind"] == "assistant":
+                        budget = budget_status(db, r["user_id"], lock=True)
+                        if not budget["remaining"]:
+                            policy.defer(db,r,budget,now)
+                            continue
+                    db.execute("UPDATE routines SET last_event=%s,project_error=CASE WHEN project_error=%s THEN '' ELSE project_error END WHERE id=%s", (latest,policy.BURST_REASON,r["id"]))
                     task_id = uuid4()
                     # One wall-clock occurrence during a repeated DST hour; overdue runs coalesce.
                     slot = r["next_run"].astimezone(ZoneInfo(r["timezone"])).strftime("%Y-%m-%dT%H:%M")
@@ -330,6 +376,7 @@ def tick(now=None):
                         ),
                     )
                     if inserted.fetchone():
+                        policy.bind_task(db, task_id, origin)
                         if r.get('code_plan'):
                             db.execute("UPDATE code_library SET last_task=%s,last_used=now() WHERE owner_id=%s AND kind='automation' AND NOT archived AND definition->>'routine_id'=%s",(task_id,r['user_id'],str(r['id'])))
                         db.execute("INSERT INTO outbox(task_id) VALUES (%s)", (task_id,))

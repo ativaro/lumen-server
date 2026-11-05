@@ -38,3 +38,7 @@
 .watch-review p{white-space:pre-wrap}
 .watch-project-goal p{margin:8px 0;white-space:pre-wrap}
 .watch-project-goal .text-button{padding-left:0;font-size:12px}
+
+.observation-budget form{display:grid;justify-items:start;gap:12px;max-width:38rem;margin-block:16px}
+.observation-budget input{max-width:12ch}
+.observation-budget p{margin:0}

@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from .code_block_control import route,enter,leave,effect_key
 from .code_block_v3 import config,MAX_EXECUTIONS
 from . import code_block_sources as sources
+from . import automation_policy as policy
 from .jobs import TaskRequest,submit
 
 
@@ -194,6 +195,14 @@ def advance(db,item,run,command,user,now=None,*,request_user=None):
     try:
         with db.transaction():
             principal=fence(db,item,run,user)
+            event=value.get('event',{})
+            model_step=node['kind'] in ('agent','tool','ai','ai_check')
+            if event.get('background') and model_step and not step.get('task_id') and command!='approve':
+                budget=policy.budget_status(db,run['owner_id'],lock=True)
+                if not budget['remaining']:
+                    value['model_wait_until']=budget['resumes_at'].isoformat()
+                    return save(db,run) if run!=before else run
+                value.pop('model_wait_until',None)
             if command=='approve':
                 run['state']='running';finish(run,step,{**previous,'approval':'Bestätigt'})
             elif run['state']=='waiting_approval':return run
@@ -225,7 +234,11 @@ def advance(db,item,run,command,user,now=None,*,request_user=None):
                         task=db.execute('SELECT * FROM tasks WHERE id=%s',(UUID(step['task_id']),)).fetchone()
                         if not task or task['state'] in ('failed','cancelled','interrupted'):raise ValueError((task or {}).get('error') or 'KI-Schritt fehlgeschlagen oder gestoppt.')
                         if task['state']=='completed':finish(run,step,{**previous,**ai_result(task['result'] or '',node['kind']=='ai_check')})
-                else:finish(run,step,effect(db,run,node,previous,principal))
+                else:
+                    with policy.originating(event.get('automation_origin',[])):
+                        finish(run,step,effect(db,run,node,previous,principal))
+                if model_step and event.get('automation_origin') and not before['value']['steps'][before['cursor']].get('task_id') and step.get('task_id'):
+                    policy.bind_task(db,UUID(step['task_id']),event['automation_origin'])
     except (HTTPException,ValueError) as error:
         executions=value['executions'];run.clear();run.update(before);value=run['value'];value['executions']=executions;step=value['steps'][run['cursor']]
         step.update(state='failed',error=str(error.detail if isinstance(error,HTTPException) else error)[:2000]);run['state']='failed'

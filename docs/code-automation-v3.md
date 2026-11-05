@@ -78,9 +78,13 @@ je Wiederholung, 8.000 Zeichen je Zeile und 120.000 Zeichen gesammelte Ausgabe.
 Höchstens 1.000 tatsächliche Bausteinausführungen je Lauf bleiben einschließlich
 Retries gespeichert; es gibt keine zusätzliche 20-KI-Schritte-Grenze. Warten ist
 auf 3.600 Sekunden je Schritt begrenzt und speichert die Frist ohne Schlafen in
-einem Worker/SQL-Lock. Zehn offene Läufe pro Konto und 24 automatische Starts pro
-24 Stunden begrenzen den Serverbetrieb; je Automation startet automatisch nur
-ein offener Lauf. KI-Aufträge nutzen weiterhin die vorhandene Kontowarteschlange.
+einem Worker/SQL-Lock. Pro Konto dürfen zehn Läufe offen sein, pro Automation ein automatischer Lauf.
+Ein automatischer KI-Schritt verwendet dasselbe Modellbudget wie Mitdenken.
+Text, Benachrichtigungen und andere Schritte ohne Modell laufen auch bei ausgeschöpftem
+Budget weiter, soweit sie kein noch ausstehendes KI-Ergebnis brauchen. Das Kontolimit
+steht in Heute unter Mitdenken → KI-Budget. Erreicht eine Kette interner
+Änderungen ihren auslösenden Ablauf erneut, pausiert Lumen diesen Ablauf. Bei
+sechs unabhängigen Ereignisstarts in fünf Minuten wartet nur der betroffene Auslöser. KI-Aufträge nutzen weiterhin die vorhandene Kontowarteschlange.
 
 Der Dispatcher bearbeitet begrenzte faire Batches. Er überspringt bereits
 gesperrte Entries und Runs, statt fremde Läufe dahinter anzuhalten. Fehler werden

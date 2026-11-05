@@ -10,12 +10,37 @@ import {WatchPreparation,type Preparation} from './watch-preparation';
 
 type Goal=WatchTiming&{id:string;name:string;prompt:string;revision:number;enabled:boolean;project_id:string|null;source_ids:(string|ExternalSource)[];timezone:string;interval_minutes:number;quiet_start:number;quiet_end:number;project_error:string;preparation?:Preparation};
 type Draft=Goal&{sources:Attachment[]};
+type ModelBudget={daily_limit:number;reserve:number;max_limit:number;revision:number};
+function BudgetSettings({budget,refresh}:{budget:ModelBudget;refresh:()=>Promise<void>}){
+ const [limit,setLimit]=useState(String(budget.daily_limit)),[busy,setBusy]=useState(false);
+ const [status,setStatus]=useState(''),[error,setError]=useState('');
+ useEffect(()=>setLimit(String(budget.daily_limit)),[budget.daily_limit]);
+ async function save(event:React.FormEvent){
+  event.preventDefault();setBusy(true);setError('');setStatus('');
+  try{
+   await api('/automation-budget',{daily_limit:Number(limit),revision:budget.revision},'PUT');
+   await refresh();setStatus(tr('KI-Budget gespeichert.'));
+  }catch(e){setError((e as Error).message);await refresh();}
+  finally{setBusy(false);}
+ }
+ return <details className="watch-timing observation-budget"><summary>{tr('KI-Budget')}</summary>
+  <form onSubmit={save}>
+   <label>{tr('Automatische Modellaufträge in 24 Stunden')}<input type="number" min={1} max={budget.max_limit} required
+     value={limit} onChange={e=>{setLimit(e.target.value);setStatus('')}}/></label>
+   <p className="muted">{tr('Davon für fällige Wiedervorlagen reserviert')}: {budget.reserve}. {tr('Einfache Erinnerungen verbrauchen kein KI-Budget.')}</p>
+   <button className="secondary" disabled={busy||Number(limit)===budget.daily_limit}>{tr('Speichern')}</button>
+   <span role="status">{status}</span>{error&&<p className="error" role="alert">{tr(error)}</p>}
+  </form>
+ </details>;
+}
+
 export function Observations({openProject,onDirty,plan,initialId}:{openProject:(id:string)=>void;onDirty:(value:boolean)=>void;plan:(prompt:string)=>void;initialId?:string}){
  const heading=useRef<HTMLHeadingElement>(null),returnFocus=useRef<HTMLElement|null>(null);
+ const [budget,setBudget]=useState<ModelBudget|null>(null);
  const [items,setItems]=useState<Goal[]>([]),[next,setNext]=useState<number|null>(null),[loaded,setLoaded]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const [draft,setDraft]=useState<Draft|null>(null),[refs,setRefs]=useState<Attachment[]>([]),[missing,setMissing]=useState<string[]>([]),[external,setExternal]=useState<ExternalSource[]>([]),[dirty,setDirty]=useState(false),[review,setReview]=useState(false);
  useEffect(()=>{onDirty(dirty);return()=>onDirty(false)},[dirty,onDirty]);
- async function load(offset=0){try{const page=await api<{items:Goal[];next_offset:number|null}>('/observations?offset='+offset);setItems(old=>offset?[...old,...page.items]:page.items);setNext(page.next_offset);setLoaded(true);setError('')}catch(e){setError((e as Error).message)}}
+ async function load(offset=0){try{const page=await api<{items:Goal[];next_offset:number|null;budget:ModelBudget}>('/observations?offset='+offset);setItems(old=>offset?[...old,...page.items]:page.items);setNext(page.next_offset);setBudget(page.budget);setLoaded(true);setError('')}catch(e){setError((e as Error).message)}}
  async function edit(goal:Pick<Goal,'id'|'project_id'>){returnFocus.current=document.activeElement as HTMLElement;if(goal.project_id){openProject(goal.project_id);return}setBusy(true);setError('');try{const value=await api<Draft>('/observations/'+goal.id);setDraft(value);setRefs(value.sources.map(source=>({...source,mode:'reference'})));setMissing(value.source_ids.filter((source):source is string=>typeof source==='string'&&!value.sources.some(item=>item.id===source)));setExternal(value.source_ids.filter((s):s is ExternalSource=>typeof s!=='string'));setDirty(false);setReview(false)}catch(e){setError((e as Error).message)}finally{setBusy(false)}}
  useEffect(()=>{void load();},[]);
  useEffect(()=>{const id=initialId||new URLSearchParams(location.search).get('observation');if(loaded&&id)void edit(items.find(item=>item.id===id)||{id,project_id:null})},[loaded,initialId]);
@@ -43,7 +68,8 @@ export function Observations({openProject,onDirty,plan,initialId}:{openProject:(
     {review&&<div className="watch-review"><h3>{tr('So bleibt Lumen für dich dran')}</h3><p>{draft.prompt}</p><p>{refs.length+external.length} {tr('ausgewählte Quellen')} · {draft.timezone}</p><p className="muted">{tr('Lumen prüft relevante Änderungen. Gewählte Vorbereitungen werden automatisch gespeichert; Versand und Änderungen an Originalen bleiben ausgeschlossen.')}</p></div>}
     <div className="watch-actions"><button type="button" className="primary" disabled={!valid} onClick={()=>review?void save(true):setReview(true)}>{tr(review?'Für mich mitdenken':'Auswahl prüfen')}<ArrowRight size={15}/></button>{draft.enabled&&<button type="button" onClick={()=>void save(false)}>{tr('Pausieren')}</button>}<button type="button" disabled={!draft.prompt.trim()} onClick={()=>plan(tr('Plane ein persönliches Mitdenken-Thema für mich. Mein Ziel: ')+draft.prompt+'\n'+tr('Gewählte Quellen: ')+JSON.stringify([...refs.map(source=>({id:source.id,kind:source.kind,title:source.title})),...external])+'\n'+tr('Bereite einen Vorschlag mit Link zur Prüfung vor. Aktiviere nichts.'))}>{tr('Mit Lumen planen')}</button></div>
   </fieldset></>:<>{!loaded&&!error&&<p role="status">{tr('Themen werden geladen …')}</p>}{loaded&&!items.length&&<p className="muted">{tr('Formuliere ein Ziel und wähle Quellen. Lumen bleibt für dich dran.')}</p>}
-    {items.map(item=><article className="observation-row" key={item.id}><div><h3>{item.name}</h3><p>{item.prompt}</p><small className="muted">{tr(item.enabled?'Aktiv':'Pausiert')} · {item.source_ids.length} {tr('Quellen')}{item.project_id?' · '+tr('Projekt'):''}</small><WatchStatus value={item} compact/>{item.project_error&&<p role="alert" className="error">{item.project_error}</p>}</div>{item.enabled&&!item.project_id&&<button className="text-button" disabled={busy} onClick={()=>void pause(item)}>{tr('Thema pausieren')}</button>}<button className="secondary" disabled={busy} onClick={()=>void edit(item)}>{tr('Anpassen')}<ArrowRight size={15}/></button></article>)}{next!==null&&<button disabled={busy} onClick={()=>void load(next)}>{tr('Weitere Themen')}</button>}
+    {budget&&<BudgetSettings budget={budget} refresh={()=>load()}/>}
+    {items.map(item=><article className="observation-row" key={item.id}><div><h3>{item.name}</h3><p>{item.prompt}</p><small className="muted">{tr(item.enabled?'Aktiv':'Pausiert')} · {item.source_ids.length} {tr('Quellen')}{item.project_id?' · '+tr('Projekt'):''}</small><WatchStatus value={item} compact/>{item.project_error&&<p role="alert" className="error">{tr(item.project_error)}</p>}</div>{item.enabled&&!item.project_id&&<button className="text-button" disabled={busy} onClick={()=>void pause(item)}>{tr('Thema pausieren')}</button>}<button className="secondary" disabled={busy} onClick={()=>void edit(item)}>{tr('Anpassen')}<ArrowRight size={15}/></button></article>)}{next!==null&&<button disabled={busy} onClick={()=>void load(next)}>{tr('Weitere Themen')}</button>}
   </>}
  </section>
 }

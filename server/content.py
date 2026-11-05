@@ -29,13 +29,14 @@ def personal_owner(user, *, transaction=None):
 
 
 def event(db, owner, kind, payload):
+    from .automation_policy import event_payload
     # Serialize allocation per recipient so a later commit cannot skip an earlier transaction.
     db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(owner),))
     if kind in ('document.changed','document.deleted') and payload.get('kind') in ('memory', 'note'):
         from .memory_retrieval import revoke
         revoke(owner)
     db.execute(
-        "INSERT INTO events(data_owner,kind,payload) VALUES (%s,%s,%s)", (owner, kind, Jsonb(payload))
+        "INSERT INTO events(data_owner,kind,payload) VALUES (%s,%s,%s)", (owner, kind, Jsonb(event_payload(payload)))
     )
 
 

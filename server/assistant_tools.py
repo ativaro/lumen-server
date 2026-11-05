@@ -203,7 +203,8 @@ def invoke(task, name, arguments, call_id):
         return _invoke(task, name, arguments, call_id, {})
     from .code_app_access import invocation
     from .observation_tools import invocation as observation_invocation
-    with invocation(task) as delegated:
+    from .automation_policy import originating
+    with originating((task.get('engine_trace') or {}).get('automation_origin', [])), invocation(task) as delegated:
         with observation_invocation(task, name, arguments) as observed:
             return _invoke(task,name,arguments,call_id,{**delegated,**observed})
 

@@ -15,7 +15,8 @@ from .content import personal_owner
 from .project_collections import project as collection
 from .db import connection
 from .findings import Finding
-from .routines import budget_status
+from . import automation_policy as policy
+from .automation_policy import budget_status
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from . import project_watch_external as external
 
@@ -88,9 +89,11 @@ def source_options(project_id: UUID, kind: Literal['accounts','folders','calenda
 
 def public(row, budget=None):
     from .routines import public as routine_public, quiet_until
+    if budget:
+        budget = policy.for_review(budget, row, datetime.now(timezone.utc))
     review = row.get('next_review_at') if row['enabled'] else None
-    if review and budget and budget['resumes_at']:
-        review = max(review, budget['resumes_at'])
+    if review and budget and budget['priority_resumes_at']:
+        review = max(review, budget['priority_resumes_at'])
     return {**routine_public(row), 'budget':budget, 'effective_review_at': (quiet_until(row, review) or review) if review else None}
 
 
@@ -104,7 +107,7 @@ def observations(offset: int=Query(0, ge=0, le=5000), user=Depends(current_user)
             interval_minutes,quiet_start,quiet_end,project_error,project_id,preparation,next_review_at,next_run
             FROM routines WHERE user_id=%s AND watch_project ORDER BY created DESC,id DESC LIMIT 51 OFFSET %s''', (user['id'],offset)).fetchall()
         budget = budget_status(db, user['id'])
-        return {'items':[public(row, budget) for row in rows[:50]], 'next_offset':offset+50 if len(rows)>50 else None}
+        return {'items':[public(row, budget) for row in rows[:50]], 'budget':budget, 'next_offset':offset+50 if len(rows)>50 else None}
 
 
 @router.get('/api/observations/{identity}')
@@ -630,11 +633,6 @@ def probe(routine_id, revision):
         db.execute("UPDATE routines SET project_error='' WHERE id=%s", (routine_id,))
         if quiet_until(current, datetime.now(timezone.utc)):
             return
-        budget = budget_status(db, current['user_id'])
-        if not budget['remaining']:
-            resume = quiet_until(current, budget['resumes_at']) or budget['resumes_at']
-            db.execute('UPDATE routines SET next_run=%s WHERE id=%s', (resume, routine_id))
-            return
         if db.execute("SELECT 1 FROM tasks WHERE routine_id=%s AND state IN ('queued','running')", (routine_id,)).fetchone():
             return
         enqueue_evaluation(db, current, snapshot, sources, source_event(db, current), datetime.now(timezone.utc))
@@ -647,6 +645,27 @@ def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
     review = review_due(routine, now or datetime.now(timezone.utc))
     if previous and previous['state'] == 'completed' and previous['watch_snapshot'] == snapshot and not review:
         db.execute("UPDATE routines SET last_event=%s WHERE id=%s", (latest, routine['id']))
+        return
+    now = now or datetime.now(timezone.utc)
+    # Only a new source event can inherit a causal chain. A scheduled review is a new cause.
+    parent = policy.event_origin(db,latest) if previous and latest > routine["last_event"] else []
+    try:
+        origin = policy.next_origin(parent,routine["user_id"],routine["id"])
+    except policy.FeedbackLoop as error:
+        policy.pause(db,routine,str(error))
+        return
+    if review and policy.repeated_review(db,routine,snapshot,now):
+        policy.pause(db,routine,policy.REVIEW_LOOP_REASON)
+        return
+    resume = policy.burst_resume(db,routine["id"],now)
+    if resume:
+        from .routines import quiet_until
+        db.execute("UPDATE routines SET next_run=%s,project_error=%s WHERE id=%s",
+                   (quiet_until(routine,resume) or resume,policy.BURST_REASON,routine['id']))
+        return
+    budget = policy.for_review(budget_status(db,routine["user_id"],lock=True),routine,now)
+    if not budget["remaining"]:
+        policy.defer(db,routine,budget,now)
         return
     task_id = uuid4()
     import hashlib
@@ -685,6 +704,7 @@ def enqueue_evaluation(db, routine, snapshot, sources, latest, now=None):
         ),
     ).fetchone()
     if inserted:
+        policy.bind_task(db,task_id,origin)
         db.execute("INSERT INTO outbox(task_id) VALUES(%s)", (task_id,))
         if review:
             db.execute('UPDATE routines SET next_review_at=NULL WHERE id=%s AND next_review_at=%s', (routine['id'], review))
@@ -839,7 +859,9 @@ def record(db, task, evaluation):
         (task["routine_id"], [f.key for f in evaluation.findings]),
     )
     from .observation_tools import results
-    return changed or any(item.get('created') for item in results(db,task['id']))
+    preparations = results(db,task['id'])
+    policy.record_progress(db, task, evaluation, preparations)
+    return changed or any(item.get('created') for item in preparations)
 
 
 @router.get("/api/projects/{project_id}/suggestions")

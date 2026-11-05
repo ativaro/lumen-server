@@ -28,7 +28,7 @@ permit('notes', 'POST', '/api/notes/{identity}/restore')
 permit('memory_sync', 'GET', '/api/memory/search', '/api/memory/search-status',
        '/api/memory/review', '/api/memory/learning-status')
 permit('memory_sync', 'POST', '/api/memory/permissions')
-permit('tasks', 'GET PUT', '/api/persona')
+permit('tasks', 'GET PUT', '/api/persona', '/api/automation-budget')
 permit('tasks', 'GET', '/api/observations', '/api/observations/{identity}', '/api/observations/proposals/{identity}')
 permit('tasks', 'PUT', '/api/observations/{identity}')
 permit('projects', 'GET', '/api/projects/{project_id}/watch', '/api/projects/{project_id}/watch/proposals/{identity}', '/api/projects/{project_id}/suggestions')

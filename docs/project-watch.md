@@ -141,7 +141,7 @@ die Beobachtung. Es entstehen keine neuen dauerhaften Dienstfreigaben.
 ## Intervall und laufende Prüfungen
 
 Das Prüfintervall ist im Projekt einstellbar, mindestens15 Minuten. Ruhezeiten und
-das gemeinsame Tageslimit von24 automatischen Modellläufen gelten weiterhin.
+das einstellbare Kontobudget für automatische Modellaufträge gelten weiterhin.
 Externe Quellen werden über die vorhandene dauerhafte Jobwarteschlange gelesen;
 pro Worker laufen maximal zwei Quellenprüfungen gleichzeitig. Der zentrale Scheduler hält
 während eines Netzabrufs weder seine globale Sperre noch die Routine gesperrt.
@@ -170,3 +170,19 @@ Im normalen Aufgabeneditor lassen sich Text, Fälligkeit, Erinnerung und eine
 vorhandene Code-Aktion wählen. Übernahme bedeutet weder „erledigt“ noch eine
 Aktionsfreigabe. Die vorhandenen Code-Prüfungen und persönlichen Erinnerungsregeln
 gelten unverändert. Es gibt keine neue Migration oder zweite Aufgabenverwaltung.
+
+Das KI-Budget in Heute → Mitdenken zählt automatisch gestartete Modellaufträge
+über rollierende 24 Stunden, einschließlich der KI-Schritte in Code. Der Server
+liefert 96 als Standard und erlaubt pro Konto einen engeren oder weiteren Rahmen.
+Betreiber setzen den Standard mit `LUMEN_AUTOMATIC_MODEL_BUDGET` und die Obergrenze
+mit `LUMEN_AUTOMATIC_MODEL_MAX` (ab Werk 512, maximal 4096). Ein Achtel des Limits,
+höchstens acht Plätze, bleibt für tatsächlich fällige Wiedervorlagen verfügbar.
+Mehrere Modellrunden innerhalb desselben Auftrags zählen als ein Start. Manuelle
+Aufträge, einfache Erinnerungen und modellfreie Routineberichte verbrauchen keine Plätze.
+
+Bei einer Rückkopplung über intern zuordenbare Änderungen pausiert nur der
+betroffene Ablauf. Drei aufeinanderfolgende fällige Prüfungen innerhalb von
+15 Minuten mit identischen Quellen, Befunden und Vorbereitungsergebnissen
+halten das Thema vor der nächsten gleichen Wiedervorlage an. Dasselbe gilt für zwei wechselnde Zustände, die sich dreimal in diesem Fenster wiederholen. Erneut aktivieren
+lässt es sich nach Prüfung von Ziel und Auslöser. Bei externen Ereignissen ohne
+Lumen-Herkunft drosselt Lumen kurze Serien, ohne sie als erwiesene Schleife zu melden.

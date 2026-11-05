@@ -265,13 +265,14 @@ def test_review_time_requires_bounded_explicit_timezone():
 
 
 def test_exhausted_rolling_budget_is_visible_and_does_not_consume_saved_review(isolated_database):
-    from server.routines import DAILY_BUDGET
+    daily_limit = 8
     from test_project_watch import setup_watch,due
     client,user,project,_,_,routine=setup_watch()
+    client.put('/api/automation-budget',json={'revision':0,'daily_limit':daily_limit}).raise_for_status()
     first=due(routine)[0]
     with connection() as db:
         db.execute("UPDATE tasks SET state='completed',created=now()-interval '2 hours' WHERE id=%s",(first['id'],))
-        for _ in range(DAILY_BUDGET-1):
+        for _ in range(daily_limit-1):
             db.execute("INSERT INTO tasks(id,idempotency_key,request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,state,routine_id,created) SELECT gen_random_uuid(),gen_random_uuid(),request_hash,conversation_id,data_owner,actor_id,kind,prompt,title,'completed',routine_id,now()-interval '1 hour' FROM tasks WHERE id=%s",(first['id'],))
         review=datetime.now(timezone.utc)-timedelta(seconds=2)
         db.execute('UPDATE routines SET next_run=%s,next_review_at=%s WHERE id=%s',(review,review,routine['id']))
@@ -285,7 +286,7 @@ def test_exhausted_rolling_budget_is_visible_and_does_not_consume_saved_review(i
     assert datetime.fromisoformat(current['next_run'])>=resume
     assert client.get('/api/observations').json()['items'][0]['budget']==current['budget']
     with connection() as db:
-        assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==DAILY_BUDGET
+        assert db.execute('SELECT count(*) n FROM tasks WHERE actor_id=%s',(user['id'],)).fetchone()['n']==daily_limit
 
     # Only the expired run frees one slot; the saved review can then proceed once.
     with connection() as db:
@@ -294,4 +295,4 @@ def test_exhausted_rolling_budget_is_visible_and_does_not_consume_saved_review(i
     tick()
     with connection() as db:
         rows=db.execute('SELECT state FROM tasks WHERE actor_id=%s',(user['id'],)).fetchall()
-        assert len(rows)==DAILY_BUDGET+1 and sum(r['state']=='queued' for r in rows)==1
+        assert len(rows)==daily_limit+1 and sum(r['state']=='queued' for r in rows)==1

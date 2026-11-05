@@ -343,7 +343,6 @@ export function Routines({
             <p className="full muted" role="status">
               {tr("Nächste Prüftermine:")}{" "}
               {preview.map((t) => new Date(t).toLocaleString()).join(" · ")}
-              {tr("· Server · maximal 24 Läufe pro Tag")}
             </p>
           )}
         </form>
@@ -356,6 +355,7 @@ export function Routines({
               <Clock />
               <span>
                 <strong>{r.name}</strong>
+                {r.project_error && <small role="status">{tr(r.project_error)}</small>}
                 <small>
                   {r.enabled ? tr("Aktiv") : tr("Pausiert")} ·{" "}
                   {scheduleLabel(r)}

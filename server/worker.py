@@ -449,7 +449,9 @@ def execute(task_id, generation=1):
                             (task['actor_id'], 'watch-problem:' + str(task['routine_id']) + ':%'))
                 if routine.get('code_plan'):
                     from .code_flow_execution import finish
-                    plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
+                    from .automation_policy import originating
+                    with originating((task.get('engine_trace') or {}).get('automation_origin', [])):
+                        plan_notify=finish(db,task,routine,result,previous and previous['last_fingerprint']!=fingerprint)
                     notify=bool(plan_notify)
                 if notify or routine.get('code_plan'):
                     db.execute(

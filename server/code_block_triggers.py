@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from psycopg.errors import LockNotAvailable
 from .auth import current_user
 from .db import connection
+from . import automation_policy as policy
 from .code_blocks import parse
 from .code_block_v3 import config
 from .code_library import record,locked_entries
@@ -102,7 +103,8 @@ def status(identity:UUID,user=Depends(current_user)):
     with connection(user['id']) as db:
         item=record(db,identity);row=trigger(db,item)
         tested=db.execute("SELECT id FROM code_block_runs WHERE entry_id=%s AND entry_revision=%s AND testing AND state='completed' ORDER BY created DESC LIMIT 1",(identity,item['revision'])).fetchone()
-        return {**row,'test_run_id':tested['id'] if tested else None,'daily_budget':24,'max_parallel':1}
+        budget = policy.budget_status(db,user['id'])
+        return {**row,'test_run_id':tested['id'] if tested else None,'daily_budget':budget['limit'],'model_budget':budget,'max_parallel':1}
 
 
 class Enabled(BaseModel):
@@ -245,7 +247,14 @@ def dispatch(db,item,row,user,now):
     if item['archived'] or item['revision']!=row['entry_revision']:raise HTTPException(409,'Gespeicherter Ablauf geändert. Bitte erneut testen und aktivieren.')
     if kind=='folder':sources.folder_binding(db,source)
     if db.execute("SELECT 1 FROM code_block_runs WHERE entry_id=%s AND state NOT IN ('completed','cancelled')",(item['id'],)).fetchone():return
-    if db.execute("SELECT count(*) AS n FROM code_block_runs WHERE owner_id=%s AND created>now()-interval '24 hours' AND value->'event'->>'background'='true'",(user['id'],)).fetchone()['n']>=24:return
+    if kind != 'clock':
+        resume = policy.burst_resume(db,item['id'],now,code=True)
+        if resume:
+            db.execute('UPDATE code_block_triggers SET next_run=%s,error=%s WHERE entry_id=%s',
+                       (resume,policy.BURST_REASON,item['id']))
+            return
+        if row.get('error') == policy.BURST_REASON:
+            db.execute("UPDATE code_block_triggers SET error='' WHERE entry_id=%s",(item['id'],))
     observed=observation(db,plan,row['observed'] if kind in ('folder','note','message','calendar','service') else None,user=user,now=now);revisions={}
     if kind!='clock':
         db.execute('UPDATE code_block_triggers SET next_run=%s WHERE entry_id=%s',(now+timedelta(seconds=15),item['id']))
@@ -278,7 +287,16 @@ def dispatch(db,item,row,user,now):
         stamp=row['next_run'].astimezone(timezone.utc).isoformat()
     key='trigger:'+str(item['revision'])+':'+hashlib.sha256(stamp.encode()).hexdigest()[:32]
     if not db.execute('SELECT 1 FROM code_block_runs WHERE entry_id=%s AND idempotency_key=%s',(item['id'],key)).fetchone():
-        event=dict(background=True,kind=kind,observed=observed,trigger_revision=row['revision'])
+        origin_event = observed.get('event_id') if kind in ('folder','note','project') else None
+        if (kind=='note' and not origin_event) or kind=='file':
+            # Creation scans and file-head scans identify the source, not its event cursor.
+            source_id = observed['ref']['id'] if kind=='note' else observed['id']
+            prefix = 'document.changed' if kind=='note' else 'file.%'
+            found = db.execute("SELECT id FROM events WHERE kind LIKE %s AND payload->>'id'=%s ORDER BY id DESC LIMIT 1",
+                               (prefix,source_id)).fetchone()
+            origin_event = found['id'] if found else None
+        path = policy.next_origin(policy.event_origin(db,origin_event),user['id'],item['id'])
+        event=dict(background=True,kind=kind,observed=observed,trigger_revision=row['revision'],automation_origin=path)
         start(db,item,Start(revision=item['revision'],testing=False,idempotency_key=key),user,plan=plan,event=event,revisions=revisions)
     db.execute('UPDATE code_block_triggers SET next_run=%s,observed=%s WHERE entry_id=%s',(next_time(plan,now),Jsonb(observed),item['id']))
 
@@ -324,7 +342,7 @@ def tick(now=None):
             except (HTTPException,ValueError) as error:
                 # The account may have lost RLS access between candidate selection and locking.
                 stop_trigger(coordinator,row,error)
-        runs=coordinator.execute("SELECT b.id,b.entry_id,b.owner_id,b.revision FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' AND b.value->'plan'->>'version'='3' ORDER BY b.updated LIMIT 20").fetchall()
+        runs=coordinator.execute("SELECT b.id,b.entry_id,b.owner_id,b.revision FROM code_block_runs b JOIN users u ON u.id=b.owner_id WHERE u.active AND b.state='running' AND b.value->'plan'->>'version'='3' AND (b.value->>'model_wait_until' IS NULL OR (b.value->>'model_wait_until')::timestamptz<=%s) ORDER BY b.updated LIMIT 20",(now,)).fetchall()
         for row in runs:
             if monotonic()>deadline:break
             try:
