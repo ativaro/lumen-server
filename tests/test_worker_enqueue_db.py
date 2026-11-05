@@ -197,3 +197,23 @@ def test_dispatch_allows_async_queue_transaction_to_commit(queued_task, monkeypa
 
     asyncio.run(run())
     assert snapshot(queued_task)[0] is True
+
+
+def test_running_observation_does_not_occupy_the_interactive_lane(isolated_database, monkeypatch, tmp_path):
+    from test_project_watch import setup_watch, due
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path))
+    with connection() as db:
+        if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()['found']:
+            db.execute(worker.queue.schema_manager.get_schema())
+    client,_,_,_,_,routine=setup_watch()
+    background=due(routine)[0]
+    with connection() as db:
+        worker._enqueue(db,{'task_id':background['id'],'generation':background['generation']})
+        db.execute("UPDATE tasks SET state='running' WHERE id=%s",(background['id'],))
+    chat=client.post('/api/tasks',json={'prompt':'Interactive request','idempotency_key':str(uuid4())}).json()
+    with connection() as db:
+        pending=db.execute(worker.PENDING_TASKS).fetchall()
+        assert str(chat['id']) in {str(row['task_id']) for row in pending}
+        worker._enqueue(db,{'task_id':chat['id'],'generation':1})
+        jobs=db.execute("SELECT queue_name,args FROM procrastinate_jobs ORDER BY id").fetchall()
+        assert [row['queue_name'] for row in jobs]==['observations','default']

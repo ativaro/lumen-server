@@ -629,10 +629,10 @@ def _enqueue(db, row):
     try:
         desktop_app_tasks.worker_lock(db, task_id)
         with db.transaction():
-            task = db.execute("SELECT kind,actor_id,photo_background FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
+            task = db.execute("SELECT kind,actor_id,photo_background,watch_snapshot FROM tasks WHERE id=%s AND generation=%s AND state='queued'", (task_id, generation)).fetchone()
             if not task:
                 return
-            queue_name = "photo-previews" if task.get("photo_background") else "default"
+            queue_name = "photo-previews" if task.get("photo_background") else "observations" if task.get("watch_snapshot") else "default"
             task_name = 'lumen.memory.learn' if task.get('kind') == 'memory_learning' else 'lumen.execute'
             receipt = _queue_receipt(db, task_id, generation, queue_name, task_name)
             if receipt is None:
@@ -663,11 +663,13 @@ PENDING_TASKS = """SELECT o.task_id,t.generation FROM outbox o JOIN tasks t ON t
                 AND NOT EXISTS(SELECT 1 FROM tasks active JOIN outbox sent ON sent.task_id=active.id
                   LEFT JOIN code_native_turns active_code ON active_code.task_id=active.id
                   WHERE active.actor_id=t.actor_id AND active.photo_background=t.photo_background
+                  AND (active.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
                   AND sent.queued AND active.state IN ('queued','running','waiting_approval')
                   AND CASE WHEN code.entry_id IS NULL THEN active_code.entry_id IS NULL ELSE active_code.entry_id=code.entry_id END)
                 AND NOT EXISTS(SELECT 1 FROM tasks earlier JOIN outbox waiting ON waiting.task_id=earlier.id
                   LEFT JOIN code_native_turns earlier_code ON earlier_code.task_id=earlier.id
                   WHERE earlier.actor_id=t.actor_id AND earlier.photo_background=t.photo_background
+                  AND (earlier.watch_snapshot IS NULL)=(t.watch_snapshot IS NULL)
                   AND NOT waiting.queued AND earlier.state='queued'
                   AND CASE WHEN code.entry_id IS NULL THEN earlier_code.entry_id IS NULL ELSE earlier_code.entry_id=code.entry_id END
                   AND (earlier.created,earlier.id)<(t.created,t.id))
@@ -764,6 +766,12 @@ async def main():
                     queue.run_worker_async(
                         queues=["default"],
                         concurrency=max(1, min(4, int(os.getenv("LUMEN_JOB_CONCURRENCY", "1")))),
+                    )
+                ),
+                # Bound automatic evaluation separately so it cannot occupy the chat worker.
+                asyncio.create_task(
+                    queue.run_worker_async(
+                        queues=["observations"], concurrency=1, install_signal_handlers=False
                     )
                 ),
                 asyncio.create_task(

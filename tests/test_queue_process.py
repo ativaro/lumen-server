@@ -131,3 +131,103 @@ asyncio.run(worker.main())
         if worker.poll() is None:
             worker.kill()
             worker.wait(timeout=5)
+
+
+def test_presence_load_keeps_interactive_queue_responsive(isolated_database, tmp_path, monkeypatch):
+    """Real queue/process, deterministic model time; fixed source delay, no live provider."""
+    import json, statistics, hashlib
+    from datetime import datetime, timedelta, timezone
+    from server import worker, routines
+    monkeypatch.setenv('LUMEN_NATIVE_MEMORY_TOOLS','false')
+    monkeypatch.setenv('LUMEN_DATA',str(tmp_path/'data'))
+    monkeypatch.setenv('LUMEN_JOB_CONCURRENCY','1')
+    with connection() as db:
+        if not db.execute("SELECT to_regclass('procrastinate_jobs') AS found").fetchone()['found']:
+            db.execute(worker.queue.schema_manager.get_schema())
+    client,user=account()
+    note=client.post('/api/documents',json={'title':'Controlled source','body':'Unchanged source.','ai_allowed':True}).json()
+    goals=[]
+    for i in range(20):
+        response=client.put('/api/observations/'+str(uuid4()),json={'revision':0,'enabled':True,
+            'title':f'Controlled topic {i}','prompt':'Report meaningful changes only.',
+            'source_ids':[note['id']],'quiet_start':0,'quiet_end':0,'timezone':'UTC'})
+        response.raise_for_status();goals.append(response.json())
+    with connection() as db:
+        db.execute("UPDATE routines SET next_run=now()+interval '1 day' WHERE user_id=%s",(user['id'],))
+    marker=tmp_path/'model-starts.jsonl';slow=tmp_path/'slow-source'
+    code='''import asyncio,json,sys,time
+from pathlib import Path
+from server import worker,project_watch
+marker,slow,identity=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
+original=project_watch.capture
+def capture(*a,**kw):
+ if kw.get('goal')=='slow controlled source' and not slow.exists():
+  slow.write_text(str(time.monotonic()))
+  time.sleep(5)
+ return original(*a,**kw)
+project_watch.capture=capture
+def respond(task,*args):
+ with marker.open('a') as f:f.write(json.dumps({'task_id':str(task['id']),'time':time.monotonic(),'background':bool(task.get('watch_snapshot'))})+'\\n')
+ time.sleep(.05)
+ return '{"summary":"Keine Änderung.","findings":[]}' if task.get('watch_snapshot') else (json.dumps({'action':'answer','text':'Alles bereit.'}) if task.get('_service_protocol') else 'Alles bereit.')
+worker.respond=respond
+asyncio.run(worker.main())
+'''
+    # The delayed source uses the same real capture boundary, not a sleeping chat worker.
+    with connection() as db:
+        db.execute("UPDATE routines SET prompt='slow controlled source' WHERE id=%s",(goals[0]['id'],))
+    log=(tmp_path/'worker.log').open('w')
+    process=subprocess.Popen([sys.executable,'-c',code,str(marker),str(slow),goals[0]['id']],cwd=Path(__file__).parents[1],env=os.environ.copy(),stdout=log,stderr=log)
+    samples={};duplicate_ticks=0
+    def measure(count, loaded=False):
+        nonlocal duplicate_ticks
+        result=[]
+        for i in range(count):
+            task=client.post('/api/tasks',json={'prompt':'Controlled interactive request','idempotency_key':str(uuid4())}).json()
+            created=time.monotonic()
+            deadline=time.monotonic()+20
+            row=None
+            while time.monotonic()<deadline:
+                worker._dispatch_pending()
+                if loaded and duplicate_ticks<100:
+                    with connection() as db:
+                        db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+                    routines.tick();duplicate_ticks+=1
+                rows=[json.loads(line) for line in marker.read_text().splitlines()] if marker.exists() else []
+                row=next((r for r in rows if r['task_id']==task['id']),None)
+                if row:break
+                time.sleep(.02)
+            assert row, 'Interactive job did not reach model entry'
+            result.append(max(0,(row['time']-created)*1000))
+            wait_for(lambda:client.get('/api/tasks/'+task['id']).json()['state'] in ('completed','failed','interrupted'),20)
+            final=client.get('/api/tasks/'+task['id']).json()
+            assert final['state']=='completed',final.get('error')
+        return result
+    try:
+        # Warm the actual process before the frozen samples.
+        measure(2)
+        samples['quiet']=measure(30)
+        with connection() as db:
+            db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+        routines.tick()
+        wait_for(slow.exists,15)
+        samples['loaded']=measure(30,True)
+        while duplicate_ticks<100:
+            with connection() as db:
+                db.execute('UPDATE routines SET next_run=now() WHERE id=ANY(%s::uuid[])',([g['id'] for g in goals[:5]],))
+            routines.tick();duplicate_ticks+=1
+        wait_for(lambda:sum(json.loads(line)['background'] for line in marker.read_text().splitlines())==5,30)
+        with connection() as db:
+            assert db.execute('SELECT count(*) n FROM tasks WHERE routine_id=ANY(%s::uuid[])',([g['id'] for g in goals],)).fetchone()['n']==5
+        p95={k:sorted(v)[28] for k,v in samples.items()}
+        report={'scope':'Actual PostgreSQL queue and worker; model-entry time; deterministic 50ms model; explicit 20ms dispatch checks remove poll-phase noise in both arms',
+                'topics':20,'due':5,'slow_source_seconds':5,'duplicate_ticks':duplicate_ticks,'model_jobs':5,
+                'samples_ms':samples,'p95_ms':p95,'method':'nearest rank, n=30 per arm','source_delay_actually_started':slow.exists()}
+        (tmp_path/'presence-load.json').write_text(json.dumps(report,indent=2))
+        print('PRESENCE_LOAD '+json.dumps(report),flush=True)
+        assert p95['loaded']<=p95['quiet']*1.1+100
+    finally:
+        process.terminate()
+        try:process.wait(timeout=15)
+        except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
+        log.close()
