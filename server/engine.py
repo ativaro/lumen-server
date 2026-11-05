@@ -626,6 +626,37 @@ def _record_timing(task, timing):
         getLogger(__name__).warning("engine.timing.failed")
 
 
+def record_watch_usage(client, task, session):
+    """Keep only aggregate counters the engine reported for this observation round."""
+    if not task.get("watch_snapshot") or not task.get("generation") or task.get("_ephemeral"):
+        return
+    usage = None
+    try:
+        response = client.get("/api/session/" + session, timeout=1)
+        response.raise_for_status()
+        data = response.json()["data"]
+        tokens = data["tokens"]
+        values = {k: tokens[k] for k in ("input", "output", "reasoning")}
+        values.update({f"cache_{k}": tokens["cache"][k] for k in ("read", "write")})
+        if data["id"] == session and all(type(v) is int and 0 <= v < 2**53 for v in values.values()):
+            usage = values
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        from psycopg.types.json import Jsonb
+        with connection(task["actor_id"]) as db:
+            db.execute(
+                "UPDATE tasks SET engine_trace=jsonb_set(coalesce(engine_trace,'{}'::jsonb),'{watch_usage}',"
+                "coalesce(engine_trace->'watch_usage','{}'::jsonb)||%s) "
+                "WHERE id=%s AND actor_id=%s AND generation=%s AND state='running' "
+                "AND (%s OR NOT (coalesce(engine_trace->'watch_usage','{}'::jsonb) ? %s))",
+                (Jsonb({session: usage}), task["id"], task["actor_id"], task["generation"], usage is not None, session),
+            )
+    except Exception:
+        from logging import getLogger
+        getLogger(__name__).warning("engine.usage.failed")
+
+
 def respond(task, context, check, progress=None):
     started = time.monotonic()
     timing = {}
@@ -860,6 +891,8 @@ def _respond(task, context, check, progress, mark):
                 time.sleep(1)
             raise RuntimeError("Zeitlimit für die Modellantwort erreicht.")
         finally:
+            if structured:
+                record_watch_usage(client, task, session)
             if not structured:
                 client.post("/session/" + session + "/abort")
                 if learning or task.get("_ephemeral"):client.delete("/session/" + session)

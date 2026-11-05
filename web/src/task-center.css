@@ -102,6 +102,11 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+.task-usage summary {
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 8px;
+}
 .task-origin-actions {
   font-size: 12px;
 }

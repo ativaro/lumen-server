@@ -5584,5 +5584,12 @@
   "Wartet auf Tagesbudget": "Waiting for daily budget",
   "Das Tagesbudget für automatische Prüfungen ist erreicht.": "The daily budget for automatic checks has been reached.",
   "Weitere Prüfungen frühestens ab": "Checks can resume no earlier than",
-  "automatische Prüfungen verfügbar · letzte 24 Stunden": "automatic checks available · last 24 hours"
+  "automatische Prüfungen verfügbar · letzte 24 Stunden": "automatic checks available · last 24 hours",
+  "Tokenverbrauch": "Token usage",
+  "Ausgabe": "Output",
+  "Reasoning": "Reasoning",
+  "Cache gelesen": "Cache read",
+  "Cache geschrieben": "Cache written",
+  "Modellsitzungen mit Messwerten": "Model sessions with recorded usage",
+  "Für diesen Auftrag liegen keine Tokenwerte vor.": "No token usage was recorded for this run."
 }

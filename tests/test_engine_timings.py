@@ -88,3 +88,65 @@ def test_phase_updates_and_native_trace_preserve_other_task_diagnostics(monkeypa
     assert trace['admission'] == {'sample': 1}
     assert trace['timing_ms'] == {'worker_started': 2, 'config_ready': 3, 'native_cleanup': 4}
     assert trace['mode'] == 'native-memory' and trace['usage'] == []
+
+
+def test_observation_usage_counts_distinct_sessions_and_marks_unknown(isolated_database):
+    from server.db import connection
+    from test_project_watch import setup_watch, due
+    client, _, _, _, _, routine = setup_watch()
+    task = due(routine)[0]
+    with connection() as db:
+        db.execute("UPDATE tasks SET state='running',engine_trace=%s WHERE id=%s", ('{"timing_ms":{"worker_started":2}}',task['id']))
+    status = 200
+    def reply(request):
+        session = request.url.path.split('/')[-1]
+        assert request.url.path == '/api/session/'+session and request.method == 'GET'
+        return httpx.Response(status, json={'data':{'id':session,'title':'Private title',
+            'tokens':{'input':11,'output':4,'reasoning':2,'cache':{'read':3,'write':0},'untrusted':'Private content'}}})
+    with httpx.Client(base_url='http://engine',transport=httpx.MockTransport(reply)) as runtime:
+        engine.record_watch_usage(runtime,task,'one')
+        engine.record_watch_usage(runtime,task,'one')
+        status = 503
+        engine.record_watch_usage(runtime,task,'one')
+        engine.record_watch_usage(runtime,task,'two')
+        with connection() as db:
+            db.execute("UPDATE tasks SET state='completed' WHERE id=%s",(task['id'],))
+        engine.record_watch_usage(runtime,task,'stale')
+    trace = client.get('/api/tasks/'+str(task['id'])).json()['engine_trace']
+    assert trace['watch_usage']=={'one':{'input':11,'output':4,'reasoning':2,'cache_read':3,'cache_write':0},'two':None}
+    assert trace['timing_ms']=={'worker_started':2} and 'Private' not in json.dumps(trace)
+
+
+@pytest.mark.parametrize("missing_counts", [False, True])
+def test_structured_watch_response_reads_usage_without_changing_result(monkeypatch, missing_counts):
+    monkeypatch.setattr(engine, "engine", lambda *args, **kwargs: ("http://engine", "synthetic"))
+    monkeypatch.setattr(engine, "load_config", lambda _: {"model": "fixture/model"})
+    from server import persona
+    monkeypatch.setattr(persona, "load", lambda *args: {})
+    writes = []
+    db = MagicMock()
+    def execute(sql, args):
+        if "'{watch_usage}'" in sql:
+            writes.append(args[0].obj)
+            if missing_counts:
+                raise RuntimeError("Synthetic diagnostic write failed")
+        return MagicMock()
+    db.return_value.__enter__.return_value.execute.side_effect = execute
+    monkeypatch.setattr(engine, "connection", db)
+    result = {"action": "answer"}
+    async def answer(*args, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", "http://engine/session/x/message"),
+            json={"info":{"role":"assistant","time":{"completed":1},"structured":result},"parts":[]})
+    monkeypatch.setattr(engine, "session_response", answer)
+    def reply(request):
+        if request.url.path == "/session":
+            return httpx.Response(200, json={"id":"round"})
+        assert request.url.path == "/api/session/round" and request.method == "GET"
+        return httpx.Response(200, json={"data":{"id":"round","tokens":{"input":True if missing_counts else 6,
+            "output":1,"reasoning":0,"cache":{"read":0,"write":0}}}})
+    http_client = httpx.Client
+    monkeypatch.setattr(engine.httpx, "Client", lambda **kw: http_client(transport=httpx.MockTransport(reply), **kw))
+    task=dict(id="fixture-task", actor_id="fixture-user", generation=2, prompt="fixture", title="fixture",
+              watch_snapshot={"revision":1}, _structured_schema={"type":"object"})
+    assert json.loads(engine.respond(task, "fixture", lambda: None)) == result
+    assert writes == [{"round": None if missing_counts else {"input":6,"output":1,"reasoning":0,"cache_read":0,"cache_write":0}}]

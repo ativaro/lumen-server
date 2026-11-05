@@ -12,7 +12,7 @@ import {
   ArrowUpRight,
 } from "lucide-react";
 import { tr, locale } from "./i18n";
-import { api, states, type Task } from "./api";
+import { api, states, type Task, type WatchUsage } from "./api";
 import { PageTitle, Empty } from "./ui";
 import { Answer, ConversationHistory } from "./conversations";
 import { TaskHandoff } from "./handoffs";
@@ -71,6 +71,21 @@ function statusDetail(task: Task) {
 }
 function time(value?: string) {
   return value ? new Date(value).toLocaleString(locale()) : "—";
+}
+
+function ObservationUsage({ task }: { task: Task }) {
+  const sessions = Object.values(task.engine_trace?.watch_usage ?? {});
+  const known = sessions.filter((v): v is WatchUsage => v !== null);
+  const labels = { input: "Eingabe", output: "Ausgabe", reasoning: "Reasoning", cache_read: "Cache gelesen", cache_write: "Cache geschrieben" };
+  return <details className="task-usage">
+    <summary>{tr("Tokenverbrauch")}</summary>
+    {known.length > 0 && <dl className="task-facts">{(Object.keys(labels) as (keyof WatchUsage)[]).map(key =>
+      <div key={key}><dt>{tr(labels[key])}</dt><dd>{known.reduce((n, v) => n + v[key], 0).toLocaleString(locale())}</dd></div>
+    )}</dl>}
+    <p className="muted">{sessions.length
+      ? `${tr("Modellsitzungen mit Messwerten")}: ${known.length} / ${sessions.length}`
+      : tr("Für diesen Auftrag liegen keine Tokenwerte vor.")}</p>
+  </details>;
 }
 
 export function TaskCenter({
@@ -406,6 +421,7 @@ export function TaskCenter({
                 <dd>{time(selected.updated)}</dd>
               </div>
             </dl>
+            {selected.watch_snapshot && <ObservationUsage task={selected} />}
             {selected.rerun_of && (
               <button
                 className="secondary"
